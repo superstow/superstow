@@ -2266,6 +2266,38 @@ describe("the device record", () => {
       expect((await stored())?.revoked.size).toBe(0);
     });
 
+    it("177: a record found gone at a read saves what is open first, as a Forget heard does", async () => {
+      const a = await page();
+      const b = await page();
+      await everythingToForget(a);
+      await b.folders.settings.list();
+      const note = await b.notes.createNote({ body: "typing", path: "own/y" });
+      const read = await b.notes.readBody(note.note_id);
+      const lockLikeTheRail = vi.fn();
+      b.onForgottenElsewhere(lockLikeTheRail);
+      // Gone with no word from another tab: the browser evicted it, or site data was cleared.
+      store.data.clear();
+      await b.folders.settings.list().catch(() => undefined);
+      expect(lockLikeTheRail).toHaveBeenCalledTimes(1);
+      // Still open for the flush, which lands, and nothing goes back into the store.
+      expect(b.isUnlocked()).toBe(true);
+      await b.notes.patchBody(note.note_id, {
+        body: "typing, saved",
+        previousSnapshotId: read.snapshotId,
+        opCount: read.opCount + 1,
+      });
+      await b.folders.settings.list().catch(() => undefined);
+      expect(lockLikeTheRail).toHaveBeenCalledTimes(1);
+      expect(store.data.size).toBe(0);
+      b.lock();
+      // The lock forgot its copy: the next unlock starts a new record, not the old one.
+      await b.unlock(SECRET);
+      expect((await b.notes.readBody(note.note_id, { fresh: true })).body).toBe("typing, saved");
+      await b.notes.list();
+      expect(b.isUnlocked()).toBe(true);
+      expect((await stored())?.revoked.size).toBe(0);
+    });
+
     it("heard with nothing to save first, as mid-unlock, it forgets its copy at once", async () => {
       const t = await page();
       await t.notes.createNote({ body: "x", path: "own/x" });
@@ -2433,7 +2465,8 @@ describe("the device record", () => {
         expect(said).toContain("still saving its sharing record");
         expect(said).toContain("reloading before it saves may lose");
         expect(said).not.toContain("then reload");
-        await expect(a.bridges.sharingBlocked()).resolves.toBe("no_record");
+        // 204: Settings says the same, not that storage is broken.
+        await expect(a.bridges.sharingBlocked()).resolves.toBe("record_waiting");
         // The store answers again, and once the quiet is over the next read writes it.
         await answer();
         vi.setSystemTime(Date.now() + 31_000);

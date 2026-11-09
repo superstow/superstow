@@ -1,6 +1,7 @@
 import { createResource, createSignal, For, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { transport } from "@/lib/transport";
+import { RECORD_WAITING_MESSAGE } from "@/lib/transport/sealed-vault";
 import type { ResecureChoice } from "@/lib/transport/types";
 import { SettingMessage } from "./SettingsCard";
 
@@ -68,6 +69,9 @@ export function ResecureSharing(props: { readonly onDone: () => unknown }) {
           This device cannot keep its sharing record in browser storage, so nothing new is shared
           from this page. Private notes keep working.
         </SettingMessage>
+      </Show>
+      <Show when={state() === "record_waiting"}>
+        <SettingMessage tone="error">{RECORD_WAITING_MESSAGE}</SettingMessage>
       </Show>
       <Show
         when={choices()}

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ResecureChoice } from "@/lib/transport/types";
 
 const { sharingBlocked, resecureChoices, resecure } = vi.hoisted(() => ({
-  sharingBlocked: vi.fn<() => Promise<"older_key" | "no_record" | null>>(),
+  sharingBlocked: vi.fn<() => Promise<"older_key" | "no_record" | "record_waiting" | null>>(),
   resecureChoices: vi.fn<() => Promise<ReadonlyArray<ResecureChoice>>>(),
   resecure: vi.fn<(keep: ReadonlyArray<string>) => Promise<void>>(),
 }));
@@ -43,6 +43,15 @@ describe("Re-secure sharing", () => {
     sharingBlocked.mockResolvedValue("no_record");
     render(() => <ResecureSharing onDone={() => undefined} />);
     expect(await screen.findByRole("alert")).toHaveTextContent(/browser storage/);
+  });
+
+  it("204: in the quiet after a hung record write, says it is still saving, not that storage is broken", async () => {
+    sharingBlocked.mockResolvedValue("record_waiting");
+    render(() => <ResecureSharing onDone={() => undefined} />);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/still saving its sharing record/);
+    expect(alert).toHaveTextContent(/keep this page open/);
+    expect(alert).not.toHaveTextContent(/cannot keep/);
   });
 
   it("keeps what the person leaves ticked, and a row this device did not approve cannot be kept", async () => {

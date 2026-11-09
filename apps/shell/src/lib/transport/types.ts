@@ -221,8 +221,12 @@ export interface BridgesGateway {
    */
   resecure(keep: ReadonlyArray<string>): Promise<void>;
   /** Why nothing new can be shared from this page, if so. */
-  sharingBlocked(): Promise<"older_key" | "no_record" | null>;
+  sharingBlocked(): Promise<SharingBlocked>;
 }
+
+/** Why nothing new can be shared from a page: the server is behind it, it cannot keep
+ *  its device record, or a write of that record hung and may land yet. */
+export type SharingBlocked = "older_key" | "no_record" | "record_waiting" | null;
 
 export interface ResecureChoice {
   readonly bridge_id: string;
@@ -373,8 +377,9 @@ export interface Transport {
   /** Delete this account's device record on this device, and lock. Only the person's
    *  own confirmed click calls this. */
   forgetDevice(): Promise<void>;
-  /** Another tab of this browser forgot this account's device record. The listener
-   *  saves what is open and locks, as Lock vault does; with none, this locks at once. */
+  /** Another tab of this browser forgot this account's device record, or a read found
+   *  it gone. The listener saves what is open and locks, as Lock vault does; with none,
+   *  this locks at once. */
   onForgottenElsewhere(listener: () => void): () => void;
   lock(): void;
   /** Reactive presence check for guards / resource sources. */

@@ -84,12 +84,22 @@ export function registerEditorFlush(flush: () => Promise<void> | undefined): () 
   return () => openEditorFlushes.delete(flush);
 }
 
+/// How long a lock or a Forget waits for open editors to save before going on
+/// anyway. It must not hang on a slow link; a save that fails after this is lost,
+/// since locking drops kept unsaved text with the key.
+export const LOCK_SAVE_WAIT_MS = 5000;
+
 /**
- * Send every open editor's pending save. Undefined when none had anything to
+ * Send every open editor's pending save, settling when they have or after
+ * `LOCK_SAVE_WAIT_MS`, whichever is first. Undefined when none had anything to
  * send, so a caller can act at once rather than a tick later.
  */
 export function flushOpenEditors(): Promise<void> | undefined {
   const pending = [...openEditorFlushes].map((flush) => flush()).filter((p) => p !== undefined);
   if (pending.length === 0) return undefined;
-  return Promise.allSettled(pending).then(() => undefined);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const capped = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, LOCK_SAVE_WAIT_MS);
+  });
+  return Promise.race([Promise.allSettled(pending), capped]).then(() => clearTimeout(timer));
 }

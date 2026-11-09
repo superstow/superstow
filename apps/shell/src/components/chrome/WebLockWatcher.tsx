@@ -1,6 +1,6 @@
 /**
  * Connects real user interaction to the web idle lock, and locks when it fires.
- * Also locks when another tab forgets this device.
+ * Also locks when another tab forgets this device, or the device record is found gone.
  *
  * Mounted in the app layout, so it only exists while the vault is open.
  * Locking goes through the same path
@@ -42,7 +42,8 @@ export function WebLockWatcher() {
     };
     document.addEventListener("visibilitychange", onVisible);
 
-    // The person forgot this device in another tab: what is open saves, then locks.
+    // The person forgot this device in another tab, or its record has gone: what is
+    // open saves, then locks.
     const stopForgotten = transport.onForgottenElsewhere(lockVault);
 
     onCleanup(() => {

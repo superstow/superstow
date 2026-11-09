@@ -93,6 +93,7 @@ import {
 } from "./device-record";
 import { keptBehindMessage, TransportLockedError } from "./errors";
 import { createSealGate, type Intent, type Refusal, type SealGate } from "./seal-gate";
+import type { SharingBlocked } from "./types";
 
 type ApiClient = ReturnType<typeof createApiClient>;
 
@@ -260,6 +261,20 @@ const rotationOwed = (err: unknown) =>
 /** How many note bodies a re-seal fetches at once. */
 const RESEAL_CONCURRENCY = 6;
 
+/** How long one sharing write may hold the account's lock before it sends nothing
+ *  more. Each request also has its own deadline, but a write can make hundreds, and
+ *  every other sharing write of the account waits behind it. Checked before each
+ *  request, so the lock is let go by this plus one request's deadline. Generous: a
+ *  rotation reads every shared note's head, six at a time. */
+export const SHARING_WRITE_BUDGET_MS = 5 * 60_000;
+
+/** A sharing write that ran out of `SHARING_WRITE_BUDGET_MS`. */
+const tooSlow = () =>
+  new PlanError(
+    "invalid",
+    "The server is answering too slowly, so this sharing change stopped before it finished. Private notes keep working. Try again in a moment.",
+  );
+
 /** The channel Forget this device tells this browser's other tabs on. */
 const FORGET_CHANNEL = "superstow-device-record";
 
@@ -301,9 +316,10 @@ interface SealedVaultDeps {
   readonly deviceBackend?: DeviceBackend | null;
   /** This account's record was forgotten, here or in another tab: lock. */
   readonly onRecordGone?: () => void;
-  /** Another tab just forgot this account's record and said so. True when something
-   *  will save what is open and then lock: nothing is read from or written to the
-   *  record meanwhile. False: this forgets its copy at once, and locks if unlocked. */
+  /** Another tab just forgot this account's record and said so, or a read found it
+   *  gone. True when something will save what is open and then lock: nothing is read
+   *  from or written to the record meanwhile. False: this forgets its copy at once,
+   *  and locks if unlocked. */
   readonly onForgottenElsewhere?: () => boolean;
 }
 
@@ -482,8 +498,8 @@ export function createSealedVault({
     onRecordGone();
   }
 
-  // The record another tab forgot and told this one of, while this page saves what
-  // is open before it locks. The lock then forgets this page's copy.
+  // The record another tab forgot and told this one of, or a read found gone, while
+  // this page saves what is open before it locks. The lock then forgets this page's copy.
   let forgottenElsewhere: { readonly account: string; readonly name: string } | null = null;
   const forgetChannel = openForgetChannel();
   if (forgetChannel) forgetChannel.onmessage = (e) => void heardForgotten(e.data);
@@ -502,6 +518,15 @@ export function createSealedVault({
     // On a newer record than the one forgotten: this page unlocked after it.
     const had = known.get(name);
     if (had !== undefined && data.epoch !== null && had !== data.epoch) return;
+    goneSaveFirst(account, name);
+  }
+
+  /** The record has gone: what is open saves, as the rail's Lock does, then the lock
+   *  forgets this page's copy. Whether another tab's Forget said so or a read found
+   *  it, by Forget or the browser clearing site data: nothing tells those apart, and
+   *  a marker would be something left behind. */
+  function goneSaveFirst(account: string, name: string): void {
+    if (forgottenElsewhere) return;
     forgottenElsewhere = { account, name };
     if (onForgottenElsewhere()) return;
     // Nothing open to save first. In the middle of an unlock there is nothing to
@@ -593,7 +618,7 @@ export function createSealedVault({
           known.set(name, epoch);
           owner.recordFailed(false);
         });
-        if (gone) recordGone(account, name);
+        if (gone) goneSaveFirst(account, name);
       } catch (err) {
         if (err instanceof RecordHungError) {
           quietUntil.set(account, Date.now() + RECORD_QUIET_MS);
@@ -614,11 +639,11 @@ export function createSealedVault({
     return run;
   }
 
-  /** R's message: in the quiet after a hung write, the record is still waiting. */
-  const noRecordMessage = () =>
-    Date.now() < (quietUntil.get(getAccountId() ?? "") ?? 0)
-      ? RECORD_WAITING_MESSAGE
-      : NO_RECORD_MESSAGE;
+  /** In the quiet after a hung write the record is still waiting, not known broken. */
+  const recordWaiting = () => Date.now() < (quietUntil.get(getAccountId() ?? "") ?? 0);
+
+  /** R's message. */
+  const noRecordMessage = () => (recordWaiting() ? RECORD_WAITING_MESSAGE : NO_RECORD_MESSAGE);
 
   /** Only if there is something to write. */
   const flushRecord = () => (gate.owner().isDirty() ? syncRecord() : Promise.resolve());
@@ -1316,6 +1341,7 @@ export function createSealedVault({
       else if (want !== 0 && chosen(record.note_id)) released.push(record.note_id);
     }
     await eachLimited([...reseal], RESEAL_CONCURRENCY, async ([id, want]) => {
+      still();
       const snap = await resealHead(
         id,
         want,
@@ -1872,8 +1898,11 @@ export function createSealedVault({
   ): Promise<T> {
     const account = getAccountId();
     const owner = gate.owner();
+    // Set once the lock is held: the wait for it is not this write's time.
+    let deadline = Number.POSITIVE_INFINITY;
     const still = () => {
       if (getAccountId() !== account) throw new TransportLockedError();
+      if (Date.now() > deadline) throw tooSlow();
     };
     const held: Held = { still, readAll: () => ensureLoaded(true, reduces), owner };
     /** Checked for the account before it starts. */
@@ -1960,6 +1989,7 @@ export function createSealedVault({
       settleRevokes: (listed) => settleRevokes(listed, held),
     };
     return navigator.locks.request(`superstow-sharing-${account ?? ""}`, async () => {
+      deadline = Date.now() + SHARING_WRITE_BUDGET_MS;
       try {
         granted?.();
         still();
@@ -2266,10 +2296,10 @@ export function createSealedVault({
     /** Why nothing new can be shared from this page, after reading the documents. */
     noRecordMessage,
 
-    async sharingBlocked(): Promise<"older_key" | "no_record" | null> {
+    async sharingBlocked(): Promise<SharingBlocked> {
       await readDocs().catch(() => undefined);
       const code = gate.blocked()?.code;
-      if (code === "no_record") return "no_record";
+      if (code === "no_record") return recordWaiting() ? "record_waiting" : "no_record";
       return code === "older_key" || gate.isUnopenable() ? "older_key" : null;
     },
 

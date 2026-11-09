@@ -20,7 +20,7 @@ export function ForgetDeviceCard() {
     setError(null);
     try {
       // Typing not yet saved needs the key to be sealed, and the record to be sealed
-      // against: after this the page has neither.
+      // against: after this the page has neither. Capped, as Lock vault's wait is.
       await flushOpenEditors();
       await transport.forgetDevice();
       lockVault();

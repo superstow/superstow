@@ -10,6 +10,7 @@ vi.mock("@/lib/transport", () => ({ transport: { forgetDevice } }));
 vi.mock("@/lib/session-nav", () => ({ useSessionNav: () => ({ lockVault }) }));
 
 import { ForgetDeviceCard } from "@/components/account/ForgetDeviceCard";
+import { LOCK_SAVE_WAIT_MS, registerEditorFlush } from "@/lib/notes/unsaved-edits";
 
 describe("Forget this device", () => {
   beforeEach(() => {
@@ -40,6 +41,24 @@ describe("Forget this device", () => {
     fireEvent.click(screen.getByRole("button", { name: "Forget and lock" }));
     await waitFor(() => expect(lockVault).toHaveBeenCalledTimes(1));
     expect(forgetDevice).toHaveBeenCalledTimes(1);
+  });
+
+  it("177: a save that never answers holds it for the lock's wait, not for good", async () => {
+    const stop = registerEditorFlush(() => new Promise<void>(() => undefined));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      render(() => <ForgetDeviceCard />);
+      fireEvent.click(screen.getByRole("button", { name: "Forget this device" }));
+      fireEvent.click(screen.getByRole("button", { name: "Forget and lock" }));
+      await vi.advanceTimersByTimeAsync(LOCK_SAVE_WAIT_MS - 1);
+      expect(forgetDevice).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(forgetDevice).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(lockVault).toHaveBeenCalledTimes(1));
+    } finally {
+      vi.useRealTimers();
+      stop();
+    }
   });
 
   it("says so when it could not, and does not lock", async () => {

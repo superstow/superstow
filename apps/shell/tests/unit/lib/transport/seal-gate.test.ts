@@ -4,7 +4,12 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
-import { createApiClient, LOCKED_WRITE_TIMEOUT_MS, RequestTimeoutError } from "@/lib/api/client";
+import {
+  createApiClient,
+  LOCKED_WRITE_TIMEOUT_MS,
+  READ_TIMEOUT_MS,
+  RequestTimeoutError,
+} from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { KdfParams, Proposal } from "@/lib/api/types";
 import { clientIdStore } from "@/lib/client-id";
@@ -27,7 +32,7 @@ import { createTestSessionStore } from "@/lib/session/store";
 import { TransportLockedError } from "@/lib/transport/errors";
 import { createHttpTransport } from "@/lib/transport/http";
 import { createSealGate, type Decision, type SealGate } from "@/lib/transport/seal-gate";
-import { createSealedVault } from "@/lib/transport/sealed-vault";
+import { createSealedVault, SHARING_WRITE_BUDGET_MS } from "@/lib/transport/sealed-vault";
 import type { Transport } from "@/lib/transport/types";
 import { asAnotherDevice } from "../../../support/web-locks";
 import { APPROVAL_SECRET, type FakeServer, installFakeServer, reboundDoc } from "./fake-server";
@@ -1992,6 +1997,51 @@ describe("the seal gate, on the fake server", () => {
 
       await firstFailed;
       expect((await second).path).toBe("b2");
+    });
+
+    it("129: a slow answer to every head stops the write within its budget, and the next one lands", async () => {
+      const heads = new Set<string>();
+      for (let i = 0; i < 80; i++) {
+        const n = await transport.notes.createNote({ body: `n${i}`, path: `work/n${i}` });
+        heads.add(`/api/v1/notes/${n.note_id}`);
+      }
+      const other = await transport.notes.createNote({ body: "o", path: "own/o" });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      const start = Date.now();
+      let asked = 0;
+      // Each head inside its own deadline, so no one request fails.
+      around(async (method, path, _body, send) => {
+        if (method !== "GET" || !heads.has(path)) return send();
+        asked += 1;
+        await new Promise((r) => setTimeout(r, READ_TIMEOUT_MS - 1000));
+        return send();
+      });
+      const first = transport.folders.settings.set("work", "shared").then(
+        () => "landed",
+        (e: Error) => e.message,
+      );
+      await vi.waitFor(() => expect(asked).toBeGreaterThan(0));
+      let secondAt = 0;
+      const second = transport.notes.updateMetadata(other.note_id, { path: "own/o2" });
+      void second.then(
+        () => {
+          secondAt = Date.now();
+        },
+        () => undefined,
+      );
+      // The record's name comes from WebCrypto, on its own clock: let it run between steps.
+      while (secondAt === 0 && Date.now() - start < 20 * 60_000) {
+        await vi.advanceTimersByTimeAsync(1000);
+        for (let i = 0; i < 20 && secondAt === 0; i++) await new Promise((r) => setImmediate(r));
+      }
+
+      expect(await first).toMatch(/answering too slowly/);
+      // The budget, then at most one request's deadline: not one per head.
+      expect(secondAt - start).toBeLessThanOrEqual(
+        SHARING_WRITE_BUDGET_MS + READ_TIMEOUT_MS + 10_000,
+      );
+      expect((await second).path).toBe("own/o2");
+      expect(asked).toBeLessThan(80);
     });
 
     it("a revoke that hangs lets go, says so, and leaves the bridge pending and off the list", async () => {

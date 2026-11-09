@@ -3,11 +3,6 @@ import { unlockUrlReturningTo } from "./auth/return-to";
 import { flushOpenEditors } from "./notes/unsaved-edits";
 import { endSession } from "./session";
 
-/// How long Lock vault waits for open editors to save before locking anyway.
-/// Locking must not hang on a slow link; a save that fails after this is lost,
-/// since locking drops kept unsaved text with the key.
-const LOCK_SAVE_WAIT_MS = 5000;
-
 /**
  * Where a user goes when the vault closes.
  *
@@ -34,7 +29,8 @@ export function useSessionNav() {
      * behind a hook rather than in session.ts.
      *
      * Typing not yet saved needs the key to be sealed, so open editors save
-     * first. With nothing pending the lock is immediate.
+     * first, for at most `LOCK_SAVE_WAIT_MS`. With nothing pending the lock is
+     * immediate.
      */
     lockVault() {
       const lock = () => {
@@ -42,18 +38,8 @@ export function useSessionNav() {
         toUnlock();
       };
       const saving = flushOpenEditors();
-      if (!saving) {
-        lock();
-        return;
-      }
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const capped = new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, LOCK_SAVE_WAIT_MS);
-      });
-      void Promise.race([saving, capped]).then(() => {
-        clearTimeout(timer);
-        lock();
-      });
+      if (saving) void saving.then(lock);
+      else lock();
     },
     /** A surface discovered the key was already gone. Same destination. */
     onUnauthorized() {
