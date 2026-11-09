@@ -123,6 +123,10 @@ const REQUEST_GONE =
   "This bridge is no longer waiting to be approved: it was approved already, here or in another tab, or its code expired.";
 const isRequestGone = (err: unknown) => err instanceof ApiErrorResponse && err.status === 404;
 
+/** An unsaved edit put back, typed while the note was private, on a note shared now. */
+const TYPED_PRIVATE_MESSAGE =
+  "This text was typed while the note was private, and the note is shared with agents now, so it was not saved. Copy it to keep it.";
+
 /** Not code "conflict": the review queue answers that with its changed-text
  *  dialog, and the person has to read this. */
 const acceptRefused = (message: string) =>
@@ -296,6 +300,7 @@ export function createHttpTransport({
     );
     // Only once the body opens: a key a read could not open names nothing.
     vault.gate.observeBody(snap.note_id, snap.seal_key ?? 0, opened);
+    sawHead(snap.snapshot_id, snap.seal_key ?? 0);
     return {
       noteId: snap.note_id,
       snapshotId: snap.snapshot_id,
@@ -427,6 +432,11 @@ export function createHttpTransport({
   const firstHeads = new Map<string, Set<string>>();
   // Those of them the person opened here: one may hold typing not saved yet.
   const openedMade = new Set<string>();
+  // The lowest key each head this page read or wrote was under, by snapshot id: an
+  // unsaved edit put back names the head it was typed on (`typedOn`).
+  const headKeys = new Map<string, number>();
+  const sawHead = (snapshotId: string, key: number) =>
+    headKeys.set(snapshotId, Math.min(headKeys.get(snapshotId) ?? key, key));
   // Pins an approve left on because it may land yet, by the request they were
   // for: a deny of that request takes them back.
   const unanswered = new Map<string, string[]>();
@@ -648,12 +658,24 @@ export function createHttpTransport({
     if (before.text === null || !metaUntouched) return "as it was";
     if (!firstHeads.get(noteId)?.has(before.snap.snapshot_id)) return "as it was";
     if (moved) {
-      await w.mutate((s) => {
-        const note = s.notes.get(noteId);
-        if (!note) throw new PlanError("not_found", "note not found");
-        const { path, frontmatter } = wanted;
-        return { notes: [{ noteId, meta: { ...note.meta, path, frontmatter } }] };
-      });
+      // A save landing after that read is not this text: the move re-seals only the
+      // head it was checked against.
+      const head = before.snap.snapshot_id;
+      const landed = await w
+        .mutate((s) => {
+          const note = s.notes.get(noteId);
+          if (!note) throw new PlanError("not_found", "note not found");
+          const { path, frontmatter } = wanted;
+          return { notes: [{ noteId, head, meta: { ...note.meta, path, frontmatter } }] };
+        })
+        .then(
+          () => true,
+          (err: unknown) => {
+            if (err instanceof PlanError && err.code === "conflict") return false;
+            throw err;
+          },
+        );
+      if (!landed) return "as it was";
     }
     if (before.text === body) return "as asked";
     return w.retry(async () => {
@@ -888,6 +910,20 @@ export function createHttpTransport({
         await vault.settleRotation();
         under = vault.gate.body(noteId, "save");
       }
+      // Typed where this page saw the note private: opening it since, on a head a
+      // server and a bridge can make, does not hand that text to agents.
+      if (
+        input.typedOn !== undefined &&
+        under.ok &&
+        under.key > 0 &&
+        (headKeys.get(input.typedOn) ?? 0) === 0
+      ) {
+        throw new ApiErrorResponse(
+          409,
+          { code: "invalid_input", message: TYPED_PRIVATE_MESSAGE },
+          true,
+        );
+      }
       const { snapshotId, ciphertext, sealKey } = sealSnapshot(noteId, input.body, under, "save");
       const gen = generation();
       let snap: NoteSnapshot;
@@ -933,6 +969,7 @@ export function createHttpTransport({
       // The server does not echo this tab's own write, so move the head here.
       vault.setHead(noteId, snap.snapshot_id);
       vault.gate.wrote(noteId, sealKey);
+      sawHead(snap.snapshot_id, sealKey);
       void vault.syncRecord();
       keep(noteId, snap.snapshot_id, gen, saved);
       return saved;
@@ -1241,6 +1278,7 @@ export function createHttpTransport({
     acceptedTargets.clear();
     firstHeads.clear();
     openedMade.clear();
+    headKeys.clear();
     unanswered.clear();
     warming = null;
     keyAccountId = null;

@@ -780,6 +780,85 @@ describe("the device record", () => {
       expect(sharedSeals()).toEqual(["patch:1"]);
     });
 
+    it("174: an unsaved edit put back after opening it is not sealed under its key", async () => {
+      const t = await page();
+      const note = await forged(t);
+      // The text was typed on the head this page read under the content key.
+      const typedOn = (await t.notes.readBody(note.note_id, { fresh: true })).snapshotId;
+      const key = sharedKeyFor(await contentKey(), 1);
+      const row = server.notes.get(note.note_id);
+      if (!row) throw new Error("no row");
+      row.snapshot = {
+        snapshot_id: "snap_forged",
+        payload: encryptEnvelope(
+          new TextEncoder().encode("forged"),
+          key,
+          adForSnapshot(note.note_id, "snap_forged"),
+        ),
+        op_count: 0,
+        seal_key: 1,
+      };
+      const read = await t.notes.readBody(note.note_id, { fresh: true, opened: true });
+      server.calls.length = 0;
+
+      await expect(
+        t.notes.patchBody(note.note_id, {
+          body: "typed while it was private",
+          opCount: read.opCount,
+          previousSnapshotId: read.snapshotId,
+          typedOn,
+        }),
+      ).rejects.toMatchObject({
+        message: expect.stringMatching(/typed while the note was private/),
+      });
+      expect(sharedSeals()).toEqual([]);
+
+      // Text typed on what the person read there goes on as before.
+      await t.notes.patchBody(note.note_id, {
+        body: "typed on what bridges can read",
+        opCount: read.opCount,
+        previousSnapshotId: read.snapshotId,
+        typedOn: read.snapshotId,
+      });
+      expect(sharedSeals()).toEqual(["patch:1"]);
+    });
+
+    it("174: a head read under the content key and served again under a shared key stays private", async () => {
+      const t = await page();
+      const note = await forged(t);
+      const typedOn = (await t.notes.readBody(note.note_id, { fresh: true })).snapshotId;
+      // The same head, by id, now under the shared key: the lower key it was read
+      // under is the one the typing saw.
+      const key = sharedKeyFor(await contentKey(), 1);
+      const row = server.notes.get(note.note_id);
+      if (!row) throw new Error("no row");
+      row.snapshot = {
+        snapshot_id: typedOn,
+        payload: encryptEnvelope(
+          new TextEncoder().encode("forged"),
+          key,
+          adForSnapshot(note.note_id, typedOn),
+        ),
+        op_count: 0,
+        seal_key: 1,
+      };
+      const read = await t.notes.readBody(note.note_id, { fresh: true, opened: true });
+      expect(read.snapshotId).toBe(typedOn);
+      server.calls.length = 0;
+
+      await expect(
+        t.notes.patchBody(note.note_id, {
+          body: "typed while it was private",
+          opCount: read.opCount,
+          previousSnapshotId: read.snapshotId,
+          typedOn,
+        }),
+      ).rejects.toMatchObject({
+        message: expect.stringMatching(/typed while the note was private/),
+      });
+      expect(sharedSeals()).toEqual([]);
+    });
+
     it("the same after a reload", async () => {
       const t = await page();
       const note = await forged(t);

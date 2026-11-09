@@ -111,6 +111,9 @@ export function NoteEditor(props: Props) {
   let replacing = false;
   let currentSnapshotId = props.initialSnapshot.snapshotId;
   let currentOpCount = props.initialSnapshot.opCount;
+  /// The head an unsaved edit put back was typed on, until a save of it lands. The
+  /// transport will not give that text to agents if the note was private then.
+  let typedOn: string | undefined;
   /// One body save on the wire at a time: a second one would carry the same
   /// base and be refused as a conflict with this editor's own save. A save
   /// asked for meanwhile waits here and goes out when the first returns.
@@ -196,6 +199,7 @@ export function NoteEditor(props: Props) {
           body: markdown,
           previousSnapshotId: baseSnapshotId,
           opCount: currentOpCount + 1,
+          ...(typedOn !== undefined ? { typedOn } : {}),
         }),
       );
     } catch (err) {
@@ -226,7 +230,8 @@ export function NoteEditor(props: Props) {
         // reopening the note can offer it back.
         keepUnsavedEdit(noteId, {
           markdown: spliceMarkdown(lastDoc ?? doc, sourceMap).markdown,
-          baseSnapshotId,
+          // Text put back keeps the head it was typed on.
+          baseSnapshotId: typedOn ?? baseSnapshotId,
         });
         return false;
       }
@@ -282,6 +287,8 @@ export function NoteEditor(props: Props) {
     // The base moves even after unmount: a save queued behind this one
     // still has to build on it.
     currentSnapshotId = updated.snapshotId;
+    // Text put back is on a head of its own now, which the transport goes by.
+    typedOn = undefined;
     currentOpCount = updated.opCount;
     if (unmounted) return true;
     // Typing during the save queued another one: still unsaved, not "saved".
@@ -451,6 +458,7 @@ export function NoteEditor(props: Props) {
   function replaceDoc(markdown: string) {
     const loaded = loadMarkdown(markdown);
     sourceMap = loaded.map;
+    typedOn = undefined;
     editor?.replaceDoc(loaded.doc);
   }
 
@@ -467,6 +475,7 @@ export function NoteEditor(props: Props) {
     if (edit === undefined) return;
     clearUnsavedEdit(props.initialSnapshot.noteId);
     replaceDoc(edit.markdown);
+    typedOn = edit.baseSnapshotId;
   }
 
   onCleanup(() => {

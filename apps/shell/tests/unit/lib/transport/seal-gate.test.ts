@@ -243,6 +243,100 @@ describe("the seal gate, on the fake server", () => {
     key.fill(0);
   });
 
+  it("104: a row listed with no metadata on another key keeps the metadata the server holds", async () => {
+    const note = await transport.notes.createNote({ body: "private", path: "x/a" });
+    const row = server.notes.get(note.note_id);
+    if (!row) throw new Error("note missing");
+    const sealed = row.meta;
+    listedWithoutMeta(note.note_id, { seal_key: 1, access: "private" });
+    const sent = server.calls.length;
+
+    const listed = await transport.notes.list();
+    for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 2));
+
+    expect(listed.map((n) => n.note_id)).toContain(note.note_id);
+    expect(batchedFor(sent, note.note_id).filter((n) => n.meta !== undefined)).toEqual([]);
+    expect(row.meta).toBe(sealed);
+  });
+
+  it("104: a row listed with no metadata on another key starts no write of its own", async () => {
+    const note = await transport.notes.createNote({ body: "private", path: "x/a" });
+    listedWithoutMeta(note.note_id, { seal_key: 1, access: "private" });
+    const sent = server.calls.length;
+
+    await transport.notes.list();
+    for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 2));
+
+    // The list's access check reads the rules once. A write it started would read
+    // them again, under the lock, to write nothing.
+    const docReads = server.calls
+      .slice(sent)
+      .filter((c) => c.method === "GET" && c.path.endsWith("/vault-docs"));
+    expect(docReads).toHaveLength(1);
+  });
+
+  /** Lists `noteId` with no metadata, plus `extra`, for every list read from now on. */
+  function listedWithoutMeta(noteId: string, extra: Record<string, unknown> = {}) {
+    around(async (method, path, _body, send) => {
+      const res = await send();
+      if (method !== "GET" || !path.endsWith("/account/notes")) return res;
+      const rows = (await res.json()) as Array<{ note_id: string }>;
+      return json(
+        200,
+        rows.map((r) => (r.note_id === noteId ? { ...r, ...extra, meta: null } : r)),
+      );
+    });
+  }
+
+  /** What batches sent after call `from` carried for `noteId`. */
+  function batchedFor(from: number, noteId: string) {
+    return server.calls
+      .slice(from)
+      .filter((c) => c.method === "POST" && c.path.endsWith("/notes/batch"))
+      .flatMap((c) => (c.body?.notes as Array<{ note_id: string; meta?: string }>) ?? [])
+      .filter((n) => n.note_id === noteId);
+  }
+
+  it("104: a rule change on another folder does not re-seal a row listed with no metadata", async () => {
+    const note = await transport.notes.createNote({ body: "private", path: "x/a" });
+    await transport.notes.createNote({ body: "other", path: "y/b" });
+    const row = server.notes.get(note.note_id);
+    if (!row) throw new Error("note missing");
+    const sealed = row.meta;
+    listedWithoutMeta(note.note_id, { seal_key: 1, access: "private" });
+    await transport.notes.list();
+    const sent = server.calls.length;
+
+    await transport.folders.settings.set("y", "shared");
+
+    expect(batchedFor(sent, note.note_id)).toEqual([]);
+    expect(row.meta).toBe(sealed);
+  });
+
+  it("104: a rotation that meets a shared row listed with no metadata moves nothing", async () => {
+    const note = await transport.notes.createNote({ body: "x", path: "work/a" });
+    await transport.folders.settings.set("work", "shared");
+    await approve(0x8a, "breq_a");
+    const victim = await approve(0x8b, "breq_b");
+    const row = server.notes.get(note.note_id);
+    if (!row) throw new Error("note missing");
+    const sealed = row.meta;
+    listedWithoutMeta(note.note_id);
+    await transport.notes.list();
+    const sent = server.calls.length;
+
+    await expect(transport.bridges.revoke(victim.bridge_id)).rejects.toThrow(/did not finish/);
+
+    // Refused here, not left to a server that might take a rotation leaving it behind.
+    const rotations = server.calls
+      .slice(sent)
+      .filter((c) => c.method === "POST" && c.body?.rotation !== undefined);
+    expect(rotations).toEqual([]);
+    expect(batchedFor(sent, note.note_id)).toEqual([]);
+    expect(server.sharedKeyVersion()).toBe(1);
+    expect(row.meta).toBe(sealed);
+  });
+
   it("84: details changed on an unreadable bridge note are not sealed under the shared key", async () => {
     const note = await transport.notes.createNote({ body: "x", path: "work/x" });
     await transport.folders.settings.set("work", "shared");
@@ -1003,6 +1097,46 @@ describe("the seal gate, on the fake server", () => {
         other.lock();
         await transport.notes.list();
       }
+
+      it("132: a rename that also re-seals to another shared key is refused", async () => {
+        const q = await quarantined();
+        const replayedRow = structuredClone(q.row);
+        await approve(0xd1, "breq_a");
+        const victim = await approve(0xd2, "breq_b");
+        await transport.bridges.revoke(victim.bridge_id);
+        expect(server.sharedKeyVersion()).toBe(2);
+        // The row and the rules as they were at key 1, under floor 2. The list's own
+        // access check cannot open the head, so it leaves the row where it is.
+        Object.assign(q.row, replayedRow);
+        q.replayRules();
+        q.junkHead(true);
+        await transport.notes.list();
+        await quiet();
+        q.junkHead(false);
+        expect(q.row.seal_key).toBe(1);
+        const sent = server.calls.length;
+
+        await expect(
+          transport.notes.updateMetadata(q.row.note_id, { path: "work/renamed-secretly" }),
+        ).rejects.toThrow(/could not be opened/);
+
+        const key = sharedKeyFor(await contentKey(), 2);
+        const paths = server.calls
+          .slice(sent)
+          .filter((c) => c.method === "POST" && c.path.endsWith("/notes/batch"))
+          .flatMap((c) => (c.body?.notes as Array<{ note_id: string; meta?: string }>) ?? [])
+          .filter((n) => n.note_id === q.row.note_id && typeof n.meta === "string")
+          .flatMap((n) => {
+            try {
+              const plain = decryptEnvelope(n.meta as string, key, adForNoteMeta(n.note_id));
+              return [JSON.parse(new TextDecoder().decode(plain)).path];
+            } catch {
+              return [];
+            }
+          });
+        expect(paths).not.toContain("work/renamed-secretly");
+        key.fill(0);
+      });
 
       it("a take-back answered 200 and never applied", async () => {
         const q = await quarantined();
@@ -1774,6 +1908,25 @@ describe("the seal gate, on the fake server", () => {
     expect(server.notes.get(mine.note_id)?.snapshot.seal_key).toBe(0);
     await transport.notes.purge(mine.note_id);
     expect(server.notes.has(mine.note_id)).toBe(false);
+  });
+
+  it("174: keeping a bridge's note on a shared row while the server is behind says why, with nothing sent", async () => {
+    const note = await transport.notes.createNote({ body: "x", path: "work/a" });
+    await transport.folders.settings.set("work", "shared");
+    const first = await approve(0xa8, "breq_a");
+    await approve(0xa9, "breq_b");
+    await transport.bridges.revoke(first.bridge_id);
+    server.markBridgeCreated(note.note_id);
+    await transport.notes.list();
+    server.setSharedKeyVersion(1);
+    const sent = server.calls.length;
+
+    await expect(transport.notes.keep(note.note_id)).rejects.toThrow(/older shared key/);
+
+    expect(
+      server.calls.slice(sent).filter((c) => c.method === "POST" && c.path.endsWith("/batch")),
+    ).toEqual([]);
+    expect(server.notes.get(note.note_id)?.level_confirmed).toBe(false);
   });
 
   it("a shared key version that is not a number moves nothing, and later reads work", async () => {
@@ -2724,6 +2877,28 @@ describe("the seal gate, on the fake server", () => {
         expect(await bodyOf(kept)).toBe("the edit");
         const listed = (await transport.notes.list()).find((n) => n.note_id === kept);
         expect(listed?.path).toBe("in/moved");
+      });
+
+      it("162: a save landing after the retry's head check is not re-sealed by its move", async () => {
+        await transport.folders.settings.set("work", "shared");
+        const item = await hungAccept();
+        const kept = theOnlyNote();
+        acceptsAnswered(200);
+        let reads = 0;
+        around(async (method, path, _body, send) => {
+          if (method !== "GET" || !path.endsWith(`/notes/${kept}`)) return send();
+          const res = await send();
+          if (++reads === 1) await landEdit(kept, "my private typing");
+          return res;
+        });
+
+        await expect(
+          transport.proposals.accept(item, { path: "work/moved" } as never),
+        ).rejects.toThrow(/stays as it is/);
+
+        expect(server.notes.get(kept)).toMatchObject({ access: "private", seal_key: 0 });
+        expect(server.notes.get(kept)?.snapshot.seal_key).toBe(0);
+        expect(await bodyOf(kept)).toBe("my private typing");
       });
 
       it("a re-seal between the retry's two reads moves the head and not the text: it lands", async () => {

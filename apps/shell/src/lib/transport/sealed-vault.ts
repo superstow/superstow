@@ -127,6 +127,9 @@ export type NoteEdit = {
   /** The person keeps a note a bridge filed outside a trusted folder: write
    *  its level and stop holding it. */
   readonly keep?: boolean;
+  /** The head the caller checked this change against. A re-seal it causes moves
+   *  only that head, and refuses the change on any other. */
+  readonly head?: string;
 };
 
 /** What a plan asks for. Absent documents are left as they are. */
@@ -985,9 +988,14 @@ export function createSealedVault({
     noteId: string,
     sealKey: number,
     rowKey: number,
+    planned?: string,
   ): Promise<NoteChange["snapshot"] | null> {
     const snap = await api.notes.get(noteId);
     if (snap.note_id !== noteId) return null;
+    // Text written since the caller looked is not what it asked to move.
+    if (planned !== undefined && snap.snapshot_id !== planned) {
+      throw new PlanError("conflict", "The note changed while this was being prepared.");
+    }
     if (snap.ciphertext === "") return undefined;
     // A row on a shared key whose head is on the content key: an honest server has
     // no such note, and a connected bridge can seal the row. A rotation moves notes
@@ -1250,6 +1258,14 @@ export function createSealedVault({
         continue;
       }
       const want = gate.keyFor(levels.get(record.note_id) ?? record.access, rotating);
+      // Listed with no metadata, there is none to seal again: a re-seal would write
+      // empty metadata over what the server holds. It stays at its level and key
+      // until the person gives it a place.
+      if (have !== want && record.meta === null && !edit?.meta) {
+        if (rotating && have !== 0) throw cannotMove(record.note_id);
+        levels.delete(record.note_id);
+        continue;
+      }
       // Spec 175: only a rotation or a take-back moves one filed behind, so it stays flagged.
       if (want !== 0 && !rotating && filedBehind(note)) {
         levels.delete(record.note_id);
@@ -1259,10 +1275,13 @@ export function createSealedVault({
       // the server lists the note at.
       if (have === 0 && want !== 0 && wouldShare(record.note_id)) continue;
       // O1, R. A shared note stays on its key for now. One the person's change would
-      // share is refused: in a change that reaches further, every other note lands.
+      // share is refused: in a change that reaches further, every other note lands. So
+      // is a keep, which would have nothing left to write.
       if (blocked && want !== 0) {
         levels.delete(record.note_id);
-        if (have === 0) stays.set(record.note_id, refusalError(blocked, meta.path ?? ""));
+        if (have === 0 || edit?.keep) {
+          stays.set(record.note_id, refusalError(blocked, meta.path ?? ""));
+        }
         continue;
       }
       // G3 for a raise. A quarantine outlasts a row on the content key, which could
@@ -1297,7 +1316,12 @@ export function createSealedVault({
       else if (want !== 0 && chosen(record.note_id)) released.push(record.note_id);
     }
     await eachLimited([...reseal], RESEAL_CONCURRENCY, async ([id, want]) => {
-      const snap = await resealHead(id, want, seen.notes.get(id)?.record.seal_key ?? 0);
+      const snap = await resealHead(
+        id,
+        want,
+        seen.notes.get(id)?.record.seal_key ?? 0,
+        edits.get(id)?.head,
+      );
       if (snap !== null) {
         resealed.set(id, snap);
         return;
@@ -1397,11 +1421,19 @@ export function createSealedVault({
       }
       const newKey = reseal.get(id);
       const meta = edit?.meta ?? (newKey !== undefined ? current.meta : undefined);
+      // G3 holds for new metadata re-sealed to another shared key too. What the row
+      // already holds, as a rotation re-seals it, is no new seal.
+      const quarantined =
+        current.undecodable ||
+        (edit?.meta !== undefined &&
+          newKey !== undefined &&
+          newKey !== 0 &&
+          gate.isQuarantined(id));
       // Asked only when something is sealed: a level or trash change seals
       // nothing, so a rotation that keeps failing still lets private work
       // through.
       const under =
-        current.undecodable && meta
+        quarantined && meta
           ? { ok: false as const, refusal: { code: "quarantined" as const } }
           : newKey === 0
             ? { ok: true as const, key: 0 }
@@ -2165,7 +2197,8 @@ export function createSealedVault({
         awaitsConfirm(record) && (levels.get(record.note_id) ?? record.access) === "trusted",
     );
     const keysOff = readable.some(({ record }) => {
-      if (record.deleted_at !== null) return false;
+      // One with no metadata is not re-sealed (see `commit`).
+      if (record.deleted_at !== null || record.meta === null) return false;
       const want = gate.keyFor(levels.get(record.note_id) ?? record.access);
       const have = record.seal_key ?? 0;
       return have !== want && !(have === 0 && want !== 0 && wouldShare(record.note_id));

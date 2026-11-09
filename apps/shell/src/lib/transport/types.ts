@@ -86,6 +86,10 @@ export interface PatchBodyInput {
   readonly body: string;
   readonly previousSnapshotId: string;
   readonly opCount: number;
+  /** The head this text was typed on, when that is not `previousSnapshotId`: an
+   *  unsaved edit put back. Text typed on a head read under the content key is
+   *  not sealed under a shared key. */
+  readonly typedOn?: string;
 }
 
 /** Result of reading a proposal body: the plaintext, or the failure code so

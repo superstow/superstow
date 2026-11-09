@@ -648,6 +648,36 @@ describe("NoteEditor", () => {
     expect(screen.queryByTestId("editor-unsaved-on-leave")).toBeNull();
   });
 
+  /// The transport decides whether text typed on that head may be shared now, so
+  /// every save of it names the head, and so does the edit kept if it fails again.
+  it("an edit put back names the head it was typed on", async () => {
+    patchSpy.mockRejectedValue(new ApiErrorResponse(409, { code: "conflict", message: "moved" }));
+    const first = render(() => (
+      <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />
+    ));
+    typeInEditor(" lost words");
+    await vi.advanceTimersByTimeAsync(200);
+    first.unmount();
+    await vi.advanceTimersByTimeAsync(0);
+    const typedOn = unsavedEdit(NOTE_ID)?.baseSnapshotId;
+    expect(typedOn).toBeDefined();
+    patchSpy.mockClear();
+    patchSpy.mockRejectedValue(
+      new ApiErrorResponse(409, { code: "invalid_input", message: "not saved" }, true),
+    );
+
+    const newer = { ...makeSnapshot("Hello"), snapshotId: "snap-newer" };
+    const second = render(() => <NoteEditor initialSnapshot={newer} structure={null} />);
+    fireEvent.click(screen.getByRole("button", { name: /put it back/i }));
+    await vi.advanceTimersByTimeAsync(1500);
+
+    const sent = patchSpy.mock.calls[0]?.[1] as PatchBodyInput;
+    expect(sent).toMatchObject({ previousSnapshotId: "snap-newer", typedOn });
+    second.unmount();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(unsavedEdit(NOTE_ID)?.baseSnapshotId).toBe(typedOn);
+  });
+
   /// Locking drops the key, after which nothing typed can be sealed. Typing
   /// still in the debounce goes out first.
   it("sends a pending save before Lock vault drops the key", async () => {
