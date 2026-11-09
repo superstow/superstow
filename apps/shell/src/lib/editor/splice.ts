@@ -14,7 +14,9 @@ import { COMMENT_OPENER, docToMarkdown, loadsAs, markdownToDoc, shapeOf } from "
  *
  * A block counts as untouched when it is the same node object as one loaded
  * (ProseMirror shares untouched nodes between transactions), or equal to the
- * loaded block in the slot it sits in (what an undo makes).
+ * loaded block in the slot it sits in (what an undo makes). A block equal to
+ * the one its slot held at the last load, before saves wrote it anew, writes
+ * that load's text.
  *
  * Original text was only known to stand apart beside its original neighbours.
  * Each seam beside a serialised block is checked by parsing it with its two
@@ -23,8 +25,19 @@ import { COMMENT_OPENER, docToMarkdown, loadsAs, markdownToDoc, shapeOf } from "
  * the untouched neighbour is serialised too.
  */
 
-/** `type` is the block's top-level token type, when known, so a check need not parse it. */
-type Block = { node: Node; from: number; to: number; type?: string };
+/**
+ * `type` is the block's top-level token type, when known, so a check need not
+ * parse it. `loaded` is the block that stood in its slot at the last load, and
+ * its text, when a save has since written the slot anew: an undo back to it
+ * writes that text again, not the serializer's.
+ */
+type Block = {
+  node: Node;
+  from: number;
+  to: number;
+  type?: string;
+  loaded?: { node: Node; text: string };
+};
 
 export type SourceMap = {
   /** The markdown the blocks' ranges point into. */
@@ -154,13 +167,51 @@ function gapsOf(map: SourceMap): string[] {
   return gaps;
 }
 
+type Ref = { title: string; href: string };
+
+/** The reference definitions `md` makes, by normalised label. */
+function refsIn(md: string): Record<string, Ref> {
+  const env: Sink = { references: {} };
+  tokenizer.parse(md, env);
+  return env.references as Record<string, Ref>;
+}
+
+/**
+ * A run of definitions, one piece per definition where each stands alone as
+ * one, so a single label can be dropped; otherwise the run whole.
+ */
+function definitionsOf(run: string): string[] {
+  const pieces = run
+    .split(/\r\n?(?= {0,3}\[)|\n(?= {0,3}\[)/)
+    .map((piece) => piece.trim())
+    .filter(Boolean);
+  if (pieces.length < 2) return [run];
+  const alone = pieces.every((piece) => {
+    const env: Required<Pick<Sink, "blockMaps" | "references">> = { blockMaps: [], references: {} };
+    tokenizer.parse(piece, env);
+    return env.blockMaps.length === 0 && Object.keys(env.references).length > 0;
+  });
+  return alone ? pieces : [run];
+}
+
+/** A definition of `label` written anew, from what a note loaded it as. */
+function definition(label: string, { href, title }: Ref): string {
+  const dest =
+    href === "" || /[\s<>()\\]/.test(href) ? `<${href.replace(/[<>\\]/g, "\\$&")}>` : href;
+  const named = title ? ` "${title.replace(/["\\&]/g, "\\$&")}"` : "";
+  return `[${label.toLowerCase()}]: ${dest}${named}`;
+}
+
 /**
  * The whole doc through the serializer, which writes every link inline. The
  * note's leading blank lines and definitions stay at the start, its other
  * definitions go to the end in the order they were written (so the first of
  * a label still wins), and its trailing line endings stay: text kept as it
- * was written (a table) can still link through a definition. The definitions
- * are dropped only when they would change what the doc loads as.
+ * was written (a table) can still link through a definition. One inside a
+ * quote or a list still in the doc, which the serializer leaves out, is
+ * written again from what the note loaded it as, ahead of the rest. Where the definitions would
+ * change what the doc loads as (a task's `[x]` beside a definition of `x`),
+ * those whose target it then links to more often are dropped, then the rest.
  */
 function wholeDoc(doc: Node, map: SourceMap): { markdown: string; map: SourceMap } {
   const plain = docToMarkdown(doc);
@@ -182,13 +233,51 @@ function wholeDoc(doc: Node, map: SourceMap): { markdown: string; map: SourceMap
   }
   const blank = head.trim() === "";
   const bare = `${blank ? head : ""}${plain}${end}`;
+  const refs = JSON.parse(map.refs) as Array<[string, Ref]>;
   let markdown = bare;
-  if (!blank || defs.length > 0) {
-    const body = [plain, ...defs].filter(Boolean).join("\n\n");
-    const lead = blank ? head : body ? `${head.trimEnd()}\n\n` : head.trimEnd();
-    const kept = `${lead}${body}${end}`;
-    const loads = loadsAs(kept);
-    if (loads === loadsAs(bare) || loads === shapeOf(doc)) markdown = kept;
+  if (!blank || defs.length > 0 || refs.length > 0) {
+    // Head first: it was first in the note, so its labels win there too.
+    const found = refs.length > 0 ? refsIn([head, ...defs].join("\n\n")) : {};
+    // Only a quote or list still in the doc keeps its definitions: one deleted
+    // or replaced by another kind of block takes them with it, as they cannot
+    // be seen to be deleted on their own.
+    const held = new Set<string>();
+    if (refs.length > 0 && !map.fallback) {
+      for (const [i, j] of slots(doc, map).entries()) {
+        const b = j !== null ? map.blocks[j] : undefined;
+        if (b?.node.type !== doc.child(i).type) continue;
+        const text = b ? map.src.slice(b.from, b.to) : "";
+        if (!text.includes("]:")) continue;
+        for (const entry of Object.entries(refsIn(text))) held.add(JSON.stringify(entry));
+      }
+    }
+    const nested = refs
+      .filter(([label, ref]) => JSON.stringify(found[label]) !== JSON.stringify(ref))
+      .filter((entry) => held.has(JSON.stringify(entry)))
+      .map(([label, ref]) => definition(label, ref));
+    const wanted = new Set([loadsAs(bare), shapeOf(doc)]);
+    const write = (start: string, rest: string[]) => {
+      const body = [plain, ...rest].filter(Boolean).join("\n\n");
+      // Leading blank lines stay; definitions there stand apart from the body.
+      let lead = blank ? head : "";
+      if (start.trim()) lead = body ? `${start.trimEnd()}\n\n` : start.trimEnd();
+      const text = `${lead}${body}${end}`;
+      const loaded = markdownToDoc(text);
+      return { text, loaded, fits: wanted.has(shapeOf(loaded)) };
+    };
+    const first = write(head, [...nested, ...defs]);
+    if (first.fits) markdown = first.text;
+    else {
+      const extra = linkTargets(first.loaded);
+      for (const [href, count] of linkTargets(doc)) extra.set(href, (extra.get(href) ?? 0) - count);
+      const clear = (text: string) =>
+        !Object.values(refsIn(text)).some(({ href }) => (extra.get(href) ?? 0) > 0);
+      // A run that holds a clashing label is split, so its others stay.
+      const pick = (run: string) => (clear(run) ? [run] : definitionsOf(run).filter(clear));
+      const start = blank || clear(head) ? head : pick(head.trim()).join("\n\n");
+      const second = write(start, [...nested.filter(clear), ...defs.flatMap(pick)]);
+      if (second.fits) markdown = second.text;
+    }
   }
   const reloaded = loadMarkdown(markdown);
   // The text is indexed so the next save can splice against it, but only when
@@ -272,14 +361,19 @@ export function spliceMarkdown(doc: Node, map: SourceMap): { markdown: string; m
     );
   const n = doc.childCount;
   const own: boolean[] = [];
+  // The text a block is written back as from its slot's last load. It is not
+  // its neighbours' original company, so its seams are checked like an edit's.
+  const restored: Array<string | null> = [];
   const pieces: string[] = [];
   for (let i = 0; i < n; i++) {
     const node = doc.child(i);
     const j = slot[i] ?? null;
-    own[i] = j !== null && (map.byNode.get(node) === j || node.eq((blocks[j] as Block).node));
-    pieces[i] = own[i]
-      ? src.slice((blocks[j as number] as Block).from, (blocks[j as number] as Block).to)
-      : blockMarkdown(node);
+    const block = j !== null ? (blocks[j] as Block) : undefined;
+    own[i] = block !== undefined && (map.byNode.get(node) === j || node.eq(block.node));
+    const loaded = own[i] ? undefined : block?.loaded;
+    restored[i] = loaded && node.eq(loaded.node) ? loaded.text : null;
+    pieces[i] =
+      block && own[i] ? src.slice(block.from, block.to) : (restored[i] ?? blockMarkdown(node));
   }
   // seams[i] goes before pieces[i]. The original text between two loaded
   // blocks that are still neighbours is kept; reference definitions in it get
@@ -396,9 +490,12 @@ export function spliceMarkdown(doc: Node, map: SourceMap): { markdown: string; m
     let fixed = false;
     const { l, r } = ends(i);
     for (const k of r < n ? [l, r] : [l]) {
-      if (!own[k]) continue;
+      if (!own[k] && restored[k] === null) continue;
       const original = pieces[k] as string;
+      const wasOwn = own[k] as boolean;
+      const wasRestored = restored[k] ?? null;
       own[k] = false;
+      restored[k] = null;
       pieces[k] = blockMarkdown(doc.child(k));
       shapes.delete(k);
       changed();
@@ -409,7 +506,8 @@ export function spliceMarkdown(doc: Node, map: SourceMap): { markdown: string; m
         if (k === n - 1 && i !== n && followed) todo.push(n);
         break;
       }
-      own[k] = true;
+      own[k] = wasOwn;
+      restored[k] = wasRestored;
       pieces[k] = original;
       shapes.delete(k);
       changed();
@@ -470,7 +568,10 @@ export function spliceMarkdown(doc: Node, map: SourceMap): { markdown: string; m
   }
   const ownSlots = new Set(slot.filter((j, i): j is number => j !== null && own[i] === true));
   const dropped = blocks.some((b, j) => !ownSlots.has(j) && src.slice(b.from, b.to).includes("]:"));
-  if (outOfPlace || dropped || (reordered && map.refs !== "[]")) {
+  // A block written back as its slot's last load can bring a definition back
+  // ahead of the one that now wins.
+  const returned = pieces.some((piece, i) => restored[i] !== null && piece.includes("]:"));
+  if (outOfPlace || dropped || returned || (reordered && map.refs !== "[]")) {
     const env: Sink = { references: {} };
     tokenizer.parse(out, env);
     if (refsOf(env) !== map.refs) return wholeDoc(doc, map);
@@ -535,11 +636,15 @@ export function spliceMarkdown(doc: Node, map: SourceMap): { markdown: string; m
   }
   for (let i = 0; i < n; i++) {
     const found = shapes.get(i);
-    (next[i] as Block).type = own[i]
-      ? (blocks[slot[i] as number] as Block).type
-      : found?.length === 1
-        ? found[0]
-        : undefined;
+    const j = slot[i] ?? null;
+    const block = j !== null ? (blocks[j] as Block) : undefined;
+    const b = next[i] as Block;
+    b.type = own[i] ? block?.type : found?.length === 1 ? found[0] : undefined;
+    // The slot's last load goes with it: a block written anew remembers the
+    // one it replaced, unless that was written as the load's text.
+    if (block && own[i]) b.loaded = block.loaded;
+    else if (block && restored[i] === null)
+      b.loaded = block.loaded ?? { node: block.node, text: src.slice(block.from, block.to) };
   }
   return {
     markdown: out,
@@ -554,6 +659,20 @@ const MATH_CLOSER = /^[^\S\r\n]*(?:>[^\S\r\n]*)*\$\$[^\S\r\n]*$/m;
 
 /** Top-level block types whose source cannot run on into what follows. */
 const SEALED = new Set(["fence", "code_block", "math_block", "raw_block", "html_block"]);
+
+/** How many links in `node` go to each target. */
+function linkTargets(node: Node): Map<unknown, number> {
+  const out = new Map<unknown, number>();
+  // A run of text nodes under one link (split by other marks) is one link.
+  let open: unknown;
+  node.descendants((child) => {
+    const link = child.isText ? child.marks.find((m) => m.type.name === "link") : undefined;
+    const href: unknown = link?.attrs.href;
+    if (link && href !== open) out.set(href, (out.get(href) ?? 0) + 1);
+    open = link ? href : undefined;
+  });
+  return out;
+}
 
 /** The links (target and text) and inline atoms in `node`, in order. */
 function linksOf(node: Node): string {

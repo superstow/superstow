@@ -1010,6 +1010,27 @@ describe("editor splice: untouched blocks are written back as they were", () => 
     expect(spliceMarkdown(undone.doc, map).markdown).toBe(src);
   });
 
+  it("writes the original bytes after an edit is undone across saves", () => {
+    const src = "Setext\n===\n\n_em_\n";
+    const { state, map } = stateOf(src);
+    const at = state.doc.child(0).nodeSize + 1;
+    const edited = state.apply(state.tr.insertText("X", at));
+    const first = spliceMarkdown(edited.doc, map);
+    expect(first.markdown).toBe("Setext\n===\n\n*Xem*\n");
+    // Another save of the same doc, then the undo.
+    const second = spliceMarkdown(edited.doc, first.map);
+    expect(second.markdown).toBe(first.markdown);
+    let undone = edited;
+    undo(edited, (tr) => {
+      undone = edited.apply(tr);
+    });
+    const restored = spliceMarkdown(undone.doc, second.map);
+    expect(restored.markdown).toBe(src);
+    // Edited again after the undo, the block is normalised once more.
+    const again = undone.apply(undone.tr.insertText("Y", at));
+    expect(spliceMarkdown(again.doc, restored.map).markdown).toBe("Setext\n===\n\n*Yem*\n");
+  });
+
   it("carries the map forward from one save to the next", () => {
     const { state, map } = stateOf("A.\n\n_keep me_\n\n* star\n");
     const once = editFirst(state);
@@ -1987,6 +2008,96 @@ describe("editor splice: no text lost on a whole-doc save", () => {
     const saved = spliceMarkdown(typed, map).markdown;
     expect(hrefs(saved)).toEqual([]);
     expect(markdownToDoc(saved).firstChild?.firstChild?.attrs.checked).toBe(true);
+  });
+
+  it("keeps a definition inside a quote or a list that a table kept as written links through", () => {
+    const table = "| a |\n| - |\n| [x][s] |";
+    for (const [container, text] of [
+      ["> [s]: https://three\n> quoted", "> quoted"],
+      ["- [s]: https://three\n  item", "item"],
+      ['> [S]: <https://three> "a \\"title\\""\n> quoted', "> quoted"],
+    ] as const) {
+      const src = `Intro\n\n[r]: https://one\n\nMiddle\n\n[r]: https://two\n\n${container}\n\n${table}\n`;
+      expect(hrefs(src)).toEqual(["https://three"]);
+      const { doc, map } = loadMarkdown(src);
+      const gone = EditorState.create({ doc }).tr.delete(0, doc.child(0).nodeSize).doc;
+      const saved = spliceMarkdown(gone, map).markdown;
+      expect(saved).toContain(table);
+      expect(saved).toContain(text);
+      expect(hrefs(saved)).toEqual(["https://three"]);
+      expect(markdownToDoc(saved).toJSON()).toEqual(gone.toJSON());
+    }
+  });
+
+  it("drops only the definition that clashes with a task ticked beside it", () => {
+    const table = "| a |\n| - |\n| [y][r] |\n\n- [ ] task\n\n";
+    // Apart, then on neighbouring lines, then with the clash first in the note.
+    for (const defs of [
+      "[r]: https://u\n\n[x]: https://x\n",
+      "[r]: https://u\n[x]: https://x\n",
+      "[x]: https://x\n[r]: https://u\n",
+    ]) {
+      const src = `${table}${defs}`;
+      const { doc, map } = loadMarkdown(src);
+      expect(hrefs(src)).toEqual(["https://u"]);
+      const listPos = doc.child(0).nodeSize;
+      const typed = EditorState.create({ doc }).tr.setNodeMarkup(listPos + 1, undefined, {
+        ...doc.child(1).firstChild?.attrs,
+        checked: true,
+      }).doc;
+      const saved = spliceMarkdown(typed, map).markdown;
+      expect({ defs, saved }).toEqual({
+        defs,
+        saved: `${table.replace("[ ]", "[x]")}[r]: https://u\n`,
+      });
+      expect(hrefs(saved)).toEqual(["https://u"]);
+      expect(markdownToDoc(saved).toJSON()).toEqual(typed.toJSON());
+    }
+    // At the start of the note, the other definition there stays.
+    const { doc, map } = loadMarkdown(
+      "[x]: https://x\n[r]: https://u\n\n- [ ] task\n\n| a |\n| - |\n| [y][r] |\n",
+    );
+    const typed = EditorState.create({ doc }).tr.setNodeMarkup(1, undefined, {
+      ...doc.child(0).firstChild?.attrs,
+      checked: true,
+    }).doc;
+    const saved = spliceMarkdown(typed, map).markdown;
+    expect(saved).toBe("[r]: https://u\n\n- [x] task\n\n| a |\n| - |\n| [y][r] |\n");
+  });
+
+  it("does not bring back a deleted quote's or item's definition", () => {
+    for (const container of ["> [s]: https://secret\n> quoted", "- [s]: https://secret\n  item"]) {
+      const { doc, map } = loadMarkdown(`Intro\n\n${container}\n\nend\n`);
+      const at = doc.child(0).nodeSize;
+      const gone = EditorState.create({ doc }).tr.delete(at, at + doc.child(1).nodeSize).doc;
+      expect(spliceMarkdown(gone, map).markdown).toBe("Intro\n\nend\n");
+      // Replaced by a paragraph in its place, the block count stays the same.
+      const swapped = EditorState.create({ doc }).tr.replaceWith(
+        at,
+        at + doc.child(1).nodeSize,
+        schema.nodes.paragraph.create(null, schema.text("new")),
+      ).doc;
+      expect(spliceMarkdown(swapped, map).markdown).toBe("Intro\n\nnew\n\nend\n");
+    }
+  });
+
+  it("does not let a block written back as loaded change where a kept link points", () => {
+    const table = "| a |\n| - |\n| [y][s] |";
+    const src = `X\n\n[s]: https://a\n\n> [s]: https://b\n> q\n\n${table}\n`;
+    expect(hrefs(src)).toEqual(["https://a"]);
+    const { doc, map } = loadMarkdown(src);
+    // Type Z after the quote's `q`, save; delete X, save; delete the Z, save.
+    const quoteEnd = doc.child(0).nodeSize + doc.child(1).nodeSize - 2;
+    const typed = EditorState.create({ doc }).tr.insertText("Z", quoteEnd).doc;
+    const first = spliceMarkdown(typed, map);
+    const cut = EditorState.create({ doc: typed }).tr.delete(0, typed.child(0).nodeSize).doc;
+    const second = spliceMarkdown(cut, first.map);
+    const end = cut.child(0).nodeSize - 2;
+    const back = EditorState.create({ doc: cut }).tr.delete(end - 1, end).doc;
+    expect(back.child(0).eq(doc.child(1))).toBe(true);
+    const saved = spliceMarkdown(back, second.map).markdown;
+    expect(hrefs(saved)).toEqual(["https://a"]);
+    expect(markdownToDoc(saved).toJSON()).toEqual(back.toJSON());
   });
 });
 
