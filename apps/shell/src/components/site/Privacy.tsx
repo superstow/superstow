@@ -62,8 +62,8 @@ export function Privacy() {
           </li>
           <li>
             <strong>Payments</strong>: for each order, how many months, the amount, the currency and
-            the date. Lawful basis: the contract. Polar, as the seller, keeps the records tax law
-            requires; ours go when you delete your account.
+            the date. Lawful basis: the contract. Dodo Payments, as the seller, keeps the records
+            tax law requires; ours go when you delete your account.
           </li>
         </ul>
 
@@ -79,10 +79,11 @@ export function Privacy() {
             )}
           </Show>
           <li>
-            <strong>Polar Software, Inc.</strong>, our merchant of record, takes payments. They
+            <strong>Dodo Payments, Inc.</strong>, our merchant of record, takes payments. They
             collect the email and payment details they need under their own privacy policy, and
-            process payments through Stripe. Polar's notice to us that an order was paid includes
-            the buyer's email; we do not store it. We never receive card details.
+            process payments through payment providers of their choosing. Their notice to us that an
+            order was paid includes the buyer's email, billing address and the card's brand and last
+            four digits; we do not store any of it. We never receive full card details.
           </li>
         </ul>
         <p>We do not sell or share your data with anyone else.</p>

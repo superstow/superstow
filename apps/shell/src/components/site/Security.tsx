@@ -148,9 +148,10 @@ export function Security() {
 
         <h2>Payments</h2>
         <p>
-          Polar, the merchant of record, takes payments. They hold your email and payment details
-          under their own privacy policy. Their notice that an order was paid includes the buyer's
-          email; the server keeps only the order's length, amount and date, never the email.
+          Dodo Payments, the merchant of record, takes payments. They hold your email and payment
+          details under their own privacy policy. Their notice that an order was paid includes the
+          buyer's email, billing country and the last four digits of the card; the server keeps only
+          the order's length, amount and date, none of those.
         </p>
 
         <h2>Hosting and source</h2>

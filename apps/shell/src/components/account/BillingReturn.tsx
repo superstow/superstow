@@ -82,8 +82,8 @@ export function BillingReturn() {
           <Match when={state().kind === "slow"}>
             <p class="m-0">
               The confirmation has not arrived yet. If you paid, it will be added as soon as it
-              does; your receipt from Polar is your proof of payment. Check Settings in a few
-              minutes.
+              does; your receipt from Dodo Payments is your proof of payment. Check Settings in a
+              few minutes.
             </p>
           </Match>
         </Switch>

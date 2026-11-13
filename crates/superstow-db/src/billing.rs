@@ -378,4 +378,65 @@ mod tests {
             .unwrap();
         assert_eq!(stored_usage(&pool, "A").await.unwrap(), 16);
     }
+
+    /// Payments moved from Polar to Dodo: orders already recorded under
+    /// Polar keep their rows, and Dodo orders can be recorded after.
+    #[tokio::test]
+    async fn the_dodo_migration_keeps_polar_orders_and_takes_dodo_ones() {
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+        use std::str::FromStr;
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::from_str("sqlite::memory:")
+                    .unwrap()
+                    .foreign_keys(true),
+            )
+            .await
+            .unwrap();
+        let migrator = sqlx::migrate!("./migrations");
+        const DODO: i64 = 42;
+        for m in migrator.iter().filter(|m| m.version < DODO) {
+            sqlx::raw_sql(&m.sql).execute(&pool).await.unwrap();
+        }
+        sqlx::raw_sql(
+            "INSERT INTO accounts (account_id, passphrase_hash, kdf_params, created_at) VALUES \
+               ('A', 'h', '{}', 't'); \
+             INSERT INTO payments (payment_id, account_id, provider, provider_order_id, months, \
+                                   amount_cents, currency, created_at) VALUES \
+               ('p1', 'A', 'polar', 'ord_1', 3, 1200, 'usd', 't');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        for m in migrator.iter().filter(|m| m.version >= DODO) {
+            sqlx::raw_sql(&m.sql).execute(&pool).await.unwrap();
+        }
+
+        let row = |provider: &str, order: &str| PaymentRow {
+            payment_id: format!("id_{order}"),
+            account_id: "A".into(),
+            provider: provider.into(),
+            provider_order_id: order.into(),
+            months: 1,
+            amount_cents: 500,
+            currency: "usd".into(),
+            status: "paid".into(),
+            created_at: "t".into(),
+            refunded_at: None,
+        };
+        assert!(insert_payment(&pool, &row("dodo", "pay_1")).await.unwrap());
+        assert!(!insert_payment(&pool, &row("dodo", "pay_1")).await.unwrap());
+        assert!(insert_payment(&pool, &row("other", "x")).await.is_err());
+        let kept = list_payments(&pool, "A").await.unwrap();
+        assert_eq!(kept.len(), 2);
+        assert!(kept.iter().any(|p| p.provider == "polar" && p.months == 3));
+        // Closing the account still takes its payments with it.
+        sqlx::query("DELETE FROM accounts")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(list_payments(&pool, "A").await.unwrap().is_empty());
+    }
 }

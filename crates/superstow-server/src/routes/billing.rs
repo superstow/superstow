@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use superstow_engine::billing::{PaidOrder, RefundedOrder, DURATIONS_MONTHS};
 
 use crate::auth::AuthContext;
-use crate::billing::{create_checkout, now_secs, verify_webhook};
+use crate::billing::{create_checkout, get_payment, now_secs, verify_webhook};
 use crate::client_ip::ClientIp;
 use crate::error::{ApiError, ApiErrorCode, ApiResult};
 use crate::state::AppState;
@@ -26,12 +26,12 @@ pub async fn summary(
     let usage = state.engine.usage(&ctx.account_id).await?;
     let payments = state.engine.list_payments(&ctx.account_id).await?;
     Ok(Json(json!({
-        "enabled": state.polar.is_some(),
+        "enabled": state.dodo.is_some(),
         "plan": if plan.paid { "paid" } else { "free" },
         "paid_through_at": plan.paid_through,
         "storage_used": usage.storage_bytes,
         "storage_limit": plan.storage_limit,
-        "limits": state.polar.is_some(),
+        "limits": state.dodo.is_some(),
         "bridges_used": usage.bridges,
         "bridge_limit": plan.bridge_limit,
         "payments": payments.iter().map(|p| json!({
@@ -57,7 +57,7 @@ pub async fn checkout(
     Extension(ctx): Extension<AuthContext>,
     Json(req): Json<CheckoutRequest>,
 ) -> ApiResult<Json<Value>> {
-    let Some(config) = state.polar.as_deref() else {
+    let Some(config) = state.dodo.as_deref() else {
         return Err(ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             ApiErrorCode::ServerError,
@@ -91,25 +91,23 @@ fn header<'a>(headers: &'a HeaderMap, name: &str) -> &'a str {
         .unwrap_or("")
 }
 
-/// `POST /api/v1/billing/polar-webhook`: Polar's report of a paid or refunded
-/// order. Verified against the raw body, applied once.
+/// `POST /api/v1/billing/dodo-webhook`: Dodo's report of a succeeded payment
+/// or refund. Verified against the raw body, applied once.
 ///
 /// Anything signed but not for us (another event, an unknown product, a
-/// partial refund) is acknowledged with 202 and ignored, so Polar does not
-/// retry it and eventually disable the endpoint. A retried delivery is safe:
-/// each order applies once, by its id.
-pub async fn polar_webhook(
+/// partial refund) is acknowledged with 202 and ignored, so Dodo does not
+/// retry it. A retried delivery is safe: each payment applies once, by its id.
+pub async fn dodo_webhook(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> ApiResult<StatusCode> {
-    let Some(config) = state.polar.as_deref() else {
+    let Some(config) = state.dodo.as_deref() else {
         return Err(ApiError::not_found("no payments here"));
     };
-    let id = header(&headers, "webhook-id");
     if !verify_webhook(
-        &config.webhook_secret,
-        id,
+        &config.webhook_key,
+        header(&headers, "webhook-id"),
         header(&headers, "webhook-timestamp"),
         header(&headers, "webhook-signature"),
         &body,
@@ -119,58 +117,65 @@ pub async fn polar_webhook(
     }
     let event: Value =
         serde_json::from_slice(&body).map_err(|_| ApiError::invalid_input("not JSON"))?;
-    let order = &event["data"];
-    let order_id = order["id"].as_str().unwrap_or_default();
+    let data = &event["data"];
+    let payment_id = data["payment_id"].as_str().unwrap_or_default();
+    if payment_id.is_empty() {
+        return Ok(StatusCode::ACCEPTED);
+    }
     match event["type"].as_str() {
-        Some("order.paid") => {
-            let account_id = order["metadata"]["account_id"].as_str().unwrap_or_default();
-            let months = order["metadata"]["months"].as_i64().unwrap_or_default();
-            // The product paid for must be the one for that many months: the
-            // metadata is ours, but only the product says what was bought.
-            let product_months = order["product_id"]
-                .as_str()
-                .and_then(|p| config.months_for_product(p));
-            if order_id.is_empty() || account_id.is_empty() || product_months != Some(months) {
-                eprintln!("billing: ignored order {order_id}: product and duration disagree");
+        Some("payment.succeeded") => {
+            let Some((account_id, months)) = config.order_of(data) else {
+                eprintln!("billing: ignored payment {payment_id}: not one of our products");
                 return Ok(StatusCode::ACCEPTED);
-            }
+            };
             let applied = state
                 .engine
                 .record_paid_order(PaidOrder {
-                    provider: "polar",
-                    order_id: order_id.to_string(),
-                    account_id: account_id.to_string(),
+                    provider: "dodo",
+                    order_id: payment_id.to_string(),
+                    account_id,
                     months,
-                    amount_cents: order["total_amount"].as_i64().unwrap_or(0),
-                    currency: order["currency"].as_str().unwrap_or("usd").to_string(),
+                    amount_cents: data["total_amount"].as_i64().unwrap_or(0),
+                    currency: data["currency"]
+                        .as_str()
+                        .unwrap_or("usd")
+                        .to_ascii_lowercase(),
                 })
                 .await;
             match applied {
                 Ok(_) => Ok(StatusCode::OK),
                 // An account closed before its payment arrived: nothing to
-                // extend; the operator refunds from Polar. Acknowledged, so
-                // it is not retried. Any other failure is a 5xx, so Polar
+                // extend; the operator refunds from Dodo. Acknowledged, so
+                // it is not retried. Any other failure is a 5xx, so Dodo
                 // retries it rather than the payment being lost.
                 Err(superstow_engine::EngineError::NotFound(_)) => {
-                    eprintln!("billing: order {order_id} paid for a closed account");
+                    eprintln!("billing: payment {payment_id} paid for a closed account");
                     Ok(StatusCode::ACCEPTED)
                 }
                 Err(e) => Err(e.into()),
             }
         }
-        Some("order.refunded") if order["status"].as_str() == Some("refunded") => {
-            if order_id.is_empty() {
-                return Ok(StatusCode::ACCEPTED);
-            }
+        Some("refund.succeeded") if data["is_partial"].as_bool() == Some(false) => {
+            // The refund names only its payment. Read the payment back for
+            // the account and duration, in case this refund is delivered
+            // before the payment is. Unreachable: 502, and Dodo retries.
+            let payment = get_payment(&state.http, config, payment_id)
+                .await
+                .map_err(|e| {
+                    ApiError::new(
+                        StatusCode::BAD_GATEWAY,
+                        ApiErrorCode::ServerError,
+                        e.to_string(),
+                    )
+                })?;
+            let order = config.order_of(&payment);
             state
                 .engine
                 .record_refund(RefundedOrder {
-                    provider: "polar",
-                    order_id: order_id.to_string(),
-                    account_id: order["metadata"]["account_id"].as_str().map(str::to_string),
-                    months: order["product_id"]
-                        .as_str()
-                        .and_then(|p| config.months_for_product(p)),
+                    provider: "dodo",
+                    order_id: payment_id.to_string(),
+                    account_id: order.as_ref().map(|(a, _)| a.clone()),
+                    months: order.map(|(_, m)| m),
                 })
                 .await?;
             Ok(StatusCode::OK)

@@ -97,7 +97,7 @@ const FAQ: ReadonlyArray<{ readonly q: string; readonly a: () => JSX.Element }> 
   {
     q: "Who handles the payment?",
     a: () =>
-      "Polar, the merchant of record. They take the payment, send the receipt and handle sales tax and VAT. They ask for an email for the receipt; Superstow does not keep it, and never sees your card.",
+      "Dodo Payments, the merchant of record. They take the payment, send the receipt and handle sales tax and VAT. They ask for an email for the receipt; Superstow does not keep it, and never sees your card.",
   },
   {
     q: "Do I need to pay to use agents?",

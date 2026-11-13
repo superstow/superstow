@@ -1,8 +1,8 @@
-//! Plans, the Polar webhook, limits, and closing an account.
+//! Plans, the Dodo Payments webhook, limits, and closing an account.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::{
     body::Body,
@@ -12,7 +12,7 @@ use axum::{
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use superstow_db::pool::test_pool;
-use superstow_server::billing::{now_secs, sign_webhook, PolarConfig};
+use superstow_server::billing::{now_secs, sign_webhook, DodoConfig};
 use superstow_server::{build_router, AppState};
 use tower::ServiceExt;
 
@@ -21,18 +21,44 @@ const FAKE_HASH: &str = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0
 // scanners do not read the literal as a leaked webhook secret.
 const SECRET: &str = concat!("whsec_", "dGVzdC1vbmx5LXNpZ25pbmcta2V5");
 
-fn app_with_billing(db: superstow_db::DbPool) -> axum::Router {
+type Payments = Arc<Mutex<HashMap<String, Value>>>;
+
+/// A stand-in for Dodo's API: `GET /payments/:id` answers with whatever the
+/// test has put in the returned map, for the refund handler's read-back.
+async fn fake_dodo() -> (String, Payments) {
+    use axum::{extract::Path, routing::get, Json, Router};
+    let payments: Payments = Arc::default();
+    let by_id = payments.clone();
+    let router = Router::new().route(
+        "/payments/:id",
+        get(move |Path(id): Path<String>| {
+            let found = by_id.lock().unwrap().get(&id).cloned();
+            async move { found.map(Json).ok_or(StatusCode::NOT_FOUND) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (format!("http://{addr}"), payments)
+}
+
+fn put(payments: &Payments, p: Value) {
+    let id = p["payment_id"].as_str().unwrap().to_string();
+    payments.lock().unwrap().insert(id, p);
+}
+
+fn app_with_billing(db: superstow_db::DbPool, api_base: &str) -> axum::Router {
     let mut state = AppState::for_tests(db);
     state.engine = state.engine.clone().with_plan_limits(true);
-    state.polar = Some(Arc::new(PolarConfig {
-        api_base: "https://sandbox-api.polar.invalid".into(),
-        access_token: "polar_oat_test".into(),
-        webhook_secret: SECRET.into(),
+    state.dodo = Some(Arc::new(DodoConfig {
+        api_base: api_base.into(),
+        api_key: "dodo_test_key".into(),
+        webhook_key: SECRET.into(),
         products: HashMap::from([
-            (1, "prod-1m".to_string()),
-            (3, "prod-3m".to_string()),
-            (6, "prod-6m".to_string()),
-            (12, "prod-12m".to_string()),
+            (1, "pdt_1m".to_string()),
+            (3, "pdt_3m".to_string()),
+            (6, "pdt_6m".to_string()),
+            (12, "pdt_12m".to_string()),
         ]),
         public_url: "https://notes.example".into(),
     }));
@@ -96,7 +122,7 @@ async fn webhook(app: &axum::Router, id: &str, event: Value, signed: bool) -> St
     };
     let mut req = Request::builder()
         .method(Method::POST)
-        .uri("/api/v1/billing/polar-webhook")
+        .uri("/api/v1/billing/dodo-webhook")
         .header("webhook-id", id)
         .header("webhook-timestamp", ts)
         .header("webhook-signature", sig)
@@ -109,20 +135,31 @@ async fn webhook(app: &axum::Router, id: &str, event: Value, signed: bool) -> St
     app.clone().oneshot(req).await.unwrap().status()
 }
 
-fn paid(order: &str, account: &str, product: &str, months: i64) -> Value {
+/// A Dodo payment object, as `payment.succeeded` carries it and as
+/// `GET /payments/:id` returns it.
+fn payment(id: &str, account: &str, product: &str, months: i64) -> Value {
     json!({
-        "type": "order.paid",
-        "data": {
-            "id": order, "status": "paid", "product_id": product,
-            "metadata": { "account_id": account, "months": months },
-            "total_amount": 1200, "currency": "usd"
-        }
+        "payment_id": id, "status": "succeeded",
+        "product_cart": [{ "product_id": product, "quantity": 1 }],
+        "metadata": { "account_id": account, "months": months.to_string() },
+        "total_amount": 1200, "currency": "USD"
     })
+}
+
+fn paid(id: &str, account: &str, product: &str, months: i64) -> Value {
+    json!({ "type": "payment.succeeded", "data": payment(id, account, product, months) })
+}
+
+fn refunded(payment_id: &str) -> Value {
+    json!({ "type": "refund.succeeded", "data": {
+        "refund_id": "ref_1", "payment_id": payment_id, "is_partial": false,
+        "status": "succeeded", "metadata": {} } })
 }
 
 #[tokio::test]
 async fn a_paid_order_extends_time_once_and_a_refund_takes_it_back() {
-    let app = app_with_billing(test_pool().await);
+    let (dodo, payments) = fake_dodo().await;
+    let app = app_with_billing(test_pool().await, &dodo);
     let (token, account) = signup(&app).await;
     let (_, before) = send(&app, Method::GET, "/api/v1/billing", Some(&token), None).await;
     assert_eq!(before["plan"], json!("free"));
@@ -131,37 +168,56 @@ async fn a_paid_order_extends_time_once_and_a_refund_takes_it_back() {
 
     // Unsigned: refused, and nothing changes.
     assert_eq!(
-        webhook(&app, "msg_0", paid("ord_1", &account, "prod-3m", 3), false).await,
+        webhook(&app, "msg_0", paid("pay_1", &account, "pdt_3m", 3), false).await,
         StatusCode::UNAUTHORIZED
     );
 
     assert_eq!(
-        webhook(&app, "msg_1", paid("ord_1", &account, "prod-3m", 3), true).await,
+        webhook(&app, "msg_1", paid("pay_1", &account, "pdt_3m", 3), true).await,
         StatusCode::OK
     );
     let (_, after) = send(&app, Method::GET, "/api/v1/billing", Some(&token), None).await;
     assert_eq!(after["plan"], json!("paid"));
     assert_eq!(after["bridge_limit"], Value::Null);
+    assert_eq!(after["payments"][0]["currency"], json!("usd"));
     let through = after["paid_through_at"].as_str().unwrap().to_string();
 
-    // The same delivery again, or the same order in another delivery: once.
-    webhook(&app, "msg_1", paid("ord_1", &account, "prod-3m", 3), true).await;
-    webhook(&app, "msg_2", paid("ord_1", &account, "prod-3m", 3), true).await;
+    // The same delivery again, or the same payment in another delivery: once.
+    webhook(&app, "msg_1", paid("pay_1", &account, "pdt_3m", 3), true).await;
+    webhook(&app, "msg_2", paid("pay_1", &account, "pdt_3m", 3), true).await;
     let (_, again) = send(&app, Method::GET, "/api/v1/billing", Some(&token), None).await;
     assert_eq!(again["paid_through_at"].as_str().unwrap(), through);
     assert_eq!(again["payments"].as_array().unwrap().len(), 1);
 
     // Metadata claiming 12 months on the 1-month product is not believed.
     assert_eq!(
-        webhook(&app, "msg_3", paid("ord_2", &account, "prod-1m", 12), true).await,
+        webhook(&app, "msg_3", paid("pay_2", &account, "pdt_1m", 12), true).await,
         StatusCode::ACCEPTED
     );
     let (_, same) = send(&app, Method::GET, "/api/v1/billing", Some(&token), None).await;
     assert_eq!(same["paid_through_at"].as_str().unwrap(), through);
 
-    let refund =
-        json!({ "type": "order.refunded", "data": { "id": "ord_1", "status": "refunded" } });
-    assert_eq!(webhook(&app, "msg_4", refund, true).await, StatusCode::OK);
+    // A partial refund changes nothing.
+    let mut partial = refunded("pay_1");
+    partial["data"]["is_partial"] = json!(true);
+    assert_eq!(
+        webhook(&app, "msg_4", partial, true).await,
+        StatusCode::ACCEPTED
+    );
+    let (_, same) = send(&app, Method::GET, "/api/v1/billing", Some(&token), None).await;
+    assert_eq!(same["plan"], json!("paid"));
+
+    // A full refund, while Dodo cannot be asked about the payment: 502, so
+    // Dodo retries it; once it can, the time is taken back.
+    assert_eq!(
+        webhook(&app, "msg_5", refunded("pay_1"), true).await,
+        StatusCode::BAD_GATEWAY
+    );
+    put(&payments, payment("pay_1", &account, "pdt_3m", 3));
+    assert_eq!(
+        webhook(&app, "msg_5", refunded("pay_1"), true).await,
+        StatusCode::OK
+    );
     let (_, refunded) = send(&app, Method::GET, "/api/v1/billing", Some(&token), None).await;
     assert_eq!(refunded["plan"], json!("free"));
     assert_eq!(refunded["payments"][0]["status"], json!("refunded"));
@@ -171,14 +227,16 @@ async fn a_paid_order_extends_time_once_and_a_refund_takes_it_back() {
 /// refunds. The later payment must then add nothing.
 #[tokio::test]
 async fn a_refund_that_arrives_first_cancels_the_payment_after_it() {
-    let app = app_with_billing(test_pool().await);
+    let (dodo, payments) = fake_dodo().await;
+    let app = app_with_billing(test_pool().await, &dodo);
     let (token, account) = signup(&app).await;
-    let refund = json!({ "type": "order.refunded", "data": {
-        "id": "ord_r", "status": "refunded", "product_id": "prod-1m",
-        "metadata": { "account_id": account, "months": 1 } } });
-    assert_eq!(webhook(&app, "msg_r1", refund, true).await, StatusCode::OK);
+    put(&payments, payment("pay_r", &account, "pdt_1m", 1));
     assert_eq!(
-        webhook(&app, "msg_r2", paid("ord_r", &account, "prod-1m", 1), true).await,
+        webhook(&app, "msg_r1", refunded("pay_r"), true).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        webhook(&app, "msg_r2", paid("pay_r", &account, "pdt_1m", 1), true).await,
         StatusCode::OK
     );
     let (_, summary) = send(&app, Method::GET, "/api/v1/billing", Some(&token), None).await;
@@ -217,9 +275,9 @@ async fn without_payment_settings_the_server_takes_no_payments() {
 #[tokio::test]
 async fn closing_an_account_needs_the_passphrase_and_removes_everything() {
     let db = test_pool().await;
-    let app = app_with_billing(db.clone());
+    let app = app_with_billing(db.clone(), "http://127.0.0.1:9");
     let (token, account) = signup(&app).await;
-    webhook(&app, "msg_9", paid("ord_9", &account, "prod-1m", 1), true).await;
+    webhook(&app, "msg_9", paid("pay_9", &account, "pdt_1m", 1), true).await;
 
     let (status, _) = send(&app, Method::DELETE, "/api/v1/account", Some(&token),
         Some(json!({ "passphrase_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" }))).await;

@@ -6,7 +6,7 @@ import {
   DURATIONS,
   durationLabel,
   formatBytes,
-  isPolarCheckout,
+  isDodoCheckout,
   PLANS,
   perMonth,
 } from "@/lib/billing/plans";
@@ -121,8 +121,8 @@ function AddTimeDialog(props: {
     setError(null);
     try {
       const url = await transport.billing.checkout(months());
-      // The browser goes wherever this says: only ever to Polar.
-      if (!isPolarCheckout(url)) throw new Error("The payment page address looks wrong.");
+      // The browser goes wherever this says: only ever to Dodo Payments.
+      if (!isDodoCheckout(url)) throw new Error("The payment page address looks wrong.");
       try {
         sessionStorage.setItem(PAID_THROUGH_BEFORE_KEY, String(props.ordersSoFar));
       } catch {
@@ -165,8 +165,8 @@ function AddTimeDialog(props: {
           </For>
         </fieldset>
         <p class="font-sans text-caption text-fg-tertiary mt-4 mb-0">
-          You pay on Polar, our merchant of record, by card or bank. They send the receipt and
-          handle tax. Superstow never keeps your email or sees your card.
+          You pay on Dodo Payments, our merchant of record. They send the receipt and handle tax.
+          Superstow never keeps your email or sees your card.
         </p>
         <Show when={error()}>
           {(m) => (

@@ -298,6 +298,10 @@ mod migration_immutability {
                 "041_server_secret.sql",
                 "96d92c26cb8362f74e544bc87f499627f309457a986e3c364b0a4904ef09664b",
             ),
+            (
+                "042_payments_dodo.sql",
+                "c0a77794d2da0513bc1f6f6b2798940e8e9ce5f08be3db6af70e6dac92e07bbf",
+            ),
         ])
     }
 

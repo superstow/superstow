@@ -7,7 +7,7 @@ use std::time::Duration;
 use superstow_db::DbPool;
 use superstow_engine::{AuthPolicy, Engine, FnEventSink};
 
-use crate::billing::PolarConfig;
+use crate::billing::DodoConfig;
 use crate::event_bus::EventBus;
 use crate::rate_limit::{IpRateLimiter, RateLimiter};
 
@@ -81,8 +81,8 @@ pub struct AppState {
     pub bridge_approve_limiter: Arc<RateLimiter<String>>,
     /// Calls per bridge (keyed by its pairing id), whatever its source.
     pub bridge_limiter: Arc<RateLimiter<String>>,
-    /// Polar, when this server takes payments (see `billing.rs`).
-    pub polar: Option<Arc<PolarConfig>>,
+    /// Dodo Payments, when this server takes payments (see `billing.rs`).
+    pub dodo: Option<Arc<DodoConfig>>,
     /// Outbound HTTP, to the payment provider.
     pub http: reqwest::Client,
     /// Checkouts per account: each one is a request to the provider.
@@ -95,15 +95,17 @@ pub struct AppState {
 impl AppState {
     pub fn new(db: DbPool) -> Self {
         let event_bus = Arc::new(EventBus::new());
-        let setup = PolarConfig::from_env();
+        let setup = DodoConfig::from_env();
         let line = crate::billing::billing_status_line(&setup);
         match &setup {
-            Err(crate::billing::BillingOff::Missing(_)) => eprintln!("{line}"),
+            Err(crate::billing::BillingOff::Missing(_) | crate::billing::BillingOff::WrongMode) => {
+                eprintln!("{line}")
+            }
             _ => println!("{line}"),
         }
-        let polar = setup.ok().map(Arc::new);
+        let dodo = setup.ok().map(Arc::new);
         // Plans limit anyone only where they can be paid for.
-        let engine = engine_for(db.clone(), &event_bus).with_plan_limits(polar.is_some());
+        let engine = engine_for(db.clone(), &event_bus).with_plan_limits(dodo.is_some());
         Self {
             event_bus,
             engine,
@@ -117,7 +119,7 @@ impl AppState {
             bridge_poll_limiter: Arc::new(IpRateLimiter::new(60, Duration::from_secs(60))),
             bridge_find_limiter: Arc::new(RateLimiter::new(30, Duration::from_secs(60))),
             bridge_approve_limiter: Arc::new(RateLimiter::new(10, Duration::from_secs(3600))),
-            polar,
+            dodo,
             http: reqwest::Client::new(),
             checkout_limiter: Arc::new(RateLimiter::new(10, Duration::from_secs(3600))),
             ws_ping_interval: Duration::from_secs(30),
@@ -144,7 +146,7 @@ impl AppState {
             bridge_poll_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
             bridge_find_limiter: Arc::new(RateLimiter::new(10_000, Duration::from_secs(60))),
             bridge_approve_limiter: Arc::new(RateLimiter::new(10_000, Duration::from_secs(60))),
-            polar: None,
+            dodo: None,
             http: reqwest::Client::new(),
             checkout_limiter: Arc::new(RateLimiter::new(10_000, Duration::from_secs(60))),
             ws_ping_interval: Duration::from_secs(30),

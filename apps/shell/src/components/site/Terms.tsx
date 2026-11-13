@@ -45,8 +45,9 @@ export function Terms() {
             is bought up front, adds more room and agents, and does not renew by itself.
           </li>
           <li>
-            Payments are taken by Polar, our merchant of record, under their terms. Refunds are made
-            through Polar; where the law gives you a right to withdraw from a purchase, you have it.
+            Payments are taken by Dodo Payments, our merchant of record, under their terms. Refunds
+            are made through Dodo Payments; where the law gives you a right to withdraw from a
+            purchase, you have it.
           </li>
           <li>
             When paid time ends, the account goes back to the free plan. Nothing is deleted because

@@ -122,8 +122,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/auth/sign-out", post(routes::auth::sign_out))
         .route("/api/v1/health", get(routes::health::get))
         .route(
-            "/api/v1/billing/polar-webhook",
-            post(routes::billing::polar_webhook),
+            "/api/v1/billing/dodo-webhook",
+            post(routes::billing::dodo_webhook),
         )
         .route(
             "/api/v1/bridge/requests",

@@ -14,7 +14,7 @@ let summary: BillingSummary = {
 };
 const billing = {
   summary: vi.fn(async () => summary),
-  checkout: vi.fn(async (_m: number) => "https://sandbox.polar.sh/checkout/x"),
+  checkout: vi.fn(async (_m: number) => "https://test.checkout.dodopayments.com/session/x"),
 };
 
 vi.mock("@/lib/transport", async (importOriginal) => {
@@ -36,12 +36,14 @@ describe("PlanCard", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add time" }));
     fireEvent.click(screen.getByLabelText(/3 months/));
     fireEvent.click(screen.getByRole("button", { name: "Continue to payment" }));
-    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://sandbox.polar.sh/checkout/x"));
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith("https://test.checkout.dodopayments.com/session/x"),
+    );
     expect(billing.checkout).toHaveBeenCalledWith(3);
     vi.unstubAllGlobals();
   });
 
-  it("refuses to send the browser anywhere but Polar", async () => {
+  it("refuses to send the browser anywhere but Dodo Payments", async () => {
     billing.checkout.mockResolvedValueOnce("https://evil.example/pay");
     const assign = vi.fn();
     vi.stubGlobal("location", { ...window.location, assign });

@@ -6,7 +6,7 @@ import {
   cheapestDuration,
   DURATIONS,
   formatBytes,
-  isPolarCheckout,
+  isDodoCheckout,
   mayMarkTrusted,
   PLANS,
   perMonth,
@@ -38,20 +38,20 @@ describe("plans", () => {
   });
 });
 
-describe("isPolarCheckout", () => {
-  it("accepts only Polar pages over HTTPS", () => {
-    expect(isPolarCheckout("https://polar.sh/checkout/a")).toBe(true);
-    expect(isPolarCheckout("https://sandbox.polar.sh/checkout/a")).toBe(true);
+describe("isDodoCheckout", () => {
+  it("accepts only Dodo Payments pages over HTTPS", () => {
+    expect(isDodoCheckout("https://checkout.dodopayments.com/session/a")).toBe(true);
+    expect(isDodoCheckout("https://test.checkout.dodopayments.com/session/a")).toBe(true);
     for (const bad of [
-      "http://polar.sh/checkout",
-      "https://polar.sh.evil.example/",
-      "https://evilpolar.sh/",
-      "https://polar.sh@evil.example/",
-      "https://polar.sh:8443/",
+      "http://checkout.dodopayments.com/session",
+      "https://dodopayments.com.evil.example/",
+      "https://evildodopayments.com/",
+      "https://dodopayments.com@evil.example/",
+      "https://checkout.dodopayments.com:8443/",
       "javascript:alert(1)",
       "not a url",
     ]) {
-      expect(isPolarCheckout(bad), bad).toBe(false);
+      expect(isDodoCheckout(bad), bad).toBe(false);
     }
   });
 });

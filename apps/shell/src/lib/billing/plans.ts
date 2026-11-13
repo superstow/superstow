@@ -93,15 +93,15 @@ export function formatBytes(bytes: number): string {
 }
 
 /**
- * Whether a checkout address is a Polar page over HTTPS. The browser is sent
+ * Whether a checkout address is a Dodo Payments page over HTTPS. The browser is sent
  * wherever the server's answer says, so anything else is refused.
  */
-export function isPolarCheckout(raw: string): boolean {
+export function isDodoCheckout(raw: string): boolean {
   try {
     const url = new URL(raw);
     return (
       url.protocol === "https:" &&
-      (url.hostname === "polar.sh" || url.hostname.endsWith(".polar.sh")) &&
+      (url.hostname === "dodopayments.com" || url.hostname.endsWith(".dodopayments.com")) &&
       url.username === "" &&
       url.port === ""
     );
