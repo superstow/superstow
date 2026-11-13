@@ -20,8 +20,8 @@
 # Build tooling only (vinxi > nitropack > @vercel/nft and archiver > glob).
 # Needs an AbortSignal passed to glob, which nothing in the build does. Fixed
 # only in glob 14, which needs minimatch 11 and the new dependency that brings.
-GHSA-3g3m-2fjr-6pw4  glob       14.0.4  build-only, fix needs a new major
+GHSA-3g3m-2fjr-6pw4  glob       14.0.6  build-only, fix needs a new major
 # Build tooling only (the same glob, and readdir-glob). The DoS needs an
 # attacker-supplied pattern; the build only expands patterns from our config.
 # Fixed only in minimatch 11, which adds a dependency.
-GHSA-g3hv-75wg-m249  minimatch  11.0.5  build-only, fix needs a new major
+GHSA-g3hv-75wg-m249  minimatch  11.0.8  build-only, fix needs a new major
