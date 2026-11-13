@@ -232,7 +232,7 @@ export function Pricing() {
       <Section
         eyebrow="Paid time"
         title="Prepaid. No subscription, no auto-renew."
-        lead="Prices in US dollars, plus tax where it applies, added at checkout."
+        lead="Prices in US dollars, with any sales tax or VAT included."
       >
         <ul class="list-none p-0 m-0 grid grid-cols-2 md:grid-cols-4 gap-4">
           <For each={DURATIONS}>
