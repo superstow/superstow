@@ -5,5 +5,7 @@ version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
+    # Work lands on develop; main only takes merges from it.
+    target-branch: develop
     schedule:
       interval: weekly

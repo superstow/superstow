@@ -138,6 +138,13 @@ pre-push:
   # also faster in wall-clock here, because nothing is fighting for a core.
   parallel: false
   commands:
+    branch-guard:
+      # First, so a refused push fails before the slow suites run. No direct
+      # pushes to main, no force pushes or deletion of develop: GitHub Free
+      # gives a private repository no branch protection.
+      use_stdin: true
+      run: scripts/branch-guard.sh
+
     rust-test:
       run: cargo nextest run --no-tests=pass
 

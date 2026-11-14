@@ -17,8 +17,13 @@ on:
         description: "Version to build (no publish without a tag)"
         required: true
 
-# Read-only by default. Only the release job, which creates the GitHub release
-# and publishes with provenance, is given more.
+# Read-only by default. Only the release job, which creates the GitHub release,
+# is given more.
+#
+# While the repository is private the packages are published restricted (only
+# the @superstow org can install them) and without provenance, which npm only
+# accepts from a public repository. At the public flip: `--access public
+# --provenance`, and give the release job `id-token: write` again.
 permissions:
   contents: read
 
@@ -63,7 +68,6 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
-      id-token: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -103,5 +107,5 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           if [ -z "$NODE_AUTH_TOKEN" ]; then echo "NPM_TOKEN is not set; skipping publish"; exit 0; fi
-          for dir in out/bridge-*; do npm publish --access public --provenance "$dir"; done
-          npm publish --access public --provenance out/bridge
+          for dir in out/bridge-*; do npm publish --access restricted "$dir"; done
+          npm publish --access restricted out/bridge

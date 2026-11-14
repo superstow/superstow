@@ -17,14 +17,16 @@
 # action pins, so they are moved by hand.
 name: ci
 
+# `develop` is where work lands, `main` is what is released; only `develop`
+# merges into `main` (see the source-branch job).
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
-    branches: [main]
+    branches: [main, develop]
 
-# Superseded PR runs are cancelled; main is not. Cancelling on main would leave
-# the skipped commit with no verdict of its own.
+# Superseded PR runs are cancelled; branch pushes are not. Cancelling there
+# would leave the skipped commit with no verdict of its own.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -36,6 +38,27 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Only this repository's `develop` merges into `main`. GitHub Free has no
+  # branch protection on a private repository, so nothing enforces it yet: a
+  # red check is the signal, and a local pre-push hook refuses direct pushes
+  # to `main` (scripts/branch-guard.sh). Make this a required check once the
+  # repository is public.
+  source-branch:
+    name: source branch
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: only develop merges into main
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ "$HEAD_REF" != develop ] || [ "$HEAD_REPO" != "$REPO" ]; then
+            echo "::error::Pull requests into main come from $REPO:develop, not $HEAD_REPO:$HEAD_REF."
+            exit 1
+          fi
+
   rust:
     name: rust (fmt, clippy, nextest, deny)
     runs-on: ubuntu-latest
@@ -161,6 +184,9 @@ jobs:
 
       - name: release signing tests
         run: scripts/tests/release-sign.test.sh
+
+      - name: branch guard tests
+        run: scripts/tests/branch-guard.test.sh
 
   trufflehog:
     name: security (trufflehog)
