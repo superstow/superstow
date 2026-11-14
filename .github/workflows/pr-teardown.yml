@@ -1,0 +1,80 @@
+# When a pull request into develop closes (merged or not): if another one is
+# still open, put the most recently updated one on staging (through
+# pr-staging.yml); otherwise switch staging off, which leaves
+# https://staging.superstow.com answering 404. Vault spec
+# staging-and-pr-previews, step S9; pr-staging.yml has the security notes.
+#
+# Secrets: TS_OAUTH_CLIENT_ID, TS_AUDIENCE, STAGING_DEPLOY_KEY,
+# SUPERSTOW_KNOWN_HOSTS.
+name: pr-teardown
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [develop]
+
+concurrency:
+  group: staging
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pull-requests: read
+  actions: write # to start pr-staging.yml for another open pull request
+  id-token: write # Tailscale workload identity federation
+
+env:
+  BOX: <box tailnet address>
+
+jobs:
+  teardown:
+    name: switch staging off or over
+    runs-on: ubuntu-24.04
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - name: another open pull request?
+        id: next
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          next=$(gh pr list --repo "$REPO" --base develop --state open \
+            --json number,isCrossRepository,updatedAt \
+            --jq 'map(select(.isCrossRepository | not)) | sort_by(.updatedAt) | last | .number // empty')
+          echo "number=$next" >> "$GITHUB_OUTPUT"
+
+      # workflow_dispatch is one of the events a workflow's own token may
+      # start, so this hands over without a personal token.
+      - name: put it on staging
+        if: steps.next.outputs.number != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NEXT: ${{ steps.next.outputs.number }}
+        run: |
+          gh workflow run pr-staging.yml --repo "$REPO" --ref develop -f pr="$NEXT"
+          echo "Staging moves to #$NEXT." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: join the tailnet
+        if: steps.next.outputs.number == ''
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ secrets.TS_AUDIENCE }}
+          tags: tag:ci
+          ping: ${{ env.BOX }}
+
+      - name: switch staging off
+        if: steps.next.outputs.number == ''
+        env:
+          STAGING_DEPLOY_KEY: ${{ secrets.STAGING_DEPLOY_KEY }}
+          SUPERSTOW_KNOWN_HOSTS: ${{ secrets.SUPERSTOW_KNOWN_HOSTS }}
+        run: |
+          ssh_dir="$RUNNER_TEMP/ssh"
+          mkdir -m 700 "$ssh_dir"
+          (umask 077 && printf '%s\n' "$STAGING_DEPLOY_KEY" > "$ssh_dir/key")
+          printf '%s\n' "$SUPERSTOW_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          ssh -i "$ssh_dir/key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$ssh_dir/known_hosts" "deploy-staging@$BOX" off
+          rm -rf "$ssh_dir"
+          echo "No pull request into develop is open: staging is off." >> "$GITHUB_STEP_SUMMARY"

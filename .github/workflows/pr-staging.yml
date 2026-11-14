@@ -1,0 +1,157 @@
+# Put a pull request into develop on https://staging.superstow.com
+# (vault spec staging-and-pr-previews, step S9). The latest push to any open
+# PR wins. A different PR number starts staging's database empty; pushes to
+# the same PR keep it. pr-teardown.yml switches staging off, or over to
+# another open PR, when one closes.
+#
+# Runs on GitHub's hosted runners. The job joins the tailnet as an ephemeral
+# tag:ci node through Tailscale workload identity federation (no stored
+# Tailscale secret), and the tailnet policy lets tag:ci reach only the box's
+# SSH port. It signs the build with STAGING_SIGNING_KEY, which only staging
+# trusts: production refuses it. STAGING_DEPLOY_KEY can only upload to
+# staging and switch it (modules/superstow-staging.nix in superstow-vps-nix).
+#
+# This job runs the pull request's own code with those secrets in reach, so
+# it refuses pull requests from forks. While the repository is private only
+# I can open one; keep the refusal when it goes public.
+#
+# Secrets: TS_OAUTH_CLIENT_ID, TS_AUDIENCE (the Tailscale federated
+# identity), STAGING_SIGNING_KEY, STAGING_DEPLOY_KEY, SUPERSTOW_KNOWN_HOSTS
+# (the box's ed25519 host key line) and SHELL_ENV_LOCAL (apps/shell/.env.local,
+# the operator settings the public pages show).
+name: pr-staging
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [develop]
+  # pr-teardown.yml uses this to move staging to another open PR.
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Number of an open pull request into develop"
+        required: true
+
+# One staging switch at a time, shared with pr-teardown.yml. A deploy is
+# never cancelled halfway; a newer queued run replaces an older queued one.
+concurrency:
+  group: staging
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pull-requests: read
+  id-token: write # Tailscale workload identity federation
+
+env:
+  BOX: <box tailnet address>
+
+jobs:
+  deploy:
+    name: deploy to staging
+    runs-on: ubuntu-24.04
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      # Resolve the PR again rather than trust the event: a dispatch only
+      # names a number, and either way staging should get the PR's newest
+      # commit, from this repository, into develop.
+      - name: which pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number || inputs.pr }}
+        run: |
+          [[ $PR =~ ^[1-9][0-9]{0,5}$ ]] || { echo "::error::Not a pull request number: $PR"; exit 1; }
+          info=$(gh pr view "$PR" --repo "$REPO" --json state,baseRefName,headRefOid,isCrossRepository)
+          if [ "$(jq -r .state <<<"$info")" != OPEN ]; then echo "::error::#$PR is not open."; exit 1; fi
+          if [ "$(jq -r .baseRefName <<<"$info")" != develop ]; then echo "::error::#$PR is not into develop."; exit 1; fi
+          if [ "$(jq -r .isCrossRepository <<<"$info")" != false ]; then echo "::error::#$PR is from a fork."; exit 1; fi
+          sha=$(jq -r .headRefOid <<<"$info")
+          [[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Unexpected head commit: $sha"; exit 1; }
+          echo "number=$PR" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ steps.pr.outputs.sha }}
+          # just release-build clones this checkout; a shallow one won't do.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The versions just release-build insists on: bun from packageManager,
+      # node from .node-version. It installs its own Rust toolchain, and
+      # fetches zig and cargo-zigbuild through nix.
+      - name: install bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.13
+
+      - name: install node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .node-version
+
+      - name: install nix
+        uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+
+      - name: wasm tool versions
+        id: wasm-tools
+        run: scripts/build-crypto-wasm.sh --print-versions >> "$GITHUB_OUTPUT"
+
+      - name: install just, wasm-pack and wasm-bindgen
+        uses: taiki-e/install-action@3a3daafd3b7f23b8f65d9f5ba2db203fb59b79e2 # v2.90.2
+        with:
+          tool: just,wasm-pack@${{ steps.wasm-tools.outputs.wasm-pack }},wasm-bindgen@${{ steps.wasm-tools.outputs.wasm-bindgen }}
+          fallback: none
+
+      - name: build the release
+        env:
+          SHELL_ENV_LOCAL: ${{ secrets.SHELL_ENV_LOCAL }}
+        run: |
+          if [ -z "$SHELL_ENV_LOCAL" ]; then echo "::error::The SHELL_ENV_LOCAL secret is not set."; exit 1; fi
+          printf '%s\n' "$SHELL_ENV_LOCAL" > apps/shell/.env.local
+          just release-build
+
+      - name: sign it with the staging key
+        env:
+          STAGING_SIGNING_KEY: ${{ secrets.STAGING_SIGNING_KEY }}
+        run: |
+          key="$RUNNER_TEMP/staging-signing-key"
+          (umask 077 && printf '%s\n' "$STAGING_SIGNING_KEY" > "$key")
+          scripts/release-sign.sh release "$key"
+          rm -f "$key"
+
+      - name: join the tailnet
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ secrets.TS_AUDIENCE }}
+          tags: tag:ci
+          ping: ${{ env.BOX }}
+
+      - name: upload and switch staging on
+        env:
+          STAGING_DEPLOY_KEY: ${{ secrets.STAGING_DEPLOY_KEY }}
+          SUPERSTOW_KNOWN_HOSTS: ${{ secrets.SUPERSTOW_KNOWN_HOSTS }}
+          SHA: ${{ steps.pr.outputs.sha }}
+          PR: ${{ steps.pr.outputs.number }}
+        run: |
+          ssh_dir="$RUNNER_TEMP/ssh"
+          mkdir -m 700 "$ssh_dir"
+          (umask 077 && printf '%s\n' "$STAGING_DEPLOY_KEY" > "$ssh_dir/key")
+          printf '%s\n' "$SUPERSTOW_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          ssh_cmd="ssh -i $ssh_dir/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$ssh_dir/known_hosts"
+          rsync -rlt --delete -e "$ssh_cmd" release/ "deploy-staging@$BOX:$SHA/"
+          $ssh_cmd "deploy-staging@$BOX" on "$SHA" "$PR"
+          rm -rf "$ssh_dir"
+
+      - name: check it answers
+        env:
+          SHA: ${{ steps.pr.outputs.sha }}
+          PR: ${{ steps.pr.outputs.number }}
+        run: |
+          curl -fsS https://staging.superstow.com/api/v1/health \
+            | jq -e --arg c "$SHA" '.db == "ok" and .commit == $c'
+          echo "Staging shows #$PR at $SHA: https://staging.superstow.com" >> "$GITHUB_STEP_SUMMARY"
