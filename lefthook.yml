@@ -137,14 +137,15 @@ pre-push:
   # the push fails on tests that pass every time in isolation. One at a time is
   # also faster in wall-clock here, because nothing is fighting for a core.
   parallel: false
-  commands:
-    branch-guard:
-      # First, so a refused push fails before the slow suites run. No direct
-      # pushes to main, no force pushes or deletion of develop: GitHub Free
-      # gives a private repository no branch protection.
+  # The branch guard is a script, not a command: lefthook skips pre-push
+  # commands when the push carries no new files ("no matching push files"),
+  # which is exactly a push to main of commits already on develop.
+  # Scripts run first, so a refused push fails before the slow suites.
+  scripts:
+    "branch-guard.sh":
+      runner: bash
       use_stdin: true
-      run: scripts/branch-guard.sh
-
+  commands:
     rust-test:
       run: cargo nextest run --no-tests=pass
 
