@@ -171,15 +171,16 @@ pub async fn login(
     // Past it, a device that signed in to this account before has a per-host
     // budget of its own, so a neighbour in the same /48 cannot keep the owner
     // out. That budget is checked before the device lookup, which it bounds.
-    if !state.login_limiter.check(client_ip.guesses())
-        && !(device.is_some()
+    if !state.login_limiter.check(client_ip.guesses()) {
+        let known_device = device.is_some()
             && state.host_guess_limiter.check(client_ip.0)
             && state
                 .engine
                 .is_known_device(&input.account_id, device.as_deref())
-                .await?)
-    {
-        return Err(ApiError::rate_limited("too many login attempts"));
+                .await?;
+        if !known_device {
+            return Err(ApiError::rate_limited("too many login attempts"));
+        }
     }
     let (account_row, session_row, bearer_token) = state
         .engine
