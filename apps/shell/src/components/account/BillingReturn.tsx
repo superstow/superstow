@@ -1,3 +1,4 @@
+import { useSearchParams } from "@solidjs/router";
 import { createSignal, Match, onCleanup, onMount, Switch } from "solid-js";
 import { LinkButton } from "@/components/primitives/Button";
 import { PageHeader } from "@/components/primitives/PageHeader";
@@ -16,9 +17,14 @@ const POLL_MS = 2_000;
  * on arrival.
  */
 export function BillingReturn() {
+  // The payment page adds `status` to the address it sends the person back
+  // to. It is only a hint, never proof of payment, but a failed payment sends
+  // no confirmation, so waiting for one would only end in "if you paid".
+  const [params] = useSearchParams();
+  const failed = params.status === "failed";
   const [state, setState] = createSignal<
-    { kind: "waiting" } | { kind: "done"; until: string } | { kind: "slow" }
-  >({ kind: "waiting" });
+    { kind: "waiting" } | { kind: "done"; until: string } | { kind: "slow" } | { kind: "failed" }
+  >(failed ? { kind: "failed" } : { kind: "waiting" });
   // How many orders the account had when it left for the payment page. A new
   // one arriving is the confirmation; without the count (another tab, cleared
   // storage) there is nothing to compare, so the page says where to look
@@ -58,12 +64,14 @@ export function BillingReturn() {
     }
     timer = setTimeout(() => void check(), POLL_MS);
   }
-  onMount(() => void check());
+  onMount(() => {
+    if (!failed) void check();
+  });
   onCleanup(() => clearTimeout(timer));
 
   return (
     <div class="mx-auto w-full max-w-xl px-8 py-16 flex flex-col gap-6">
-      <PageHeader eyebrow="Plan" title="Thank you" />
+      <PageHeader eyebrow="Plan" title={failed ? "Payment not completed" : "Thank you"} />
       <div aria-live="polite" class="font-sans text-body text-fg-secondary">
         <Switch>
           <Match when={state().kind === "waiting"}>
@@ -78,6 +86,12 @@ export function BillingReturn() {
                 <span class="text-fg">{shortDate((s() as { until: string }).until)}</span>.
               </p>
             )}
+          </Match>
+          <Match when={state().kind === "failed"}>
+            <p class="m-0" data-testid="billing-failed">
+              The payment did not go through, so nothing was charged and no time was added. You can
+              try again from Settings, with another card if this one was declined.
+            </p>
           </Match>
           <Match when={state().kind === "slow"}>
             <p class="m-0">

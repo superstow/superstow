@@ -11,6 +11,7 @@ import {
   perMonth,
 } from "@/lib/billing/plans";
 import { shortDate } from "@/lib/format/datetime";
+import { formatMinorAmount } from "@/lib/format/money";
 import { transport } from "@/lib/transport";
 import { SettingMessage, SettingsCard } from "./SettingsCard";
 
@@ -81,7 +82,7 @@ export function PlanCard() {
                         <span>{shortDate(p.created_at)}</span>
                         <span>{durationLabel(p.months)}</span>
                         <span>
-                          {(p.amount_cents / 100).toFixed(2)} {p.currency.toUpperCase()}
+                          {formatMinorAmount(p.amount_cents, p.currency)}
                           {p.status === "refunded" ? " (refunded)" : ""}
                         </span>
                       </li>
