@@ -4,7 +4,11 @@
 version: 2
 updates:
   - package-ecosystem: github-actions
-    directory: /
+    # "/" covers .github/workflows; the composite actions the workflows share
+    # (release-build, join-box) pin actions too, and are only checked if named.
+    directories:
+      - /
+      - /.github/actions/*
     # Work lands on develop; main only takes merges from it.
     target-branch: develop
     schedule:
