@@ -100,6 +100,52 @@ function around(
   });
 }
 
+/**
+ * WebCrypto answers from its own thread, so on a busy machine a call can take
+ * longer than any fixed number of event-loop turns. A test on fake timers that
+ * moves the clock while one is out charges that wait to the code under test.
+ * This counts the calls in flight; `settled()` returns once none is left and
+ * the event loop has had a few turns to act on the answers. The spies go with
+ * the suite's `vi.restoreAllMocks()`.
+ */
+function watchWebCrypto() {
+  const inFlight = new Set<Promise<unknown>>();
+  const subtle = globalThis.crypto.subtle;
+  const methods = [
+    "decrypt",
+    "deriveBits",
+    "deriveKey",
+    "digest",
+    "encrypt",
+    "exportKey",
+    "generateKey",
+    "importKey",
+    "sign",
+    "verify",
+  ] as const;
+  for (const name of methods) {
+    const real = (subtle[name] as (...args: unknown[]) => Promise<unknown>).bind(subtle);
+    vi.spyOn(subtle, name).mockImplementation(((...args: unknown[]) => {
+      const answer = real(...args);
+      inFlight.add(answer);
+      answer.then(
+        () => inFlight.delete(answer),
+        () => inFlight.delete(answer),
+      );
+      return answer;
+    }) as never);
+  }
+  return {
+    async settled() {
+      for (;;) {
+        for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+        if (inFlight.size === 0) return;
+        await Promise.allSettled(inFlight);
+      }
+    },
+  };
+}
+
 describe("the seal gate, on the fake server", () => {
   let server: FakeServer;
   let transport: Transport;
@@ -2006,6 +2052,7 @@ describe("the seal gate, on the fake server", () => {
         heads.add(`/api/v1/notes/${n.note_id}`);
       }
       const other = await transport.notes.createNote({ body: "o", path: "own/o" });
+      const webCrypto = watchWebCrypto();
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       const start = Date.now();
       let asked = 0;
@@ -2029,10 +2076,13 @@ describe("the seal gate, on the fake server", () => {
         },
         () => undefined,
       );
-      // The record's name comes from WebCrypto, on its own clock: let it run between steps.
+      // The record's name comes from WebCrypto, on its own clock: wait for it
+      // between steps, so the clock only moves while the code waits on a timer.
+      // Counting event-loop turns instead failed on a busy machine (#129 took
+      // 356 s against 340).
       while (secondAt === 0 && Date.now() - start < 20 * 60_000) {
+        await webCrypto.settled();
         await vi.advanceTimersByTimeAsync(1000);
-        for (let i = 0; i < 20 && secondAt === 0; i++) await new Promise((r) => setImmediate(r));
       }
 
       expect(await first).toMatch(/answering too slowly/);
