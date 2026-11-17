@@ -16,6 +16,7 @@ import { schema } from "@/lib/editor/schema";
 import { docToMarkdown, markdownToDoc } from "@/lib/editor/serialise";
 import { loadMarkdown, spliceMarkdown } from "@/lib/editor/splice";
 import { createEditor } from "@/lib/editor/view";
+import { fastestTimes } from "../../../support/timing";
 
 /** The text of each markdown-it parse `fn` makes. Counts parses, so no timing can flake it. */
 function parsesDuring(fn: () => unknown): string[] {
@@ -1704,14 +1705,22 @@ describe("editor splice: untouched blocks are written back as they were", () => 
   });
 
   /** Median time of `spliceMarkdown` over 7 runs. */
-  const spliceTime = (doc: PMNode, map: ReturnType<typeof loadMarkdown>["map"]) => {
-    const runs: number[] = [];
-    for (let r = 0; r < 7; r++) {
-      const start = performance.now();
-      spliceMarkdown(doc, map);
-      runs.push(performance.now() - start);
-    }
-    return runs.sort((a, b) => a - b)[3] as number;
+  type Edited = readonly [PMNode, ReturnType<typeof loadMarkdown>["map"]];
+  /** Milliseconds spliceMarkdown takes on each edited note (see fastestTimes). */
+  const spliceTimes = (...notes: Edited[]) =>
+    fastestTimes(
+      9,
+      ...notes.map(
+        ([doc, map]) =>
+          () =>
+          () =>
+            spliceMarkdown(doc, map),
+      ),
+    );
+  /** A long note of `block`s, with "Z" typed 601 times at the start. */
+  const typedInto = (block: (i: number) => string): Edited => {
+    const { state, map } = stateOf(`${longNote(block)}\n`);
+    return [runIn(state, 601, typing("Z")).doc, map];
   };
   const longNote = (block: (i: number) => string) =>
     Array.from({ length: 1250 }, (_, i) => block(i)).join("\n\n");
@@ -1853,29 +1862,29 @@ describe("editor splice: untouched blocks are written back as they were", () => 
     const block = (i: number) =>
       i % 5 === 0 ? "$$\nx^2 + y^2\n$$" : `Para ${i} $$E = mc^2$$ inline\nnext line`;
     const plain = (i: number) => (i % 5 === 0 ? "$$\nx^2 + y^2\n$$" : `Para ${i} plain\nnext line`);
-    const time = (make: (i: number) => string) => {
-      const { state, map } = stateOf(`${longNote(make)}\n`);
-      return spliceTime(runIn(state, 601, typing("Z")).doc, map);
-    };
-    expect(time(block)).toBeLessThan(time(plain) * 2 + 2);
+    const [withBlocks, without] = spliceTimes(typedInto(block), typedInto(plain)) as [
+      number,
+      number,
+    ];
+    expect(withBlocks).toBeLessThan(without * 2 + 2);
   });
 
   it("saves a pasted run of empty paragraphs in time linear in its length", () => {
     const { state, map } = stateOf(`${longNote((i) => `Para ${i} one\nline two\nline three`)}\n`);
     const empties = Array.from({ length: 1000 }, () => schema.nodes.paragraph.create());
     const next = state.apply(state.tr.insert(state.doc.content.size, empties)).doc;
-    expect(spliceTime(next, map)).toBeLessThan(100);
+    expect(spliceTimes([next, map])[0]).toBeLessThan(100);
   });
 
   it("does not check the note whole for %% lines inside untouched fences or quotes", () => {
     const block = (i: number) =>
       i % 4 === 0 ? "```matlab\n%% Section\nx = 1;\n```" : `Para ${i} one\nline two %%c%%`;
     const plain = (i: number) => (i % 4 === 0 ? "```matlab\nx = 1;\n```" : block(i));
-    const time = (make: (i: number) => string) => {
-      const { state, map } = stateOf(`${longNote(make)}\n`);
-      return spliceTime(runIn(state, 601, typing("Z")).doc, map);
-    };
-    expect(time(block)).toBeLessThan(time(plain) * 2 + 2);
+    const [withBlocks, without] = spliceTimes(typedInto(block), typedInto(plain)) as [
+      number,
+      number,
+    ];
+    expect(withBlocks).toBeLessThan(without * 2 + 2);
   });
 
   it("does not reparse for definitions when a paragraph is added after the last block", () => {
@@ -2169,15 +2178,9 @@ describe("editor serialise: dollar signs and text after a hard break", () => {
   it("saves a long one-line paragraph of dollar signs in linear time", () => {
     // A fresh doc each run: a paragraph's dollar plan is cached. Four times
     // the text takes about four times as long, not sixteen.
-    const time = (head: string, unit: string, count: number) => {
-      const runs: number[] = [];
-      for (let r = 0; r < 3; r++) {
-        const d = doc(para(text(head + unit.repeat(count))));
-        const start = performance.now();
-        docToMarkdown(d);
-        runs.push(performance.now() - start);
-      }
-      return Math.min(...runs);
+    const saving = (source: string) => () => {
+      const d = doc(para(text(source)));
+      return () => docToMarkdown(d);
     };
     const cases: [head: string, unit: string, count: number][] = [
       ["", "$ a ", 10_000],
@@ -2188,7 +2191,12 @@ describe("editor serialise: dollar signs and text after a hard break", () => {
       ["$a", " $x$", 1_000],
     ];
     for (const [head, unit, count] of cases) {
-      expect(time(head, unit, count * 4)).toBeLessThan(time(head, unit, count) * 8 + 20);
+      const source = (n: number) => head + unit.repeat(n);
+      const [long, short] = fastestTimes(5, saving(source(count * 4)), saving(source(count))) as [
+        number,
+        number,
+      ];
+      expect(long).toBeLessThan(short * 8 + 20);
     }
   });
 });

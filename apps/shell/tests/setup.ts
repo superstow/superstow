@@ -1,11 +1,18 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup } from "@solidjs/testing-library";
+import { cleanup, configure } from "@solidjs/testing-library";
 import { afterEach, beforeEach } from "vitest";
 import { transport } from "@/lib/transport";
 import { setDeviceBackendFactory } from "@/lib/transport/device-record";
 import { createMemoryDeviceBackend } from "./support/device-record";
 import { seed } from "./support/fake-transport";
 import { installLockQueue } from "./support/web-locks";
+
+// findBy* and waitFor give up after one second by default, which a busy
+// machine can take just to mount a page (the landing's five demos did, at
+// load average 90). As with testTimeout in vitest.config.ts, the limit is
+// there to catch a hang, not to measure speed. vi.waitFor is vitest's own and
+// keeps its one-second default.
+configure({ asyncUtilTimeout: 10_000 });
 
 // Only where the environment has none. A new queue per test, so a request a
 // test leaves hanging cannot hold the lock for the next one.
