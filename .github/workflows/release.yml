@@ -1,0 +1,80 @@
+# Every push to main builds the release and leaves it as a draft GitHub
+# release, `release-<first 12 of the commit>`, holding the files as a
+# tarball plus SHA256SUMS and BUILD-INFO. Nothing ships from here: on my
+# machine `just release-approve <commit>` rebuilds the same commit, checks
+# the two builds are identical, signs SHA256SUMS and publishes the release,
+# which starts deploy.yml. Vault spec staging-and-pr-previews, step E2.
+#
+# The signature stays a human step on purpose: it is my check that what
+# ships is what I reviewed, and production refuses a release without it.
+#
+# Secrets: SHELL_ENV_LOCAL (apps/shell/.env.local, the operator settings).
+name: release
+
+on:
+  push:
+    branches: [main]
+  # To rebuild a draft, e.g. after a failed run. Only from main.
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write # create the draft release and upload its files
+
+jobs:
+  build:
+    name: build a draft release
+    runs-on: ubuntu-24.04
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - name: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # just release-build clones this checkout; a shallow one won't do.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: build the release
+        uses: ./.github/actions/release-build
+        with:
+          shell-env: ${{ secrets.SHELL_ENV_LOCAL }}
+
+      - name: package it
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          grep -qx "commit $SHA" release/BUILD-INFO
+          mkdir dist
+          tar -C release -czf "dist/superstow-$SHA.tar.gz" BUILD-INFO superstow-server web
+          cp release/SHA256SUMS release/BUILD-INFO dist/
+
+      # A re-run replaces the files of a draft, and drops any signature that
+      # was uploaded for the old ones. A published release is never touched.
+      - name: draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          tag="release-${SHA:0:12}"
+          if gh release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
+            if [ "$(gh release view "$tag" --repo "$REPO" --json isDraft --jq .isDraft)" != true ]; then
+              echo "::error::$tag is already published; not replacing its files."
+              exit 1
+            fi
+            gh release delete-asset "$tag" SHA256SUMS.sig --repo "$REPO" --yes 2>/dev/null || true
+            gh release upload "$tag" dist/* --repo "$REPO" --clobber
+          else
+            subject=$(git log -1 --format=%s "$SHA")
+            notes=$(printf 'Built by CI from %s on main.\n\nTo ship it, on the maintainer machine:\n\n    just release-approve %s\n\nThat rebuilds the commit, checks the build matches this one, signs SHA256SUMS and publishes this release, which deploys it to production.\n' "$SHA" "$SHA")
+            gh release create "$tag" dist/* --repo "$REPO" --draft --target "$SHA" \
+              --title "$tag: $subject" --notes "$notes"
+          fi
+          {
+            echo "Draft release \`$tag\` for $SHA."
+            echo
+            echo "Ship it: \`just release-approve $SHA\`"
+          } >> "$GITHUB_STEP_SUMMARY"

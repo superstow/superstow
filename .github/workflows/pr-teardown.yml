@@ -7,7 +7,7 @@
 # Dependabot's pull requests never go on staging (pr-staging.yml), so
 # closing one changes nothing here.
 #
-# Secrets: STAGING_BOX, TS_OAUTH_CLIENT_ID, TS_AUDIENCE, STAGING_DEPLOY_KEY,
+# Secrets: SUPERSTOW_BOX, TS_OAUTH_CLIENT_ID, TS_AUDIENCE, STAGING_DEPLOY_KEY,
 # SUPERSTOW_KNOWN_HOSTS.
 name: pr-teardown
 
@@ -25,9 +25,6 @@ permissions:
   pull-requests: read
   actions: write # to start pr-staging.yml for another open pull request
   id-token: write # Tailscale workload identity federation
-
-env:
-  BOX: ${{ secrets.STAGING_BOX }}
 
 jobs:
   teardown:
@@ -60,26 +57,27 @@ jobs:
           gh workflow run pr-staging.yml --repo "$REPO" --ref develop -f pr="$NEXT"
           echo "Staging moves to #$NEXT." >> "$GITHUB_STEP_SUMMARY"
 
-      - name: join the tailnet
+      # Only for the join-box action; nothing from the pull request runs.
+      - name: checkout the workflow actions
         if: steps.next.outputs.number == ''
-        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          sparse-checkout: .github
+          persist-credentials: false
+
+      - name: join the box
+        if: steps.next.outputs.number == ''
+        uses: ./.github/actions/join-box
+        with:
+          box: ${{ secrets.SUPERSTOW_BOX }}
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           audience: ${{ secrets.TS_AUDIENCE }}
-          tags: tag:ci
-          ping: ${{ env.BOX }}
+          user: deploy-staging
+          ssh-key: ${{ secrets.STAGING_DEPLOY_KEY }}
+          known-hosts: ${{ secrets.SUPERSTOW_KNOWN_HOSTS }}
 
       - name: switch staging off
         if: steps.next.outputs.number == ''
-        env:
-          STAGING_DEPLOY_KEY: ${{ secrets.STAGING_DEPLOY_KEY }}
-          SUPERSTOW_KNOWN_HOSTS: ${{ secrets.SUPERSTOW_KNOWN_HOSTS }}
         run: |
-          ssh_dir="$RUNNER_TEMP/ssh"
-          mkdir -m 700 "$ssh_dir"
-          (umask 077 && printf '%s\n' "$STAGING_DEPLOY_KEY" > "$ssh_dir/key")
-          printf '%s\n' "$SUPERSTOW_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
-          ssh -i "$ssh_dir/key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
-            -o UserKnownHostsFile="$ssh_dir/known_hosts" "deploy-staging@$BOX" off
-          rm -rf "$ssh_dir"
+          ssh box off
           echo "No pull request into develop is open: staging is off." >> "$GITHUB_STEP_SUMMARY"
