@@ -9,7 +9,8 @@
 #      shell source before it runs, so a value with a quote in it becomes
 #      shell. Values reach a script through `env:` instead.
 #
-# Usage: scripts/workflow-lint.sh [workflow dir]   (default .github/workflows)
+# Usage: scripts/workflow-lint.sh [workflow dir]
+#   (default: .github/workflows and the local actions in .github/actions)
 
 set -euo pipefail
 
@@ -17,6 +18,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DIR="${1:-$ROOT/.github/workflows}"
 shopt -s nullglob
 files=("$DIR"/*.yml "$DIR"/*.yaml)
+if [ -z "${1:-}" ]; then
+  files+=("$ROOT"/.github/actions/*/action.yml "$ROOT"/.github/actions/*/action.yaml)
+fi
 if [ "${#files[@]}" -eq 0 ]; then
   echo "[workflow-lint] no workflow files in $DIR" >&2
   exit 1

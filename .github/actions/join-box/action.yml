@@ -1,0 +1,73 @@
+# Join the tailnet and set up `ssh box` / `rsync ... box:` for the rest of
+# the job. Used by pr-staging.yml, pr-teardown.yml and deploy.yml.
+#
+# The job joins as an ephemeral tag:ci node through Tailscale workload
+# identity federation (the calling job needs `id-token: write`); the tailnet
+# policy lets tag:ci reach only the box's SSH port. The SSH key decides what
+# the job may do there: each deploy user on the box has one forced command.
+# The host key is pinned (StrictHostKeyChecking). The key file stays in the
+# runner's ~/.ssh until the job ends; GitHub's hosted runners are thrown away
+# after one job.
+name: join the box
+description: Join the tailnet as tag:ci and point `ssh box` at the Superstow box
+
+inputs:
+  box:
+    description: The box's tailnet address (the SUPERSTOW_BOX secret)
+    required: true
+  oauth-client-id:
+    description: Tailscale trust credential client ID (TS_OAUTH_CLIENT_ID)
+    required: true
+  audience:
+    description: Tailscale trust credential audience (TS_AUDIENCE)
+    required: true
+  user:
+    description: Deploy user on the box (deploy or deploy-staging)
+    required: true
+  ssh-key:
+    description: That user's private key
+    required: true
+  known-hosts:
+    description: The box's host key line (SUPERSTOW_KNOWN_HOSTS)
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: check the inputs
+      shell: bash
+      env:
+        BOX: ${{ inputs.box }}
+        SSH_KEY: ${{ inputs.ssh-key }}
+      run: |
+        if [ -z "$BOX" ]; then echo "::error::The SUPERSTOW_BOX secret is not set."; exit 1; fi
+        if [ -z "$SSH_KEY" ]; then echo "::error::The deploy key secret is not set."; exit 1; fi
+
+    - name: join the tailnet
+      uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+      with:
+        oauth-client-id: ${{ inputs.oauth-client-id }}
+        audience: ${{ inputs.audience }}
+        tags: tag:ci
+        ping: ${{ inputs.box }}
+
+    - name: set up ssh box
+      shell: bash
+      env:
+        BOX: ${{ inputs.box }}
+        BOX_USER: ${{ inputs.user }}
+        SSH_KEY: ${{ inputs.ssh-key }}
+        KNOWN_HOSTS: ${{ inputs.known-hosts }}
+      run: |
+        mkdir -p -m 700 ~/.ssh
+        (umask 077 && printf '%s\n' "$SSH_KEY" > ~/.ssh/box_key)
+        printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/box_known_hosts
+        cat >> ~/.ssh/config <<EOF
+        Host box
+          HostName $BOX
+          User $BOX_USER
+          IdentityFile ~/.ssh/box_key
+          IdentitiesOnly yes
+          StrictHostKeyChecking yes
+          UserKnownHostsFile ~/.ssh/box_known_hosts
+        EOF

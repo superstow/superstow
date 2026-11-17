@@ -1,0 +1,128 @@
+# Put a pull request into develop on https://staging.superstow.com
+# (vault spec staging-and-pr-previews, step S9). The latest push to any open
+# PR wins. A different PR number starts staging's database empty; pushes to
+# the same PR keep it. pr-teardown.yml switches staging off, or over to
+# another open PR, when one closes.
+#
+# Runs on GitHub's hosted runners. The job joins the tailnet as an ephemeral
+# tag:ci node through Tailscale workload identity federation (no stored
+# Tailscale secret), and the tailnet policy lets tag:ci reach only the box's
+# SSH port. It signs the build with STAGING_SIGNING_KEY, which only staging
+# trusts: production refuses it. STAGING_DEPLOY_KEY can only upload to
+# staging and switch it (modules/superstow-staging.nix in superstow-vps-nix).
+#
+# This job runs the pull request's own code with those secrets in reach, so
+# it refuses pull requests from forks. While the repository is private only
+# I can open one; keep the refusal when it goes public.
+#
+# Dependabot's pull requests are skipped: GitHub runs them without these
+# secrets, and a dependency bump needs CI, not a staging preview.
+#
+# Secrets: SUPERSTOW_BOX (the box's tailnet address, kept out of the public
+# logs), TS_OAUTH_CLIENT_ID, TS_AUDIENCE (the Tailscale federated
+# identity), STAGING_SIGNING_KEY, STAGING_DEPLOY_KEY, SUPERSTOW_KNOWN_HOSTS
+# (the box's ed25519 host key line) and SHELL_ENV_LOCAL (apps/shell/.env.local,
+# the operator settings the public pages show).
+name: pr-staging
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [develop]
+  # pr-teardown.yml uses this to move staging to another open PR.
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Number of an open pull request into develop"
+        required: true
+
+# One staging switch at a time, shared with pr-teardown.yml. A deploy is
+# never cancelled halfway; a newer queued run replaces an older queued one.
+concurrency:
+  group: staging
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pull-requests: read
+  id-token: write # Tailscale workload identity federation
+
+jobs:
+  deploy:
+    name: deploy to staging
+    runs-on: ubuntu-24.04
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]')
+    steps:
+      # Resolve the PR again rather than trust the event: a dispatch only
+      # names a number, and either way staging should get the PR's newest
+      # commit, from this repository, into develop, not Dependabot's.
+      - name: which pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number || inputs.pr }}
+        run: |
+          [[ $PR =~ ^[1-9][0-9]{0,5}$ ]] || { echo "::error::Not a pull request number: $PR"; exit 1; }
+          info=$(gh pr view "$PR" --repo "$REPO" --json state,baseRefName,headRefOid,isCrossRepository,author)
+          if [ "$(jq -r .state <<<"$info")" != OPEN ]; then echo "::error::#$PR is not open."; exit 1; fi
+          if [ "$(jq -r .baseRefName <<<"$info")" != develop ]; then echo "::error::#$PR is not into develop."; exit 1; fi
+          if [ "$(jq -r .isCrossRepository <<<"$info")" != false ]; then echo "::error::#$PR is from a fork."; exit 1; fi
+          if [ "$(jq -r .author.login <<<"$info")" = app/dependabot ]; then echo "::error::#$PR is Dependabot's."; exit 1; fi
+          sha=$(jq -r .headRefOid <<<"$info")
+          [[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Unexpected head commit: $sha"; exit 1; }
+          echo "number=$PR" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ steps.pr.outputs.sha }}
+          # just release-build clones this checkout; a shallow one won't do.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: build the release
+        uses: ./.github/actions/release-build
+        with:
+          shell-env: ${{ secrets.SHELL_ENV_LOCAL }}
+
+      - name: sign it with the staging key
+        env:
+          STAGING_SIGNING_KEY: ${{ secrets.STAGING_SIGNING_KEY }}
+        run: |
+          key="$RUNNER_TEMP/staging-signing-key"
+          (umask 077 && printf '%s\n' "$STAGING_SIGNING_KEY" > "$key")
+          scripts/release-sign.sh release "$key"
+          rm -f "$key"
+
+      - name: join the box
+        uses: ./.github/actions/join-box
+        with:
+          box: ${{ secrets.SUPERSTOW_BOX }}
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ secrets.TS_AUDIENCE }}
+          user: deploy-staging
+          ssh-key: ${{ secrets.STAGING_DEPLOY_KEY }}
+          known-hosts: ${{ secrets.SUPERSTOW_KNOWN_HOSTS }}
+
+      - name: upload and switch staging on
+        env:
+          SHA: ${{ steps.pr.outputs.sha }}
+          PR: ${{ steps.pr.outputs.number }}
+        run: |
+          rsync -rlt --delete release/ "box:$SHA/"
+          # shellcheck disable=SC2029 # meant to expand here, as the forced command's arguments
+          ssh box on "$SHA" "$PR"
+
+      - name: check it answers
+        env:
+          SHA: ${{ steps.pr.outputs.sha }}
+          PR: ${{ steps.pr.outputs.number }}
+        run: |
+          curl -fsS https://staging.superstow.com/api/v1/health \
+            | jq -e --arg c "$SHA" '.db == "ok" and .commit == $c'
+          echo "Staging shows #$PR at $SHA: https://staging.superstow.com" >> "$GITHUB_STEP_SUMMARY"
