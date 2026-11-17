@@ -12,6 +12,11 @@
 #   - wasm-opt is off (Cargo.toml of the crate).
 #   - Afterwards the module is compared with what wasm-bindgen alone makes of
 #     the compiler's output. Any other tool in between fails the build.
+#   - The module that ships is wasm-bindgen's output without its `producers`
+#     section. That section only names the tools, and wasm-bindgen's own
+#     entry differs by how it was installed ("0.2.122 (ddd322514)" from the
+#     prebuilt binary CI uses, "0.2.122" from `cargo install`), which made
+#     the same commit build differently on two machines.
 #
 # CI installs both tools at these versions, checksummed, through
 # taiki-e/install-action, reading them from `--print-versions`.
@@ -80,6 +85,9 @@ if ! cmp -s "$work/direct/${NAME}_bg.wasm" "$work/pkg/${NAME}_bg.wasm"; then
   echo "compiled module: something rewrote it after the compiler. pkg is left as it was." >&2
   exit 1
 fi
+wasm-bindgen "$compiled" --out-dir "$work/bare" --typescript --target bundler --out-name "$NAME" \
+  --remove-producers-section
+cp "$work/bare/${NAME}_bg.wasm" "$work/pkg/${NAME}_bg.wasm"
 rm -rf "$OUT"
 mv "$work/pkg" "$OUT"
-echo "Crypto wasm built; ${NAME}_bg.wasm is wasm-bindgen's output, untouched."
+echo "Crypto wasm built; ${NAME}_bg.wasm is wasm-bindgen's output, minus the producers section."
