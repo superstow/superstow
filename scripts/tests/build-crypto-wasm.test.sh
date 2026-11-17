@@ -13,18 +13,21 @@ failures=0
 
 # Stubs. `--version` prints the version the script wants; otherwise each
 # writes superstow_crypto_bg.wasm into its --out-dir, holding $PACK_WASM
-# (wasm-pack) or $BINDGEN_WASM (wasm-bindgen).
+# (wasm-pack) or $BINDGEN_WASM (wasm-bindgen), with "-bare" added when asked
+# to --remove-producers-section.
 mkdir -p "$WORK/bin"
 stub() {
   cat > "$WORK/bin/$1" <<EOF
 #!/usr/bin/env bash
 if [ "\${1:-}" = --version ]; then echo "$1 $2"; exit 0; fi
+suffix=
 while [ \$# -gt 0 ]; do
   if [ "\$1" = --out-dir ]; then out="\$2"; fi
+  if [ "\$1" = --remove-producers-section ]; then suffix=-bare; fi
   shift
 done
 mkdir -p "\$out"
-printf '%s' "\$$3" > "\$out/superstow_crypto_bg.wasm"
+printf '%s' "\$$3\$suffix" > "\$out/superstow_crypto_bg.wasm"
 printf 'js' > "\$out/superstow_crypto.js"
 EOF
   chmod +x "$WORK/bin/$1"
@@ -59,7 +62,7 @@ expect() {
 }
 
 repo clean
-expect pass "an untouched module replaces the earlier build" clean clean clean clean
+expect pass "an untouched module, minus producers, replaces the earlier build" clean clean-bare clean clean
 
 repo rewritten
 expect fail "a rewritten module never reaches pkg" rewritten earlier rewritten clean

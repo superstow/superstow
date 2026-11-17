@@ -1,0 +1,108 @@
+# Ship a published release to production (vault spec
+# staging-and-pr-previews, step E4). `just release-approve` publishes a
+# release only after rebuilding it locally and signing it; this uploads it to
+# the box and runs `activate`, which refuses anything not signed by a key in
+# the box's own releaseSigners, then checks /api/v1/health reports the
+# commit. If the new release does not come up healthy, activate switches back
+# to the previous one and this job fails.
+#
+# Joins the tailnet as tag:ci (see the join-box action). PROD_DEPLOY_KEY can
+# only upload into the box's incoming/ and run `activate <commit>`.
+#
+# Rollback: `ssh superstow superstow-activate <older commit>` by hand (box
+# README), or re-run this workflow for an older release.
+#
+# Secrets: SUPERSTOW_BOX, TS_OAUTH_CLIENT_ID, TS_AUDIENCE, PROD_DEPLOY_KEY,
+# SUPERSTOW_KNOWN_HOSTS.
+name: deploy
+
+on:
+  release:
+    types: [published]
+
+concurrency:
+  group: production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write # Tailscale workload identity federation
+
+jobs:
+  deploy:
+    name: deploy to production
+    runs-on: ubuntu-24.04
+    if: startsWith(github.event.release.tag_name, 'release-')
+    steps:
+      # The tag must name a commit on main, and match its release name.
+      - name: which commit
+        id: rel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          [[ $TAG =~ ^release-[0-9a-f]{12}$ ]] || { echo "::error::Not a release tag: $TAG"; exit 1; }
+          sha=$(gh api "repos/$REPO/commits/$TAG" --jq .sha)
+          [[ $sha =~ ^[0-9a-f]{40}$ && $sha == "${TAG#release-}"* ]] \
+            || { echo "::error::$TAG points at $sha, not the commit it is named after."; exit 1; }
+          status=$(gh api "repos/$REPO/compare/$sha...main" --jq .status)
+          case "$status" in
+            ahead|identical) ;;
+            *) echo "::error::$sha is not on main ($status)."; exit 1 ;;
+          esac
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      # Only for the join-box action.
+      - name: checkout the workflow actions
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ steps.rel.outputs.sha }}
+          sparse-checkout: .github
+          persist-credentials: false
+
+      - name: download the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+          SHA: ${{ steps.rel.outputs.sha }}
+        run: |
+          gh release download "$TAG" --repo "$REPO" --dir "$RUNNER_TEMP/dl"
+          if [ ! -f "$RUNNER_TEMP/dl/SHA256SUMS.sig" ]; then
+            echo "::error::$TAG has no SHA256SUMS.sig. Publish releases with just release-approve, never by hand."
+            exit 1
+          fi
+          mkdir release
+          tar -xzf "$RUNNER_TEMP/dl/superstow-$SHA.tar.gz" -C release
+          cp "$RUNNER_TEMP/dl/SHA256SUMS" "$RUNNER_TEMP/dl/SHA256SUMS.sig" release/
+          # The box checks the signature; this only catches a broken download early.
+          (cd release && sha256sum --quiet --check SHA256SUMS)
+          grep -qx "commit $SHA" release/BUILD-INFO
+
+      - name: join the box
+        uses: ./.github/actions/join-box
+        with:
+          box: ${{ secrets.SUPERSTOW_BOX }}
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ secrets.TS_AUDIENCE }}
+          user: deploy
+          ssh-key: ${{ secrets.PROD_DEPLOY_KEY }}
+          known-hosts: ${{ secrets.SUPERSTOW_KNOWN_HOSTS }}
+
+      - name: upload and activate
+        env:
+          SHA: ${{ steps.rel.outputs.sha }}
+        run: |
+          rsync -rlt --delete release/ "box:$SHA/"
+          # shellcheck disable=SC2029 # meant to expand here, as the forced command's argument
+          ssh box activate "$SHA"
+
+      - name: check it answers
+        env:
+          SHA: ${{ steps.rel.outputs.sha }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          curl -fsS https://superstow.com/api/v1/health \
+            | jq -e --arg c "$SHA" '.db == "ok" and .commit == $c'
+          echo "Production runs $TAG ($SHA): https://superstow.com" >> "$GITHUB_STEP_SUMMARY"

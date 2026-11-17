@@ -18,7 +18,7 @@
 # Dependabot's pull requests are skipped: GitHub runs them without these
 # secrets, and a dependency bump needs CI, not a staging preview.
 #
-# Secrets: STAGING_BOX (the box's tailnet address, kept out of the public
+# Secrets: SUPERSTOW_BOX (the box's tailnet address, kept out of the public
 # logs), TS_OAUTH_CLIENT_ID, TS_AUDIENCE (the Tailscale federated
 # identity), STAGING_SIGNING_KEY, STAGING_DEPLOY_KEY, SUPERSTOW_KNOWN_HOSTS
 # (the box's ed25519 host key line) and SHELL_ENV_LOCAL (apps/shell/.env.local,
@@ -47,9 +47,6 @@ permissions:
   pull-requests: read
   id-token: write # Tailscale workload identity federation
 
-env:
-  BOX: ${{ secrets.STAGING_BOX }}
-
 jobs:
   deploy:
     name: deploy to staging
@@ -75,7 +72,6 @@ jobs:
           if [ "$(jq -r .baseRefName <<<"$info")" != develop ]; then echo "::error::#$PR is not into develop."; exit 1; fi
           if [ "$(jq -r .isCrossRepository <<<"$info")" != false ]; then echo "::error::#$PR is from a fork."; exit 1; fi
           if [ "$(jq -r .author.login <<<"$info")" = app/dependabot ]; then echo "::error::#$PR is Dependabot's."; exit 1; fi
-          if [ -z "$BOX" ]; then echo "::error::The STAGING_BOX secret is not set."; exit 1; fi
           sha=$(jq -r .headRefOid <<<"$info")
           [[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Unexpected head commit: $sha"; exit 1; }
           echo "number=$PR" >> "$GITHUB_OUTPUT"
@@ -89,39 +85,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # The versions just release-build insists on: bun from packageManager,
-      # node from .node-version. It installs its own Rust toolchain, and
-      # fetches zig and cargo-zigbuild through nix.
-      - name: install bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.3.13
-
-      - name: install node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version-file: .node-version
-
-      - name: install nix
-        uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
-
-      - name: wasm tool versions
-        id: wasm-tools
-        run: scripts/build-crypto-wasm.sh --print-versions >> "$GITHUB_OUTPUT"
-
-      - name: install just, wasm-pack and wasm-bindgen
-        uses: taiki-e/install-action@3a3daafd3b7f23b8f65d9f5ba2db203fb59b79e2 # v2.90.2
-        with:
-          tool: just,wasm-pack@${{ steps.wasm-tools.outputs.wasm-pack }},wasm-bindgen@${{ steps.wasm-tools.outputs.wasm-bindgen }}
-          fallback: none
-
       - name: build the release
-        env:
-          SHELL_ENV_LOCAL: ${{ secrets.SHELL_ENV_LOCAL }}
-        run: |
-          if [ -z "$SHELL_ENV_LOCAL" ]; then echo "::error::The SHELL_ENV_LOCAL secret is not set."; exit 1; fi
-          printf '%s\n' "$SHELL_ENV_LOCAL" > apps/shell/.env.local
-          just release-build
+        uses: ./.github/actions/release-build
+        with:
+          shell-env: ${{ secrets.SHELL_ENV_LOCAL }}
 
       - name: sign it with the staging key
         env:
@@ -132,29 +99,24 @@ jobs:
           scripts/release-sign.sh release "$key"
           rm -f "$key"
 
-      - name: join the tailnet
-        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+      - name: join the box
+        uses: ./.github/actions/join-box
         with:
+          box: ${{ secrets.SUPERSTOW_BOX }}
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           audience: ${{ secrets.TS_AUDIENCE }}
-          tags: tag:ci
-          ping: ${{ env.BOX }}
+          user: deploy-staging
+          ssh-key: ${{ secrets.STAGING_DEPLOY_KEY }}
+          known-hosts: ${{ secrets.SUPERSTOW_KNOWN_HOSTS }}
 
       - name: upload and switch staging on
         env:
-          STAGING_DEPLOY_KEY: ${{ secrets.STAGING_DEPLOY_KEY }}
-          SUPERSTOW_KNOWN_HOSTS: ${{ secrets.SUPERSTOW_KNOWN_HOSTS }}
           SHA: ${{ steps.pr.outputs.sha }}
           PR: ${{ steps.pr.outputs.number }}
         run: |
-          ssh_dir="$RUNNER_TEMP/ssh"
-          mkdir -m 700 "$ssh_dir"
-          (umask 077 && printf '%s\n' "$STAGING_DEPLOY_KEY" > "$ssh_dir/key")
-          printf '%s\n' "$SUPERSTOW_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
-          ssh_cmd="ssh -i $ssh_dir/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$ssh_dir/known_hosts"
-          rsync -rlt --delete -e "$ssh_cmd" release/ "deploy-staging@$BOX:$SHA/"
-          $ssh_cmd "deploy-staging@$BOX" on "$SHA" "$PR"
-          rm -rf "$ssh_dir"
+          rsync -rlt --delete release/ "box:$SHA/"
+          # shellcheck disable=SC2029 # meant to expand here, as the forced command's arguments
+          ssh box on "$SHA" "$PR"
 
       - name: check it answers
         env:

@@ -205,5 +205,12 @@ release-build out="release" allow_dirty="false":
 release-sign out="release" key="":
     scripts/release-sign.sh "{{out}}" "{{key}}"
 
+# Ship a release CI built from main: rebuild `commit` here, check the build
+# is byte-for-byte CI's draft release, sign it, and (after a yes) publish
+# the release, which deploys it to production. scripts/release-approve.sh.
+[doc("Rebuild, compare, sign and publish a release CI built from main (deploys it)")]
+release-approve commit key="":
+    scripts/release-approve.sh "{{commit}}" "{{key}}"
+
 release version:
     @echo "TBC release {{ version }}: cargo build --release; cosign sign; cargo cyclonedx; git tag; git push --tags"
