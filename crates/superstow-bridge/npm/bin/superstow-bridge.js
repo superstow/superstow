@@ -13,7 +13,6 @@ const path = require("node:path");
 const PLATFORMS = {
   "linux-x64": "@superstow/bridge-linux-x64",
   "linux-arm64": "@superstow/bridge-linux-arm64",
-  "darwin-x64": "@superstow/bridge-darwin-x64",
   "darwin-arm64": "@superstow/bridge-darwin-arm64",
   "win32-x64": "@superstow/bridge-win32-x64",
 };
