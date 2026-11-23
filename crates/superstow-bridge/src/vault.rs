@@ -49,8 +49,24 @@ pub enum VaultError {
     OlderKey,
     #[error("no shared note matches {0}")]
     NoSuchNote(String),
+    /// One note's head will not open with the shared key this bridge holds.
+    /// Not a rotation (that names a newer key): just this note, so nothing is
+    /// reopened over it.
+    #[error(
+        "the shared note {0} could not be opened on this bridge; it may be changing in the \
+         browser. Try again shortly."
+    )]
+    Unreadable(String),
     #[error("{0}")]
     Invalid(String),
+}
+
+/// What a batch of bodies came to.
+pub struct Bodies {
+    /// The bodies read, by note id.
+    pub texts: HashMap<String, String>,
+    /// How many notes had a head that would not open, so were not read.
+    pub unreadable: usize,
 }
 
 /// A wrap with no tag or a bad one. The log says what happened and which version
@@ -116,8 +132,10 @@ pub struct Vault {
     /// The highest key any listed row is sealed under, opened or not.
     newest_listed: u32,
     listed_at: Option<Instant>,
-    /// Each listed note's head as the listing named it, by note id.
-    heads: HashMap<String, String>,
+    /// Each listed note's head as the listing named it, by note id: `None`
+    /// for a note listed with no body yet. A note the listing said nothing
+    /// about (an older server) is not here at all.
+    heads: HashMap<String, Option<String>>,
     rules: Vec<Rule>,
     rules_at: Option<Instant>,
     /// The highest rules version opened, here or by an earlier run.
@@ -279,11 +297,25 @@ impl Vault {
             .ok_or_else(|| VaultError::NoSuchNote(wanted.to_string()))
     }
 
-    /// The body held for a note, if it was read at the head a fresh listing
-    /// names. A stale listing vouches for nothing: the head may have moved.
-    fn held_at_head(&self, note_id: &str) -> Option<Body> {
+    /// What a fresh listing says of a note's head: `Some(Some(id))` its head,
+    /// `Some(None)` no body yet. `None` when the listing is stale (it vouches
+    /// for nothing: the head may have moved) or said nothing of it.
+    fn listed_head(&self, note_id: &str) -> Option<&Option<String>> {
         let fresh = self.listed_at.is_some_and(|t| t.elapsed() <= LIST_TTL);
-        let head = self.heads.get(note_id).filter(|_| fresh)?;
+        self.heads.get(note_id).filter(|_| fresh)
+    }
+
+    /// The body held for a note, if it was read at the head a fresh listing
+    /// names.
+    ///
+    /// Served from memory, it skips the server's access check. So for up to
+    /// `LIST_TTL` after a listing, a note whose sharing was just revoked can
+    /// still be read here. Accepted: the bridge already holds that text, read
+    /// while it was shared, and the window is the listing's own, during which
+    /// the note is listed (and searched) as shared anyway. The next listing
+    /// drops it.
+    fn held_at_head(&self, note_id: &str) -> Option<Body> {
+        let head = self.listed_head(note_id)?.as_ref()?;
         let (id, text) = self.bodies.get(note_id).filter(|(id, _)| id == head)?;
         Some(Body {
             snapshot_id: id.clone(),
@@ -305,19 +337,25 @@ impl Vault {
         self.keep(note_id, snap)
     }
 
-    /// The current bodies of `note_ids`, by id: those held at the listed head
-    /// from memory, the rest read [`HEADS_PER_REQUEST`] to a request. A note
-    /// gone since the listing is left out; any other failure is returned, so a
+    /// The current bodies of `note_ids`: those held at the listed head from
+    /// memory, the rest read [`HEADS_PER_REQUEST`] to a request.
+    ///
+    /// A note gone since the listing, or listed with no body, is left out, as
+    /// the per-note read answers for it. A note whose head will not open is
+    /// counted in `unreadable` and passed over. A head under a newer key (the
+    /// key moved on) and any failure of the request itself are returned, so a
     /// caller never mistakes notes it could not read for notes without a match.
-    pub fn bodies(&mut self, note_ids: &[&str]) -> Result<HashMap<String, String>, VaultError> {
-        let mut out = HashMap::with_capacity(note_ids.len());
+    pub fn bodies(&mut self, note_ids: &[&str]) -> Result<Bodies, VaultError> {
+        let mut out = Bodies {
+            texts: HashMap::with_capacity(note_ids.len()),
+            unreadable: 0,
+        };
         let mut wanted = Vec::new();
         for &id in note_ids {
-            match self.held_at_head(id) {
-                Some(held) => {
-                    out.insert(id.to_string(), held.text);
-                }
-                None => wanted.push(id),
+            if let Some(held) = self.held_at_head(id) {
+                out.texts.insert(id.to_string(), held.text);
+            } else if self.listed_head(id) != Some(&None) {
+                wanted.push(id);
             }
         }
         for chunk in wanted.chunks(HEADS_PER_REQUEST) {
@@ -329,12 +367,15 @@ impl Vault {
                     .filter(|id| pending.contains(id))
                     .collect();
                 let got = self.client.heads(&asked).map_err(|e| match e {
-                    // No such route: a server older than this bridge.
-                    ApiError::NotFound => VaultError::Invalid(
-                        "this superstow server is older than this bridge and cannot search; \
+                    // No such route: a server older than this bridge. It answers
+                    // 405, as its per-note GET route matches the path.
+                    ApiError::NotFound | ApiError::Server { status: 405, .. } => {
+                        VaultError::Invalid(
+                            "this superstow server is older than this bridge and cannot search; \
                          update the server"
-                            .into(),
-                    ),
+                                .into(),
+                        )
+                    }
                     e => e.into(),
                 })?;
                 for snap in got.heads {
@@ -344,8 +385,13 @@ impl Vault {
                     let Some(&id) = pending.get(snap.note_id.as_str()) else {
                         continue;
                     };
-                    let body = self.keep(id, snap)?;
-                    out.insert(id.to_string(), body.text);
+                    match self.keep(id, snap) {
+                        Ok(body) => {
+                            out.texts.insert(id.to_string(), body.text);
+                        }
+                        Err(VaultError::Unreadable(_)) => out.unreadable += 1,
+                        Err(e) => return Err(e),
+                    }
                 }
                 let rest: HashSet<&str> = got
                     .remaining
@@ -379,15 +425,22 @@ impl Vault {
                 });
             }
         }
-        if snap.seal_key != self.version {
+        // A newer key means the key moved on since this session opened: the
+        // caller reopens. An older one, or a head that will not open, is this
+        // note alone, and reopening would change nothing.
+        if snap.seal_key > self.version {
             return Err(VaultError::KeyUnopenable);
+        }
+        let unreadable = || VaultError::Unreadable(note_id.to_string());
+        if snap.seal_key != self.version {
+            return Err(unreadable());
         }
         let plain = decrypt_envelope(
             &snap.ciphertext,
             &self.key,
             &ad_for_snapshot(note_id, &snap.snapshot_id),
         )
-        .map_err(|_| VaultError::KeyUnopenable)?;
+        .map_err(|_| unreadable())?;
         let text = String::from_utf8_lossy(&plain).into_owned();
         self.bodies.insert(
             note_id.to_string(),
@@ -1031,6 +1084,13 @@ pub(crate) mod tests {
         body: String,
         /// Listed, but its head answers as a deleted note's does.
         gone: bool,
+        /// Listed with no head, as a placeholder with no body is; its head
+        /// answers as a deleted note's does, as the server's read does.
+        headless: bool,
+        /// The key version its head names.
+        head_key: u32,
+        /// Its head will not open: sealed under some other key.
+        corrupt: bool,
     }
 
     /// A server holding `n` shared notes at `notes/n0000`.., with bodies "body
@@ -1041,6 +1101,9 @@ pub(crate) mod tests {
         pub(crate) url: String,
         seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
         notes: std::sync::Arc<std::sync::Mutex<Vec<FakeNote>>>,
+        /// Answer the batch read as a server from before it did: 405, since
+        /// the per-note read's GET route matches the path.
+        no_batch: std::sync::Arc<std::sync::atomic::AtomicBool>,
         pub(crate) pair: BridgeKeyPair,
     }
 
@@ -1060,10 +1123,15 @@ pub(crate) mod tests {
                     snapshot_id: format!("s{i:04}"),
                     body: format!("body text {i}"),
                     gone: false,
+                    headless: false,
+                    head_key: 1,
+                    corrupt: false,
                 })
                 .collect();
             let notes = std::sync::Arc::new(std::sync::Mutex::new(notes));
             let held = std::sync::Arc::clone(&notes);
+            let no_batch = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let batch_gone = std::sync::Arc::clone(&no_batch);
             let session = json!({ "bridge_id": "pair_1", "account_id": "acct_mine",
                 "shared_key_version": 1, "wrapped_shared_key": wrap_for(&pair, "acct_mine", 1) })
             .to_string();
@@ -1081,10 +1149,12 @@ pub(crate) mod tests {
                 }
                 let notes = held.lock().expect("not poisoned");
                 let head = |n: &FakeNote| {
-                    json!({ "note_id": n.id, "snapshot_id": n.snapshot_id, "seal_key": 1,
-                            "ciphertext": encrypt_envelope(n.body.as_bytes(), &[7; 32],
+                    let key = if n.corrupt { [8; 32] } else { [7; 32] };
+                    json!({ "note_id": n.id, "snapshot_id": n.snapshot_id, "seal_key": n.head_key,
+                            "ciphertext": encrypt_envelope(n.body.as_bytes(), &key,
                                 &ad_for_snapshot(&n.id, &n.snapshot_id)).expect("seals") })
                 };
+                let readable = |n: &&FakeNote| !n.gone && !n.headless;
                 let ok = |v: Value| ("200 OK", String::new(), v.to_string());
                 match (method, path) {
                     ("GET", "/api/v1/bridge/session") => ("200 OK", String::new(), session.clone()),
@@ -1096,13 +1166,19 @@ pub(crate) mod tests {
                                 let meta = json!({ "v": 1, "path": n.path, "frontmatter": {},
                                                    "structure": null });
                                 json!({ "note_id": n.id, "access": "shared", "seal_key": 1,
-                                        "head_snapshot_id": n.snapshot_id,
+                                        "head_snapshot_id":
+                                            (!n.headless).then_some(&n.snapshot_id),
                                         "meta": encrypt_envelope(
                                             &serde_json::to_vec(&meta).expect("serialises"),
                                             &[7; 32], &ad_for_note_meta(&n.id)).expect("seals") })
                             })
                             .collect(),
                     )),
+                    ("POST", "/api/v1/bridge/notes/heads")
+                        if batch_gone.load(std::sync::atomic::Ordering::SeqCst) =>
+                    {
+                        ("405 Method Not Allowed", String::new(), String::new())
+                    }
                     ("POST", "/api/v1/bridge/notes/heads") => {
                         let body: Value =
                             serde_json::from_str(&whole[whole.find('{').unwrap_or(0)..])
@@ -1117,14 +1193,14 @@ pub(crate) mod tests {
                         let (now, rest) = wanted.split_at(wanted.len().min(per_response));
                         let heads: Vec<Value> = now
                             .iter()
-                            .filter_map(|id| notes.iter().find(|n| n.id == *id && !n.gone))
+                            .filter_map(|id| notes.iter().filter(readable).find(|n| n.id == *id))
                             .map(head)
                             .collect();
                         ok(json!({ "heads": heads, "remaining": rest }))
                     }
                     ("GET", p) => match p
                         .strip_prefix("/api/v1/bridge/notes/")
-                        .and_then(|id| notes.iter().find(|n| n.id == id && !n.gone))
+                        .and_then(|id| notes.iter().filter(readable).find(|n| n.id == id))
                     {
                         Some(n) => ok(head(n)),
                         None => ("404 Not Found", String::new(), "{}".into()),
@@ -1137,8 +1213,15 @@ pub(crate) mod tests {
                 url,
                 seen,
                 notes,
+                no_batch,
                 pair,
             }
+        }
+
+        /// From now on, answer as a server older than the batch read.
+        pub(crate) fn drop_batch_route(&self) {
+            self.no_batch
+                .store(true, std::sync::atomic::Ordering::SeqCst);
         }
 
         /// A bridge's vault on this server, opened.
@@ -1186,6 +1269,21 @@ pub(crate) mod tests {
         /// Note `i` stays listed, but reads as a deleted note does.
         pub(crate) fn delete(&self, i: usize) {
             self.notes.lock().expect("not poisoned")[i].gone = true;
+        }
+
+        /// Note `i` is listed with no head, as a placeholder with no body is.
+        pub(crate) fn empty(&self, i: usize) {
+            self.notes.lock().expect("not poisoned")[i].headless = true;
+        }
+
+        /// Note `i`'s head will not open with the shared key.
+        pub(crate) fn corrupt(&self, i: usize) {
+            self.notes.lock().expect("not poisoned")[i].corrupt = true;
+        }
+
+        /// Note `i`'s head names key version `key`.
+        pub(crate) fn head_key(&self, i: usize, key: u32) {
+            self.notes.lock().expect("not poisoned")[i].head_key = key;
         }
     }
 
@@ -1250,8 +1348,8 @@ pub(crate) mod tests {
         let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
         let from = server.asked();
         let bodies = vault.bodies(&ids).expect("reads");
-        assert_eq!(bodies.len(), 100);
-        assert_eq!(bodies["n0099"], "body text 99");
+        assert_eq!(bodies.texts.len(), 100);
+        assert_eq!(bodies.texts["n0099"], "body text 99");
         assert_eq!(server.lines_since(from).len(), 4, "30, 30, 30 and 10");
     }
 
@@ -1270,6 +1368,40 @@ pub(crate) mod tests {
         );
     }
 
+    /// A head under a newer key than this session's means the key moved on:
+    /// that is still the reopen signal, not a note to pass over.
+    #[test]
+    fn a_head_under_a_newer_key_still_reads_as_a_rotation() {
+        let server = NoteServer::new(3, usize::MAX);
+        server.head_key(1, 2);
+        let mut vault = server.open();
+        vault.notes().expect("lists");
+        assert!(matches!(
+            vault.bodies(&["n0000", "n0001"]),
+            Err(VaultError::KeyUnopenable)
+        ));
+    }
+
+    /// A note listed with no head has no body to read, as the per-note read
+    /// answers: it is not asked for.
+    #[test]
+    fn a_note_listed_without_a_head_is_not_asked_for() {
+        let server = NoteServer::new(3, usize::MAX);
+        server.empty(1);
+        let mut vault = server.open();
+        vault.notes().expect("lists");
+        let read = vault.bodies(&["n0000", "n0001", "n0002"]).expect("reads");
+        assert!(!server.last_request().contains("n0001"));
+        let mut got: Vec<&str> = read.texts.keys().map(String::as_str).collect();
+        got.sort_unstable();
+        assert_eq!((got, read.unreadable), (vec!["n0000", "n0002"], 0));
+        // The per-note read of it answers as for a deleted note.
+        assert!(matches!(
+            vault.body("n0001"),
+            Err(VaultError::NoSuchNote(_))
+        ));
+    }
+
     /// A note gone since the listing is left out; the rest are read.
     #[test]
     fn a_note_gone_since_the_listing_is_left_out_of_a_batch() {
@@ -1278,7 +1410,7 @@ pub(crate) mod tests {
         let mut vault = server.open();
         vault.notes().expect("lists");
         let bodies = vault.bodies(&["n0000", "n0001", "n0002"]).expect("reads");
-        let mut got: Vec<&str> = bodies.keys().map(String::as_str).collect();
+        let mut got: Vec<&str> = bodies.texts.keys().map(String::as_str).collect();
         got.sort_unstable();
         assert_eq!(got, ["n0000", "n0002"]);
     }

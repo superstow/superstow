@@ -218,6 +218,7 @@ fn run_tool(
             let n = limit(args);
             let notes = vault.notes()?.to_vec();
             let mut hits = Vec::new();
+            let mut unreadable = 0;
             // A batch read's worth at a time, so a search that has its hits
             // early reads no further.
             'notes: for chunk in notes.chunks(HEADS_PER_REQUEST) {
@@ -238,12 +239,15 @@ fn run_tool(
                     .filter(|(_, head)| !terms.iter().all(|t| head.contains(t)))
                     .map(|(note, _)| note.note_id.as_str())
                     .collect();
-                // A note deleted since the listing is left out. Any other
-                // failure ends the search: answering that nothing matched
-                // when notes went unread would be a wrong answer.
+                // A note deleted since the listing is left out, and one that
+                // will not open is counted and said. A failed request ends
+                // the search: answering that nothing matched when notes went
+                // unread would be a wrong answer.
                 let bodies = vault.bodies(&unmatched)?;
+                unreadable += bodies.unreadable;
                 for (note, head) in chunk.iter().zip(&heads) {
                     let body = bodies
+                        .texts
                         .get(&note.note_id)
                         .map(|b| b.to_lowercase())
                         .unwrap_or_default();
@@ -259,10 +263,14 @@ fn run_tool(
                     }
                 }
             }
-            Ok(if hits.is_empty() {
-                "No shared note matches.".into()
-            } else {
-                hits.join("\n")
+            Ok(match (hits.is_empty(), unreadable) {
+                (true, 0) => "No shared note matches.".into(),
+                (true, n) => {
+                    format!("No match in the notes that could be read; {n} could not be read.")
+                }
+                (false, 0) => hits.join("\n"),
+                (false, 1) => format!("{}\n\n1 shared note could not be read.", hits.join("\n")),
+                (false, n) => format!("{}\n\n{n} shared notes could not be read.", hits.join("\n")),
             })
         }
         "propose_note" => {
@@ -623,6 +631,62 @@ mod tests {
         );
         // It stopped at the refusal rather than ask on.
         assert_eq!(asked.len(), 5, "{asked:?}");
+    }
+
+    /// A server from before the batch read answers it 405 (its per-note GET
+    /// route matches the path): the agent is told to update the server.
+    #[test]
+    fn a_search_on_an_older_server_says_to_update_it() {
+        let server = NoteServer::new(5, usize::MAX);
+        server.drop_batch_route();
+        let mut b = on(&server);
+        let (text, is_error, _) = run(&mut b, "search_notes", json!({ "query": "absent" }));
+        assert!(is_error, "{text}");
+        assert!(text.contains("older than this bridge"), "{text}");
+    }
+
+    /// A note whose head will not open is passed over and counted, and the
+    /// search goes on: no reopen, no second pass.
+    #[test]
+    fn notes_that_will_not_open_are_counted_not_fatal() {
+        let server = NoteServer::new(250, usize::MAX);
+        server.corrupt(7);
+        server.head_key(9, 0);
+        server.edit(200, "an absent friend");
+        let mut b = on(&server);
+        let (text, is_error, asked) = run(&mut b, "search_notes", json!({ "query": "absent" }));
+        assert!(!is_error, "{text}");
+        assert_eq!(
+            text,
+            "notes/n0200  (n0200)\n\n2 shared notes could not be read."
+        );
+        assert_eq!(
+            tally(&asked),
+            [("heads", 3), ("listing", 1), ("session", 1)].into()
+        );
+
+        // With nothing found, it does not claim nothing matched.
+        let server = NoteServer::new(250, usize::MAX);
+        server.corrupt(7);
+        let mut b = on(&server);
+        let (text, is_error, _) = run(&mut b, "search_notes", json!({ "query": "absent" }));
+        assert!(!is_error, "{text}");
+        assert_eq!(
+            text,
+            "No match in the notes that could be read; 1 could not be read."
+        );
+    }
+
+    /// Reading a note that will not open says so, without reopening the vault.
+    #[test]
+    fn a_read_of_a_note_that_will_not_open_says_so() {
+        let server = NoteServer::new(3, usize::MAX);
+        server.corrupt(1);
+        let mut b = on(&server);
+        let (text, is_error, asked) = run(&mut b, "read_note", json!({ "note": "n0001" }));
+        assert!(is_error, "{text}");
+        assert!(text.contains("n0001 could not be opened"), "{text}");
+        assert_eq!(tally(&asked)["session"], 1, "{asked:?}");
     }
 
     /// A note deleted while the search runs is passed over, not an error.

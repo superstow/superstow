@@ -102,8 +102,15 @@ pub struct SharedNote {
     pub access: String,
     pub seal_key: u32,
     /// The note's current head, so a body already read at it need not be
-    /// fetched again. None for a note with no body yet.
-    pub head_snapshot_id: Option<String>,
+    /// fetched again. `Some(None)` for a note with no body yet; `None` from a
+    /// server too old to say, which must not read as "no body".
+    #[serde(default, deserialize_with = "named")]
+    pub head_snapshot_id: Option<Option<String>>,
+}
+
+/// A field that is there, `null` included, as `Some`; absent is the default.
+fn named<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(d).map(Some)
 }
 
 #[derive(Debug, Clone, Deserialize)]
