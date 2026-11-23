@@ -104,6 +104,39 @@ async fn note(app: &axum::Router, session: &str, id: &str, access: &str) {
     assert_eq!(status, StatusCode::CREATED, "{body}");
 }
 
+/// Change a note through the browser's batch write, at its current version.
+async fn change(app: &axum::Router, session: &str, id: &str, fields: Value) {
+    let (_, all) = send(
+        app,
+        Method::GET,
+        "/api/v1/account/notes",
+        Auth::Session(session),
+        None,
+    )
+    .await;
+    let version = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["note_id"] == json!(id))
+        .unwrap()["meta_version"]
+        .clone();
+    let mut change = json!({ "note_id": id, "expected_version": version });
+    change
+        .as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    let (status, body) = send(
+        app,
+        Method::POST,
+        "/api/v1/notes/batch",
+        Auth::Session(session),
+        Some(json!({ "notes": [change] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
 async fn paid_until_2099(db: &superstow_db::DbPool, account: &str) {
     sqlx::query(
         "UPDATE accounts SET paid_through_at = '2099-01-01T00:00:00Z' WHERE account_id = ?",
@@ -552,13 +585,28 @@ async fn the_listing_names_each_notes_head() {
 /// answer cannot tell them apart.
 #[tokio::test]
 async fn a_bridge_reads_several_heads_and_nothing_it_may_not() {
-    let app = build_router(AppState::for_tests(test_pool().await));
+    let db = test_pool().await;
+    let app = build_router(AppState::for_tests(db.clone()));
     let (session, account) = signup(&app).await;
     note(&app, &session, "note_shared21", "shared").await;
     note(&app, &session, "note_trusted21", "trusted").await;
     note(&app, &session, "note_private21", "private").await;
     let (other_session, _) = signup(&app).await;
     note(&app, &other_session, "note_theirs21", "shared").await;
+    // Shared, then put in the trash.
+    note(&app, &session, "note_trashed21", "shared").await;
+    change(&app, &session, "note_trashed21", json!({ "trashed": true })).await;
+    // Shared, but its newest head is sealed under the content key. The API
+    // refuses to make one, so it is written directly: the read must pick the
+    // head first and then refuse it, never fall back to the older shared one.
+    note(&app, &session, "note_unsealed21", "shared").await;
+    sqlx::query(
+        "INSERT INTO snapshots (snapshot_id, note_id, payload, created_at, seal_key) \
+         VALUES ('snap_unsealed21', 'note_unsealed21', 'bmV3', '2999-01-01T00:00:00Z', 0)",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
     let (_, token) = approved_bridge(&app, &session, &account).await;
     let heads = |ids: Value| {
         let app = app.clone();
@@ -608,10 +656,28 @@ async fn a_bridge_reads_several_heads_and_nothing_it_may_not() {
     // Each refused note answers exactly as a note that does not exist.
     let (_, missing) = heads(json!(["note_missing21"])).await;
     assert_eq!(missing, json!({ "heads": [], "remaining": [] }));
-    for refused in ["note_private21", "note_theirs21"] {
+    for refused in [
+        "note_private21",
+        "note_theirs21",
+        "note_trashed21",
+        "note_unsealed21",
+    ] {
         let (status, got) = heads(json!([refused])).await;
         assert_eq!((status, &got), (StatusCode::OK, &missing), "{refused}");
+        // And the per-note read refuses it the same way.
+        let (status, _) = send(
+            &app,
+            Method::GET,
+            &format!("/api/v1/bridge/notes/{refused}"),
+            Auth::Bridge(&token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{refused}");
     }
+    // Nothing asked for, nothing answered.
+    let (status, got) = heads(json!([])).await;
+    assert_eq!((status, &got), (StatusCode::OK, &missing));
 
     // A session is not a bridge token, and a batch has a ceiling.
     let (status, _) = send(
