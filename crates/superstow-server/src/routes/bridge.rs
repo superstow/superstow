@@ -6,8 +6,9 @@
 //!   poll it with the secret only it holds. Rate-limited per IP.
 //! - **An approved bridge** (`Authorization: Bridge <token>`): its session and
 //!   wrapped shared key, the shared notes, a shared note's head (or several
-//!   at once), and the shared rules. Nothing private is reachable here; the queries filter on
-//!   the note's level and key, not on anything the bridge sends.
+//!   at once), and the shared rules. Nothing private is reachable here; the
+//!   queries filter on the note's level and key, not on anything the bridge
+//!   sends.
 //! - **The signed-in browser** (the normal session): find a request by its
 //!   fingerprint, approve it, list and revoke bridges. There is no deny: a
 //!   request belongs to no account until one approves it, and anyone who has
