@@ -431,6 +431,28 @@ mod tests {
         assert!(text(Some(0), false).ends_with("Try again in 1 second."));
     }
 
+    /// The server reads a bridge's version from exactly this header, so its
+    /// format is pinned here (the server's tests parse the same shape).
+    #[test]
+    fn every_request_names_the_bridge_and_its_version() {
+        let (url, seen) = fake::serve_recorded(vec![]);
+        let client = Client::new(&url, Some("pair_1.secret".into())).expect("loopback");
+        let _ = client.notes();
+        let seen = seen.lock().expect("not poisoned");
+        let ua = seen[0]
+            .lines()
+            .find_map(|l| {
+                l.to_ascii_lowercase()
+                    .starts_with("user-agent:")
+                    .then(|| l[11..].trim().to_string())
+            })
+            .expect("a User-Agent header");
+        assert_eq!(
+            ua,
+            format!("superstow-bridge/{}", env!("CARGO_PKG_VERSION"))
+        );
+    }
+
     #[test]
     fn only_https_or_loopback_http_is_accepted() {
         for ok in [
