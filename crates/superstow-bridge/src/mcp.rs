@@ -7,6 +7,7 @@ use std::io::{BufRead, Write};
 
 use serde_json::{json, Map, Value};
 
+use crate::api::HEADS_PER_REQUEST;
 use crate::vault::{Provenance, Vault, VaultError};
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -217,33 +218,44 @@ fn run_tool(
             let n = limit(args);
             let notes = vault.notes()?.to_vec();
             let mut hits = Vec::new();
-            for note in notes {
-                let head = format!(
-                    "{} {}",
-                    note.path.as_deref().unwrap_or(""),
-                    Value::Object(note.frontmatter.clone())
-                )
-                .to_lowercase();
-                let body = if terms.iter().all(|t| head.contains(t)) {
-                    String::new()
-                } else {
-                    // A note deleted since the listing is passed over. Any
-                    // other failure ends the search: answering that nothing
-                    // matched when notes went unread would be a wrong answer.
-                    match vault.body(&note.note_id) {
-                        Ok(b) => b.text.to_lowercase(),
-                        Err(VaultError::NoSuchNote(_)) => String::new(),
-                        Err(e) => return Err(e),
-                    }
-                };
-                if terms.iter().all(|t| head.contains(t) || body.contains(t)) {
-                    hits.push(format!(
-                        "{}  ({})",
-                        note.path.as_deref().unwrap_or("(unfiled)"),
-                        note.note_id
-                    ));
-                    if hits.len() >= n {
-                        break;
+            // A batch read's worth at a time, so a search that has its hits
+            // early reads no further.
+            'notes: for chunk in notes.chunks(HEADS_PER_REQUEST) {
+                let heads: Vec<String> = chunk
+                    .iter()
+                    .map(|note| {
+                        format!(
+                            "{} {}",
+                            note.path.as_deref().unwrap_or(""),
+                            Value::Object(note.frontmatter.clone())
+                        )
+                        .to_lowercase()
+                    })
+                    .collect();
+                let unmatched: Vec<&str> = chunk
+                    .iter()
+                    .zip(&heads)
+                    .filter(|(_, head)| !terms.iter().all(|t| head.contains(t)))
+                    .map(|(note, _)| note.note_id.as_str())
+                    .collect();
+                // A note deleted since the listing is left out. Any other
+                // failure ends the search: answering that nothing matched
+                // when notes went unread would be a wrong answer.
+                let bodies = vault.bodies(&unmatched)?;
+                for (note, head) in chunk.iter().zip(&heads) {
+                    let body = bodies
+                        .get(&note.note_id)
+                        .map(|b| b.to_lowercase())
+                        .unwrap_or_default();
+                    if terms.iter().all(|t| head.contains(t) || body.contains(t)) {
+                        hits.push(format!(
+                            "{}  ({})",
+                            note.path.as_deref().unwrap_or("(unfiled)"),
+                            note.note_id
+                        ));
+                        if hits.len() >= n {
+                            break 'notes;
+                        }
                     }
                 }
             }
@@ -518,12 +530,89 @@ mod tests {
         )
     }
 
+    /// The kinds of request among `asked`, counted.
+    fn tally(asked: &[String]) -> std::collections::BTreeMap<&str, usize> {
+        let mut kinds = std::collections::BTreeMap::new();
+        for line in asked {
+            let kind = match line.as_str() {
+                "GET /api/v1/bridge/session" => "session",
+                "GET /api/v1/bridge/notes" => "listing",
+                "POST /api/v1/bridge/notes/heads" => "heads",
+                l if l.starts_with("GET /api/v1/bridge/notes/") => "one note",
+                _ => "other",
+            };
+            *kinds.entry(kind).or_insert(0) += 1;
+        }
+        kinds
+    }
+
+    /// A search reads the bodies it needs a hundred to a request, and none it
+    /// already holds at their current head.
+    #[test]
+    fn a_search_over_500_notes_costs_a_handful_of_requests() {
+        let server = NoteServer::new(500, usize::MAX);
+        let mut b = on(&server);
+        let search = json!({ "query": "absent" });
+        let (text, is_error, asked) = run(&mut b, "search_notes", search.clone());
+        assert_eq!(
+            (text.as_str(), is_error),
+            ("No shared note matches.", false)
+        );
+        let cold = tally(&asked);
+        assert_eq!(
+            cold,
+            [("heads", 5), ("listing", 1), ("session", 1)].into(),
+            "cold"
+        );
+
+        // Again within the listing's few seconds: nothing to ask.
+        let (_, _, asked) = run(&mut b, "search_notes", search.clone());
+        assert_eq!(asked, Vec::<String>::new(), "warm");
+
+        // Again later: the listing only, every head unmoved.
+        b.vault.as_mut().expect("opened").expire_listing();
+        let (_, _, asked) = run(&mut b, "search_notes", search.clone());
+        assert_eq!(tally(&asked), [("listing", 1)].into(), "warm, relisted");
+
+        // A note edited since is read again, and found.
+        server.edit(321, "now it mentions an absent friend");
+        b.vault.as_mut().expect("opened").expire_listing();
+        let (text, _, asked) = run(&mut b, "search_notes", search);
+        assert_eq!(tally(&asked), [("heads", 1), ("listing", 1)].into());
+        assert_eq!(text, "notes/n0321  (n0321)");
+    }
+
+    /// A search that has its hits stops reading.
+    #[test]
+    fn a_search_reads_no_further_than_its_hits() {
+        let server = NoteServer::new(500, usize::MAX);
+        let mut b = on(&server);
+        let (text, _, asked) = run(
+            &mut b,
+            "search_notes",
+            json!({ "query": "body text", "limit": 5 }),
+        );
+        assert_eq!(text.lines().count(), 5, "{text}");
+        assert_eq!(tally(&asked)["heads"], 1);
+    }
+
+    /// After a search, reading a note it read costs nothing.
+    #[test]
+    fn a_read_after_a_search_costs_no_request() {
+        let server = NoteServer::new(500, usize::MAX);
+        let mut b = on(&server);
+        run(&mut b, "search_notes", json!({ "query": "absent" }));
+        let (text, _, asked) = run(&mut b, "read_note", json!({ "note": "n0499" }));
+        assert!(text.contains("body text 499"), "{text}");
+        assert_eq!(asked, Vec::<String>::new());
+    }
+
     /// A search that could not read every note it had to says so, rather than
     /// answer that nothing matched.
     #[test]
     fn a_failed_read_ends_the_search_with_the_error() {
-        // The session, the listing and five reads, then refused.
-        let server = NoteServer::new(20, 7);
+        // The session, the listing and two batches, then refused.
+        let server = NoteServer::new(500, 4);
         let mut b = on(&server);
         let (text, is_error, _) = run(&mut b, "search_notes", json!({ "query": "absent" }));
         assert!(is_error, "{text}");

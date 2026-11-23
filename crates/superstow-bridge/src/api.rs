@@ -94,9 +94,23 @@ pub struct SharedNote {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct SharedSnapshot {
+    pub note_id: String,
     pub snapshot_id: String,
     pub ciphertext: String,
     pub seal_key: u32,
+}
+
+/// The most notes one batch read may name: the server's limit.
+pub const HEADS_PER_REQUEST: usize = 100;
+
+/// The answer to a batch read.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SharedHeads {
+    /// The heads of the notes asked for that this bridge may read; a note it
+    /// may not read, or that is gone, is left out.
+    pub heads: Vec<SharedSnapshot>,
+    /// The ids the response did not get to before it was full: ask again.
+    pub remaining: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -196,6 +210,12 @@ impl Client {
 
     pub fn snapshot(&self, note_id: &str) -> Result<SharedSnapshot, ApiError> {
         self.call("GET", &format!("/bridge/notes/{note_id}"), None)
+    }
+
+    /// The heads of up to [`HEADS_PER_REQUEST`] notes in one request.
+    pub fn heads(&self, note_ids: &[&str]) -> Result<SharedHeads, ApiError> {
+        let body = serde_json::json!({ "note_ids": note_ids });
+        self.call("POST", "/bridge/notes/heads", Some(&body))
     }
 
     pub fn shared_rules(&self) -> Result<Option<SharedDoc>, ApiError> {

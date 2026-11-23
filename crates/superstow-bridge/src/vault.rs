@@ -5,7 +5,7 @@
 //! bodies, and seals what the agent proposes. Private notes never reach it,
 //! and would not open if they did.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -17,7 +17,7 @@ use superstow_crypto::{
 };
 use zeroize::Zeroizing;
 
-use crate::api::{ApiError, Client, SharedSnapshot};
+use crate::api::{ApiError, Client, SharedSnapshot, HEADS_PER_REQUEST};
 
 /// How long a listing is trusted before it is fetched again. An agent's tool
 /// calls come in bursts; this keeps a burst to one listing without letting a
@@ -303,6 +303,70 @@ impl Vault {
             Err(e) => return Err(e.into()),
         };
         self.keep(note_id, snap)
+    }
+
+    /// The current bodies of `note_ids`, by id: those held at the listed head
+    /// from memory, the rest read [`HEADS_PER_REQUEST`] to a request. A note
+    /// gone since the listing is left out; any other failure is returned, so a
+    /// caller never mistakes notes it could not read for notes without a match.
+    pub fn bodies(&mut self, note_ids: &[&str]) -> Result<HashMap<String, String>, VaultError> {
+        let mut out = HashMap::with_capacity(note_ids.len());
+        let mut wanted = Vec::new();
+        for &id in note_ids {
+            match self.held_at_head(id) {
+                Some(held) => {
+                    out.insert(id.to_string(), held.text);
+                }
+                None => wanted.push(id),
+            }
+        }
+        for chunk in wanted.chunks(HEADS_PER_REQUEST) {
+            let mut pending: HashSet<&str> = chunk.iter().copied().collect();
+            while !pending.is_empty() {
+                let asked: Vec<&str> = chunk
+                    .iter()
+                    .copied()
+                    .filter(|id| pending.contains(id))
+                    .collect();
+                let got = self.client.heads(&asked).map_err(|e| match e {
+                    // No such route: a server older than this bridge.
+                    ApiError::NotFound => VaultError::Invalid(
+                        "this superstow server is older than this bridge and cannot search; \
+                         update the server"
+                            .into(),
+                    ),
+                    e => e.into(),
+                })?;
+                for snap in got.heads {
+                    // Only what was asked for. The id is bound into what the
+                    // head was sealed with, so another note's head would not
+                    // open under it anyway.
+                    let Some(&id) = pending.get(snap.note_id.as_str()) else {
+                        continue;
+                    };
+                    let body = self.keep(id, snap)?;
+                    out.insert(id.to_string(), body.text);
+                }
+                let rest: HashSet<&str> = got
+                    .remaining
+                    .iter()
+                    .filter_map(|r| pending.get(r.as_str()).copied())
+                    .collect();
+                // Each answer must get further, or a server could keep this
+                // bridge asking forever.
+                if rest.len() >= pending.len() {
+                    return Err(ApiError::BadResponse.into());
+                }
+                pending = rest;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Forget when the listing was fetched, so the next call fetches it.
+    #[cfg(test)]
+    pub(crate) fn expire_listing(&mut self) {
+        self.listed_at = None;
     }
 
     /// Open a head the server sent for `note_id` and hold its body.
@@ -1173,6 +1237,50 @@ pub(crate) mod tests {
         let from = server.asked();
         vault.body("n0001").expect("reads");
         assert_eq!(server.lines_since(from), ["GET /api/v1/bridge/notes/n0001"]);
+    }
+
+    /// Ids a full response did not get to are asked for again until every
+    /// note is read.
+    #[test]
+    fn heads_a_response_did_not_reach_are_asked_for_again() {
+        let server = NoteServer::with(100, usize::MAX, 30);
+        let mut vault = server.open();
+        vault.notes().expect("lists");
+        let ids: Vec<String> = (0..100).map(|i| format!("n{i:04}")).collect();
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let from = server.asked();
+        let bodies = vault.bodies(&ids).expect("reads");
+        assert_eq!(bodies.len(), 100);
+        assert_eq!(bodies["n0099"], "body text 99");
+        assert_eq!(server.lines_since(from).len(), 4, "30, 30, 30 and 10");
+    }
+
+    /// A server that answers a batch with nothing and names every id as not
+    /// reached is refused, not asked again forever.
+    #[test]
+    fn a_batch_that_makes_no_progress_is_refused() {
+        let server = NoteServer::with(5, usize::MAX, 0);
+        let mut vault = server.open();
+        vault.notes().expect("lists");
+        let refused = vault.bodies(&["n0001", "n0002"]);
+        assert!(
+            matches!(refused, Err(VaultError::Api(ApiError::BadResponse))),
+            "{:?}",
+            refused.err()
+        );
+    }
+
+    /// A note gone since the listing is left out; the rest are read.
+    #[test]
+    fn a_note_gone_since_the_listing_is_left_out_of_a_batch() {
+        let server = NoteServer::new(3, usize::MAX);
+        server.delete(1);
+        let mut vault = server.open();
+        vault.notes().expect("lists");
+        let bodies = vault.bodies(&["n0000", "n0001", "n0002"]).expect("reads");
+        let mut got: Vec<&str> = bodies.keys().map(String::as_str).collect();
+        got.sort_unstable();
+        assert_eq!(got, ["n0000", "n0002"]);
     }
 
     /// A rotation the server hides from this bridge: it holds version 1, and the
