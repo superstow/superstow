@@ -216,6 +216,9 @@ struct Live {
     install: version::Install,
     /// This run has told the agent a newer bridge is out: once a run is enough.
     update_told: bool,
+    /// This run has logged that a newer bridge is out, once, however often
+    /// the vault is opened again.
+    update_logged: bool,
 }
 
 impl Live {
@@ -396,14 +399,8 @@ impl Live {
                         "superstow-bridge: connected to account {}",
                         v.account_hint()
                     );
-                    if let Some(latest) = v
-                        .latest_bridge_version()
-                        .filter(|l| version::is_newer(l, version::THIS_VERSION))
-                    {
-                        eprintln!(
-                            "superstow-bridge: a newer bridge is available: {latest} (this one is {})",
-                            version::THIS_VERSION
-                        );
+                    if let Some(line) = self.take_update_log(v.latest_bridge_version()) {
+                        eprintln!("{line}");
                     }
                     self.disconnected = false;
                     let mut changed = false;
@@ -507,6 +504,19 @@ impl Live {
         // A failed save only means the notice is shown again next run.
         let _ = self.save();
         Some(notice)
+    }
+
+    /// The log line saying a newer bridge is out, once a run.
+    fn take_update_log(&mut self, latest: Option<&str>) -> Option<String> {
+        if self.update_logged {
+            return None;
+        }
+        let latest = latest.filter(|l| version::is_newer(l, version::THIS_VERSION))?;
+        self.update_logged = true;
+        Some(format!(
+            "superstow-bridge: a newer bridge is available: {latest} (this one is {})",
+            version::THIS_VERSION
+        ))
     }
 
     /// That a newer bridge is out and how to move to it, once a run. Not kept
@@ -623,6 +633,7 @@ fn main() -> ExitCode {
         // answer costs a wrong hint, so nothing here relies on it.
         install: version::install_of(std::env::current_exe().ok().as_deref()), // nosemgrep: rust.lang.security.current-exe.current-exe
         update_told: false,
+        update_logged: false,
     };
 
     match cli.command {
@@ -758,6 +769,7 @@ mod tests {
             connecting: false,
             install: version::Install::Source,
             update_told: false,
+            update_logged: false,
         }
     }
 
@@ -856,6 +868,9 @@ mod tests {
         mcp::Backend::reset(&mut first);
         first.advance().unwrap();
         assert!(mcp::Backend::take_notice(&mut first).is_none());
+        // The log line went out at the first open, and not again at the reopen.
+        assert!(first.update_logged);
+        assert_eq!(first.take_update_log(Some("99.0.0")), None);
 
         // The next run is bound already, so it says only this, for a source build.
         let mut again = live(dir.path(), state::load(dir.path()).unwrap().unwrap());
@@ -896,7 +911,25 @@ mod tests {
             let mut live = live(dir.path(), state);
             live.advance().unwrap();
             assert_eq!(mcp::Backend::take_notice(&mut live), None, "{latest:?}");
+            assert!(!live.update_logged, "{latest:?}");
         }
+    }
+
+    /// The log line names both versions, and only a newer one uses it up.
+    #[test]
+    fn the_newer_bridge_log_line_goes_out_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut live = live(dir.path(), State::new("http://127.0.0.1:1"));
+        assert_eq!(live.take_update_log(None), None);
+        assert_eq!(live.take_update_log(Some(version::THIS_VERSION)), None);
+        assert_eq!(
+            live.take_update_log(Some("99.0.0")),
+            Some(format!(
+                "superstow-bridge: a newer bridge is available: 99.0.0 (this one is {})",
+                version::THIS_VERSION
+            ))
+        );
+        assert_eq!(live.take_update_log(Some("99.0.0")), None);
     }
 
     /// The highest key a bridge has opened survives a restart, so a server
