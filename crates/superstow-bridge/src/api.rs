@@ -248,6 +248,17 @@ pub mod fake {
     pub fn serve_with(
         answer: impl Fn(&str, &str, &str) -> (&'static str, String) + Send + 'static,
     ) -> (String, Arc<Mutex<Vec<String>>>) {
+        serve_headed(move |method, path, whole| {
+            let (status, text) = answer(method, path, whole);
+            (status, String::new(), text)
+        })
+    }
+
+    /// As `serve_with`, with header lines (each ending `\r\n`) to add to the
+    /// answer, for a test of what a response's headers say.
+    pub fn serve_headed(
+        answer: impl Fn(&str, &str, &str) -> (&'static str, String, String) + Send + 'static,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let saw = Arc::clone(&seen);
         let listener = TcpListener::bind("127.0.0.1:0").expect("binds");
@@ -279,10 +290,10 @@ pub mod fake {
                 let _ = reader.read_exact(&mut body);
                 whole.push_str(&String::from_utf8_lossy(&body));
                 saw.lock().expect("not poisoned").push(whole.clone());
-                let (status, text) = answer(&method, &path, &whole);
+                let (status, headers, text) = answer(&method, &path, &whole);
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{headers}\
                      Content-Length: {}\r\nConnection: close\r\n\r\n{text}",
                     text.len()
                 );

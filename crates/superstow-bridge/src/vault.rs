@@ -929,6 +929,155 @@ pub(crate) mod tests {
         crate::api::fake::serve(all)
     }
 
+    /// One note on a [`NoteServer`].
+    struct FakeNote {
+        id: String,
+        path: String,
+        snapshot_id: String,
+        body: String,
+        /// Listed, but its head answers as a deleted note's does.
+        gone: bool,
+    }
+
+    /// A server holding `n` shared notes at `notes/n0000`.., with bodies "body
+    /// text i", sealed as the browser seals them under shared key 1. It counts
+    /// what it is asked, and once `budget` requests have been made it answers
+    /// every request as the per-bridge limiter does, waiting 17 seconds.
+    pub(crate) struct NoteServer {
+        pub(crate) url: String,
+        seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        notes: std::sync::Arc<std::sync::Mutex<Vec<FakeNote>>>,
+        pub(crate) pair: BridgeKeyPair,
+    }
+
+    impl NoteServer {
+        pub(crate) fn new(n: usize, budget: usize) -> Self {
+            Self::with(n, budget, usize::MAX)
+        }
+
+        /// As `new`, answering at most `per_response` heads to a batch, as a
+        /// server whose response budget filled would.
+        pub(crate) fn with(n: usize, budget: usize, per_response: usize) -> Self {
+            let pair = BridgeKeyPair::generate();
+            let notes: Vec<FakeNote> = (0..n)
+                .map(|i| FakeNote {
+                    id: format!("n{i:04}"),
+                    path: format!("notes/n{i:04}"),
+                    snapshot_id: format!("s{i:04}"),
+                    body: format!("body text {i}"),
+                    gone: false,
+                })
+                .collect();
+            let notes = std::sync::Arc::new(std::sync::Mutex::new(notes));
+            let held = std::sync::Arc::clone(&notes);
+            let session = json!({ "bridge_id": "pair_1", "account_id": "acct_mine",
+                "shared_key_version": 1, "wrapped_shared_key": wrap_for(&pair, "acct_mine", 1) })
+            .to_string();
+            let asked = std::sync::atomic::AtomicUsize::new(0);
+            let (url, seen) = crate::api::fake::serve_headed(move |method, path, whole| {
+                if asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= budget {
+                    return (
+                        "429 Too Many Requests",
+                        "Retry-After: 17\r\n".into(),
+                        json!({ "code": "rate_limited",
+                                "message": "too many requests from this bridge",
+                                "details": { "retry_after_secs": 17 } })
+                        .to_string(),
+                    );
+                }
+                let notes = held.lock().expect("not poisoned");
+                let head = |n: &FakeNote| {
+                    json!({ "note_id": n.id, "snapshot_id": n.snapshot_id, "seal_key": 1,
+                            "ciphertext": encrypt_envelope(n.body.as_bytes(), &[7; 32],
+                                &ad_for_snapshot(&n.id, &n.snapshot_id)).expect("seals") })
+                };
+                let ok = |v: Value| ("200 OK", String::new(), v.to_string());
+                match (method, path) {
+                    ("GET", "/api/v1/bridge/session") => ("200 OK", String::new(), session.clone()),
+                    ("GET", "/api/v1/bridge/rules") => ok(Value::Null),
+                    ("GET", "/api/v1/bridge/notes") => ok(Value::Array(
+                        notes
+                            .iter()
+                            .map(|n| {
+                                let meta = json!({ "v": 1, "path": n.path, "frontmatter": {},
+                                                   "structure": null });
+                                json!({ "note_id": n.id, "access": "shared", "seal_key": 1,
+                                        "head_snapshot_id": n.snapshot_id,
+                                        "meta": encrypt_envelope(
+                                            &serde_json::to_vec(&meta).expect("serialises"),
+                                            &[7; 32], &ad_for_note_meta(&n.id)).expect("seals") })
+                            })
+                            .collect(),
+                    )),
+                    ("POST", "/api/v1/bridge/notes/heads") => {
+                        let body: Value =
+                            serde_json::from_str(&whole[whole.find('{').unwrap_or(0)..])
+                                .unwrap_or(Value::Null);
+                        let wanted: Vec<&str> = body["note_ids"]
+                            .as_array()
+                            .map(|a| a.iter().filter_map(Value::as_str).collect())
+                            .unwrap_or_default();
+                        if wanted.len() > 100 {
+                            return ("400 Bad Request", String::new(), "{}".into());
+                        }
+                        let (now, rest) = wanted.split_at(wanted.len().min(per_response));
+                        let heads: Vec<Value> = now
+                            .iter()
+                            .filter_map(|id| notes.iter().find(|n| n.id == *id && !n.gone))
+                            .map(head)
+                            .collect();
+                        ok(json!({ "heads": heads, "remaining": rest }))
+                    }
+                    ("GET", p) => match p
+                        .strip_prefix("/api/v1/bridge/notes/")
+                        .and_then(|id| notes.iter().find(|n| n.id == id && !n.gone))
+                    {
+                        Some(n) => ok(head(n)),
+                        None => ("404 Not Found", String::new(), "{}".into()),
+                    },
+                    ("POST", "/api/v1/bridge/proposals") => ok(json!({ "status": "pending" })),
+                    _ => ("404 Not Found", String::new(), "{}".into()),
+                }
+            });
+            Self {
+                url,
+                seen,
+                notes,
+                pair,
+            }
+        }
+
+        /// A bridge's vault on this server, opened.
+        pub(crate) fn open(&self) -> Vault {
+            Vault::open(
+                Client::new(&self.url, Some("pair_1.secret".into())).expect("loopback"),
+                &self.pair,
+                None,
+                0,
+                Some(APPROVED),
+            )
+            .expect("opens")
+        }
+
+        /// How many requests it has been asked.
+        pub(crate) fn asked(&self) -> usize {
+            self.seen.lock().expect("not poisoned").len()
+        }
+
+        /// The request lines asked since `from` requests, method and path.
+        pub(crate) fn lines_since(&self, from: usize) -> Vec<String> {
+            self.seen.lock().expect("not poisoned")[from..]
+                .iter()
+                .map(|r| r.split_whitespace().take(2).collect::<Vec<_>>().join(" "))
+                .collect()
+        }
+
+        /// Note `i` stays listed, but reads as a deleted note does.
+        pub(crate) fn delete(&self, i: usize) {
+            self.notes.lock().expect("not poisoned")[i].gone = true;
+        }
+    }
+
     /// A rotation the server hides from this bridge: it holds version 1, and the
     /// server goes on showing it version 1 and its real wrap. The bridge cannot tell,
     /// so it opens, and it goes on sealing where a disconnected bridge can read. The

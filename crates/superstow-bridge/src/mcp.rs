@@ -227,10 +227,14 @@ fn run_tool(
                 let body = if terms.iter().all(|t| head.contains(t)) {
                     String::new()
                 } else {
-                    vault
-                        .body(&note.note_id)
-                        .map(|b| b.text.to_lowercase())
-                        .unwrap_or_default()
+                    // A note deleted since the listing is passed over. Any
+                    // other failure ends the search: answering that nothing
+                    // matched when notes went unread would be a wrong answer.
+                    match vault.body(&note.note_id) {
+                        Ok(b) => b.text.to_lowercase(),
+                        Err(VaultError::NoSuchNote(_)) => String::new(),
+                        Err(e) => return Err(e),
+                    }
                 };
                 if terms.iter().all(|t| head.contains(t) || body.contains(t)) {
                     hits.push(format!(
@@ -350,6 +354,7 @@ pub fn serve(backend: &mut dyn Backend) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vault::tests::NoteServer;
 
     struct NotConnected;
     impl Backend for NotConnected {
@@ -481,6 +486,60 @@ mod tests {
             "{res}"
         );
         assert_eq!(b.opened, 2);
+    }
+
+    /// A bridge on a [`NoteServer`], opened on its first tool call.
+    struct OnServer<'a> {
+        server: &'a NoteServer,
+        vault: Option<Vault>,
+    }
+    impl Backend for OnServer<'_> {
+        fn vault(&mut self) -> Result<&mut Vault, String> {
+            Ok(self.vault.get_or_insert_with(|| self.server.open()))
+        }
+    }
+
+    fn on(server: &NoteServer) -> OnServer<'_> {
+        OnServer {
+            server,
+            vault: None,
+        }
+    }
+
+    /// Call `tool`, returning its text, whether it is an error, and the
+    /// requests the server was asked meanwhile.
+    fn run(b: &mut OnServer<'_>, tool: &str, args: Value) -> (String, bool, Vec<String>) {
+        let from = b.server.asked();
+        let res = call_tool(b, tool, args.as_object().expect("an object"));
+        (
+            res["content"][0]["text"].as_str().unwrap_or("").to_string(),
+            res["isError"] == true,
+            b.server.lines_since(from),
+        )
+    }
+
+    /// A search that could not read every note it had to says so, rather than
+    /// answer that nothing matched.
+    #[test]
+    fn a_failed_read_ends_the_search_with_the_error() {
+        // The session, the listing and five reads, then refused.
+        let server = NoteServer::new(20, 7);
+        let mut b = on(&server);
+        let (text, is_error, _) = run(&mut b, "search_notes", json!({ "query": "absent" }));
+        assert!(is_error, "{text}");
+        assert!(!text.contains("No shared note matches"), "{text}");
+    }
+
+    /// A note deleted while the search runs is passed over, not an error.
+    #[test]
+    fn a_note_deleted_mid_search_is_skipped() {
+        let server = NoteServer::new(5, usize::MAX);
+        server.delete(1);
+        let mut b = on(&server);
+        let (text, is_error, _) = run(&mut b, "search_notes", json!({ "query": "body text" }));
+        assert!(!is_error, "{text}");
+        assert_eq!(text.lines().count(), 4, "{text}");
+        assert!(!text.contains("n0001"), "{text}");
     }
 
     #[test]
