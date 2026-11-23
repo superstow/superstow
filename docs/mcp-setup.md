@@ -62,8 +62,8 @@ To update:
   `cargo build --release -p superstow-bridge`, then restart the agent.
 
 The bridge keeps its connection across the update; there is nothing to
-approve again. An older server that does not announce a version, or a bridge
-newer than the one announced, shows no notice.
+approve again. If you run your own Superstow server and it has not been
+updated yet, you will not see the notice.
 
 ### What the bridge can and cannot do
 

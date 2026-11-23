@@ -67,7 +67,7 @@ pub async fn insert(pool: &DbPool, row: &PairingRow) -> Result<(), DbError> {
 
 /// Mark a pairing's `last_used_at`, and the client version it reported if
 /// any (`None` keeps the last one seen). Called after a bridge's bearer token
-/// has been verified against its row. No account_id check here — the caller
+/// has been verified against its row. No account_id check here: the caller
 /// has already authenticated the pairing; demanding account_id again would
 /// force an extra fetch for no security gain.
 pub async fn touch_last_used(
