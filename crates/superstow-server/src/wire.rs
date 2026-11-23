@@ -391,6 +391,9 @@ pub struct SharedNote {
     pub access: String,
     pub seal_key: i64,
     pub updated_at: String,
+    /// The note's head snapshot, so a bridge holding that head's body knows
+    /// it is current without fetching it again.
+    pub head_snapshot_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

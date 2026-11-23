@@ -508,6 +508,45 @@ async fn trusted_edits_land_and_everything_else_waits_for_review() {
     assert_eq!(pending[0]["meta"], json!("bWV0YQ"));
 }
 
+/// The listing names each note's head, so a bridge holding that head's body
+/// knows it is current without asking for it again.
+#[tokio::test]
+async fn the_listing_names_each_notes_head() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    note(&app, &session, "note_trusted05", "trusted").await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let get = |uri: &'static str| {
+        let app = app.clone();
+        let token = token.clone();
+        async move {
+            send(&app, Method::GET, uri, Auth::Bridge(&token), None)
+                .await
+                .1
+        }
+    };
+    let listed_head = || async { get("/api/v1/bridge/notes").await[0]["head_snapshot_id"].clone() };
+
+    let head = get("/api/v1/bridge/notes/note_trusted05").await;
+    assert_eq!(listed_head().await, head["snapshot_id"]);
+
+    // An edit that lands moves the head the listing names.
+    let (_, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/bridge/proposals",
+        Auth::Bridge(&token),
+        Some(json!({
+            "proposal_id": "prop_h1", "target_note_id": "note_trusted05",
+            "base_snapshot_id": head["snapshot_id"], "body": "Ym9keQ", "meta": "bWV0YQ",
+            "seal_key": 1, "apply": { "snapshot_id": "snap_prop_h1", "payload": "bmV3" }
+        })),
+    )
+    .await;
+    assert_eq!(body["status"], json!("applied"), "{body}");
+    assert_eq!(listed_head().await, json!("snap_prop_h1"));
+}
+
 /// A bridge's proposal body and its apply payload are held to the encoded
 /// alphabet like any other sealed body: storage is counted with SQLite's
 /// `length()`, which counts characters and stops at a NUL.

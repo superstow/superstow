@@ -167,6 +167,7 @@ pub async fn notes(
                 access: r.access,
                 seal_key: r.seal_key,
                 updated_at: r.updated_at,
+                head_snapshot_id: r.head_snapshot_id,
             })
             .collect(),
     ))

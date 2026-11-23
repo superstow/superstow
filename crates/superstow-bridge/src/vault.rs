@@ -17,7 +17,7 @@ use superstow_crypto::{
 };
 use zeroize::Zeroizing;
 
-use crate::api::{ApiError, Client};
+use crate::api::{ApiError, Client, SharedSnapshot};
 
 /// How long a listing is trusted before it is fetched again. An agent's tool
 /// calls come in bursts; this keeps a burst to one listing without letting a
@@ -116,10 +116,13 @@ pub struct Vault {
     /// The highest key any listed row is sealed under, opened or not.
     newest_listed: u32,
     listed_at: Option<Instant>,
+    /// Each listed note's head as the listing named it, by note id.
+    heads: HashMap<String, String>,
     rules: Vec<Rule>,
     rules_at: Option<Instant>,
     /// The highest rules version opened, here or by an earlier run.
     rules_floor: u32,
+    /// Bodies read, by note id: the snapshot each was read at, and its text.
     bodies: HashMap<String, (String, String)>,
 }
 
@@ -175,6 +178,7 @@ impl Vault {
             notes: Vec::new(),
             newest_listed: 0,
             listed_at: None,
+            heads: HashMap::new(),
             rules: Vec::new(),
             rules_at: None,
             rules_floor: 0,
@@ -218,6 +222,7 @@ impl Vault {
             let rows = self.client.notes()?;
             self.newest_listed = rows.iter().map(|r| r.seal_key).max().unwrap_or(0);
             let mut notes = Vec::with_capacity(rows.len());
+            let mut heads = HashMap::with_capacity(rows.len());
             for row in rows {
                 if row.seal_key != self.version {
                     continue;
@@ -235,6 +240,9 @@ impl Vault {
                 if record.v != 1 {
                     continue;
                 }
+                if let Some(head) = row.head_snapshot_id {
+                    heads.insert(row.note_id.clone(), head);
+                }
                 notes.push(Note {
                     note_id: row.note_id,
                     path: record.path,
@@ -244,6 +252,7 @@ impl Vault {
             }
             notes.sort_by(|a, b| a.path.cmp(&b.path));
             self.notes = notes;
+            self.heads = heads;
             self.listed_at = Some(Instant::now());
         }
         Ok(&self.notes)
@@ -270,13 +279,34 @@ impl Vault {
             .ok_or_else(|| VaultError::NoSuchNote(wanted.to_string()))
     }
 
-    /// A note's current body, from cache when its head has not moved.
+    /// The body held for a note, if it was read at the head a fresh listing
+    /// names. A stale listing vouches for nothing: the head may have moved.
+    fn held_at_head(&self, note_id: &str) -> Option<Body> {
+        let fresh = self.listed_at.is_some_and(|t| t.elapsed() <= LIST_TTL);
+        let head = self.heads.get(note_id).filter(|_| fresh)?;
+        let (id, text) = self.bodies.get(note_id).filter(|(id, _)| id == head)?;
+        Some(Body {
+            snapshot_id: id.clone(),
+            text: text.clone(),
+        })
+    }
+
+    /// A note's current body: held, when the listing names the head it was
+    /// read at; otherwise fetched, and opened unless its head has not moved.
     pub fn body(&mut self, note_id: &str) -> Result<Body, VaultError> {
+        if let Some(held) = self.held_at_head(note_id) {
+            return Ok(held);
+        }
         let snap = match self.client.snapshot(note_id) {
             Ok(s) => s,
             Err(ApiError::NotFound) => return Err(VaultError::NoSuchNote(note_id.to_string())),
             Err(e) => return Err(e.into()),
         };
+        self.keep(note_id, snap)
+    }
+
+    /// Open a head the server sent for `note_id` and hold its body.
+    fn keep(&mut self, note_id: &str, snap: SharedSnapshot) -> Result<Body, VaultError> {
         if let Some((id, text)) = self.bodies.get(note_id) {
             if *id == snap.snapshot_id {
                 return Ok(Body {
@@ -1072,10 +1102,77 @@ pub(crate) mod tests {
                 .collect()
         }
 
+        /// The last request it was asked, whole.
+        pub(crate) fn last_request(&self) -> String {
+            self.seen
+                .lock()
+                .expect("not poisoned")
+                .last()
+                .cloned()
+                .unwrap_or_default()
+        }
+
+        /// Note `i` gets a new head with `text`, as an edit in the browser makes.
+        pub(crate) fn edit(&self, i: usize, text: &str) {
+            let mut notes = self.notes.lock().expect("not poisoned");
+            notes[i].snapshot_id = format!("{}x", notes[i].snapshot_id);
+            notes[i].body = text.to_string();
+        }
+
         /// Note `i` stays listed, but reads as a deleted note does.
         pub(crate) fn delete(&self, i: usize) {
             self.notes.lock().expect("not poisoned")[i].gone = true;
         }
+    }
+
+    /// A body read at the head the listing names is not asked for again while
+    /// the listing is fresh.
+    #[test]
+    fn a_body_at_the_listed_head_is_not_fetched_again() {
+        let server = NoteServer::new(3, usize::MAX);
+        let mut vault = server.open();
+        vault.notes().expect("lists");
+        let from = server.asked();
+        assert_eq!(vault.body("n0001").expect("reads").text, "body text 1");
+        assert_eq!(server.lines_since(from), ["GET /api/v1/bridge/notes/n0001"]);
+        let from = server.asked();
+        let again = vault.body("n0001").expect("reads");
+        assert_eq!(
+            (again.snapshot_id.as_str(), again.text.as_str()),
+            ("s0001", "body text 1")
+        );
+        assert!(server.lines_since(from).is_empty());
+    }
+
+    /// Once the listing names a newer head, the cached body is not used.
+    #[test]
+    fn a_body_whose_head_moved_is_fetched_again() {
+        let server = NoteServer::new(3, usize::MAX);
+        let mut vault = server.open();
+        vault.notes().expect("lists");
+        vault.body("n0001").expect("reads");
+        server.edit(1, "edited in the browser");
+        vault.listed_at = None;
+        vault.notes().expect("lists");
+        let body = vault.body("n0001").expect("reads");
+        assert_eq!(
+            (body.snapshot_id.as_str(), body.text.as_str()),
+            ("s0001x", "edited in the browser")
+        );
+    }
+
+    /// With the listing past its time, its head is not trusted: the body is
+    /// asked for, as it was before the listing named heads.
+    #[test]
+    fn a_stale_listing_does_not_vouch_for_a_cached_body() {
+        let server = NoteServer::new(3, usize::MAX);
+        let mut vault = server.open();
+        vault.notes().expect("lists");
+        vault.body("n0001").expect("reads");
+        vault.listed_at = Instant::now().checked_sub(LIST_TTL * 2);
+        let from = server.asked();
+        vault.body("n0001").expect("reads");
+        assert_eq!(server.lines_since(from), ["GET /api/v1/bridge/notes/n0001"]);
     }
 
     /// A rotation the server hides from this bridge: it holds version 1, and the

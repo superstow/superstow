@@ -542,6 +542,50 @@ mod tests {
         assert!(!text.contains("n0001"), "{text}");
     }
 
+    /// Reading a note again, at the head the listing still names, asks the
+    /// server for nothing.
+    #[test]
+    fn a_read_of_a_body_held_at_its_head_costs_no_request() {
+        let server = NoteServer::new(10, usize::MAX);
+        let mut b = on(&server);
+        let (first, _, asked) = run(&mut b, "read_note", json!({ "note": "n0003" }));
+        assert!(first.contains("body text 3"), "{first}");
+        assert!(asked.contains(&"GET /api/v1/bridge/notes/n0003".to_string()));
+        let (again, is_error, asked) = run(&mut b, "read_note", json!({ "note": "n0003" }));
+        assert!(!is_error && again == first, "{again}");
+        assert_eq!(asked, Vec::<String>::new());
+    }
+
+    /// A read inside the listing's few seconds can miss an edit made in the
+    /// browser. What it returns is still one snapshot, text and id together,
+    /// so an edit proposed from it names the old head as its base, and the
+    /// server sends that to review instead of letting it overwrite the newer
+    /// text (the server's own tests cover that check).
+    #[test]
+    fn a_read_that_missed_an_edit_proposes_against_the_head_it_read() {
+        let server = NoteServer::new(3, usize::MAX);
+        let mut b = on(&server);
+        run(&mut b, "read_note", json!({ "note": "n0001" }));
+        server.edit(1, "edited in the browser");
+        let (text, _, _) = run(&mut b, "read_note", json!({ "note": "n0001" }));
+        assert!(
+            text.contains("snapshot_id: s0001\n") && text.contains("body text 1"),
+            "{text}"
+        );
+        let (_, is_error, asked) = run(
+            &mut b,
+            "propose_edit",
+            json!({ "note": "n0001", "base_snapshot_id": "s0001", "body": "agent text" }),
+        );
+        assert!(!is_error);
+        assert_eq!(
+            asked.last().map(String::as_str),
+            Some("POST /api/v1/bridge/proposals")
+        );
+        let whole = server.last_request();
+        assert!(whole.contains(r#""base_snapshot_id":"s0001""#), "{whole}");
+    }
+
     #[test]
     fn it_speaks_the_handshake_and_lists_its_tools() {
         let mut b = NotConnected;

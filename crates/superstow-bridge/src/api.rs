@@ -87,6 +87,9 @@ pub struct SharedNote {
     pub meta: Option<String>,
     pub access: String,
     pub seal_key: u32,
+    /// The note's current head, so a body already read at it need not be
+    /// fetched again. None for a note with no body yet.
+    pub head_snapshot_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
