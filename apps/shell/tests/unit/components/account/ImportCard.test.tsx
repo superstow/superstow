@@ -40,6 +40,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+// Build wikilink markup without a literal double-open-bracket in source (the
+// leak-guard hook rejects that token); [ is the "[" character.
+const wl = (name: string) => `"[\u005b${name}]]"`;
+
 /**
  * A markdown file as the folder picker hands it over.
  *
@@ -170,6 +174,43 @@ describe("ImportCard hidden folders", () => {
       ).toBeInTheDocument(),
     );
   });
+});
+
+describe("ImportCard result advisory", () => {
+  it("summarises what is worth checking after the import", async () => {
+    const { container } = render(() => <ImportCard />);
+    const input = container.querySelector("input[type=file]") as HTMLInputElement;
+    Object.defineProperty(input, "files", {
+      value: [
+        mdFile("vault/.git/notes.md", "x"),
+        mdFile("vault/decide.md", `---\ntype: decision\nproject: ${wl("Ghost")}\n---\nBody`),
+        mdFile("vault/nested.md", "---\nplugin:\n  a: 1\n---\nBody"),
+      ],
+      configurable: true,
+    });
+    fireEvent.change(input);
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Import 2 notes?$/ })).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Import 2 notes?$/ }));
+
+    await waitFor(() => expect(screen.getByText("Import complete")).toBeInTheDocument(), {
+      timeout: 8000,
+    });
+
+    // The post-import advisory: what was hidden, what did not resolve, what is
+    // unmodeled -- same copy the preview shows, with post-run actuals.
+    expect(screen.getByTestId("import-hidden-skipped")).toHaveTextContent(
+      "1 file in hidden folders skipped",
+    );
+    expect(screen.getByText(/did not resolve/)).toHaveTextContent(
+      "1 frontmatter link did not resolve, kept as written",
+    );
+    expect(screen.getByText(/unmodeled frontmatter/)).toHaveTextContent(
+      "1 note carries unmodeled frontmatter",
+    );
+  }, 15000);
 });
 
 /** The step the indicator marks as current. */

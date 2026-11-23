@@ -1,7 +1,7 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { type ExportManifest, manifestToImportMap } from "@/lib/notes/markdown-export";
-import { buildImportPlan, type ImportPlan } from "@/lib/notes/markdown-import";
+import { buildImportPlan, IMPORT_RAW_KEY, type ImportPlan } from "@/lib/notes/markdown-import";
 import {
   applyImport,
   type ImportApplyDeps,
@@ -16,6 +16,45 @@ import {
 import { refetchNotes } from "@/lib/notes/store";
 import { transport } from "@/lib/transport";
 import { SettingMessage, SettingsCard } from "./SettingsCard";
+
+/** The pre- and post-import advisory: information only, nothing is rejected.
+ *  The preview shows plan-time estimates; the result stage shows post-run
+ *  actuals. Same copy, same styling, same testid. */
+function AdvisoryPanel(props: {
+  hiddenSkipped: number;
+  /** Frontmatter links that did not resolve (plan-time or post-run). */
+  unresolvedRefs: number;
+  /** Notes carrying unmodeled frontmatter. */
+  complexNotes: number;
+}) {
+  return (
+    <div class="border border-warning/20 bg-warning-soft rounded-md px-4 py-3 flex flex-col gap-2">
+      <p class="m-0 font-sans text-caption text-fg-secondary">
+        <span class="text-fg font-medium">Advisory. Nothing is rejected.</span> Everything imports;
+        these are worth a glance afterwards.
+      </p>
+      <Show when={props.hiddenSkipped > 0}>
+        <p class="m-0 font-sans text-caption text-fg-secondary" data-testid="import-hidden-skipped">
+          {skippedHidden(props.hiddenSkipped)}, as other markdown editors hide them (app settings,
+          trash and the like).
+        </p>
+      </Show>
+      <Show when={props.unresolvedRefs > 0}>
+        <p class="m-0 font-sans text-caption text-fg-secondary">
+          {props.unresolvedRefs} frontmatter link{props.unresolvedRefs === 1 ? "" : "s"} did not
+          resolve, kept as written and flagged <span class="font-mono">unknown_ref</span>.
+        </p>
+      </Show>
+      <Show when={props.complexNotes > 0}>
+        <p class="m-0 font-sans text-caption text-fg-secondary">
+          {props.complexNotes} note{props.complexNotes === 1 ? "" : "s"}{" "}
+          {props.complexNotes === 1 ? "carries" : "carry"} unmodeled frontmatter, preserved verbatim
+          and round-tripped on export.
+        </p>
+      </Show>
+    </div>
+  );
+}
 
 /** The three stages an import goes through, named for the step indicator. */
 const STEPS = ["Choose folder", "Review", "Import"] as const;
@@ -36,7 +75,7 @@ type Stage =
       /** Markdown files left out for being in a hidden folder. */
       hidden: number;
     }
-  | { kind: "result"; result: ImportResult }
+  | { kind: "result"; result: ImportResult; hidden: number }
   | { kind: "error"; message: string };
 
 /**
@@ -112,7 +151,7 @@ export function ImportCard() {
     }
   }
 
-  async function runImport(plan: ImportPlan, manifest: ExportManifest | null) {
+  async function runImport(plan: ImportPlan, manifest: ExportManifest | null, hidden: number) {
     if (!transport.isUnlocked()) {
       setStage({
         kind: "error",
@@ -141,7 +180,7 @@ export function ImportCard() {
         signal: running.signal,
       });
       refetchNotes();
-      setStage({ kind: "result", result });
+      setStage({ kind: "result", result, hidden });
     } finally {
       running = null;
       setBusy(false);
@@ -185,7 +224,7 @@ export function ImportCard() {
             busy={busy()}
             progress={progress()}
             onCancel={cancel}
-            onImport={() => void runImport(s().plan, s().manifest)}
+            onImport={() => void runImport(s().plan, s().manifest, s().hidden)}
           />
         )}
       </Show>
@@ -193,7 +232,13 @@ export function ImportCard() {
       <Show
         when={stage().kind === "result" ? (stage() as Extract<Stage, { kind: "result" }>) : null}
       >
-        {(s) => <ResultState result={s().result} onDone={() => setStage({ kind: "resting" })} />}
+        {(s) => (
+          <ResultState
+            result={s().result}
+            hidden={s().hidden}
+            onDone={() => setStage({ kind: "resting" })}
+          />
+        )}
       </Show>
 
       <Show when={stage().kind === "error" ? (stage() as Extract<Stage, { kind: "error" }>) : null}>
@@ -321,6 +366,9 @@ function PreviewState(props: {
   const needsLook = createMemo(
     () => props.plan.warnings.filter((w) => w.kind === "unresolved_ref").length,
   );
+  const complexNotes = createMemo(
+    () => props.plan.notes.filter((n) => n.frontmatter[IMPORT_RAW_KEY] !== undefined).length,
+  );
   // Hidden-folder files plus any whose path could not become a note.
   const skipped = createMemo(
     () => props.hiddenSkipped + props.plan.warnings.filter((w) => w.kind === "invalid_path").length,
@@ -374,34 +422,11 @@ function PreviewState(props: {
         </div>
       </div>
 
-      <div class="border border-warning/20 bg-warning-soft rounded-md px-4 py-3 flex flex-col gap-2">
-        <p class="m-0 font-sans text-caption text-fg-secondary">
-          <span class="text-fg font-medium">Advisory. Nothing is rejected.</span> Everything
-          imports; these are worth a glance afterwards.
-        </p>
-        <Show when={props.hiddenSkipped > 0}>
-          <p
-            class="m-0 font-sans text-caption text-fg-secondary"
-            data-testid="import-hidden-skipped"
-          >
-            {skippedHidden(props.hiddenSkipped)}, as other markdown editors hide them (app settings,
-            trash and the like).
-          </p>
-        </Show>
-        <Show when={needsLook() > 0}>
-          <p class="m-0 font-sans text-caption text-fg-secondary">
-            {needsLook()} frontmatter link{needsLook() === 1 ? "" : "s"} did not resolve, kept as
-            written and flagged <span class="font-mono">unknown_ref</span>.
-          </p>
-        </Show>
-        <Show when={props.plan.stats.complexValues > 0}>
-          <p class="m-0 font-sans text-caption text-fg-secondary">
-            {props.plan.stats.complexValues} note
-            {props.plan.stats.complexValues === 1 ? "" : "s"} carry unmodeled frontmatter, preserved
-            verbatim and round-tripped on export.
-          </p>
-        </Show>
-      </div>
+      <AdvisoryPanel
+        hiddenSkipped={props.hiddenSkipped}
+        unresolvedRefs={needsLook()}
+        complexNotes={complexNotes()}
+      />
 
       <Show when={props.progress}>
         {(p) => (
@@ -454,8 +479,11 @@ function PreviewState(props: {
   );
 }
 
-function ResultState(props: { result: ImportResult; onDone: () => void }) {
+function ResultState(props: { result: ImportResult; hidden: number; onDone: () => void }) {
   const flagged = () => props.result.failures.length;
+  // Post-run actuals, not the plan's estimate.
+  const unresolvedRefs = () =>
+    props.result.unresolvedRefs.reduce((sum, r) => sum + r.targets.length, 0);
   return (
     <div class="flex flex-col gap-4">
       <div>
@@ -482,6 +510,11 @@ function ResultState(props: { result: ImportResult; onDone: () => void }) {
         <Metric label="Refs resolved" value={props.result.refsResolved} />
         <Metric label="Skipped" value={props.result.skipped} />
       </div>
+      <AdvisoryPanel
+        hiddenSkipped={props.hidden}
+        unresolvedRefs={unresolvedRefs()}
+        complexNotes={props.result.notesWithRaw}
+      />
       <Show when={flagged() > 0}>
         <ul class="flex flex-col gap-1 list-none pl-0 m-0">
           <For each={props.result.failures}>

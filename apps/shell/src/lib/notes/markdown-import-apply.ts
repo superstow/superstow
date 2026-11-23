@@ -1,5 +1,10 @@
 import type { Frontmatter, FrontmatterValue } from "@/lib/api/types";
-import { displayName, type ImportPlan, type PlannedNote } from "@/lib/notes/markdown-import";
+import {
+  displayName,
+  IMPORT_RAW_KEY,
+  type ImportPlan,
+  type PlannedNote,
+} from "@/lib/notes/markdown-import";
 
 /**
  * Apply an import plan: create each planned note and resolve its frontmatter
@@ -79,9 +84,26 @@ export type ImportResult = {
    * report, and is not a failure to import.
    */
   readonly failures: ReadonlyArray<{ path: string; message: string }>;
+  /**
+   * Post-run truth, not the plan's estimate: every ref target on a note that
+   * exists at the end of the run and never resolved to an id. Entries list the
+   * unresolved targets (by their wikilink target name) for each such field.
+   * A note whose create failed is not here -- its own failure is in
+   * `failures`.
+   */
+  readonly unresolvedRefs: ReadonlyArray<{
+    readonly path: string;
+    readonly field: string;
+    readonly targets: ReadonlyArray<string>;
+  }>;
+  /** Notes that exist at the end of the run and carry unmodeled frontmatter. */
+  readonly notesWithRaw: number;
 };
 
-/** Resolve a planned note's pending refs to id values against the name map. */
+/** Resolve a planned note's pending refs against the name map. A resolved
+ *  target becomes its id; an unresolved one keeps the wikilink as written.
+ *  A ref with nothing resolved is left alone entirely, so the create wrote
+ *  it and nothing rewrites it. */
 function resolveRefs(
   note: PlannedNote,
   idByName: ReadonlyMap<string, string>,
@@ -89,17 +111,22 @@ function resolveRefs(
   const fields: Record<string, FrontmatterValue> = {};
   let resolved = 0;
   for (const ref of note.pendingRefs) {
-    const ids: string[] = [];
-    for (const target of ref.targets) {
+    const merged: string[] = [];
+    let anyResolved = false;
+    for (let i = 0; i < ref.targets.length; i++) {
+      const target = ref.targets[i] as string;
       const id = idByName.get(target.toLowerCase());
       if (id) {
-        ids.push(id);
+        merged.push(id);
+        anyResolved = true;
         resolved++;
+      } else {
+        merged.push(ref.rawTargets[i] as string);
       }
     }
-    if (ids.length === 0) continue; // unresolved → leave the field unset
-    // A multi ref keeps the list; a single ref takes the first resolved id.
-    fields[ref.field] = ref.multi ? ids : (ids[0] as string);
+    if (!anyResolved) continue; // nothing resolved → the create wrote it as written
+    // A multi ref keeps the merged list; a single ref takes the one value.
+    fields[ref.field] = ref.multi ? merged : (merged[0] as string);
   }
   return { fields, resolved };
 }
@@ -181,7 +208,35 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
     tick("linking", note);
   }
 
-  return { created, skipped, failed, refsResolved, stopped: stopped(), failures };
+  // Post-run truth, not the plan's estimate. Every target on a note that
+  // exists at the end of the run, which never resolved to an id. A note whose
+  // create failed is not here; its own failure is in the list above.
+  const unresolvedRefs: Array<{ path: string; field: string; targets: string[] }> = [];
+  let notesWithRaw = 0;
+  for (const note of plan.notes) {
+    if (!idBySource.has(note.sourcePath)) continue;
+    if (note.frontmatter[IMPORT_RAW_KEY] !== undefined) notesWithRaw++;
+    for (const ref of note.pendingRefs) {
+      const targets: string[] = [];
+      for (const target of ref.targets) {
+        if (!idByName.has(target.toLowerCase())) targets.push(target);
+      }
+      if (targets.length > 0) {
+        unresolvedRefs.push({ path: note.sourcePath, field: ref.field, targets });
+      }
+    }
+  }
+
+  return {
+    created,
+    skipped,
+    failed,
+    refsResolved,
+    stopped: stopped(),
+    failures,
+    unresolvedRefs,
+    notesWithRaw,
+  };
 }
 
 function errorMessage(err: unknown): string {

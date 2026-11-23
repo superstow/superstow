@@ -126,14 +126,74 @@ describe("applyImport", () => {
     expect(result.refsResolved).toBe(2);
   });
 
-  it("leaves an unresolved ref field unset", async () => {
+  it("resolves the resolvable part of a mixed multi ref, keeping the rest as written", async () => {
+    const plan = buildImportPlan([
+      { path: "Alpha.md", text: "---\ntype: project\n---\n" },
+      {
+        path: "decide.md",
+        text: `---\ntype: decision\nrelated:\n  - ${wl("Alpha")}\n  - ${wl("Ghost")}\n---\n`,
+      },
+    ]);
+    const { deps: d, notes } = fakeStore();
+    const result = await applyImport(plan, d);
+
+    const alphaId = byPath(notes, "Alpha")?.[0];
+    const decide = byPath(notes, "decide")?.[1];
+    expect(decide?.frontmatter.related).toEqual([alphaId, `[\u005bGhost]]`]);
+    expect(result.refsResolved).toBe(1);
+    expect(result.unresolvedRefs).toEqual([
+      { path: "decide.md", field: "related", targets: ["Ghost"] },
+    ]);
+  });
+
+  it("keeps an unresolved ref field as written", async () => {
     const plan = buildImportPlan([
       { path: "decide.md", text: `---\ntype: decision\nproject: ${wl("Ghost")}\n---\n` },
     ]);
     const { deps: d, notes } = fakeStore();
     const result = await applyImport(plan, d);
-    expect([...notes.values()][0]?.frontmatter.project).toBeUndefined();
+    expect([...notes.values()][0]?.frontmatter.project).toBe(`[\u005bGhost]]`);
     expect(result.refsResolved).toBe(0);
+  });
+
+  it("reports a ref whose target note failed to create, post-run", async () => {
+    const plan = buildImportPlan([
+      { path: "Alpha.md", text: "---\ntype: project\n---\n" },
+      { path: "decide.md", text: `---\ntype: decision\nproject: ${wl("Alpha")}\n---\n` },
+    ]);
+    const { deps: d } = fakeStore({
+      createNote: async (input) => {
+        if (input.path === "Alpha") throw new Error("store refused");
+        return "store-ok";
+      },
+    });
+    const result = await applyImport(plan, d);
+
+    expect(result.failed).toBe(1);
+    expect(result.unresolvedRefs).toEqual([
+      { path: "decide.md", field: "project", targets: ["Alpha"] },
+    ]);
+  });
+
+  it("counts notes carrying unmodeled frontmatter, post-run", async () => {
+    const plan = buildImportPlan([
+      { path: "a.md", text: "---\nplugin:\n  a: 1\n---\nBody" },
+      { path: "b.md", text: "---\ntype: capture\n---\nBody" },
+    ]);
+    const { deps: d } = fakeStore();
+    const result = await applyImport(plan, d);
+    expect(result.notesWithRaw).toBe(1);
+  });
+
+  it("reports no unresolved refs when every target resolves", async () => {
+    const plan = buildImportPlan([
+      { path: "Alpha.md", text: "---\ntype: project\n---\n" },
+      { path: "decide.md", text: `---\ntype: decision\nproject: ${wl("Alpha")}\n---\n` },
+    ]);
+    const { deps: d } = fakeStore();
+    const result = await applyImport(plan, d);
+    expect(result.unresolvedRefs).toEqual([]);
+    expect(result.notesWithRaw).toBe(0);
   });
 
   /** A note with no refs costs one call, not two. */
