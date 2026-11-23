@@ -302,6 +302,10 @@ mod migration_immutability {
                 "042_payments_dodo.sql",
                 "c0a77794d2da0513bc1f6f6b2798940e8e9ce5f08be3db6af70e6dac92e07bbf",
             ),
+            (
+                "043_bridge_client_version.sql",
+                "de828674a13f9b744619a7596f80b292319f5f07ac093ad91b47b327da1faa43",
+            ),
         ])
     }
 

@@ -294,8 +294,14 @@ impl Engine {
     }
 
     /// Check a bridge's token. Returns the bridge, or not-authenticated for a
-    /// token that is malformed, unknown, revoked or wrong.
-    pub async fn authenticate_bridge(&self, token: &str) -> EngineResult<BridgeRow> {
+    /// token that is malformed, unknown, revoked or wrong. `client_version` is
+    /// the version the bridge reported, recorded with its last use; `None`
+    /// keeps the one recorded before.
+    pub async fn authenticate_bridge(
+        &self,
+        token: &str,
+        client_version: Option<&str>,
+    ) -> EngineResult<BridgeRow> {
         let denied = || EngineError::not_authenticated("bridge token not accepted");
         let (pairing_id, _) = token.split_once('.').ok_or_else(denied)?;
         let bridge = bridges::get_bridge(&self.db, pairing_id)
@@ -306,7 +312,13 @@ impl Engine {
             return Err(denied());
         }
         // Best effort: a failed "last used" stamp must not refuse the call.
-        let _ = superstow_db::pairings::touch_last_used(&self.db, pairing_id, &now_iso()).await;
+        let _ = superstow_db::pairings::touch_last_used(
+            &self.db,
+            pairing_id,
+            &now_iso(),
+            client_version,
+        )
+        .await;
         Ok(bridge)
     }
 

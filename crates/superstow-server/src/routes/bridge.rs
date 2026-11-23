@@ -43,6 +43,41 @@ use crate::wire::{
     SharedHeads, SharedNote, SharedSnapshot,
 };
 
+/// The newest bridge release, announced to bridges in their session so an
+/// older one can tell its agent. Kept equal to the bridge crate's version (a
+/// test checks it). Raise it only once that version is published: a bridge
+/// told to move to a version npm does not have yet cannot follow the advice.
+pub const LATEST_BRIDGE_VERSION: &str = "0.1.0";
+
+/// The longest `User-Agent` read for a version; anything longer is ignored.
+const MAX_BRIDGE_USER_AGENT: usize = 40;
+
+/// The version in a bridge's `User-Agent` (`superstow-bridge/1.2.3`, with an
+/// optional `-suffix`), or `None` for anything else: another client, junk, or
+/// a value too long to be one.
+pub(crate) fn client_version_from_ua(ua: &str) -> Option<String> {
+    if ua.len() > MAX_BRIDGE_USER_AGENT {
+        return None;
+    }
+    let version = ua.strip_prefix("superstow-bridge/")?;
+    let (core, suffix) = match version.split_once('-') {
+        Some((core, suffix)) => (core, Some(suffix)),
+        None => (version, None),
+    };
+    let numeric = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.len() != 3 || !parts.iter().all(|p| numeric(p)) {
+        return None;
+    }
+    if let Some(suffix) = suffix {
+        let allowed = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+');
+        if suffix.is_empty() || !suffix.bytes().all(allowed) {
+            return None;
+        }
+    }
+    Some(version.to_string())
+}
+
 /// The approved bridge making this request.
 #[derive(Debug, Clone)]
 pub struct BridgeContext {
@@ -64,7 +99,15 @@ pub async fn middleware(
         .filter(|t| !t.is_empty() && t.len() <= 256)
         .ok_or_else(|| ApiError::not_authenticated("missing bridge token"))?
         .to_string();
-    let bridge = state.engine.authenticate_bridge(&token).await?;
+    let client_version = req
+        .headers()
+        .get(http::header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .and_then(client_version_from_ua);
+    let bridge = state
+        .engine
+        .authenticate_bridge(&token, client_version.as_deref())
+        .await?;
     state
         .bridge_limiter
         .try_acquire(bridge.pairing_id.clone())
@@ -85,6 +128,7 @@ fn view(bridge: BridgeRow) -> Bridge {
         created_at: bridge.created_at,
         last_used_at: bridge.last_used_at,
         revoked_at: bridge.revoked_at,
+        client_version: bridge.client_version,
     }
 }
 
@@ -152,6 +196,7 @@ pub async fn session(Extension(ctx): Extension<BridgeContext>) -> ApiResult<Json
         account_id: ctx.bridge.account_id,
         shared_key_version: ctx.bridge.shared_key_version.unwrap_or(0),
         wrapped_shared_key: wrapped,
+        latest_bridge_version: Some(LATEST_BRIDGE_VERSION.to_string()),
     }))
 }
 
@@ -394,7 +439,46 @@ pub async fn revoke(
 
 #[cfg(test)]
 mod tests {
-    use super::network_of;
+    use super::{client_version_from_ua, network_of, LATEST_BRIDGE_VERSION};
+
+    #[test]
+    fn the_latest_bridge_is_the_bridge_crate_version() {
+        let cargo = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../superstow-bridge/Cargo.toml"),
+        )
+        .expect("the bridge crate's Cargo.toml");
+        let version = cargo
+            .lines()
+            .find_map(|l| l.strip_prefix("version = \""))
+            .and_then(|v| v.strip_suffix('"'))
+            .expect("a version line");
+        assert_eq!(LATEST_BRIDGE_VERSION, version);
+    }
+
+    #[test]
+    fn a_bridge_version_is_read_only_from_a_well_formed_user_agent() {
+        for (ua, want) in [
+            ("superstow-bridge/0.1.0", Some("0.1.0")),
+            ("superstow-bridge/10.20.30", Some("10.20.30")),
+            ("superstow-bridge/0.2.0-rc.1", Some("0.2.0-rc.1")),
+            ("superstow-bridge/1.0.0-dev+abc", Some("1.0.0-dev+abc")),
+            ("superstow-bridge/", None),
+            ("superstow-bridge/1.2", None),
+            ("superstow-bridge/1.2.3.4", None),
+            ("superstow-bridge/1..3", None),
+            ("superstow-bridge/1.2.x", None),
+            ("superstow-bridge/1.2.3-", None),
+            ("superstow-bridge/1.2.3 extra", None),
+            ("superstow-bridge/1.2.3-<b>", None),
+            ("Superstow-Bridge/1.2.3", None),
+            ("curl/8.0.0", None),
+            ("", None),
+        ] {
+            assert_eq!(client_version_from_ua(ua).as_deref(), want, "{ua:?}");
+        }
+        let long = format!("superstow-bridge/1.2.3-{}", "x".repeat(40));
+        assert_eq!(client_version_from_ua(&long), None);
+    }
 
     #[test]
     fn a_source_is_shown_only_as_its_network() {

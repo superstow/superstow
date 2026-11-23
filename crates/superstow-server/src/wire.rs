@@ -373,6 +373,8 @@ pub struct Bridge {
     pub created_at: String,
     pub last_used_at: Option<String>,
     pub revoked_at: Option<String>,
+    /// The version the bridge last reported; `None` until it reports one.
+    pub client_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -381,6 +383,8 @@ pub struct BridgeSession {
     pub account_id: String,
     pub shared_key_version: i64,
     pub wrapped_shared_key: String,
+    /// The newest bridge release, so an older bridge can tell its agent.
+    pub latest_bridge_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

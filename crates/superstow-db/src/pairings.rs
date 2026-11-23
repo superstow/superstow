@@ -65,16 +65,26 @@ pub async fn insert(pool: &DbPool, row: &PairingRow) -> Result<(), DbError> {
     Ok(())
 }
 
-/// Mark a pairing's `last_used_at`. Called after a bridge's bearer token has
-/// been verified against its row. No account_id check here — the caller has
-/// already authenticated the pairing; demanding account_id again would force
-/// an extra fetch for no security gain.
-pub async fn touch_last_used(pool: &DbPool, pairing_id: &str, when: &str) -> Result<(), DbError> {
-    sqlx::query("UPDATE mcp_pairings SET last_used_at = ? WHERE pairing_id = ?")
-        .bind(when)
-        .bind(pairing_id)
-        .execute(pool)
-        .await?;
+/// Mark a pairing's `last_used_at`, and the client version it reported if
+/// any (`None` keeps the last one seen). Called after a bridge's bearer token
+/// has been verified against its row. No account_id check here — the caller
+/// has already authenticated the pairing; demanding account_id again would
+/// force an extra fetch for no security gain.
+pub async fn touch_last_used(
+    pool: &DbPool,
+    pairing_id: &str,
+    when: &str,
+    client_version: Option<&str>,
+) -> Result<(), DbError> {
+    sqlx::query(
+        "UPDATE mcp_pairings SET last_used_at = ?, \
+           client_version = COALESCE(?, client_version) WHERE pairing_id = ?",
+    )
+    .bind(when)
+    .bind(client_version)
+    .bind(pairing_id)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 

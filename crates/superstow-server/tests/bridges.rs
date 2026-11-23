@@ -2548,3 +2548,88 @@ async fn a_proposal_under_a_key_that_moved_on_cannot_be_undone() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
+
+/// A bridge's session read with a chosen `User-Agent`, or none.
+async fn session_as(app: &axum::Router, token: &str, user_agent: Option<&str>) -> Value {
+    let mut req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/bridge/session")
+        .header(header::AUTHORIZATION, format!("Bridge {token}"));
+    if let Some(ua) = user_agent {
+        req = req.header(header::USER_AGENT, ua);
+    }
+    let mut req = req.body(Body::empty()).unwrap();
+    req.extensions_mut().insert(ConnectInfo(SocketAddr::new(
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        9,
+    )));
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+async fn listed_client_version(app: &axum::Router, session: &str) -> Value {
+    let (_, listed) = send(
+        app,
+        Method::GET,
+        "/api/v1/bridges",
+        Auth::Session(session),
+        None,
+    )
+    .await;
+    listed[0]["client_version"].clone()
+}
+
+#[tokio::test]
+async fn a_bridge_version_is_recorded_from_its_user_agent() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+
+    // Nothing is known before the bridge calls with a version.
+    assert_eq!(listed_client_version(&app, &session).await, Value::Null);
+
+    session_as(&app, &token, Some("superstow-bridge/0.1.0")).await;
+    assert_eq!(listed_client_version(&app, &session).await, json!("0.1.0"));
+
+    // A pre-release suffix is kept as sent.
+    session_as(&app, &token, Some("superstow-bridge/0.2.0-rc.1")).await;
+    assert_eq!(
+        listed_client_version(&app, &session).await,
+        json!("0.2.0-rc.1")
+    );
+
+    // Junk, another client, an over-long value or no header at all keep the
+    // last version seen.
+    let long = format!("superstow-bridge/1.2.3-{}", "x".repeat(40));
+    for ua in [
+        Some("curl/8.0.0"),
+        Some("superstow-bridge/"),
+        Some("superstow-bridge/1.2"),
+        Some("superstow-bridge/1.2.x"),
+        Some("superstow-bridge/1.2.3 extra"),
+        Some("superstow-bridge/1.2.3-<b>"),
+        Some(long.as_str()),
+        None,
+    ] {
+        session_as(&app, &token, ua).await;
+        assert_eq!(
+            listed_client_version(&app, &session).await,
+            json!("0.2.0-rc.1"),
+            "{ua:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_bridge_session_names_the_latest_bridge() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let me = session_as(&app, &token, None).await;
+    assert_eq!(
+        me["latest_bridge_version"],
+        json!(superstow_server::routes::bridge::LATEST_BRIDGE_VERSION)
+    );
+}
