@@ -35,7 +35,9 @@ jobs:
         include:
           - { runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu, name: linux-x64 }
           - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, name: linux-arm64 } # leak-guard: allow (runner name)
-          - { runner: macos-13, target: x86_64-apple-darwin, name: darwin-x64 }
+          # Intel Macs: cross-built on Apple Silicon (macos-13, the last Intel
+          # runner image, is retired; Xcode builds both architectures).
+          - { runner: macos-14, target: x86_64-apple-darwin, name: darwin-x64 }
           - { runner: macos-14, target: aarch64-apple-darwin, name: darwin-arm64 }
           - { runner: windows-2022, target: x86_64-pc-windows-msvc, name: win32-x64, exe: ".exe" }
     runs-on: ${{ matrix.runner }}
