@@ -45,23 +45,25 @@ use crate::wire::{
 
 /// The newest bridge release, announced to bridges in their session so an
 /// older one can tell its agent. Kept equal to the bridge crate's version (a
-/// test checks it). Raise it only once that version is published: a bridge
-/// told to move to a version npm does not have yet cannot follow the advice.
+/// test checks it), so bumping that version means the next server deploy
+/// announces it. Push the `bridge-v<version>` tag and confirm the package is
+/// on npm before that server is released: a bridge told to move to a version
+/// npm does not have yet cannot follow the advice.
 pub const LATEST_BRIDGE_VERSION: &str = "0.1.0";
 
 /// The longest `User-Agent` read for a version; anything longer is ignored.
 const MAX_BRIDGE_USER_AGENT: usize = 40;
 
 /// The version in a bridge's `User-Agent` (`superstow-bridge/1.2.3`, with an
-/// optional `-suffix`), or `None` for anything else: another client, junk, or
-/// a value too long to be one.
+/// optional `-pre-release` or `+build` suffix), or `None` for anything else:
+/// another client, junk, or a value too long to be one.
 pub(crate) fn client_version_from_ua(ua: &str) -> Option<String> {
     if ua.len() > MAX_BRIDGE_USER_AGENT {
         return None;
     }
     let version = ua.strip_prefix("superstow-bridge/")?;
-    let (core, suffix) = match version.split_once('-') {
-        Some((core, suffix)) => (core, Some(suffix)),
+    let (core, suffix) = match version.find(['-', '+']) {
+        Some(at) => (&version[..at], Some(&version[at + 1..])),
         None => (version, None),
     };
     let numeric = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
@@ -441,18 +443,32 @@ pub async fn revoke(
 mod tests {
     use super::{client_version_from_ua, network_of, LATEST_BRIDGE_VERSION};
 
-    #[test]
-    fn the_latest_bridge_is_the_bridge_crate_version() {
+    /// The bridge crate's version, from its Cargo.toml.
+    fn bridge_crate_version() -> String {
         let cargo = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../superstow-bridge/Cargo.toml"),
         )
         .expect("the bridge crate's Cargo.toml");
-        let version = cargo
+        cargo
             .lines()
             .find_map(|l| l.strip_prefix("version = \""))
             .and_then(|v| v.strip_suffix('"'))
-            .expect("a version line");
-        assert_eq!(LATEST_BRIDGE_VERSION, version);
+            .expect("a version line")
+            .to_string()
+    }
+
+    #[test]
+    fn the_latest_bridge_is_the_bridge_crate_version() {
+        assert_eq!(LATEST_BRIDGE_VERSION, bridge_crate_version());
+    }
+
+    /// The User-Agent the bridge sends, built as it builds it (its own tests
+    /// pin that format), reads back as the bridge's version.
+    #[test]
+    fn the_bridges_own_user_agent_reads_back_as_its_version() {
+        let version = bridge_crate_version();
+        let ua = format!("superstow-bridge/{version}");
+        assert_eq!(client_version_from_ua(&ua), Some(version));
     }
 
     #[test]
@@ -462,6 +478,9 @@ mod tests {
             ("superstow-bridge/10.20.30", Some("10.20.30")),
             ("superstow-bridge/0.2.0-rc.1", Some("0.2.0-rc.1")),
             ("superstow-bridge/1.0.0-dev+abc", Some("1.0.0-dev+abc")),
+            ("superstow-bridge/1.0.0+build.5", Some("1.0.0+build.5")),
+            ("superstow-bridge/1.0.0+", None),
+            ("superstow-bridge/1.0+build", None),
             ("superstow-bridge/", None),
             ("superstow-bridge/1.2", None),
             ("superstow-bridge/1.2.3.4", None),
