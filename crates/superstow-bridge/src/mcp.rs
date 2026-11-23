@@ -614,9 +614,15 @@ mod tests {
         // The session, the listing and two batches, then refused.
         let server = NoteServer::new(500, 4);
         let mut b = on(&server);
-        let (text, is_error, _) = run(&mut b, "search_notes", json!({ "query": "absent" }));
+        let (text, is_error, asked) = run(&mut b, "search_notes", json!({ "query": "absent" }));
         assert!(is_error, "{text}");
         assert!(!text.contains("No shared note matches"), "{text}");
+        assert_eq!(
+            text,
+            "Superstow's rate limit for this bridge was reached. Try again in 17 seconds."
+        );
+        // It stopped at the refusal rather than ask on.
+        assert_eq!(asked.len(), 5, "{asked:?}");
     }
 
     /// A note deleted while the search runs is passed over, not an error.

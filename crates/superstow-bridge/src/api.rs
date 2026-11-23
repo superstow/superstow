@@ -16,6 +16,10 @@ pub enum ApiError {
     Unauthorised,
     #[error("not found")]
     NotFound,
+    /// Over the server's limit for this bridge. Said in full, with how long
+    /// to wait, because the agent reads it and decides what to do next.
+    #[error("{}", rate_limited_text(*retry_after_secs))]
+    RateLimited { retry_after_secs: Option<u64> },
     #[error("{message}")]
     Server {
         status: u16,
@@ -25,6 +29,16 @@ pub enum ApiError {
     },
     #[error("the server sent something the bridge does not understand")]
     BadResponse,
+}
+
+fn rate_limited_text(retry_after_secs: Option<u64>) -> String {
+    let wait = match retry_after_secs {
+        Some(1) => "in 1 second".to_string(),
+        Some(n) => format!("in {n} seconds"),
+        // The limit is per minute: a minute always clears it.
+        None => "in a minute".to_string(),
+    };
+    format!("Superstow's rate limit for this bridge was reached. Try again {wait}.")
 }
 
 /// Only https, or plain http to this machine (a server run locally for
@@ -162,6 +176,16 @@ impl Client {
             Ok(r) => r.into_json::<T>().map_err(|_| ApiError::BadResponse),
             Err(ureq::Error::Status(401, _)) => Err(ApiError::Unauthorised),
             Err(ureq::Error::Status(404, _)) => Err(ApiError::NotFound),
+            Err(ureq::Error::Status(429, r)) => {
+                // The header in whole seconds, as the server sends it; the
+                // details carry the same for anything that drops headers.
+                let header = r.header("retry-after").and_then(|v| v.trim().parse().ok());
+                let details =
+                    || r.into_json::<Value>().ok()?["details"]["retry_after_secs"].as_u64();
+                Err(ApiError::RateLimited {
+                    retry_after_secs: header.or_else(details),
+                })
+            }
             Err(ureq::Error::Status(status, r)) => {
                 let v: Value = r.into_json().unwrap_or(Value::Null);
                 Err(ApiError::Server {
@@ -329,6 +353,45 @@ pub mod fake {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server answering every request with 429, `headers` and `body`.
+    fn limited(headers: &'static str, body: Value) -> Client {
+        let (url, _) = fake::serve_headed(move |_, _, _| {
+            ("429 Too Many Requests", headers.into(), body.to_string())
+        });
+        Client::new(&url, Some("pair_1.secret".into())).expect("loopback")
+    }
+
+    /// A refusal for going over the limit says how long to wait, from the
+    /// header, else from the details, else roughly.
+    #[test]
+    fn a_rate_limited_answer_says_how_long_to_wait() {
+        let details = serde_json::json!({ "code": "rate_limited", "message": "too many",
+                                          "details": { "retry_after_secs": 9 } });
+        for (client, wait) in [
+            (limited("Retry-After: 17\r\n", details.clone()), Some(17)),
+            (limited("", details), Some(9)),
+            (limited("Retry-After: soon\r\n", Value::Null), None),
+        ] {
+            let refused = client.notes().expect_err("limited");
+            assert!(
+                matches!(refused, ApiError::RateLimited { retry_after_secs } if retry_after_secs == wait),
+                "{refused:?}"
+            );
+        }
+        let text = |wait| {
+            ApiError::RateLimited {
+                retry_after_secs: wait,
+            }
+            .to_string()
+        };
+        assert_eq!(
+            text(Some(17)),
+            "Superstow's rate limit for this bridge was reached. Try again in 17 seconds."
+        );
+        assert!(text(Some(1)).ends_with("Try again in 1 second."));
+        assert!(text(None).ends_with("Try again in a minute."));
+    }
 
     #[test]
     fn only_https_or_loopback_http_is_accepted() {
