@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bridge } from "@/lib/api/types";
+import { BRIDGE_VERSION } from "@/lib/bridges/setup";
 
 const bridge = (over: Partial<Bridge> = {}): Bridge => ({
   bridge_id: "pair_a",
@@ -58,5 +59,30 @@ describe("BridgesCard", () => {
 
     await screen.findByRole("button", { name: "Disconnect" });
     expect(screen.queryByText(/not confirmed/)).toBeNull();
+  });
+
+  it("an older bridge shows its version and how to move to this one", async () => {
+    list.mockResolvedValue([bridge({ client_version: "0.0.9" })]);
+    render(() => <BridgesCard />);
+
+    const line = await screen.findByTestId("bridge-update");
+    expect(line.textContent).toBe(
+      `Bridge 0.0.9. ${BRIDGE_VERSION} is available: change the version in your agent's MCP ` +
+        `config to @superstow/bridge@${BRIDGE_VERSION} (or rebuild from source), then restart ` +
+        "the agent.",
+    );
+  });
+
+  it.each([
+    ["the same version", BRIDGE_VERSION],
+    ["a newer version", "99.0.0"],
+    ["no version yet", null],
+  ])("a bridge on %s says nothing about updating", async (_, clientVersion) => {
+    list.mockResolvedValue([bridge({ client_version: clientVersion })]);
+    render(() => <BridgesCard />);
+
+    await screen.findByRole("button", { name: "Disconnect" });
+    expect(screen.queryByTestId("bridge-update")).toBeNull();
+    expect(screen.queryByText(/is available/)).toBeNull();
   });
 });

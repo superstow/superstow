@@ -2,6 +2,8 @@ import { A } from "@solidjs/router";
 import { createResource, For, onMount, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import type { Bridge } from "@/lib/api/types";
+import { BRIDGE_PACKAGE } from "@/lib/bridges/setup";
+import { newerBridgeThan } from "@/lib/bridges/version";
 import {
   createFolderSettingsStore,
   enableFolderSettingsOnClient,
@@ -99,6 +101,15 @@ function BridgeRow(props: {
             ? `used ${relativeTime(props.bridge.last_used_at)}`
             : "not used yet"}
         </span>
+        <Show when={newerBridgeThan(props.bridge.client_version)}>
+          {(latest) => (
+            <span class="font-sans text-caption text-fg-secondary" data-testid="bridge-update">
+              Bridge {props.bridge.client_version}. {latest()} is available: change the version in
+              your agent's MCP config to {BRIDGE_PACKAGE}@{latest()} (or rebuild from source), then
+              restart the agent.
+            </span>
+          )}
+        </Show>
         <Show when={props.bridge.revoke_unconfirmed}>
           <span class="font-sans text-caption text-fg-secondary">
             Disconnect not confirmed. It may still be connected.

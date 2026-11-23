@@ -378,6 +378,9 @@ export type Bridge = {
   readonly created_at: string;
   readonly last_used_at: string | null;
   readonly revoked_at: string | null;
+  /** The version the bridge last reported; null until it reports one (and
+   *  absent from an older server). */
+  readonly client_version?: string | null;
   /** From the transport, not the server: this page disconnected it and does not
    *  yet know whether that landed. */
   readonly revoke_unconfirmed?: true;
