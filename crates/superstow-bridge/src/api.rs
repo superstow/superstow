@@ -106,6 +106,9 @@ pub struct BridgeSession {
     pub account_id: String,
     pub shared_key_version: u32,
     pub wrapped_shared_key: String,
+    /// The newest bridge release; an older server names none.
+    #[serde(default)]
+    pub latest_bridge_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

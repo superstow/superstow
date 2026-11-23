@@ -142,6 +142,8 @@ pub struct Vault {
     rules_floor: u32,
     /// Bodies read, by note id: the snapshot each was read at, and its text.
     bodies: HashMap<String, (String, String)>,
+    /// The newest bridge release, as the session named it.
+    latest_bridge_version: Option<String>,
 }
 
 impl Vault {
@@ -201,7 +203,13 @@ impl Vault {
             rules_at: None,
             rules_floor: 0,
             bodies: HashMap::new(),
+            latest_bridge_version: session.latest_bridge_version,
         })
+    }
+
+    /// The newest bridge release the server named, if it named one.
+    pub fn latest_bridge_version(&self) -> Option<&str> {
+        self.latest_bridge_version.as_deref()
     }
 
     /// Start from the highest rules version an earlier run opened.
