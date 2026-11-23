@@ -404,6 +404,17 @@ pub struct SharedSnapshot {
     pub seal_key: i64,
 }
 
+/// The answer to a bridge's request for several heads.
+#[derive(Debug, Clone, Serialize)]
+pub struct SharedHeads {
+    /// The heads of the notes asked for that this bridge may read. A note it
+    /// may not read is left out exactly as a missing one is.
+    pub heads: Vec<SharedSnapshot>,
+    /// The ids asked for that this response did not get to, because it
+    /// reached its size budget first: ask again for these.
+    pub remaining: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct BridgeProposalResult {
     pub proposal_id: String,

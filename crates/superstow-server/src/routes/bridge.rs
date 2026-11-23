@@ -5,8 +5,8 @@
 //! - **A bridge asking to be approved** (no credential yet): create a request,
 //!   poll it with the secret only it holds. Rate-limited per IP.
 //! - **An approved bridge** (`Authorization: Bridge <token>`): its session and
-//!   wrapped shared key, the shared notes, a shared note's head, and the
-//!   shared rules. Nothing private is reachable here; the queries filter on
+//!   wrapped shared key, the shared notes, a shared note's head (or several
+//!   at once), and the shared rules. Nothing private is reachable here; the queries filter on
 //!   the note's level and key, not on anything the bridge sends.
 //! - **The signed-in browser** (the normal session): find a request by its
 //!   fingerprint, approve it, list and revoke bridges. There is no deny: a
@@ -17,6 +17,7 @@
 //! A bridge token is not a session: the session middleware accepts only
 //! `Bearer` and the session cookie, and this one only `Bridge`.
 
+use std::collections::HashSet;
 use std::net::{IpAddr, Ipv6Addr};
 
 use axum::{
@@ -27,9 +28,10 @@ use axum::{
     Extension, Json,
 };
 use serde::Deserialize;
-use superstow_db::bridges::BridgeRow;
+use superstow_db::bridges::{BridgeRow, SharedHeadRow};
 use superstow_engine::bridges::{BridgeProposalInput, PollOutcome};
 
+use super::notes::{HeadsInput, HEADS_RESPONSE_BUDGET, MAX_HEADS_PER_REQUEST};
 use crate::auth::AuthContext;
 use crate::client_ip::ClientIp;
 use crate::error::{ApiError, ApiResult};
@@ -37,7 +39,7 @@ use crate::state::AppState;
 use crate::wire::{
     Bridge, BridgeApproveRequest, BridgeCreateRequest, BridgeCreated, BridgePoll,
     BridgePollRequest, BridgeProposalResult, BridgeRequestView, BridgeSession, SharedDoc,
-    SharedNote, SharedSnapshot,
+    SharedHeads, SharedNote, SharedSnapshot,
 };
 
 /// The approved bridge making this request.
@@ -183,12 +185,59 @@ pub async fn note(
         .engine
         .bridge_shared_head(&ctx.bridge.account_id, &note_id)
         .await?;
-    Ok(Json(SharedSnapshot {
+    Ok(Json(shared_snapshot(head)))
+}
+
+fn shared_snapshot(head: SharedHeadRow) -> SharedSnapshot {
+    SharedSnapshot {
         note_id: head.note_id,
         snapshot_id: head.snapshot_id,
         ciphertext: head.payload,
         seal_key: head.seal_key,
-    }))
+    }
+}
+
+/// `POST /api/v1/bridge/notes/heads`: several shared notes' heads in one
+/// request, so a bridge searching its notes pays one request per hundred
+/// rather than one per note. Each is read under the per-note read's rules,
+/// and a note the bridge may not read is left out exactly as a missing one
+/// is. As in the browser's heads route, a response that reaches its size
+/// budget stops early; `remaining` names the ids it did not get to.
+pub async fn heads(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<BridgeContext>,
+    Json(input): Json<HeadsInput>,
+) -> ApiResult<Json<SharedHeads>> {
+    if input.note_ids.len() > MAX_HEADS_PER_REQUEST {
+        return Err(ApiError::invalid_input(format!(
+            "at most {MAX_HEADS_PER_REQUEST} notes per request"
+        )));
+    }
+    let mut seen = HashSet::new();
+    let mut heads = Vec::with_capacity(input.note_ids.len());
+    let mut bytes = 0;
+    let mut ids = input.note_ids.iter();
+    for note_id in ids.by_ref() {
+        if !seen.insert(note_id.as_str()) {
+            continue;
+        }
+        let Some(head) = state
+            .engine
+            .bridge_find_shared_head(&ctx.bridge.account_id, note_id)
+            .await?
+        else {
+            continue;
+        };
+        bytes += head.payload.len();
+        heads.push(shared_snapshot(head));
+        if bytes >= HEADS_RESPONSE_BUDGET {
+            break;
+        }
+    }
+    // Only ids the bridge sent and this response never looked at: nothing
+    // here says whether any of them exists.
+    let remaining = ids.filter(|id| seen.insert(id.as_str())).cloned().collect();
+    Ok(Json(SharedHeads { heads, remaining }))
 }
 
 /// `GET /api/v1/bridge/rules`: the shared rules document, or null.

@@ -139,7 +139,7 @@ pub const MAX_HEADS_PER_REQUEST: usize = 100;
 /// Roughly how much ciphertext one heads response carries. Past it the
 /// response stops early and the client asks again for the rest, so a vault
 /// of large notes cannot make one response hold a hundred of them.
-const HEADS_RESPONSE_BUDGET: usize = 8 * 1024 * 1024;
+pub const HEADS_RESPONSE_BUDGET: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
 pub struct HeadsInput {

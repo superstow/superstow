@@ -547,6 +547,173 @@ async fn the_listing_names_each_notes_head() {
     assert_eq!(listed_head().await, json!("snap_prop_h1"));
 }
 
+/// Several heads in one request, under exactly the per-note read's rules: a
+/// note the bridge may not read is left out just as a missing one is, so the
+/// answer cannot tell them apart.
+#[tokio::test]
+async fn a_bridge_reads_several_heads_and_nothing_it_may_not() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    note(&app, &session, "note_shared21", "shared").await;
+    note(&app, &session, "note_trusted21", "trusted").await;
+    note(&app, &session, "note_private21", "private").await;
+    let (other_session, _) = signup(&app).await;
+    note(&app, &other_session, "note_theirs21", "shared").await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let heads = |ids: Value| {
+        let app = app.clone();
+        let token = token.clone();
+        async move {
+            send(
+                &app,
+                Method::POST,
+                "/api/v1/bridge/notes/heads",
+                Auth::Bridge(&token),
+                Some(json!({ "note_ids": ids })),
+            )
+            .await
+        }
+    };
+
+    let (status, got) = heads(json!([
+        "note_shared21",
+        "note_private21",
+        "note_theirs21",
+        "note_missing21",
+        "note_trusted21",
+        "note_shared21"
+    ]))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    assert_eq!(got["remaining"], json!([]), "{got}");
+    let listed = got["heads"].as_array().unwrap();
+    let ids: Vec<&str> = listed
+        .iter()
+        .map(|h| h["note_id"].as_str().unwrap())
+        .collect();
+    // Left out and answered once, as the per-note read answers each.
+    assert_eq!(ids, ["note_shared21", "note_trusted21"]);
+    for head in listed {
+        let (status, one) = send(
+            &app,
+            Method::GET,
+            &format!("/api/v1/bridge/notes/{}", head["note_id"].as_str().unwrap()),
+            Auth::Bridge(&token),
+            None,
+        )
+        .await;
+        assert_eq!((status, &one), (StatusCode::OK, head));
+    }
+
+    // Each refused note answers exactly as a note that does not exist.
+    let (_, missing) = heads(json!(["note_missing21"])).await;
+    assert_eq!(missing, json!({ "heads": [], "remaining": [] }));
+    for refused in ["note_private21", "note_theirs21"] {
+        let (status, got) = heads(json!([refused])).await;
+        assert_eq!((status, &got), (StatusCode::OK, &missing), "{refused}");
+    }
+
+    // A session is not a bridge token, and a batch has a ceiling.
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        "/api/v1/bridge/notes/heads",
+        Auth::Session(&session),
+        Some(json!({ "note_ids": ["note_shared21"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let too_many: Vec<String> = (0..=superstow_server::routes::notes::MAX_HEADS_PER_REQUEST)
+        .map(|i| format!("note_{i:020}"))
+        .collect();
+    let (status, _) = heads(json!(too_many)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// A response that reaches its size budget stops early and names the ids it
+/// did not get to, so the bridge can ask again for them.
+#[tokio::test]
+async fn a_full_heads_response_names_the_ids_it_did_not_reach() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    // Each under axum's default request limit; five pass the response budget.
+    let large = "A".repeat(1_900_000);
+    let ids: Vec<String> = (0..6).map(|i| format!("note_large{i:02}")).collect();
+    for id in &ids {
+        let (status, body) = send(
+            &app,
+            Method::POST,
+            "/api/v1/notes",
+            Auth::Session(&session),
+            Some(json!({
+                "note_id": id, "meta": "bWV0YQ", "access": "shared", "seal_key": 1,
+                "initial_snapshot": { "payload": large, "nonce": "", "associated_data": "", "op_count": 0 },
+                "initial_ops": []
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let mut asked = ids.clone();
+    asked.insert(1, "note_missing22".into());
+    asked.push(ids[0].clone());
+    let (status, got) = send(
+        &app,
+        Method::POST,
+        "/api/v1/bridge/notes/heads",
+        Auth::Bridge(&token),
+        Some(json!({ "note_ids": asked })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let returned: Vec<&str> = got["heads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["note_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(returned, ids[..5]);
+    // The one not reached; the repeat of one already answered is not owed.
+    assert_eq!(got["remaining"], json!([ids[5]]));
+}
+
+/// A batch is one request against the bridge's budget, however many notes it
+/// names.
+#[tokio::test]
+async fn a_batch_of_heads_costs_one_request() {
+    let mut state = AppState::for_tests(test_pool().await);
+    state.bridge_limiter = std::sync::Arc::new(superstow_server::rate_limit::RateLimiter::new(
+        2,
+        std::time::Duration::from_secs(60),
+    ));
+    let app = build_router(state);
+    let (session, account) = signup(&app).await;
+    for i in 0..3 {
+        note(&app, &session, &format!("note_budget{i:02}"), "shared").await;
+    }
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let ids: Vec<String> = (0..3).map(|i| format!("note_budget{i:02}")).collect();
+    for want in [
+        StatusCode::OK,
+        StatusCode::OK,
+        StatusCode::TOO_MANY_REQUESTS,
+    ] {
+        let (status, body) = send(
+            &app,
+            Method::POST,
+            "/api/v1/bridge/notes/heads",
+            Auth::Bridge(&token),
+            Some(json!({ "note_ids": ids })),
+        )
+        .await;
+        assert_eq!(status, want, "{body}");
+        if status == StatusCode::OK {
+            assert_eq!(body["heads"].as_array().unwrap().len(), 3);
+        }
+    }
+}
+
 /// A bridge's proposal body and its apply payload are held to the encoded
 /// alphabet like any other sealed body: storage is counted with SQLite's
 /// `length()`, which counts characters and stops at a NUL.
