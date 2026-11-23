@@ -714,6 +714,43 @@ async fn a_batch_of_heads_costs_one_request() {
     }
 }
 
+/// A bridge over its budget is told how long to wait, in the header and in
+/// the error's details alike.
+#[tokio::test]
+async fn a_limited_bridge_is_told_when_to_try_again() {
+    let mut state = AppState::for_tests(test_pool().await);
+    state.bridge_limiter = std::sync::Arc::new(superstow_server::rate_limit::RateLimiter::new(
+        1,
+        std::time::Duration::from_secs(60),
+    ));
+    let app = build_router(state);
+    let (session, account) = signup(&app).await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let ask = || {
+        Request::builder()
+            .uri("/api/v1/bridge/notes")
+            .header(header::AUTHORIZATION, format!("Bridge {token}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    assert_eq!(
+        app.clone().oneshot(ask()).await.unwrap().status(),
+        StatusCode::OK
+    );
+    let res = app.clone().oneshot(ask()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+    let header: u64 = res.headers()[header::RETRY_AFTER]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=60).contains(&header), "{header}");
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["code"], json!("rate_limited"));
+    assert_eq!(body["details"]["retry_after_secs"], json!(header));
+}
+
 /// A bridge's proposal body and its apply payload are held to the encoded
 /// alphabet like any other sealed body: storage is counted with SQLite's
 /// `length()`, which counts characters and stops at a NUL.

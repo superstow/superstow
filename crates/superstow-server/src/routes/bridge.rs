@@ -64,9 +64,10 @@ pub async fn middleware(
         .ok_or_else(|| ApiError::not_authenticated("missing bridge token"))?
         .to_string();
     let bridge = state.engine.authenticate_bridge(&token).await?;
-    if !state.bridge_limiter.check(bridge.pairing_id.clone()) {
-        return Err(ApiError::rate_limited("too many requests from this bridge"));
-    }
+    state
+        .bridge_limiter
+        .try_acquire(bridge.pairing_id.clone())
+        .map_err(|wait| ApiError::rate_limited_for("too many requests from this bridge", wait))?;
     req.extensions_mut().insert(BridgeContext { bridge });
     Ok(next.run(req).await)
 }
@@ -94,9 +95,10 @@ pub async fn create_request(
     ClientIp(client_ip): ClientIp,
     Json(req): Json<BridgeCreateRequest>,
 ) -> ApiResult<(StatusCode, Json<BridgeCreated>)> {
-    if !state.bridge_request_limiter.check(client_ip) {
-        return Err(ApiError::rate_limited("too many bridge requests"));
-    }
+    state
+        .bridge_request_limiter
+        .try_acquire(client_ip)
+        .map_err(|wait| ApiError::rate_limited_for("too many bridge requests", wait))?;
     let created = state
         .engine
         .create_bridge_request(&req.public_key, &req.label, Some(&client_ip.to_string()))
@@ -120,9 +122,10 @@ pub async fn poll_request(
     Json(req): Json<BridgePollRequest>,
 ) -> ApiResult<Json<BridgePoll>> {
     // A poll is cheap, but a wrong secret is a guess: bounded per source.
-    if !state.bridge_poll_limiter.check(client_ip) {
-        return Err(ApiError::rate_limited("too many polls"));
-    }
+    state
+        .bridge_poll_limiter
+        .try_acquire(client_ip)
+        .map_err(|wait| ApiError::rate_limited_for("too many polls", wait))?;
     let outcome = state
         .engine
         .poll_bridge_request(&request_id, &req.poll_secret)
