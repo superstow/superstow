@@ -814,6 +814,8 @@ async fn a_limited_bridge_is_told_when_to_try_again() {
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     let body: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(body["code"], json!("rate_limited"));
+    // The bridge tells this limit from the others by this message.
+    assert_eq!(body["message"], json!("too many requests from this bridge"));
     assert_eq!(body["details"]["retry_after_secs"], json!(header));
 }
 

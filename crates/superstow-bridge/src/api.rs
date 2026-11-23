@@ -16,10 +16,15 @@ pub enum ApiError {
     Unauthorised,
     #[error("not found")]
     NotFound,
-    /// Over the server's limit for this bridge. Said in full, with how long
-    /// to wait, because the agent reads it and decides what to do next.
-    #[error("{}", rate_limited_text(*retry_after_secs))]
-    RateLimited { retry_after_secs: Option<u64> },
+    /// Over a limit. Said in full, with how long to wait, because the agent
+    /// reads it and decides what to do next. `this_bridge` when the server
+    /// said it was the limit on this bridge's calls, not some other one (the
+    /// approval limiters, or a proxy in front of the server).
+    #[error("{}", rate_limited_text(*retry_after_secs, *this_bridge))]
+    RateLimited {
+        retry_after_secs: Option<u64>,
+        this_bridge: bool,
+    },
     #[error("{message}")]
     Server {
         status: u16,
@@ -31,14 +36,22 @@ pub enum ApiError {
     BadResponse,
 }
 
-fn rate_limited_text(retry_after_secs: Option<u64>) -> String {
+/// The message the server's per-bridge limiter refuses with.
+const BRIDGE_LIMIT_MESSAGE: &str = "too many requests from this bridge";
+
+fn rate_limited_text(retry_after_secs: Option<u64>, this_bridge: bool) -> String {
     let wait = match retry_after_secs {
-        Some(1) => "in 1 second".to_string(),
+        // A zero would read as "now", which the limit has just refused.
+        Some(0 | 1) => "in 1 second".to_string(),
         Some(n) => format!("in {n} seconds"),
-        // The limit is per minute: a minute always clears it.
+        // The limits are per minute or longer; a minute is the usual wait.
         None => "in a minute".to_string(),
     };
-    format!("Superstow's rate limit for this bridge was reached. Try again {wait}.")
+    if this_bridge {
+        format!("Superstow's rate limit for this bridge was reached. Try again {wait}.")
+    } else {
+        format!("Superstow is rate limiting requests. Try again {wait}.")
+    }
 }
 
 /// Only https, or plain http to this machine (a server run locally for
@@ -187,10 +200,10 @@ impl Client {
                 // The header in whole seconds, as the server sends it; the
                 // details carry the same for anything that drops headers.
                 let header = r.header("retry-after").and_then(|v| v.trim().parse().ok());
-                let details =
-                    || r.into_json::<Value>().ok()?["details"]["retry_after_secs"].as_u64();
+                let body: Value = r.into_json().unwrap_or(Value::Null);
                 Err(ApiError::RateLimited {
-                    retry_after_secs: header.or_else(details),
+                    retry_after_secs: header.or(body["details"]["retry_after_secs"].as_u64()),
+                    this_bridge: body["message"] == BRIDGE_LIMIT_MESSAGE,
                 })
             }
             Err(ureq::Error::Status(status, r)) => {
@@ -373,31 +386,46 @@ mod tests {
     /// header, else from the details, else roughly.
     #[test]
     fn a_rate_limited_answer_says_how_long_to_wait() {
-        let details = serde_json::json!({ "code": "rate_limited", "message": "too many",
-                                          "details": { "retry_after_secs": 9 } });
-        for (client, wait) in [
-            (limited("Retry-After: 17\r\n", details.clone()), Some(17)),
-            (limited("", details), Some(9)),
-            (limited("Retry-After: soon\r\n", Value::Null), None),
+        let bridge = serde_json::json!({ "code": "rate_limited",
+                                         "message": "too many requests from this bridge",
+                                         "details": { "retry_after_secs": 9 } });
+        let polls = serde_json::json!({ "code": "rate_limited", "message": "too many polls" });
+        for (client, wait, this_bridge) in [
+            (
+                limited("Retry-After: 17\r\n", bridge.clone()),
+                Some(17),
+                true,
+            ),
+            (limited("", bridge), Some(9), true),
+            (limited("Retry-After: 5\r\n", polls), Some(5), false),
+            // A proxy's refusal: no body this bridge reads, no usable header.
+            (limited("Retry-After: soon\r\n", Value::Null), None, false),
         ] {
             let refused = client.notes().expect_err("limited");
             assert!(
-                matches!(refused, ApiError::RateLimited { retry_after_secs } if retry_after_secs == wait),
+                matches!(refused, ApiError::RateLimited { retry_after_secs, this_bridge: b }
+                         if retry_after_secs == wait && b == this_bridge),
                 "{refused:?}"
             );
         }
-        let text = |wait| {
+        let text = |wait, this_bridge| {
             ApiError::RateLimited {
                 retry_after_secs: wait,
+                this_bridge,
             }
             .to_string()
         };
         assert_eq!(
-            text(Some(17)),
+            text(Some(17), true),
             "Superstow's rate limit for this bridge was reached. Try again in 17 seconds."
         );
-        assert!(text(Some(1)).ends_with("Try again in 1 second."));
-        assert!(text(None).ends_with("Try again in a minute."));
+        assert_eq!(
+            text(None, false),
+            "Superstow is rate limiting requests. Try again in a minute."
+        );
+        assert!(text(Some(1), true).ends_with("Try again in 1 second."));
+        // A zero would read as "now": at least a second.
+        assert!(text(Some(0), false).ends_with("Try again in 1 second."));
     }
 
     #[test]
