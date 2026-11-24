@@ -174,7 +174,9 @@ export function ContextMenu(props: Props) {
         // `w-max` sizes the menu to its content wherever it is placed, so the
         // measurement is not squeezed by a click near the right edge. Both
         // caps keep it inside the window; past the height cap it scrolls.
-        class="fixed z-context-menu w-max min-w-[180px] overflow-y-auto rounded-md border border-hairline-1 bg-surface-raised shadow-popover py-1"
+        // Scrolling clips on both axes, so `p-1` leaves room on every side
+        // for an item's focus outline, which sits 4px outside the item.
+        class="fixed z-context-menu w-max min-w-[180px] overflow-y-auto rounded-md border border-hairline-1 bg-surface-raised shadow-popover p-1"
         style={{
           left: `${pos().left}px`,
           top: `${pos().top}px`,

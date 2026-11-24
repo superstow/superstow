@@ -12,6 +12,7 @@
  */
 
 import { fireEvent, render, screen } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ContextMenu, type ContextMenuItem, fitMenu } from "@/components/primitives/ContextMenu";
 
@@ -71,8 +72,15 @@ describe("fitMenu", () => {
 
 describe("ContextMenu", () => {
   let menuSize = { width: 200, height: 600 };
+  // jsdom's own window size, put back after each test so the 1000x700 window
+  // these tests set does not outlive them.
+  let savedSize: Record<"innerWidth" | "innerHeight", PropertyDescriptor | undefined>;
 
   beforeEach(() => {
+    savedSize = {
+      innerWidth: Object.getOwnPropertyDescriptor(window, "innerWidth"),
+      innerHeight: Object.getOwnPropertyDescriptor(window, "innerHeight"),
+    };
     Object.defineProperty(window, "innerWidth", { configurable: true, value: VIEW.width });
     Object.defineProperty(window, "innerHeight", { configurable: true, value: VIEW.height });
     // jsdom lays nothing out, so the menu reports the size a browser would.
@@ -87,6 +95,11 @@ describe("ContextMenu", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    for (const key of ["innerWidth", "innerHeight"] as const) {
+      const saved = savedSize[key];
+      if (saved) Object.defineProperty(window, key, saved);
+      else delete (window as Partial<Window>)[key];
+    }
     menuSize = { width: 200, height: 600 };
   });
 
@@ -98,6 +111,44 @@ describe("ContextMenu", () => {
     const top = Number.parseFloat(menu.style.top);
     expect(top + menuSize.height).toBeLessThanOrEqual(VIEW.height - 8);
     expect(top).toBe(VIEW.height - 8 - menuSize.height);
+  });
+
+  it("opens up from the click when there is room above but not below", () => {
+    menuSize = { width: 200, height: 300 };
+    render(() => <ContextMenu x={300} y={500} items={items(6)} onClose={() => {}} />);
+    const menu = screen.getByTestId("context-menu");
+    expect(Number.parseFloat(menu.style.top)).toBe(500 - 300);
+  });
+
+  it("re-measures when its items change while it is open", () => {
+    menuSize = { width: 200, height: 100 };
+    const [list, setList] = createSignal(items(3));
+    render(() => <ContextMenu x={300} y={500} items={list()} onClose={() => {}} />);
+    const menu = screen.getByTestId("context-menu");
+    expect(Number.parseFloat(menu.style.top)).toBe(500);
+    menuSize = { width: 200, height: 300 };
+    setList(items(9));
+    expect(Number.parseFloat(menu.style.top)).toBe(500 - 300);
+  });
+
+  it("stops listening for window resizes once it closes", () => {
+    const add = vi.spyOn(window, "addEventListener");
+    const remove = vi.spyOn(window, "removeEventListener");
+    const { unmount } = render(() => (
+      <ContextMenu x={300} y={100} items={items(3)} onClose={() => {}} />
+    ));
+    const onResize = add.mock.calls.find(([type]) => type === "resize")?.[1];
+    expect(onResize).toBeTypeOf("function");
+    unmount();
+    expect(remove).toHaveBeenCalledWith("resize", onResize);
+  });
+
+  it("pads its sides so a focused item's outline is not clipped by the scroll box", () => {
+    // The menu scrolls, which clips anything drawn outside it on both axes. An
+    // item's keyboard focus outline sits 4px outside the item (2px offset plus
+    // 2px width), so the menu keeps 4px of padding all round.
+    render(() => <ContextMenu x={300} y={100} items={items(3)} onClose={() => {}} />);
+    expect(screen.getByTestId("context-menu").classList).toContain("p-1");
   });
 
   it("is capped at the window's height and scrolls when it is taller", () => {
