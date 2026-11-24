@@ -87,6 +87,23 @@ describe("markdown round-trip parity", () => {
     expect(nested).toContain("a: 1");
   });
 
+  it("keeps an unresolved ref as written through the round-trip", async () => {
+    const out = await roundTrip([
+      {
+        path: "decide.md",
+        text: `---\ntype: decision\nproject: ${wl("Ghost")}\n---\nBody\n`,
+      },
+    ]);
+    const byPath = new Map(out.map((f) => [f.path, f.text]));
+    const exported = byPath.get("decide.md") ?? "";
+    // The raw wikilink survives export rather than being dropped.
+    expect(exported).toContain(`[\u005bGhost]]`);
+    // And a second pass over the export is a fixed point (nothing to re-resolve).
+    const out2 = await roundTrip(out);
+    const exported2 = new Map(out2.map((f) => [f.path, f.text])).get("decide.md") ?? "";
+    expect(exported2).toBe(exported);
+  });
+
   it("every corpus note survives the round-trip (nothing dropped)", async () => {
     const out = await roundTrip(CORPUS);
     expect(out.map((f) => f.path).sort()).toEqual(

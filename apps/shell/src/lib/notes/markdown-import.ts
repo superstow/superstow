@@ -45,6 +45,9 @@ export type PendingRef = {
   readonly field: string;
   /** Wikilink target names, in order; resolved to ids against created notes. */
   readonly targets: ReadonlyArray<string>;
+  /** The wikilink strings as written (with aliases if any), in the same order
+   *  as `targets`. Kept verbatim for targets that never resolve. */
+  readonly rawTargets: ReadonlyArray<string>;
   /** True if the field is multi-valued (a ref list like `related`). */
   readonly multi: boolean;
 };
@@ -52,7 +55,8 @@ export type PendingRef = {
 export type PlannedNote = {
   /** superstow note path (folders preserved, trailing `.md` stripped). */
   readonly path: string;
-  /** Frontmatter as written; ref fields with wikilinks are deferred. */
+  /** Frontmatter as written. Ref fields hold their wikilinks as written; the
+   *  apply step rewrites resolved ones to ids and leaves unresolved ones alone. */
   readonly frontmatter: Frontmatter;
   readonly body: string;
   /** Frontmatter wikilink refs to resolve once ids exist. */
@@ -68,9 +72,17 @@ export type ImportPlan = {
     readonly total: number;
     readonly refsDetected: number;
     readonly refsResolvable: number;
-    readonly complexValues: number;
+    /** Notes carrying unmodeled frontmatter (a note with several nested
+     *  values counts once). */
+    readonly complexNotes: number;
   };
 };
+
+/** True if the note carries frontmatter the wire shape can't hold, preserved
+ *  under the reserved raw key. */
+export function hasUnmodeledFrontmatter(note: PlannedNote): boolean {
+  return note.frontmatter[IMPORT_RAW_KEY] !== undefined;
+}
 
 /** Split a markdown document into its YAML frontmatter block and body. */
 export function splitFrontmatter(text: string): { frontmatter: string | null; body: string } {
@@ -86,7 +98,9 @@ export function splitFrontmatter(text: string): { frontmatter: string | null; bo
 function wikilinkTarget(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const m = /^\[\[([^\]|]+)(?:\|[^\]]*)?\]\]$/.exec(value.trim());
-  return m?.[1]?.trim() ?? null;
+  // An empty target (brackets around only spaces) is no link at all.
+  const target = m?.[1]?.trim();
+  return target ? target : null;
 }
 
 /** Map a parsed YAML value to a wire FrontmatterValue, or flag it as complex. */
@@ -122,7 +136,6 @@ export function buildImportPlan(files: ReadonlyArray<ImportFile>): ImportPlan {
   const warnings: ImportWarning[] = [];
   const notes: PlannedNote[] = [];
   let refsDetected = 0;
-  let complexValues = 0;
 
   // Known target names (path tail, case-insensitive) for ref resolvability.
   const knownNames = new Set<string>();
@@ -164,13 +177,20 @@ export function buildImportPlan(files: ReadonlyArray<ImportFile>): ImportPlan {
     const pendingRefs: PendingRef[] = [];
 
     for (const [key, value] of Object.entries(parsed)) {
-      // A ref field whose value is a wikilink (or list of them) is deferred.
+      // A ref field whose value is a wikilink (or list of them) stays in the
+      // frontmatter as written; the apply step rewrites resolved ones to ids.
       if (REF_FIELDS.has(key)) {
-        const targets = wikilinkTargets(value);
-        if (targets) {
+        const ref = wikilinkTargets(value);
+        if (ref) {
           const multi = Array.isArray(value);
-          pendingRefs.push({ field: key, targets, multi });
-          refsDetected += targets.length;
+          pendingRefs.push({
+            field: key,
+            targets: ref.targets,
+            rawTargets: ref.rawTargets,
+            multi,
+          });
+          refsDetected += ref.targets.length;
+          fm[key] = ref.raw;
           continue;
         }
       }
@@ -179,7 +199,6 @@ export function buildImportPlan(files: ReadonlyArray<ImportFile>): ImportPlan {
         fm[key] = mapped.value;
       } else {
         complex[key] = mapped.complex;
-        complexValues++;
         warnings.push({
           path: file.path,
           kind: "complex_value",
@@ -198,7 +217,7 @@ export function buildImportPlan(files: ReadonlyArray<ImportFile>): ImportPlan {
           warnings.push({
             path: file.path,
             kind: "unresolved_ref",
-            message: `${ref.field} -> "${target}" matches no imported note; kept, flagged unknown_ref.`,
+            message: `${ref.field} -> "${target}" matches no imported note; kept as written.`,
           });
         }
       }
@@ -215,17 +234,36 @@ export function buildImportPlan(files: ReadonlyArray<ImportFile>): ImportPlan {
   return {
     notes,
     warnings,
-    stats: { total: notes.length, refsDetected, refsResolvable, complexValues },
+    stats: {
+      total: notes.length,
+      refsDetected,
+      refsResolvable,
+      complexNotes: notes.filter(hasUnmodeledFrontmatter).length,
+    },
   };
 }
 
-/** Wikilink targets for a ref value: a single wikilink or a list of them. */
-function wikilinkTargets(value: unknown): ReadonlyArray<string> | null {
+/** Wikilink targets for a ref value: a single wikilink or a list of them.
+ *  Returns the target names, the wikilinks as written (with aliases if any,
+ *  in the same order), and the raw value for the frontmatter. */
+function wikilinkTargets(
+  value: unknown,
+): { targets: string[]; rawTargets: string[]; raw: FrontmatterValue } | null {
   const one = wikilinkTarget(value);
-  if (one) return [one];
+  if (one !== null) {
+    return { targets: [one], rawTargets: [value as string], raw: value as string };
+  }
   if (Array.isArray(value)) {
-    const targets = value.map(wikilinkTarget);
-    if (targets.length > 0 && targets.every((t): t is string => t !== null)) return targets;
+    const targets: string[] = [];
+    const rawTargets: string[] = [];
+    for (const item of value) {
+      const target = wikilinkTarget(item);
+      if (target === null) return null;
+      targets.push(target);
+      rawTargets.push(item);
+    }
+    if (targets.length === 0) return null;
+    return { targets, rawTargets, raw: rawTargets };
   }
   return null;
 }

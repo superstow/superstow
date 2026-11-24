@@ -7,6 +7,7 @@ import {
   type ImportApplyDeps,
   type ImportProgress,
   type ImportResult,
+  type UnsetReason,
 } from "@/lib/notes/markdown-import-apply";
 import {
   filesFromEntries,
@@ -16,6 +17,81 @@ import {
 import { refetchNotes } from "@/lib/notes/store";
 import { transport } from "@/lib/transport";
 import { SettingMessage, SettingsCard } from "./SettingsCard";
+
+/** What the advisory counts. */
+type AdvisoryCounts = {
+  readonly hiddenSkipped: number;
+  /** Frontmatter links that did not resolve (plan-time or post-run). */
+  readonly unresolvedRefs: number;
+  /** Notes carrying unmodeled frontmatter. */
+  readonly complexNotes: number;
+  /** Post-run only: links that name a note but were not set, by reason. */
+  readonly unset?: Readonly<Record<UnsetReason, number>>;
+};
+
+/** The pre- and post-import advisory: information only, nothing is rejected.
+ *  The preview shows plan-time estimates; the result stage shows post-run
+ *  actuals. Same copy, same styling, same testid. Absent when it has nothing
+ *  to list. */
+function AdvisoryPanel(props: AdvisoryCounts) {
+  // One entry per line the panel can show, in display order; a line shows
+  // when its count is above zero, and the panel when any line does.
+  const lines = createMemo(() => advisoryLines(props).filter((line) => line.count > 0));
+  return (
+    <Show when={lines().length > 0}>
+      <div class="border border-warning/20 bg-warning-soft rounded-md px-4 py-3 flex flex-col gap-2">
+        <p class="m-0 font-sans text-caption text-fg-secondary">
+          <span class="text-fg font-medium">Advisory. Nothing is rejected.</span> Everything
+          imports; these are worth a glance afterwards.
+        </p>
+        <For each={lines()}>
+          {(line) => (
+            <p class="m-0 font-sans text-caption text-fg-secondary" data-testid={line.testid}>
+              {line.text}
+            </p>
+          )}
+        </For>
+      </div>
+    </Show>
+  );
+}
+
+type AdvisoryLine = { readonly count: number; readonly testid?: string; readonly text: string };
+
+/** Every advisory line with its count, whether or not it applies. A new line
+ *  is added here and nowhere else. */
+function advisoryLines(counts: AdvisoryCounts): AdvisoryLine[] {
+  const links = (n: number) => `${n} frontmatter link${n === 1 ? "" : "s"}`;
+  const wasNotSet = (n: number) => `${links(n)} ${n === 1 ? "was" : "were"} not set`;
+  const stopped = counts.unset?.stopped ?? 0;
+  const failed = counts.unset?.failed ?? 0;
+  const complex = counts.complexNotes;
+  return [
+    {
+      count: counts.hiddenSkipped,
+      testid: "import-hidden-skipped",
+      text: `${skippedHidden(counts.hiddenSkipped)}, as other markdown editors hide them (app settings, trash and the like).`,
+    },
+    {
+      count: counts.unresolvedRefs,
+      text: `${links(counts.unresolvedRefs)} did not resolve, kept as written.`,
+    },
+    {
+      count: stopped,
+      testid: "import-links-not-set",
+      text: `${wasNotSet(stopped)} because the import stopped, kept as written.`,
+    },
+    {
+      count: failed,
+      testid: "import-links-failed",
+      text: `${wasNotSet(failed)} because an import step failed, kept as written. The failures are listed below.`,
+    },
+    {
+      count: complex,
+      text: `${complex} note${complex === 1 ? "" : "s"} ${complex === 1 ? "carries" : "carry"} unmodeled frontmatter, preserved verbatim and round-tripped on export.`,
+    },
+  ];
+}
 
 /** The three stages an import goes through, named for the step indicator. */
 const STEPS = ["Choose folder", "Review", "Import"] as const;
@@ -36,7 +112,7 @@ type Stage =
       /** Markdown files left out for being in a hidden folder. */
       hidden: number;
     }
-  | { kind: "result"; result: ImportResult }
+  | { kind: "result"; result: ImportResult; hidden: number }
   | { kind: "error"; message: string };
 
 /**
@@ -112,7 +188,7 @@ export function ImportCard() {
     }
   }
 
-  async function runImport(plan: ImportPlan, manifest: ExportManifest | null) {
+  async function runImport(plan: ImportPlan, manifest: ExportManifest | null, hidden: number) {
     if (!transport.isUnlocked()) {
       setStage({
         kind: "error",
@@ -141,7 +217,7 @@ export function ImportCard() {
         signal: running.signal,
       });
       refetchNotes();
-      setStage({ kind: "result", result });
+      setStage({ kind: "result", result, hidden });
     } finally {
       running = null;
       setBusy(false);
@@ -185,7 +261,7 @@ export function ImportCard() {
             busy={busy()}
             progress={progress()}
             onCancel={cancel}
-            onImport={() => void runImport(s().plan, s().manifest)}
+            onImport={() => void runImport(s().plan, s().manifest, s().hidden)}
           />
         )}
       </Show>
@@ -193,7 +269,13 @@ export function ImportCard() {
       <Show
         when={stage().kind === "result" ? (stage() as Extract<Stage, { kind: "result" }>) : null}
       >
-        {(s) => <ResultState result={s().result} onDone={() => setStage({ kind: "resting" })} />}
+        {(s) => (
+          <ResultState
+            result={s().result}
+            hidden={s().hidden}
+            onDone={() => setStage({ kind: "resting" })}
+          />
+        )}
       </Show>
 
       <Show when={stage().kind === "error" ? (stage() as Extract<Stage, { kind: "error" }>) : null}>
@@ -374,34 +456,11 @@ function PreviewState(props: {
         </div>
       </div>
 
-      <div class="border border-warning/20 bg-warning-soft rounded-md px-4 py-3 flex flex-col gap-2">
-        <p class="m-0 font-sans text-caption text-fg-secondary">
-          <span class="text-fg font-medium">Advisory. Nothing is rejected.</span> Everything
-          imports; these are worth a glance afterwards.
-        </p>
-        <Show when={props.hiddenSkipped > 0}>
-          <p
-            class="m-0 font-sans text-caption text-fg-secondary"
-            data-testid="import-hidden-skipped"
-          >
-            {skippedHidden(props.hiddenSkipped)}, as other markdown editors hide them (app settings,
-            trash and the like).
-          </p>
-        </Show>
-        <Show when={needsLook() > 0}>
-          <p class="m-0 font-sans text-caption text-fg-secondary">
-            {needsLook()} frontmatter link{needsLook() === 1 ? "" : "s"} did not resolve, kept as
-            written and flagged <span class="font-mono">unknown_ref</span>.
-          </p>
-        </Show>
-        <Show when={props.plan.stats.complexValues > 0}>
-          <p class="m-0 font-sans text-caption text-fg-secondary">
-            {props.plan.stats.complexValues} note
-            {props.plan.stats.complexValues === 1 ? "" : "s"} carry unmodeled frontmatter, preserved
-            verbatim and round-tripped on export.
-          </p>
-        </Show>
-      </div>
+      <AdvisoryPanel
+        hiddenSkipped={props.hiddenSkipped}
+        unresolvedRefs={needsLook()}
+        complexNotes={props.plan.stats.complexNotes}
+      />
 
       <Show when={props.progress}>
         {(p) => (
@@ -454,8 +513,17 @@ function PreviewState(props: {
   );
 }
 
-function ResultState(props: { result: ImportResult; onDone: () => void }) {
+function ResultState(props: { result: ImportResult; hidden: number; onDone: () => void }) {
   const flagged = () => props.result.failures.length;
+  // Post-run actuals, not the plan's estimate.
+  const unresolvedRefs = createMemo(() =>
+    props.result.unresolvedRefs.reduce((sum, r) => sum + r.targets.length, 0),
+  );
+  const unset = createMemo(() => {
+    const counts: Record<UnsetReason, number> = { stopped: 0, failed: 0 };
+    for (const r of props.result.unsetRefs) counts[r.reason] += r.targets.length;
+    return counts;
+  });
   return (
     <div class="flex flex-col gap-4">
       <div>
@@ -471,8 +539,9 @@ function ResultState(props: { result: ImportResult; onDone: () => void }) {
         </p>
         <Show when={props.result.stopped}>
           <p class="m-0 mt-1 font-sans text-caption text-fg-tertiary" data-testid="import-stopped">
-            The notes imported before you stopped stay in your vault. Importing the same folder
-            again would add them a second time.
+            The notes imported before you stopped stay in your vault
+            <Show when={unset().stopped > 0}>, with the links not yet set kept as written</Show>.
+            Importing the same folder again would add them a second time.
           </p>
         </Show>
       </div>
@@ -482,6 +551,12 @@ function ResultState(props: { result: ImportResult; onDone: () => void }) {
         <Metric label="Refs resolved" value={props.result.refsResolved} />
         <Metric label="Skipped" value={props.result.skipped} />
       </div>
+      <AdvisoryPanel
+        hiddenSkipped={props.hidden}
+        unresolvedRefs={unresolvedRefs()}
+        complexNotes={props.result.notesWithRaw}
+        unset={unset()}
+      />
       <Show when={flagged() > 0}>
         <ul class="flex flex-col gap-1 list-none pl-0 m-0">
           <For each={props.result.failures}>

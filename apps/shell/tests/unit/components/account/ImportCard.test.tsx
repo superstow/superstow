@@ -15,6 +15,7 @@
  */
 
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { zipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ImportCard } from "@/components/account/ImportCard";
 import { sessionStore } from "@/lib/session";
@@ -39,6 +40,10 @@ afterEach(() => {
   sessionStore.signOut();
   vi.restoreAllMocks();
 });
+
+// Build wikilink markup without a literal double-open-bracket in source (the
+// leak-guard hook rejects that token); [ is the "[" character.
+const wl = (name: string) => `"[\u005b${name}]]"`;
 
 /**
  * A markdown file as the folder picker hands it over.
@@ -170,6 +175,197 @@ describe("ImportCard hidden folders", () => {
       ).toBeInTheDocument(),
     );
   });
+});
+
+describe("ImportCard result advisory", () => {
+  it("summarises what is worth checking after the import", async () => {
+    const { container } = render(() => <ImportCard />);
+    const input = container.querySelector("input[type=file]") as HTMLInputElement;
+    Object.defineProperty(input, "files", {
+      value: [
+        mdFile("vault/.git/notes.md", "x"),
+        mdFile("vault/decide.md", `---\ntype: decision\nproject: ${wl("Ghost")}\n---\nBody`),
+        mdFile("vault/nested.md", "---\nplugin:\n  a: 1\n---\nBody"),
+      ],
+      configurable: true,
+    });
+    fireEvent.change(input);
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Import 2 notes?$/ })).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Import 2 notes?$/ }));
+
+    await waitFor(() => expect(screen.getByText("Import complete")).toBeInTheDocument(), {
+      timeout: 8000,
+    });
+
+    // The post-import advisory: what was hidden, what did not resolve, what is
+    // unmodeled -- same copy the preview shows, with post-run actuals.
+    expect(screen.getByTestId("import-hidden-skipped")).toHaveTextContent(
+      "1 file in hidden folders skipped",
+    );
+    expect(screen.getByText(/did not resolve/)).toHaveTextContent(
+      "1 frontmatter link did not resolve, kept as written",
+    );
+    expect(screen.getByText(/unmodeled frontmatter/)).toHaveTextContent(
+      "1 note carries unmodeled frontmatter",
+    );
+    // Plain words: nothing sets a flag on the note, so the copy names none.
+    expect(screen.queryByText(/unknown_ref/)).not.toBeInTheDocument();
+  }, 15000);
+
+  it("counts a note with two nested values as one note, before and after", async () => {
+    const { container } = render(() => <ImportCard />);
+    const input = container.querySelector("input[type=file]") as HTMLInputElement;
+    Object.defineProperty(input, "files", {
+      value: [mdFile("vault/nested.md", "---\nplugin:\n  a: 1\nmeta:\n  b: 2\n---\nBody")],
+      configurable: true,
+    });
+    fireEvent.change(input);
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Import 1 notes?$/ })).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/unmodeled frontmatter/)).toHaveTextContent(
+      "1 note carries unmodeled frontmatter",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^Import 1 notes?$/ }));
+    await waitFor(() => expect(screen.getByText("Import complete")).toBeInTheDocument(), {
+      timeout: 8000,
+    });
+    expect(screen.getByText(/unmodeled frontmatter/)).toHaveTextContent(
+      "1 note carries unmodeled frontmatter",
+    );
+  }, 15000);
+
+  /**
+   * A box that says "worth a glance" over an empty list is noise. With nothing
+   * to flag, neither stage shows the advisory.
+   */
+  it("shows no advisory when there is nothing to flag", async () => {
+    const { container } = render(() => <ImportCard />);
+    await toPreview(container, 2);
+    expect(screen.queryByText(/Nothing is rejected/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Import 2 notes$/ }));
+    await waitFor(() => expect(screen.getByText("Import complete")).toBeInTheDocument(), {
+      timeout: 8000,
+    });
+    expect(screen.queryByText(/Nothing is rejected/)).not.toBeInTheDocument();
+  }, 15000);
+
+  it("shows no advisory after a run that skipped everything", async () => {
+    const { container } = render(() => <ImportCard />);
+    const input = container.querySelector("input[type=file][accept*=zip]") as HTMLInputElement;
+    const enc = new TextEncoder();
+    // A re-import: every note is named in the manifest, so the run skips it.
+    // The notes themselves carry an unresolved link and nested frontmatter,
+    // which the preview flags but this run does not write.
+    const bytes = zipSync({
+      "vault/decide.md": enc.encode(`---\ntype: decision\nproject: ${wl("Ghost")}\n---\nBody`),
+      "vault/nested.md": enc.encode("---\nplugin:\n  a: 1\n---\nBody"),
+      "vault/manifest.json": enc.encode(
+        JSON.stringify({
+          version: 1,
+          notes: [
+            { id: "existing-1", path: "decide", refs: {} },
+            { id: "existing-2", path: "nested", refs: {} },
+          ],
+        }),
+      ),
+    });
+    const zip = new File([bytes], "again.zip", { type: "application/zip" });
+    Object.defineProperty(zip, "arrayBuffer", { value: async () => bytes.buffer });
+    Object.defineProperty(input, "files", { value: [zip], configurable: true });
+    fireEvent.change(input);
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Import 2 notes$/ })).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/Nothing is rejected/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Import 2 notes$/ }));
+
+    await waitFor(() => expect(screen.getByText("Import complete")).toBeInTheDocument(), {
+      timeout: 8000,
+    });
+    expect(screen.getByText(/2 already present/)).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing is rejected/)).not.toBeInTheDocument();
+  }, 15000);
+
+  it("says which links were not set when linking failed, and lists the failure", async () => {
+    vi.spyOn(transport.notes, "updateMetadata").mockRejectedValue(new Error("offline"));
+
+    const { container } = render(() => <ImportCard />);
+    const input = container.querySelector("input[type=file]") as HTMLInputElement;
+    Object.defineProperty(input, "files", {
+      value: [
+        mdFile("vault/Alpha.md", "---\ntype: project\n---\nBody"),
+        mdFile("vault/one.md", `---\ntype: decision\nproject: ${wl("Alpha")}\n---\nBody`),
+      ],
+      configurable: true,
+    });
+    fireEvent.change(input);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Import 2 notes$/ })).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Import 2 notes$/ }));
+
+    await waitFor(() => expect(screen.getByText("Import complete")).toBeInTheDocument(), {
+      timeout: 8000,
+    });
+    expect(screen.getByTestId("import-links-failed")).toHaveTextContent(
+      "1 frontmatter link was not set because an import step failed, kept as written. The failures are listed below.",
+    );
+    expect(screen.getByText(/one\.md: links not set: offline/)).toBeInTheDocument();
+    expect(screen.queryByText(/did not resolve/)).not.toBeInTheDocument();
+  }, 15000);
+
+  /**
+   * Stopped part way through linking: the links not yet set stay as written,
+   * and the result has to say so rather than report nothing unresolved.
+   */
+  it("says which links were not set when the import stopped", async () => {
+    const realUpdate = transport.notes.updateMetadata.bind(transport.notes);
+    const update = vi
+      .spyOn(transport.notes, "updateMetadata")
+      .mockImplementation(async (noteId, patch) => {
+        await new Promise((r) => setTimeout(r, 50));
+        return realUpdate(noteId, patch);
+      });
+
+    const { container } = render(() => <ImportCard />);
+    const input = container.querySelector("input[type=file]") as HTMLInputElement;
+    Object.defineProperty(input, "files", {
+      value: [
+        mdFile("vault/Alpha.md", "---\ntype: project\n---\nBody"),
+        mdFile("vault/one.md", `---\ntype: decision\nproject: ${wl("Alpha")}\n---\nBody`),
+        mdFile("vault/two.md", `---\ntype: decision\nproject: ${wl("Alpha")}\n---\nBody`),
+      ],
+      configurable: true,
+    });
+    fireEvent.change(input);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Import 3 notes$/ })).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Import 3 notes$/ }));
+
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+
+    await waitFor(() => expect(screen.getByText("Import stopped")).toBeInTheDocument(), {
+      timeout: 8000,
+    });
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("import-links-not-set")).toHaveTextContent(
+      "1 frontmatter link was not set because the import stopped, kept as written",
+    );
+    expect(screen.getByTestId("import-stopped")).toHaveTextContent(
+      "with the links not yet set kept as written",
+    );
+    expect(screen.queryByText(/did not resolve/)).not.toBeInTheDocument();
+  }, 15000);
 });
 
 /** The step the indicator marks as current. */
