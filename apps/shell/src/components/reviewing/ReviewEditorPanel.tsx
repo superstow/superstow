@@ -471,12 +471,20 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
             size="sm"
             disabled={busy()}
             aria-pressed={ui?.infoOpen()}
+            aria-label="Frontmatter"
             onClick={() => ui?.toggleInfo()}
             title={`${ui?.infoOpen() ? "Hide" : "Show"} frontmatter (${displayCombo("Shift+Mod+\\")})`}
+            class="review-fm-toggle"
             data-testid="edit-frontmatter"
           >
-            {/* It toggles the frontmatter pane; the body is editable in place. */}
-            Frontmatter
+            {/* It toggles the frontmatter pane; the body is editable in place.
+                A narrow screen shows only the top bar toggle's icon (shell.css),
+                so the label keeps the name. */}
+            <span
+              aria-hidden="true"
+              class={`review-fm-toggle__icon ${ui?.infoOpen() ? "i-iconoir-fast-arrow-right" : "i-iconoir-fast-arrow-left"} icon-md`}
+            />
+            <span class="review-fm-toggle__word">Frontmatter</span>
           </Button>
         </Show>
         <Button variant="ghost" size="sm" disabled={busy()} onClick={() => void onDiscard()}>
