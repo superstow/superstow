@@ -336,6 +336,10 @@ fn run_tool(
                 }
             }
             let found = match (hits.is_empty(), unreadable) {
+                // Earlier pages may have matched: say only that none is left.
+                (true, 0) if after.is_some() => "No more matches after that cursor: every \
+                     shared note has now been searched."
+                    .into(),
                 (true, 0) => "No shared note matches.".into(),
                 (true, n) => {
                     format!("No match in the notes that could be read; {n} could not be read.")
@@ -879,6 +883,26 @@ mod tests {
             .map(|i| format!("n{i:04}"))
             .collect();
         assert_eq!(all, want);
+    }
+
+    /// A search that follows a cursor and finds nothing more says so, not
+    /// that no note matches: earlier pages did find matches.
+    #[test]
+    fn a_search_past_its_last_match_says_there_are_no_more() {
+        // Only n0000..n0009 match, so the second page stops at its limit
+        // with n0010 and n0011 still to search.
+        let server = NoteServer::new(12, usize::MAX);
+        let mut b = on(&server);
+        let pages = every_page(
+            &mut b,
+            "search_notes",
+            json!({ "query": "n000", "limit": 5 }),
+        );
+        assert_eq!(pages.len(), 3, "{pages:#?}");
+        assert_eq!(
+            pages[2],
+            "No more matches after that cursor: every shared note has now been searched."
+        );
     }
 
     /// A search whose last match is the last note searched every note: it
