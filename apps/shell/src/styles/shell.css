@@ -156,6 +156,17 @@
 .topbar-chip--accent:hover {
   color: var(--color-text);
 }
+/* The review entry with nothing waiting: still there, but quiet and inert. */
+.topbar-chip--empty {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--ink-08);
+  color: var(--color-text-tertiary);
+  cursor: default;
+}
+/* Its icon stands in for the words only on narrow screens, below. */
+.topbar-chip--empty .topbar-chip__icon {
+  display: none;
+}
 .topbar-chip__dot {
   width: 6px;
   height: 6px;
@@ -407,6 +418,19 @@
   .topbar-cmdk kbd {
     display: none;
   }
+  /* On a note page the words push the bar past the screen's edge, so the
+     empty review entry shrinks to its icon, as the search box does. */
+  .topbar-chip--empty {
+    justify-content: center;
+    width: 22px;
+    padding: 0;
+  }
+  .topbar-chip--empty .topbar-chip__icon {
+    display: inline-block;
+  }
+  .topbar-chip--empty .topbar-chip__label {
+    display: none;
+  }
   .app-explorer,
   .app-frontmatter {
     position: absolute;
@@ -448,6 +472,14 @@
     border: none;
     padding: 0;
     background: rgba(0, 0, 0, 0.4);
+  }
+}
+/* Below 360px even the icon pushes a note page's bar past the screen's edge,
+   so the empty entry goes, as it did before it was always shown. A queue
+   with notes waiting keeps its entry. */
+@media (max-width: 359px) {
+  .topbar-chip--empty {
+    display: none;
   }
 }
 
