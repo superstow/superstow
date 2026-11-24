@@ -27,9 +27,15 @@ export function isHiddenPath(path: string): boolean {
   return path.split("/").some((segment) => segment.startsWith("."));
 }
 
-/** Split candidate markdown files into kept and hidden. */
-function select(candidates: ImportFile[]): ImportSelection {
-  const files = candidates.filter((f) => !isHiddenPath(f.path));
+/**
+ * Split candidate markdown files into kept and hidden. With `keepsTopFolder`,
+ * the first path segment is a folder the user chose by name, so a dot at the
+ * start of its own name does not hide it; hidden folders inside it still do.
+ */
+function select(candidates: ImportFile[], keepsTopFolder: boolean): ImportSelection {
+  const files = candidates.filter(
+    (f) => !isHiddenPath(keepsTopFolder ? belowTopFolder(f.path) : f.path),
+  );
   return { files, hidden: candidates.length - files.length };
 }
 
@@ -41,6 +47,8 @@ function select(candidates: ImportFile[]): ImportSelection {
  * folder: when every note shares one top folder and a superstow manifest sits
  * directly in it, that folder is dropped so the paths match the manifest again.
  * The export itself has its manifest at the zip root and is never stripped.
+ * A kept top folder is treated like a picked folder: a dot at the start of
+ * its own name does not hide it.
  */
 export function readImportArchive(
   bytes: Uint8Array,
@@ -59,18 +67,20 @@ export function readImportArchive(
       const parsed = parseManifest(decoder.decode(data));
       if (parsed !== null) {
         manifest = parsed;
-        manifestFolder = name.slice(0, -"manifest.json".length).replace(/\/$/, "");
+        manifestFolder = name
+          .slice(0, -"manifest.json".length)
+          .replace(/^\/+/, "")
+          .replace(/\/$/, "");
       }
       continue;
     }
     if (MD.test(name)) files.push({ path: name.replace(/^\/+/, ""), text: decoder.decode(data) });
   }
   const root = sharedTopFolder(files.map((f) => f.path));
-  const rooted =
-    root === null || root !== manifestFolder
-      ? files
-      : files.map((f) => ({ ...f, path: f.path.slice(root.length + 1) }));
-  return { ...select(rooted), manifest };
+  if (root === null) return { ...select(files, false), manifest };
+  if (root !== manifestFolder) return { ...select(files, true), manifest };
+  const rooted = files.map((f) => ({ ...f, path: f.path.slice(root.length + 1) }));
+  return { ...select(rooted, false), manifest };
 }
 
 /**
@@ -85,8 +95,7 @@ export function filesFromEntries(
   const candidates = entries
     .filter((e) => MD.test(e.relativePath))
     .map((e) => ({ path: e.relativePath.replace(/^\/+/, ""), text: e.text }));
-  const files = candidates.filter((f) => !isHiddenPath(belowTopFolder(f.path)));
-  return { files, hidden: candidates.length - files.length };
+  return select(candidates, true);
 }
 
 /** The first path segment every path shares as a folder, or null. */

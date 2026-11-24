@@ -30,7 +30,8 @@ Import keeps paths as they are on disk or in the zip.
   `manifest.json` from any other tool does not count.
 
 A picked folder whose own name starts with a dot is still imported, because the
-user chose it by name. Hidden folders inside it are skipped as before.
+user chose it by name, and so is a zip whose notes all sit in one such folder.
+Hidden folders inside it are skipped as before.
 
 ## Consequences
 

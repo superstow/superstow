@@ -80,6 +80,29 @@ describe("readImportArchive", () => {
     expect(manifest?.notes[0]?.id).toBe("x");
   });
 
+  it("drops the export folder when the zip names its entries with a leading slash", () => {
+    const zip = zipSync({
+      "/my-export/Alpha.md": enc.encode("a"),
+      "/my-export/manifest.json": enc.encode(
+        JSON.stringify({ version: 1, notes: [{ id: "x", path: "Alpha", refs: {} }] }),
+      ),
+    });
+    const { files, manifest } = readImportArchive(zip);
+    expect(files.map((f) => f.path)).toEqual(["Alpha.md"]);
+    expect(manifest?.notes[0]?.id).toBe("x");
+  });
+
+  it("imports a zipped folder whose own name starts with a dot", () => {
+    const zip = zipSync({
+      ".notes/plan.md": enc.encode("kept"),
+      ".notes/sub/a.md": enc.encode("kept too"),
+      ".notes/.git/x.md": enc.encode("hidden"),
+    });
+    const { files, hidden } = readImportArchive(zip);
+    expect(files.map((f) => f.path).sort()).toEqual([".notes/plan.md", ".notes/sub/a.md"]);
+    expect(hidden).toBe(1);
+  });
+
   it("keeps the top folder when its manifest.json is not a superstow export", () => {
     const zip = zipSync({
       "vault/plan.md": enc.encode("a"),
