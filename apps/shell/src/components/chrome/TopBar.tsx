@@ -104,7 +104,7 @@ export function TopBar(props: {
             fallback={
               // aria-disabled, not disabled: it stays in the tab order, so a
               // keyboard or screen reader user still finds it and hears why.
-              // A very narrow screen shows the icon alone (shell.css), so the
+              // A narrow screen shows the icon alone (shell.css), so the
               // name is set here rather than read from the words.
               <button
                 type="button"

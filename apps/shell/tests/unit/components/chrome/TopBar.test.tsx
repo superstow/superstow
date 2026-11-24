@@ -94,7 +94,7 @@ describe("TopBar", () => {
       { name: "Nothing to review" },
       { timeout: 3000 },
     );
-    // Below 360px the stylesheet hides the words and shows an icon instead;
+    // On a narrow screen the stylesheet hides the words and shows an icon;
     // jsdom applies no media queries, so hide the words here as it would.
     const label = chip.querySelector<HTMLElement>(".topbar-chip__label");
     expect(label).not.toBeNull();
