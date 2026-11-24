@@ -7,8 +7,9 @@ import type { NoteMetadata } from "@/lib/api/types";
  * tool returns server-side.
  */
 
-/** The frontmatter keys whose values are note ids. The server's reverse lookup
- *  reads the same four. */
+/** The frontmatter keys whose values point at notes, usually by id. An imported
+ *  link that never resolved stays the wikilink string it was written as and
+ *  matches no id. The server's reverse lookup reads the same four. */
 const REF_KEYS: ReadonlyArray<string> = ["project", "parent", "supersedes", "related"];
 
 export type Backref = {

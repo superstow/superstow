@@ -25,7 +25,9 @@ export type ExportNote = {
 export type ManifestEntry = {
   readonly id: string;
   readonly path: string;
-  /** Ref field -> target id(s), preserving edge identity across a re-import. */
+  /** Ref field -> its stored value(s), preserving edge identity across a
+   *  re-import. Usually target ids; an imported link that never resolved is
+   *  kept as the wikilink string it was written as. */
   readonly refs: Record<string, string | ReadonlyArray<string>>;
 };
 
@@ -72,7 +74,9 @@ function exportFrontmatter(
   return out;
 }
 
-/** Turn a ref value (id or id list) back into double-bracket wikilink(s). */
+/** Turn a ref value (id or id list) back into double-bracket wikilink(s). A
+ *  value that is no known id (an imported link that never resolved, still the
+ *  wikilink as written) passes through unchanged. */
 function refToWikilink(
   value: FrontmatterValue,
   nameById: ReadonlyMap<string, string>,

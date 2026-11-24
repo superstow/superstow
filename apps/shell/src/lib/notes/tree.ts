@@ -148,7 +148,9 @@ export function folderPaths(notes: ReadonlyArray<NoteMetadata>): ReadonlyArray<s
 }
 
 /**
- * Frontmatter ref fields that point at another note by id. Mirrors the server's
+ * Frontmatter ref fields that point at another note, usually by id. An
+ * imported link that never resolved stays the wikilink string it was written
+ * as, which matches no id and so is never a referrer. Mirrors the server's
  * scalar backlink keys; `related` is the one multi-value ref.
  */
 const SCALAR_REF_KEYS = ["project", "parent", "supersedes"] as const;
