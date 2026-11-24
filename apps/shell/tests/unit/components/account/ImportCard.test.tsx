@@ -406,10 +406,26 @@ describe("ImportCard stages", () => {
 });
 
 describe("ImportCard review list", () => {
+  it("keeps the picked folder, with its subfolders inside it", async () => {
+    const { container } = render(() => <ImportCard />);
+    const input = container.querySelector("input[type=file]") as HTMLInputElement;
+    const files = [
+      mdFile("trading/setups/breakout.md", "a"),
+      mdFile("trading/journal/monday.md", "b"),
+    ];
+    Object.defineProperty(input, "files", { value: files, configurable: true });
+    fireEvent.change(input);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Import 2 notes$/ })).toBeInTheDocument(),
+    );
+    expect(screen.getByText("trading/setups/breakout")).toBeInTheDocument();
+    expect(screen.getByText("trading/journal/monday")).toBeInTheDocument();
+  });
+
   it("lists every note, not the first eighty", async () => {
     const { container } = render(() => <ImportCard />);
     await toPreview(container, 120);
-    expect(screen.getByText("note-119")).toBeInTheDocument();
+    expect(screen.getByText("vault/note-119")).toBeInTheDocument();
     expect(screen.queryByText(/more$/)).not.toBeInTheDocument();
   });
 
@@ -465,7 +481,7 @@ describe("ImportCard progress detail", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Import 6 notes$/ }));
 
     await waitFor(() =>
-      expect(screen.getByTestId("import-current-file").textContent).toMatch(/^note-\d\.md$/),
+      expect(screen.getByTestId("import-current-file").textContent).toMatch(/^vault\/note-\d\.md$/),
     );
     await waitFor(() => expect(screen.getByText("Import complete")).toBeInTheDocument(), {
       timeout: 8000,

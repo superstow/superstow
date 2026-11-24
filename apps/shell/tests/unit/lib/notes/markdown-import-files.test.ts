@@ -1,15 +1,18 @@
-import { zipSync } from "fflate";
+import { unzipSync, zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
+import { type ExportNote, manifestToImportMap, zipExport } from "@/lib/notes/markdown-export";
+import { buildImportPlan } from "@/lib/notes/markdown-import";
+import { applyImport } from "@/lib/notes/markdown-import-apply";
 import { filesFromEntries, readImportArchive } from "@/lib/notes/markdown-import-files";
 
 const enc = new TextEncoder();
 
 describe("readImportArchive", () => {
-  it("extracts markdown entries and the manifest, dropping the top folder", () => {
+  it("extracts markdown entries and the manifest", () => {
     const zip = zipSync({
-      "my-vault/Alpha.md": enc.encode("---\ntype: project\n---\nA"),
-      "my-vault/notes/thought.md": enc.encode("a thought"),
-      "my-vault/image.png": enc.encode("not markdown"),
+      "Alpha.md": enc.encode("---\ntype: project\n---\nA"),
+      "notes/thought.md": enc.encode("a thought"),
+      "image.png": enc.encode("not markdown"),
       "manifest.json": enc.encode(
         JSON.stringify({
           version: 1,
@@ -31,8 +34,8 @@ describe("readImportArchive", () => {
     });
     const { files } = readImportArchive(zip);
     expect(files.sort((a, b) => a.path.localeCompare(b.path))).toEqual([
-      { path: "empty.md", text: "" },
-      { path: "sub/full.md", text: "x" },
+      { path: "vault/empty.md", text: "" },
+      { path: "vault/sub/full.md", text: "x" },
     ]);
   });
 
@@ -40,19 +43,179 @@ describe("readImportArchive", () => {
     const zip = zipSync({ "Alpha.md": enc.encode("x") });
     expect(readImportArchive(zip).manifest).toBeNull();
   });
+
+  it("keeps a zipped folder as a folder", () => {
+    const zip = zipSync({
+      "trading/setups/breakout.md": enc.encode("a"),
+      "trading/journal/monday.md": enc.encode("b"),
+    });
+    const { files } = readImportArchive(zip);
+    expect(files.map((f) => f.path).sort()).toEqual([
+      "trading/journal/monday.md",
+      "trading/setups/breakout.md",
+    ]);
+  });
+
+  it("keeps the folders of an export whose notes all sit in one folder", () => {
+    const zip = zipSync({
+      "work/plan.md": enc.encode("a"),
+      "work/sub/todo.md": enc.encode("b"),
+      "manifest.json": enc.encode(JSON.stringify({ version: 1, notes: [] })),
+    });
+    const { files, manifest } = readImportArchive(zip);
+    expect(files.map((f) => f.path).sort()).toEqual(["work/plan.md", "work/sub/todo.md"]);
+    expect(manifest).not.toBeNull();
+  });
+
+  it("drops the folder an export was re-zipped in, recognised by its manifest", () => {
+    const zip = zipSync({
+      "superstow-export/Alpha.md": enc.encode("a"),
+      "superstow-export/work/plan.md": enc.encode("b"),
+      "superstow-export/manifest.json": enc.encode(
+        JSON.stringify({ version: 1, notes: [{ id: "x", path: "Alpha", refs: {} }] }),
+      ),
+    });
+    const { files, manifest } = readImportArchive(zip);
+    expect(files.map((f) => f.path).sort()).toEqual(["Alpha.md", "work/plan.md"]);
+    expect(manifest?.notes[0]?.id).toBe("x");
+  });
+
+  it("drops the export folder when the zip names its entries with a leading slash", () => {
+    const zip = zipSync({
+      "/my-export/Alpha.md": enc.encode("a"),
+      "/my-export/manifest.json": enc.encode(
+        JSON.stringify({ version: 1, notes: [{ id: "x", path: "Alpha", refs: {} }] }),
+      ),
+    });
+    const { files, manifest } = readImportArchive(zip);
+    expect(files.map((f) => f.path)).toEqual(["Alpha.md"]);
+    expect(manifest?.notes[0]?.id).toBe("x");
+  });
+
+  it("imports a zipped folder whose own name starts with a dot", () => {
+    const zip = zipSync({
+      ".notes/plan.md": enc.encode("kept"),
+      ".notes/sub/a.md": enc.encode("kept too"),
+      ".notes/.git/x.md": enc.encode("hidden"),
+    });
+    const { files, hidden } = readImportArchive(zip);
+    expect(files.map((f) => f.path).sort()).toEqual([".notes/plan.md", ".notes/sub/a.md"]);
+    expect(hidden).toBe(1);
+  });
+
+  it("imports a note an export's manifest lists, even under a dot-named folder", () => {
+    const zip = zipSync({
+      ".notes/top.md": enc.encode("listed"),
+      "work/plan.md": enc.encode("listed too"),
+      ".trash/x.md": enc.encode("not listed"),
+      "manifest.json": enc.encode(
+        JSON.stringify({
+          version: 1,
+          notes: [
+            { id: "a", path: ".notes/top", refs: {} },
+            { id: "b", path: "work/plan", refs: {} },
+          ],
+        }),
+      ),
+    });
+    const { files, hidden } = readImportArchive(zip);
+    expect(files.map((f) => f.path).sort()).toEqual([".notes/top.md", "work/plan.md"]);
+    expect(hidden).toBe(1);
+  });
+
+  it("imports a listed dot-named note from an export re-zipped in a folder", () => {
+    const zip = zipSync({
+      "my-export/.notes/top.md": enc.encode("listed"),
+      "my-export/.trash/x.md": enc.encode("not listed"),
+      "my-export/manifest.json": enc.encode(
+        JSON.stringify({ version: 1, notes: [{ id: "a", path: ".notes/top", refs: {} }] }),
+      ),
+    });
+    const { files, hidden } = readImportArchive(zip);
+    expect(files.map((f) => f.path)).toEqual([".notes/top.md"]);
+    expect(hidden).toBe(1);
+  });
+
+  it("keeps the top folder when its manifest.json is not a superstow export", () => {
+    const zip = zipSync({
+      "vault/plan.md": enc.encode("a"),
+      "vault/manifest.json": enc.encode(JSON.stringify({ name: "some other tool" })),
+    });
+    const { files, manifest } = readImportArchive(zip);
+    expect(files.map((f) => f.path)).toEqual(["vault/plan.md"]);
+    expect(manifest).toBeNull();
+  });
+});
+
+describe("re-importing an export", () => {
+  const notes: ExportNote[] = [
+    { id: "n1", path: "work/plan", frontmatter: {}, body: "plan" },
+    { id: "n2", path: "work/sub/todo", frontmatter: {}, body: "todo" },
+  ];
+
+  async function reimport(zip: Uint8Array) {
+    const { files, manifest } = readImportArchive(zip);
+    const created: string[] = [];
+    const result = await applyImport(buildImportPlan(files), {
+      manifest: manifest ? manifestToImportMap(manifest) : undefined,
+      createNote: async ({ path }) => {
+        created.push(path);
+        return `new-${created.length}`;
+      },
+      updateMetadata: async () => {},
+    });
+    return { result, created };
+  }
+
+  it("finds every note already present, even when all sit in one folder", async () => {
+    const { result, created } = await reimport(zipExport(notes));
+    expect(created).toEqual([]);
+    expect(result.created).toBe(0);
+    expect(result.skipped).toBe(notes.length);
+  });
+
+  it("does the same for an export re-zipped inside a folder", async () => {
+    const inner = unzipSync(zipExport(notes));
+    const rezipped = zipSync(
+      Object.fromEntries(Object.entries(inner).map(([k, v]) => [`my-export/${k}`, v])),
+    );
+    const { result, created } = await reimport(rezipped);
+    expect(created).toEqual([]);
+    expect(result.skipped).toBe(notes.length);
+  });
 });
 
 describe("filesFromEntries", () => {
-  it("keeps markdown files and strips the leading folder", () => {
+  it("keeps markdown files under the picked folder", () => {
     const { files } = filesFromEntries([
       { relativePath: "vault/a.md", text: "A" },
       { relativePath: "vault/sub/b.markdown", text: "B" },
       { relativePath: "vault/c.png", text: "x" },
     ]);
     expect(files).toEqual([
-      { path: "a.md", text: "A" },
-      { path: "sub/b.markdown", text: "B" },
+      { path: "vault/a.md", text: "A" },
+      { path: "vault/sub/b.markdown", text: "B" },
     ]);
+  });
+
+  it("keeps the picked folder with its subfolders nested inside it", () => {
+    const { files } = filesFromEntries([
+      { relativePath: "trading/setups/breakout.md", text: "a" },
+      { relativePath: "trading/journal/monday.md", text: "b" },
+    ]);
+    expect(files.map((f) => f.path)).toEqual([
+      "trading/setups/breakout.md",
+      "trading/journal/monday.md",
+    ]);
+  });
+
+  it("imports a picked folder whose own name starts with a dot", () => {
+    const { files, hidden } = filesFromEntries([
+      { relativePath: ".notes/plan.md", text: "kept" },
+      { relativePath: ".notes/.git/x.md", text: "hidden" },
+    ]);
+    expect(files.map((f) => f.path)).toEqual([".notes/plan.md"]);
+    expect(hidden).toBe(1);
   });
 });
 
@@ -69,7 +232,7 @@ describe("hidden folders", () => {
       ...HIDDEN.map((relativePath) => ({ relativePath, text: "x" })),
       { relativePath: "vault/notes/plan.md", text: "kept" },
     ]);
-    expect(files).toEqual([{ path: "notes/plan.md", text: "kept" }]);
+    expect(files).toEqual([{ path: "vault/notes/plan.md", text: "kept" }]);
     expect(hidden).toBe(HIDDEN.length);
   });
 
@@ -79,7 +242,7 @@ describe("hidden folders", () => {
       "vault/notes/plan.md": enc.encode("kept"),
     });
     const { files, hidden } = readImportArchive(zip);
-    expect(files.map((f) => f.path)).toEqual(["notes/plan.md"]);
+    expect(files.map((f) => f.path)).toEqual(["vault/notes/plan.md"]);
     expect(hidden).toBe(HIDDEN.length);
   });
 
