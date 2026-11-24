@@ -104,13 +104,20 @@ export function TopBar(props: {
             fallback={
               // aria-disabled, not disabled: it stays in the tab order, so a
               // keyboard or screen reader user still finds it and hears why.
+              // A very narrow screen shows the icon alone (shell.css), so the
+              // name is set here rather than read from the words.
               <button
                 type="button"
                 aria-disabled="true"
+                aria-label="Nothing to review"
                 class="topbar-chip topbar-chip--empty focus-ring"
                 title="The review queue is empty"
               >
-                Nothing to review
+                <span
+                  aria-hidden="true"
+                  class="i-iconoir-clipboard-check icon-sm topbar-chip__icon"
+                />
+                <span class="topbar-chip__label">Nothing to review</span>
               </button>
             }
           >

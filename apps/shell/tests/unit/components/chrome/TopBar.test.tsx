@@ -86,6 +86,23 @@ describe("TopBar", () => {
     expect(screen.queryByRole("link", { name: /review/ })).toBeNull();
   });
 
+  it("keeps the empty entry's name when a narrow screen shows only its icon", async () => {
+    store.proposals.clear();
+    renderBar();
+    const chip = await screen.findByRole(
+      "button",
+      { name: "Nothing to review" },
+      { timeout: 3000 },
+    );
+    // Below 360px the stylesheet hides the words and shows an icon instead;
+    // jsdom applies no media queries, so hide the words here as it would.
+    const label = chip.querySelector<HTMLElement>(".topbar-chip__label");
+    expect(label).not.toBeNull();
+    if (label) label.style.display = "none";
+    expect(chip.querySelector('.topbar-chip__icon[aria-hidden="true"]')).not.toBeNull();
+    expect(chip).toHaveAccessibleName("Nothing to review");
+  });
+
   it("claims nothing about the queue until the count has loaded", async () => {
     let settle: (rows: never[]) => void = () => {};
     vi.spyOn(transport.proposals, "list").mockReturnValue(
