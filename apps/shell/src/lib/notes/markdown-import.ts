@@ -72,9 +72,17 @@ export type ImportPlan = {
     readonly total: number;
     readonly refsDetected: number;
     readonly refsResolvable: number;
-    readonly complexValues: number;
+    /** Notes carrying unmodeled frontmatter (a note with several nested
+     *  values counts once). */
+    readonly complexNotes: number;
   };
 };
+
+/** True if the note carries frontmatter the wire shape can't hold, preserved
+ *  under the reserved raw key. */
+export function hasUnmodeledFrontmatter(note: PlannedNote): boolean {
+  return note.frontmatter[IMPORT_RAW_KEY] !== undefined;
+}
 
 /** Split a markdown document into its YAML frontmatter block and body. */
 export function splitFrontmatter(text: string): { frontmatter: string | null; body: string } {
@@ -90,7 +98,9 @@ export function splitFrontmatter(text: string): { frontmatter: string | null; bo
 function wikilinkTarget(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const m = /^\[\[([^\]|]+)(?:\|[^\]]*)?\]\]$/.exec(value.trim());
-  return m?.[1]?.trim() ?? null;
+  // An empty target (brackets around only spaces) is no link at all.
+  const target = m?.[1]?.trim();
+  return target ? target : null;
 }
 
 /** Map a parsed YAML value to a wire FrontmatterValue, or flag it as complex. */
@@ -126,7 +136,6 @@ export function buildImportPlan(files: ReadonlyArray<ImportFile>): ImportPlan {
   const warnings: ImportWarning[] = [];
   const notes: PlannedNote[] = [];
   let refsDetected = 0;
-  let complexValues = 0;
 
   // Known target names (path tail, case-insensitive) for ref resolvability.
   const knownNames = new Set<string>();
@@ -190,7 +199,6 @@ export function buildImportPlan(files: ReadonlyArray<ImportFile>): ImportPlan {
         fm[key] = mapped.value;
       } else {
         complex[key] = mapped.complex;
-        complexValues++;
         warnings.push({
           path: file.path,
           kind: "complex_value",
@@ -209,7 +217,7 @@ export function buildImportPlan(files: ReadonlyArray<ImportFile>): ImportPlan {
           warnings.push({
             path: file.path,
             kind: "unresolved_ref",
-            message: `${ref.field} -> "${target}" matches no imported note; kept, flagged unknown_ref.`,
+            message: `${ref.field} -> "${target}" matches no imported note; kept as written.`,
           });
         }
       }
@@ -226,7 +234,12 @@ export function buildImportPlan(files: ReadonlyArray<ImportFile>): ImportPlan {
   return {
     notes,
     warnings,
-    stats: { total: notes.length, refsDetected, refsResolvable, complexValues },
+    stats: {
+      total: notes.length,
+      refsDetected,
+      refsResolvable,
+      complexNotes: notes.filter(hasUnmodeledFrontmatter).length,
+    },
   };
 }
 
@@ -245,7 +258,7 @@ function wikilinkTargets(
     const rawTargets: string[] = [];
     for (const item of value) {
       const target = wikilinkTarget(item);
-      if (target === null || typeof item !== "string") return null;
+      if (target === null) return null;
       targets.push(target);
       rawTargets.push(item);
     }

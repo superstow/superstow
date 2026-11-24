@@ -196,6 +196,124 @@ describe("applyImport", () => {
     expect(result.notesWithRaw).toBe(0);
   });
 
+  /**
+   * A link pass that did not run for a note leaves its wikilinks as written,
+   * resolvable or not. The result has to say those links were not set, not
+   * that nothing failed to resolve.
+   */
+  it("reports links on a note the run stopped before linking as not set", async () => {
+    const plan = buildImportPlan([
+      { path: "Alpha.md", text: "---\ntype: project\n---\n" },
+      {
+        path: "decide.md",
+        text: `---\ntype: decision\nproject: ${wl("Alpha")}\nrelated:\n  - ${wl("Alpha")}\n  - ${wl("Ghost")}\n---\n`,
+      },
+    ]);
+    const controller = new AbortController();
+    const { deps: d, notes } = fakeStore();
+    const result = await applyImport(plan, {
+      ...d,
+      signal: controller.signal,
+      // Both notes written: stop before the link pass starts.
+      onProgress: ({ done }) => {
+        if (done === 2) controller.abort();
+      },
+    });
+
+    expect(result.stopped).toBe(true);
+    expect(result.refsResolved).toBe(0);
+    expect(byPath(notes, "decide")?.[1]?.frontmatter.project).toBe(`[[Alpha]]`);
+    expect(result.unsetRefs).toEqual([
+      { path: "decide.md", field: "project", targets: ["Alpha"], reason: "stopped" },
+      { path: "decide.md", field: "related", targets: ["Alpha"], reason: "stopped" },
+    ]);
+    // Ghost names no note in the import, so it would not have resolved anyway.
+    expect(result.unresolvedRefs).toEqual([
+      { path: "decide.md", field: "related", targets: ["Ghost"] },
+    ]);
+  });
+
+  it("counts a link to a note the stop kept from being written as not set", async () => {
+    const plan = buildImportPlan([
+      { path: "decide.md", text: `---\ntype: decision\nproject: ${wl("Alpha")}\n---\n` },
+      { path: "Alpha.md", text: "---\ntype: project\n---\n" },
+    ]);
+    const controller = new AbortController();
+    const { deps: d } = fakeStore();
+    const result = await applyImport(plan, {
+      ...d,
+      signal: controller.signal,
+      onProgress: ({ done }) => {
+        if (done === 1) controller.abort();
+      },
+    });
+
+    expect(result.created).toBe(1);
+    expect(result.unsetRefs).toEqual([
+      { path: "decide.md", field: "project", targets: ["Alpha"], reason: "stopped" },
+    ]);
+    expect(result.unresolvedRefs).toEqual([]);
+  });
+
+  it("reports links on a note whose link pass failed as not set", async () => {
+    const plan = buildImportPlan([
+      { path: "Alpha.md", text: "---\ntype: project\n---\n" },
+      { path: "one.md", text: `---\ntype: decision\nproject: ${wl("Alpha")}\n---\n` },
+      { path: "two.md", text: `---\ntype: decision\nproject: ${wl("Alpha")}\n---\n` },
+    ]);
+    const { deps: d, notes } = fakeStore();
+    const oneId = () => byPath(notes, "one")?.[0];
+    const result = await applyImport(plan, {
+      ...d,
+      updateMetadata: async (noteId, patch) => {
+        if (noteId === oneId()) throw new Error("offline");
+        await d.updateMetadata(noteId, patch);
+      },
+    });
+
+    expect(result.refsResolved).toBe(1);
+    expect(byPath(notes, "one")?.[1]?.frontmatter.project).toBe(`[[Alpha]]`);
+    expect(result.unsetRefs).toEqual([
+      { path: "one.md", field: "project", targets: ["Alpha"], reason: "failed" },
+    ]);
+    expect(result.unresolvedRefs).toEqual([]);
+  });
+
+  it("reports nothing not set when the run links every note", async () => {
+    const plan = buildImportPlan([
+      { path: "Alpha.md", text: "---\ntype: project\n---\n" },
+      { path: "decide.md", text: `---\ntype: decision\nproject: ${wl("Alpha")}\n---\n` },
+    ]);
+    const result = await applyImport(plan, fakeStore().deps);
+    expect(result.unsetRefs).toEqual([]);
+  });
+
+  /** A note this run did not create is not this run's to report on. */
+  it("leaves notes the manifest skipped out of the post-run report", async () => {
+    const plan = buildImportPlan([
+      {
+        path: "decide.md",
+        text: `---\ntype: decision\nproject: ${wl("Ghost")}\nplugin:\n  a: 1\n---\n`,
+      },
+    ]);
+    const manifest = new Map<string, string>([["decide.md", "existing-id"]]);
+    const result = await applyImport(plan, fakeStore({ manifest }).deps);
+
+    expect(result.created).toBe(0);
+    expect(result.skipped).toBe(1);
+    expect(result.unresolvedRefs).toEqual([]);
+    expect(result.unsetRefs).toEqual([]);
+    expect(result.notesWithRaw).toBe(0);
+  });
+
+  it("counts a note with two nested values once", async () => {
+    const plan = buildImportPlan([
+      { path: "a.md", text: "---\nplugin:\n  a: 1\nmeta:\n  b: 2\n---\nBody" },
+    ]);
+    const result = await applyImport(plan, fakeStore().deps);
+    expect(result.notesWithRaw).toBe(1);
+  });
+
   /** A note with no refs costs one call, not two. */
   it("does not patch a note that carries no refs", async () => {
     const plan = buildImportPlan([{ path: "a.md", text: "---\ntype: capture\n---\nA" }]);

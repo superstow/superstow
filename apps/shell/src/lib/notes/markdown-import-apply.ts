@@ -1,7 +1,7 @@
 import type { Frontmatter, FrontmatterValue } from "@/lib/api/types";
 import {
   displayName,
-  IMPORT_RAW_KEY,
+  hasUnmodeledFrontmatter,
   type ImportPlan,
   type PlannedNote,
 } from "@/lib/notes/markdown-import";
@@ -85,20 +85,34 @@ export type ImportResult = {
    */
   readonly failures: ReadonlyArray<{ path: string; message: string }>;
   /**
-   * Post-run truth, not the plan's estimate: every ref target on a note that
-   * exists at the end of the run and never resolved to an id. Entries list the
-   * unresolved targets (by their wikilink target name) for each such field.
-   * A note whose create failed is not here -- its own failure is in
-   * `failures`.
+   * Post-run truth, not the plan's estimate: every ref target on a note this
+   * run created that names no note, so it could never resolve. Entries list
+   * the targets (by their wikilink target name) for each such field. A note
+   * whose create failed is not here -- its own failure is in `failures` --
+   * and nor is one the manifest skipped, which this run did not write.
    */
-  readonly unresolvedRefs: ReadonlyArray<{
-    readonly path: string;
-    readonly field: string;
-    readonly targets: ReadonlyArray<string>;
-  }>;
-  /** Notes that exist at the end of the run and carry unmodeled frontmatter. */
+  readonly unresolvedRefs: ReadonlyArray<RefTargets>;
+  /**
+   * Ref targets that name a note but were never set to its id, because the
+   * link pass did not finish for their note: the run stopped first, or the
+   * metadata patch failed. They stay as written, like unresolved ones, but a
+   * finished run would have linked them, so they are reported apart.
+   */
+  readonly unsetRefs: ReadonlyArray<RefTargets & { readonly reason: UnsetReason }>;
+  /** Notes this run created that carry unmodeled frontmatter. */
   readonly notesWithRaw: number;
 };
+
+/** The ref targets of one frontmatter field on one note. */
+export type RefTargets = {
+  readonly path: string;
+  readonly field: string;
+  readonly targets: ReadonlyArray<string>;
+};
+
+/** Why a link that names a note was not set: the run stopped before linking
+ *  its note, or the patch that would have linked it failed. */
+export type UnsetReason = "stopped" | "failed";
 
 /** Resolve a planned note's pending refs against the name map. A resolved
  *  target becomes its id; an unresolved one keeps the wikilink as written.
@@ -124,7 +138,7 @@ function resolveRefs(
         merged.push(ref.rawTargets[i] as string);
       }
     }
-    if (!anyResolved) continue; // nothing resolved → the create wrote it as written
+    if (!anyResolved) continue; // nothing resolved: the create wrote it as written
     // A multi ref keeps the merged list; a single ref takes the one value.
     fields[ref.field] = ref.multi ? merged : (merged[0] as string);
   }
@@ -155,8 +169,12 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
   // Pass 1 — write every note, filed, and record the id the store assigned so
   // refs have something real to point at.
   const stopped = () => deps.signal?.aborted === true;
+  // Source paths this run created, and how far into the plan pass 1 got.
+  const createdHere = new Set<string>();
+  let reached = 0;
   for (const note of plan.notes) {
     if (stopped()) break;
+    reached++;
     const existing = deps.manifest?.get(note.sourcePath);
     if (existing !== undefined) {
       // Already imported → don't duplicate, but its id still has to be
@@ -175,6 +193,7 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
       });
       idBySource.set(note.sourcePath, noteId);
       idByName.set(displayName(note.path).toLowerCase(), noteId);
+      createdHere.add(note.sourcePath);
       created++;
     } catch (err) {
       failed++;
@@ -186,6 +205,10 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
   }
 
   // Pass 2 — link frontmatter refs, now that every id is known.
+  // Until a note is in `linked` its refs are still the wikilinks the create
+  // wrote.
+  const linked = new Set<string>();
+  const linkFailed = new Set<string>();
   for (const note of toLink) {
     if (stopped()) break;
     const noteId = idBySource.get(note.sourcePath);
@@ -195,34 +218,58 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
     }
     const { fields, resolved } = resolveRefs(note, idByName);
     if (resolved === 0) {
-      tick("linking", note); // nothing resolved → the create already wrote the truth
+      linked.add(note.sourcePath); // nothing resolved: the create already wrote the truth
+      tick("linking", note);
       continue;
     }
     try {
       await deps.updateMetadata(noteId, { frontmatter: { ...note.frontmatter, ...fields } });
       refsResolved += resolved;
+      linked.add(note.sourcePath);
     } catch (err) {
       // The note itself is in and filed; only its links are missing.
+      linkFailed.add(note.sourcePath);
       failures.push({ path: note.sourcePath, message: `links not set: ${errorMessage(err)}` });
     }
     tick("linking", note);
   }
 
-  // Post-run truth, not the plan's estimate. Every target on a note that
-  // exists at the end of the run, which never resolved to an id. A note whose
-  // create failed is not here; its own failure is in the list above.
-  const unresolvedRefs: Array<{ path: string; field: string; targets: string[] }> = [];
+  // Post-run truth, not the plan's estimate, over the notes this run created.
+  // A target names a note if one has an id now or pass 1 stopped before
+  // reaching it; anything else could never resolve. A target that names a
+  // note but whose own note was not linked is "not set", not "unresolved".
+  const neverReached = new Set(
+    plan.notes.slice(reached).map((n) => displayName(n.path).toLowerCase()),
+  );
+  const namesANote = (target: string) => {
+    const key = target.toLowerCase();
+    return idByName.has(key) || neverReached.has(key);
+  };
+  const unresolvedRefs: RefTargets[] = [];
+  const unsetRefs: Array<RefTargets & { reason: UnsetReason }> = [];
   let notesWithRaw = 0;
   for (const note of plan.notes) {
-    if (!idBySource.has(note.sourcePath)) continue;
-    if (note.frontmatter[IMPORT_RAW_KEY] !== undefined) notesWithRaw++;
+    if (!createdHere.has(note.sourcePath)) continue;
+    if (hasUnmodeledFrontmatter(note)) notesWithRaw++;
+    const unsetReason: UnsetReason | null = linked.has(note.sourcePath)
+      ? null
+      : linkFailed.has(note.sourcePath)
+        ? "failed"
+        : "stopped";
     for (const ref of note.pendingRefs) {
-      const targets: string[] = [];
-      for (const target of ref.targets) {
-        if (!idByName.has(target.toLowerCase())) targets.push(target);
+      const unresolved = ref.targets.filter((t) => !namesANote(t));
+      if (unresolved.length > 0) {
+        unresolvedRefs.push({ path: note.sourcePath, field: ref.field, targets: unresolved });
       }
-      if (targets.length > 0) {
-        unresolvedRefs.push({ path: note.sourcePath, field: ref.field, targets });
+      if (unsetReason === null) continue;
+      const unset = ref.targets.filter(namesANote);
+      if (unset.length > 0) {
+        unsetRefs.push({
+          path: note.sourcePath,
+          field: ref.field,
+          targets: unset,
+          reason: unsetReason,
+        });
       }
     }
   }
@@ -235,6 +282,7 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
     stopped: stopped(),
     failures,
     unresolvedRefs,
+    unsetRefs,
     notesWithRaw,
   };
 }

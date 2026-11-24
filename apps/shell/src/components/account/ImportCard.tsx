@@ -1,12 +1,13 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { type ExportManifest, manifestToImportMap } from "@/lib/notes/markdown-export";
-import { buildImportPlan, IMPORT_RAW_KEY, type ImportPlan } from "@/lib/notes/markdown-import";
+import { buildImportPlan, type ImportPlan } from "@/lib/notes/markdown-import";
 import {
   applyImport,
   type ImportApplyDeps,
   type ImportProgress,
   type ImportResult,
+  type UnsetReason,
 } from "@/lib/notes/markdown-import-apply";
 import {
   filesFromEntries,
@@ -26,7 +27,11 @@ function AdvisoryPanel(props: {
   unresolvedRefs: number;
   /** Notes carrying unmodeled frontmatter. */
   complexNotes: number;
+  /** Post-run only: links that name a note but were not set, by reason. */
+  unset?: Readonly<Record<UnsetReason, number>>;
 }) {
+  const links = (n: number) => `${n} frontmatter link${n === 1 ? "" : "s"}`;
+  const wasNotSet = (n: number) => `${links(n)} ${n === 1 ? "was" : "were"} not set`;
   return (
     <div class="border border-warning/20 bg-warning-soft rounded-md px-4 py-3 flex flex-col gap-2">
       <p class="m-0 font-sans text-caption text-fg-secondary">
@@ -41,8 +46,18 @@ function AdvisoryPanel(props: {
       </Show>
       <Show when={props.unresolvedRefs > 0}>
         <p class="m-0 font-sans text-caption text-fg-secondary">
-          {props.unresolvedRefs} frontmatter link{props.unresolvedRefs === 1 ? "" : "s"} did not
-          resolve, kept as written and flagged <span class="font-mono">unknown_ref</span>.
+          {links(props.unresolvedRefs)} did not resolve, kept as written.
+        </p>
+      </Show>
+      <Show when={(props.unset?.stopped ?? 0) > 0}>
+        <p class="m-0 font-sans text-caption text-fg-secondary" data-testid="import-links-not-set">
+          {wasNotSet(props.unset?.stopped ?? 0)} because the import stopped, kept as written.
+        </p>
+      </Show>
+      <Show when={(props.unset?.failed ?? 0) > 0}>
+        <p class="m-0 font-sans text-caption text-fg-secondary" data-testid="import-links-failed">
+          {wasNotSet(props.unset?.failed ?? 0)} because linking failed, kept as written. The notes
+          are listed below.
         </p>
       </Show>
       <Show when={props.complexNotes > 0}>
@@ -366,9 +381,6 @@ function PreviewState(props: {
   const needsLook = createMemo(
     () => props.plan.warnings.filter((w) => w.kind === "unresolved_ref").length,
   );
-  const complexNotes = createMemo(
-    () => props.plan.notes.filter((n) => n.frontmatter[IMPORT_RAW_KEY] !== undefined).length,
-  );
   // Hidden-folder files plus any whose path could not become a note.
   const skipped = createMemo(
     () => props.hiddenSkipped + props.plan.warnings.filter((w) => w.kind === "invalid_path").length,
@@ -425,7 +437,7 @@ function PreviewState(props: {
       <AdvisoryPanel
         hiddenSkipped={props.hiddenSkipped}
         unresolvedRefs={needsLook()}
-        complexNotes={complexNotes()}
+        complexNotes={props.plan.stats.complexNotes}
       />
 
       <Show when={props.progress}>
@@ -482,8 +494,14 @@ function PreviewState(props: {
 function ResultState(props: { result: ImportResult; hidden: number; onDone: () => void }) {
   const flagged = () => props.result.failures.length;
   // Post-run actuals, not the plan's estimate.
-  const unresolvedRefs = () =>
-    props.result.unresolvedRefs.reduce((sum, r) => sum + r.targets.length, 0);
+  const unresolvedRefs = createMemo(() =>
+    props.result.unresolvedRefs.reduce((sum, r) => sum + r.targets.length, 0),
+  );
+  const unset = createMemo(() => {
+    const counts: Record<UnsetReason, number> = { stopped: 0, failed: 0 };
+    for (const r of props.result.unsetRefs) counts[r.reason] += r.targets.length;
+    return counts;
+  });
   return (
     <div class="flex flex-col gap-4">
       <div>
@@ -499,8 +517,9 @@ function ResultState(props: { result: ImportResult; hidden: number; onDone: () =
         </p>
         <Show when={props.result.stopped}>
           <p class="m-0 mt-1 font-sans text-caption text-fg-tertiary" data-testid="import-stopped">
-            The notes imported before you stopped stay in your vault. Importing the same folder
-            again would add them a second time.
+            The notes imported before you stopped stay in your vault
+            <Show when={unset().stopped > 0}>, with the links not yet set kept as written</Show>.
+            Importing the same folder again would add them a second time.
           </p>
         </Show>
       </div>
@@ -514,6 +533,7 @@ function ResultState(props: { result: ImportResult; hidden: number; onDone: () =
         hiddenSkipped={props.hidden}
         unresolvedRefs={unresolvedRefs()}
         complexNotes={props.result.notesWithRaw}
+        unset={unset()}
       />
       <Show when={flagged() > 0}>
         <ul class="flex flex-col gap-1 list-none pl-0 m-0">

@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { buildImportPlan, IMPORT_RAW_KEY, splitFrontmatter } from "@/lib/notes/markdown-import";
+import {
+  buildImportPlan,
+  hasUnmodeledFrontmatter,
+  IMPORT_RAW_KEY,
+  splitFrontmatter,
+} from "@/lib/notes/markdown-import";
 
 describe("splitFrontmatter", () => {
   it("splits a YAML frontmatter block from the body", () => {
@@ -61,7 +66,7 @@ describe("buildImportPlan", () => {
     const fm = plan.notes[0]?.frontmatter;
     expect(fm?.["created-at"]).toBe("2026-01-01");
     expect(JSON.parse(String(fm?.[IMPORT_RAW_KEY]))).toEqual({ meta: { a: 1, b: 2 } });
-    expect(plan.stats.complexValues).toBe(1);
+    expect(plan.stats.complexNotes).toBe(1);
     expect(plan.warnings.some((w) => w.kind === "complex_value")).toBe(true);
   });
 
@@ -93,6 +98,27 @@ describe("buildImportPlan", () => {
     ).toBe(true);
     expect(plan.stats.refsDetected).toBe(3);
     expect(plan.stats.refsResolvable).toBe(2);
+  });
+
+  it("counts notes with unmodeled frontmatter, not nested values", () => {
+    const plan = buildImportPlan([
+      { path: "a.md", text: "---\nplugin:\n  a: 1\nmeta:\n  b: 2\n---\n" },
+      { path: "b.md", text: "---\ntype: capture\n---\n" },
+    ]);
+    expect(plan.stats.complexNotes).toBe(1);
+    expect(plan.notes.filter(hasUnmodeledFrontmatter).map((n) => n.path)).toEqual(["a"]);
+  });
+
+  it("treats an empty wikilink as a plain value, not a ref", () => {
+    const empty = `"[[ ]]"`;
+    const plan = buildImportPlan([
+      { path: "decide.md", text: `---\ntype: decision\nproject: ${empty}\n---\n` },
+    ]);
+    const decide = plan.notes[0];
+    expect(decide?.pendingRefs).toEqual([]);
+    expect(decide?.frontmatter.project).toBe(`[[ ]]`);
+    expect(plan.warnings.some((w) => w.kind === "unresolved_ref")).toBe(false);
+    expect(plan.stats.refsDetected).toBe(0);
   });
 
   it("warns and skips a file whose path can't map to a note path", () => {

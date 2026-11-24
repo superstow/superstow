@@ -210,6 +210,78 @@ describe("ImportCard result advisory", () => {
     expect(screen.getByText(/unmodeled frontmatter/)).toHaveTextContent(
       "1 note carries unmodeled frontmatter",
     );
+    // Plain words: nothing sets a flag on the note, so the copy names none.
+    expect(screen.queryByText(/unknown_ref/)).not.toBeInTheDocument();
+  }, 15000);
+
+  it("counts a note with two nested values as one note, before and after", async () => {
+    const { container } = render(() => <ImportCard />);
+    const input = container.querySelector("input[type=file]") as HTMLInputElement;
+    Object.defineProperty(input, "files", {
+      value: [mdFile("vault/nested.md", "---\nplugin:\n  a: 1\nmeta:\n  b: 2\n---\nBody")],
+      configurable: true,
+    });
+    fireEvent.change(input);
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Import 1 notes?$/ })).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/unmodeled frontmatter/)).toHaveTextContent(
+      "1 note carries unmodeled frontmatter",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^Import 1 notes?$/ }));
+    await waitFor(() => expect(screen.getByText("Import complete")).toBeInTheDocument(), {
+      timeout: 8000,
+    });
+    expect(screen.getByText(/unmodeled frontmatter/)).toHaveTextContent(
+      "1 note carries unmodeled frontmatter",
+    );
+  }, 15000);
+
+  /**
+   * Stopped part way through linking: the links not yet set stay as written,
+   * and the result has to say so rather than report nothing unresolved.
+   */
+  it("says which links were not set when the import stopped", async () => {
+    const realUpdate = transport.notes.updateMetadata.bind(transport.notes);
+    const update = vi
+      .spyOn(transport.notes, "updateMetadata")
+      .mockImplementation(async (noteId, patch) => {
+        await new Promise((r) => setTimeout(r, 50));
+        return realUpdate(noteId, patch);
+      });
+
+    const { container } = render(() => <ImportCard />);
+    const input = container.querySelector("input[type=file]") as HTMLInputElement;
+    Object.defineProperty(input, "files", {
+      value: [
+        mdFile("vault/Alpha.md", "---\ntype: project\n---\nBody"),
+        mdFile("vault/one.md", `---\ntype: decision\nproject: ${wl("Alpha")}\n---\nBody`),
+        mdFile("vault/two.md", `---\ntype: decision\nproject: ${wl("Alpha")}\n---\nBody`),
+      ],
+      configurable: true,
+    });
+    fireEvent.change(input);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Import 3 notes$/ })).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Import 3 notes$/ }));
+
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+
+    await waitFor(() => expect(screen.getByText("Import stopped")).toBeInTheDocument(), {
+      timeout: 8000,
+    });
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("import-links-not-set")).toHaveTextContent(
+      "1 frontmatter link was not set because the import stopped, kept as written",
+    );
+    expect(screen.getByTestId("import-stopped")).toHaveTextContent(
+      "with the links not yet set kept as written",
+    );
+    expect(screen.queryByText(/did not resolve/)).not.toBeInTheDocument();
   }, 15000);
 });
 
