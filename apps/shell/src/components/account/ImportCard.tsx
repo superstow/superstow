@@ -18,73 +18,79 @@ import { refetchNotes } from "@/lib/notes/store";
 import { transport } from "@/lib/transport";
 import { SettingMessage, SettingsCard } from "./SettingsCard";
 
+/** What the advisory counts. */
+type AdvisoryCounts = {
+  readonly hiddenSkipped: number;
+  /** Frontmatter links that did not resolve (plan-time or post-run). */
+  readonly unresolvedRefs: number;
+  /** Notes carrying unmodeled frontmatter. */
+  readonly complexNotes: number;
+  /** Post-run only: links that name a note but were not set, by reason. */
+  readonly unset?: Readonly<Record<UnsetReason, number>>;
+};
+
 /** The pre- and post-import advisory: information only, nothing is rejected.
  *  The preview shows plan-time estimates; the result stage shows post-run
  *  actuals. Same copy, same styling, same testid. Absent when it has nothing
  *  to list. */
-function AdvisoryPanel(props: {
-  hiddenSkipped: number;
-  /** Frontmatter links that did not resolve (plan-time or post-run). */
-  unresolvedRefs: number;
-  /** Notes carrying unmodeled frontmatter. */
-  complexNotes: number;
-  /** Post-run only: links that name a note but were not set, by reason. */
-  unset?: Readonly<Record<UnsetReason, number>>;
-}) {
-  const links = (n: number) => `${n} frontmatter link${n === 1 ? "" : "s"}`;
-  const wasNotSet = (n: number) => `${links(n)} ${n === 1 ? "was" : "were"} not set`;
-  const anything = () =>
-    props.hiddenSkipped +
-      props.unresolvedRefs +
-      props.complexNotes +
-      (props.unset?.stopped ?? 0) +
-      (props.unset?.failed ?? 0) >
-    0;
+function AdvisoryPanel(props: AdvisoryCounts) {
+  // One entry per line the panel can show, in display order; a line shows
+  // when its count is above zero, and the panel when any line does.
+  const lines = createMemo(() => advisoryLines(props).filter((line) => line.count > 0));
   return (
-    <Show when={anything()}>
+    <Show when={lines().length > 0}>
       <div class="border border-warning/20 bg-warning-soft rounded-md px-4 py-3 flex flex-col gap-2">
         <p class="m-0 font-sans text-caption text-fg-secondary">
           <span class="text-fg font-medium">Advisory. Nothing is rejected.</span> Everything
           imports; these are worth a glance afterwards.
         </p>
-        <Show when={props.hiddenSkipped > 0}>
-          <p
-            class="m-0 font-sans text-caption text-fg-secondary"
-            data-testid="import-hidden-skipped"
-          >
-            {skippedHidden(props.hiddenSkipped)}, as other markdown editors hide them (app settings,
-            trash and the like).
-          </p>
-        </Show>
-        <Show when={props.unresolvedRefs > 0}>
-          <p class="m-0 font-sans text-caption text-fg-secondary">
-            {links(props.unresolvedRefs)} did not resolve, kept as written.
-          </p>
-        </Show>
-        <Show when={(props.unset?.stopped ?? 0) > 0}>
-          <p
-            class="m-0 font-sans text-caption text-fg-secondary"
-            data-testid="import-links-not-set"
-          >
-            {wasNotSet(props.unset?.stopped ?? 0)} because the import stopped, kept as written.
-          </p>
-        </Show>
-        <Show when={(props.unset?.failed ?? 0) > 0}>
-          <p class="m-0 font-sans text-caption text-fg-secondary" data-testid="import-links-failed">
-            {wasNotSet(props.unset?.failed ?? 0)} because linking failed, kept as written. The notes
-            are listed below.
-          </p>
-        </Show>
-        <Show when={props.complexNotes > 0}>
-          <p class="m-0 font-sans text-caption text-fg-secondary">
-            {props.complexNotes} note{props.complexNotes === 1 ? "" : "s"}{" "}
-            {props.complexNotes === 1 ? "carries" : "carry"} unmodeled frontmatter, preserved
-            verbatim and round-tripped on export.
-          </p>
-        </Show>
+        <For each={lines()}>
+          {(line) => (
+            <p class="m-0 font-sans text-caption text-fg-secondary" data-testid={line.testid}>
+              {line.text}
+            </p>
+          )}
+        </For>
       </div>
     </Show>
   );
+}
+
+type AdvisoryLine = { readonly count: number; readonly testid?: string; readonly text: string };
+
+/** Every advisory line with its count, whether or not it applies. A new line
+ *  is added here and nowhere else. */
+function advisoryLines(counts: AdvisoryCounts): AdvisoryLine[] {
+  const links = (n: number) => `${n} frontmatter link${n === 1 ? "" : "s"}`;
+  const wasNotSet = (n: number) => `${links(n)} ${n === 1 ? "was" : "were"} not set`;
+  const stopped = counts.unset?.stopped ?? 0;
+  const failed = counts.unset?.failed ?? 0;
+  const complex = counts.complexNotes;
+  return [
+    {
+      count: counts.hiddenSkipped,
+      testid: "import-hidden-skipped",
+      text: `${skippedHidden(counts.hiddenSkipped)}, as other markdown editors hide them (app settings, trash and the like).`,
+    },
+    {
+      count: counts.unresolvedRefs,
+      text: `${links(counts.unresolvedRefs)} did not resolve, kept as written.`,
+    },
+    {
+      count: stopped,
+      testid: "import-links-not-set",
+      text: `${wasNotSet(stopped)} because the import stopped, kept as written.`,
+    },
+    {
+      count: failed,
+      testid: "import-links-failed",
+      text: `${wasNotSet(failed)} because an import step failed, kept as written. The failures are listed below.`,
+    },
+    {
+      count: complex,
+      text: `${complex} note${complex === 1 ? "" : "s"} ${complex === 1 ? "carries" : "carry"} unmodeled frontmatter, preserved verbatim and round-tripped on export.`,
+    },
+  ];
 }
 
 /** The three stages an import goes through, named for the step indicator. */

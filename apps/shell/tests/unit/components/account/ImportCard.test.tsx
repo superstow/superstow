@@ -294,6 +294,34 @@ describe("ImportCard result advisory", () => {
     expect(screen.queryByText(/Nothing is rejected/)).not.toBeInTheDocument();
   }, 15000);
 
+  it("says which links were not set when linking failed, and lists the failure", async () => {
+    vi.spyOn(transport.notes, "updateMetadata").mockRejectedValue(new Error("offline"));
+
+    const { container } = render(() => <ImportCard />);
+    const input = container.querySelector("input[type=file]") as HTMLInputElement;
+    Object.defineProperty(input, "files", {
+      value: [
+        mdFile("vault/Alpha.md", "---\ntype: project\n---\nBody"),
+        mdFile("vault/one.md", `---\ntype: decision\nproject: ${wl("Alpha")}\n---\nBody`),
+      ],
+      configurable: true,
+    });
+    fireEvent.change(input);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Import 2 notes$/ })).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Import 2 notes$/ }));
+
+    await waitFor(() => expect(screen.getByText("Import complete")).toBeInTheDocument(), {
+      timeout: 8000,
+    });
+    expect(screen.getByTestId("import-links-failed")).toHaveTextContent(
+      "1 frontmatter link was not set because an import step failed, kept as written. The failures are listed below.",
+    );
+    expect(screen.getByText(/one\.md: links not set: offline/)).toBeInTheDocument();
+    expect(screen.queryByText(/did not resolve/)).not.toBeInTheDocument();
+  }, 15000);
+
   /**
    * Stopped part way through linking: the links not yet set stay as written,
    * and the result has to say so rather than report nothing unresolved.
