@@ -1,5 +1,5 @@
 import { baseKeymap, lift, setBlockType, toggleMark, wrapIn } from "prosemirror-commands";
-import { gapCursor } from "prosemirror-gapcursor";
+import { GapCursor, gapCursor } from "prosemirror-gapcursor";
 import { history, redo, undo } from "prosemirror-history";
 import {
   ellipsis,
@@ -24,6 +24,7 @@ import {
   type Command,
   EditorState,
   Plugin,
+  Selection,
   TextSelection,
   type Transaction,
 } from "prosemirror-state";
@@ -227,7 +228,43 @@ export type EditorHandle = {
   run(command: Command): void;
   /** Read something off the current state, such as the selected link. */
   read<T>(query: (state: EditorState) => T): T;
+  /** Focus with the caret where a click at this point on screen, outside the
+   *  text, belongs (see `selectionAtPoint`). */
+  focusAt(x: number, y: number): void;
 };
+
+/**
+ * Where a click at (x, y) in the blank space around the text puts the caret.
+ * Below the text: the end of the note. Beside a line: that line, at the end
+ * nearer the click, found by moving the point in to the text's own edge.
+ *
+ * Always a caret, never a block selected whole: a click that selected a rule,
+ * math block or footnote definition would let the next key replace it.
+ */
+export function selectionAtPoint(view: EditorView, x: number, y: number): Selection {
+  const { doc } = view.state;
+  const box = view.dom.getBoundingClientRect();
+  if (y < box.bottom) {
+    const hit = view.posAtCoords({
+      left: Math.min(Math.max(x, box.left + 1), box.right - 1),
+      top: Math.max(y, box.top + 1),
+    });
+    if (hit) {
+      const $pos = doc.resolve(hit.pos);
+      const caret = Selection.findFrom($pos, 1, true) ?? Selection.findFrom($pos, -1, true);
+      if (caret) return caret;
+    }
+  }
+  return caretAtEnd(doc);
+}
+
+/** The caret at the end of the note: in its last text, or, when the note ends
+ *  in a block with no text of its own (a rule, a footnote definition), a gap
+ *  cursor after that block, where typing starts a new paragraph. */
+function caretAtEnd(doc: Node): Selection {
+  const end = Selection.atEnd(doc);
+  return end instanceof TextSelection ? end : new GapCursor(doc.resolve(doc.content.size));
+}
 
 /** Standard PM idiom: is `type` active across (or stored for) the selection. */
 function markActive(state: EditorState, type: MarkType): boolean {
@@ -572,6 +609,10 @@ export function createEditor(opts: CreateEditorOptions): EditorHandle {
     },
     read(query) {
       return query(view.state);
+    },
+    focusAt(x, y) {
+      view.dispatch(view.state.tr.setSelection(selectionAtPoint(view, x, y)));
+      view.focus();
     },
   };
 }
