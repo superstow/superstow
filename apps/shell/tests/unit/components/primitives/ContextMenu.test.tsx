@@ -68,6 +68,22 @@ describe("fitMenu", () => {
   it("keeps a click inside the margin off the very edge", () => {
     expect(fitMenu({ x: 2, y: 3 }, { width: 200, height: 100 }, VIEW)).toEqual({ left: 8, top: 8 });
   });
+
+  it("stays inside the window when the click point is below and right of it", () => {
+    // A menu opened low in a taller window, re-placed after the window shrank:
+    // the old click point (y 650) is now below a 400px window, and opening
+    // upwards from it (650 - 300 = 350) would leave the bottom off-screen.
+    const small = { width: 600, height: 400 };
+    expect(fitMenu({ x: 900, y: 650 }, { width: 200, height: 300 }, small)).toEqual({
+      left: 600 - 8 - 200,
+      top: 400 - 8 - 300,
+    });
+  });
+
+  it("still pins to the top margin when the click is below a window shorter than the menu", () => {
+    const small = { width: 600, height: 400 };
+    expect(fitMenu({ x: 100, y: 650 }, { width: 200, height: 500 }, small).top).toBe(8);
+  });
 });
 
 describe("ContextMenu", () => {

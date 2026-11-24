@@ -52,9 +52,12 @@ type Size = { width: number; height: number };
  *
  * Vertically it opens down from the click when it fits, up from the click
  * when it fits there instead (as platform menus do), and otherwise sits
- * against the bottom edge. A menu taller than the window pins to the top; the
- * menu's own max-height caps it there and it scrolls. Horizontally it moves
- * left just far enough to stay inside, never past the left margin.
+ * against the bottom edge. Whichever it picks is then clamped into the
+ * window on both edges, so a click point outside the window (one left behind
+ * when the window shrinks under an open menu) still yields a menu fully in
+ * view. A menu taller than the window pins to the top; the menu's own
+ * max-height caps it there and it scrolls. Horizontally it moves left just
+ * far enough to stay inside, never past the left margin.
  */
 export function fitMenu(anchor: Point, size: Size, view: Size): { left: number; top: number } {
   const m = MENU_MARGIN;
@@ -63,6 +66,7 @@ export function fitMenu(anchor: Point, size: Size, view: Size): { left: number; 
   if (anchor.y + size.height <= bottomLimit) top = anchor.y;
   else if (anchor.y - size.height >= m) top = anchor.y - size.height;
   else top = bottomLimit - size.height;
+  top = Math.min(top, bottomLimit - size.height);
   const left = Math.min(anchor.x, view.width - m - size.width);
   return { left: Math.max(m, left), top: Math.max(m, top) };
 }
