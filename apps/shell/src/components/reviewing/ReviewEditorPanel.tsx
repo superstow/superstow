@@ -212,7 +212,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   // diffs it against the target body, so it's a signal (reactive).
   const [body, setBody] = createSignal(props.loaded.initialBody);
   // Frontmatter under review — seeded from the working copy / proposal, persisted
-  // alongside the body, and materialised on accept. Changed in the Properties rail.
+  // alongside the body, and materialised on accept. Changed in the frontmatter rail.
   const [frontmatter, setFrontmatter] = createSignal<Frontmatter>(props.loaded.initialFrontmatter);
   // Where the note would land. Seeded from the proposal and editable: a
   // correct note in the wrong folder is still wrong, and the only moves were
@@ -472,11 +472,11 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
             disabled={busy()}
             aria-pressed={ui?.infoOpen()}
             onClick={() => ui?.toggleInfo()}
-            title={`${ui?.infoOpen() ? "Hide" : "Show"} properties (${displayCombo("Shift+Mod+\\")})`}
+            title={`${ui?.infoOpen() ? "Hide" : "Show"} frontmatter (${displayCombo("Shift+Mod+\\")})`}
             data-testid="edit-frontmatter"
           >
-            {/* It only opens the frontmatter pane; the body is editable in place. */}
-            Properties
+            {/* It toggles the frontmatter pane; the body is editable in place. */}
+            Frontmatter
           </Button>
         </Show>
         <Button variant="ghost" size="sm" disabled={busy()} onClick={() => void onDiscard()}>
