@@ -305,12 +305,16 @@ fn run_tool(
                     .map(|(note, _)| note.note_id.as_str())
                     .collect();
                 // A note deleted since the listing is left out, and one that
-                // will not open is counted and said. A failed request ends
-                // the search: answering that nothing matched when notes went
-                // unread would be a wrong answer.
+                // will not open is counted and said, once it is searched past:
+                // a later page that resumes before it counts it instead. A
+                // failed request ends the search: answering that nothing
+                // matched when notes went unread would be a wrong answer.
                 let bodies = vault.bodies(&unmatched)?;
-                unreadable += bodies.unreadable;
                 for (note, head) in chunk.iter().zip(&heads) {
+                    if bodies.unreadable.contains(&note.note_id) {
+                        unreadable += 1;
+                        continue;
+                    }
                     let body = bodies
                         .texts
                         .get(&note.note_id)
@@ -850,6 +854,31 @@ mod tests {
         let want: Vec<String> = (0..12).map(|i| format!("n{i:04}")).collect();
         assert_eq!(all, want);
         assert!(!pages[2].contains("Stopped"), "{}", pages[2]);
+    }
+
+    /// A note that will not open is counted on the page that searched past
+    /// it, not on an earlier page that stopped short of it as well.
+    #[test]
+    fn a_note_that_will_not_open_is_counted_on_one_page() {
+        let server = NoteServer::new(12, usize::MAX);
+        server.corrupt(8);
+        let mut b = on(&server);
+        let pages = every_page(
+            &mut b,
+            "search_notes",
+            json!({ "query": "body text", "limit": 5 }),
+        );
+        let said: Vec<bool> = pages
+            .iter()
+            .map(|p| p.contains("1 shared note could not be read."))
+            .collect();
+        assert_eq!(said, [false, true, false], "{pages:#?}");
+        let all: Vec<String> = pages.iter().flat_map(|p| listed(p)).collect();
+        let want: Vec<String> = (0..12)
+            .filter(|&i| i != 8)
+            .map(|i| format!("n{i:04}"))
+            .collect();
+        assert_eq!(all, want);
     }
 
     /// A search whose last match is the last note searched every note: it
