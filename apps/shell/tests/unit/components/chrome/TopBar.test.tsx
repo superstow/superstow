@@ -94,6 +94,8 @@ describe("TopBar", () => {
       }),
     );
     renderBar();
+    // The count must start unknown, not 0: a 0 would flash the empty state
+    // before the queue has loaded.
     expect(screen.queryByText("Nothing to review")).toBeNull();
     expect(screen.queryByText(/to review$/)).toBeNull();
     settle([]);
