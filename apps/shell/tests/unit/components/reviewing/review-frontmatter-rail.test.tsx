@@ -108,6 +108,42 @@ describe("ReviewEditorPanel frontmatter rail", () => {
     expect(created?.frontmatter).toEqual({ date: "2026-09-06", status: "draft" });
   });
 
+  it("labels the rail toggle Frontmatter, not Edit, since it only toggles the pane", async () => {
+    await unlockForTest();
+    seedProposal();
+    renderAtInShell("prop-fm");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+
+    const toggle = screen.getByTestId("edit-frontmatter");
+    expect(toggle).toHaveAccessibleName("Frontmatter");
+    expect(toggle).toHaveAttribute("title", expect.stringMatching(/^Show frontmatter \(/));
+    expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    await screen.findByTestId("review-frontmatter-yaml");
+    expect(toggle).toHaveAttribute("title", expect.stringMatching(/^Hide frontmatter \(/));
+  });
+
+  it("keeps the name Frontmatter when a narrow screen shows only its icon", async () => {
+    await unlockForTest();
+    seedProposal();
+    renderAtInShell("prop-fm");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+
+    const toggle = screen.getByTestId("edit-frontmatter");
+    expect(toggle.querySelector('[aria-hidden="true"][class*="i-iconoir-"]')).not.toBeNull();
+    // jsdom applies no media queries, so hide the word the way shell.css does
+    // below 768px.
+    const word = toggle.querySelector<HTMLElement>(".review-fm-toggle__word");
+    expect(word).toHaveTextContent("Frontmatter");
+    if (word) word.style.display = "none";
+    expect(toggle).toHaveAccessibleName("Frontmatter");
+  });
+
   it("an edit proposal has no rail of its own", async () => {
     await unlockForTest();
     renderAtInShell("prop-001");

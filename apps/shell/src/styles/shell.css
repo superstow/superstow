@@ -457,6 +457,33 @@
   color: var(--accent-ink);
 }
 
+/* ── Review toolbar ──────────────────────────────────────────────────────── */
+
+/* The frontmatter toggle on a queued new note is a word on a wide screen and
+   the top bar toggle's icon on a narrow one, so the toolbar is no wider than
+   it was with the shorter label. Two classes deep to outrank the utility
+   classes (the icon's display, the button's padding) whatever the order the
+   stylesheets load in. Keep the width in step with NARROW_QUERY in
+   lib/ui/workspace-layout.ts. */
+.review-fm-toggle > .review-fm-toggle__icon {
+  display: none;
+}
+@media (max-width: 767px) {
+  /* Square, like the other icon buttons; an overflowing toolbar would
+     otherwise squeeze it down to the bare icon. */
+  .btn-base.review-fm-toggle {
+    flex: none;
+    width: 28px;
+    padding: 0;
+  }
+  .review-fm-toggle > .review-fm-toggle__icon {
+    display: inline-block;
+  }
+  .review-fm-toggle > .review-fm-toggle__word {
+    display: none;
+  }
+}
+
 /* ── Command palette ─────────────────────────────────────────────────────── */
 
 .palette-layer {
