@@ -16,6 +16,7 @@ import { Card } from "@/components/primitives/Card";
 import type { Frontmatter } from "@/lib/api/types";
 import { diffInline } from "@/lib/diff/inline";
 import { relativeTime } from "@/lib/format/datetime";
+import { displayCombo } from "@/lib/keyboard/registry";
 import { ApiErrorResponse, transport } from "@/lib/transport";
 import { KeptBehindNotice } from "./KeptBehindNotice";
 import { carryToQueue, leftNoteMessage } from "./left-note";
@@ -211,7 +212,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   // diffs it against the target body, so it's a signal (reactive).
   const [body, setBody] = createSignal(props.loaded.initialBody);
   // Frontmatter under review — seeded from the working copy / proposal, persisted
-  // alongside the body, and materialised on accept. Changed in the Edit rail.
+  // alongside the body, and materialised on accept. Changed in the Properties rail.
   const [frontmatter, setFrontmatter] = createSignal<Frontmatter>(props.loaded.initialFrontmatter);
   // Where the note would land. Seeded from the proposal and editable: a
   // correct note in the wrong folder is still wrong, and the only moves were
@@ -471,9 +472,11 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
             disabled={busy()}
             aria-pressed={ui?.infoOpen()}
             onClick={() => ui?.toggleInfo()}
+            title={`${ui?.infoOpen() ? "Hide" : "Show"} properties (${displayCombo("Shift+Mod+\\")})`}
             data-testid="edit-frontmatter"
           >
-            Edit
+            {/* It only opens the frontmatter pane; the body is editable in place. */}
+            Properties
           </Button>
         </Show>
         <Button variant="ghost" size="sm" disabled={busy()} onClick={() => void onDiscard()}>

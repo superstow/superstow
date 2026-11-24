@@ -108,6 +108,24 @@ describe("ReviewEditorPanel frontmatter rail", () => {
     expect(created?.frontmatter).toEqual({ date: "2026-09-06", status: "draft" });
   });
 
+  it("labels the rail toggle Properties, not Edit, since it only opens the pane", async () => {
+    await unlockForTest();
+    seedProposal();
+    renderAtInShell("prop-fm");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+
+    const toggle = screen.getByTestId("edit-frontmatter");
+    expect(toggle).toHaveAccessibleName("Properties");
+    expect(toggle).toHaveAttribute("title", expect.stringMatching(/^Show properties \(/));
+    expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    await screen.findByTestId("review-frontmatter-yaml");
+    expect(toggle).toHaveAttribute("title", expect.stringMatching(/^Hide properties \(/));
+  });
+
   it("an edit proposal has no rail of its own", async () => {
     await unlockForTest();
     renderAtInShell("prop-001");
