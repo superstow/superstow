@@ -4,7 +4,8 @@
  * is under test is how a point outside the text maps onto it.
  */
 
-import { EditorState, Selection, TextSelection } from "prosemirror-state";
+import { GapCursor } from "prosemirror-gapcursor";
+import { EditorState, NodeSelection, Selection, TextSelection } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { schema } from "@/lib/editor/schema";
@@ -79,6 +80,39 @@ describe("selectionAtPoint", () => {
     const view = viewFor("First\n\nLast");
     vi.spyOn(view, "posAtCoords").mockReturnValue(null);
     expect(selectionAtPoint(view, 20, 150).head).toBe(endOf(view, "Last"));
+  });
+
+  it("puts a caret after a note that ends in a rule, so typing keeps the rule", () => {
+    const view = viewFor("Text\n\n---");
+    const sel = selectionAtPoint(view, 300, 260);
+    expect(sel).not.toBeInstanceOf(NodeSelection);
+    expect(sel).toBeInstanceOf(GapCursor);
+    expect(sel.head).toBe(view.state.doc.content.size);
+    const typed = view.state.apply(view.state.tr.setSelection(sel).insertText("x"));
+    const blocks = typed.doc.content.content.map((node) => node.type.name);
+    expect(blocks).toEqual(["paragraph", "horizontal_rule", "paragraph"]);
+    expect(typed.doc.lastChild?.textContent).toBe("x");
+  });
+
+  it("puts a caret after a note that ends in a footnote definition", () => {
+    const view = viewFor("Text[^1]\n\n[^1]: The note.");
+    expect(view.state.doc.lastChild?.type.name).toBe("footnote_def");
+    const sel = selectionAtPoint(view, 300, 260);
+    expect(sel).toBeInstanceOf(GapCursor);
+    expect(sel.head).toBe(view.state.doc.content.size);
+  });
+
+  it("puts the caret in text, not on the block, for a margin click beside a rule", () => {
+    const view = viewFor("Before\n\n---\n\nAfter");
+    let rule = -1;
+    view.state.doc.forEach((node, pos) => {
+      if (node.type.name === "horizontal_rule") rule = pos;
+    });
+    vi.spyOn(view, "posAtCoords").mockReturnValue({ pos: rule, inside: rule });
+    const sel = selectionAtPoint(view, 20, 150);
+    expect(sel).toBeInstanceOf(TextSelection);
+    expect(sel.empty).toBe(true);
+    expect(sel.head).toBe(endOf(view, "After") - "After".length);
   });
 
   it("puts the caret in an empty note", () => {

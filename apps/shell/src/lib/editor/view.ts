@@ -1,5 +1,5 @@
 import { baseKeymap, lift, setBlockType, toggleMark, wrapIn } from "prosemirror-commands";
-import { gapCursor } from "prosemirror-gapcursor";
+import { GapCursor, gapCursor } from "prosemirror-gapcursor";
 import { history, redo, undo } from "prosemirror-history";
 import {
   ellipsis,
@@ -237,6 +237,9 @@ export type EditorHandle = {
  * Where a click at (x, y) in the blank space around the text puts the caret.
  * Below the text: the end of the note. Beside a line: that line, at the end
  * nearer the click, found by moving the point in to the text's own edge.
+ *
+ * Always a caret, never a block selected whole: a click that selected a rule,
+ * math block or footnote definition would let the next key replace it.
  */
 export function selectionAtPoint(view: EditorView, x: number, y: number): Selection {
   const { doc } = view.state;
@@ -246,9 +249,21 @@ export function selectionAtPoint(view: EditorView, x: number, y: number): Select
       left: Math.min(Math.max(x, box.left + 1), box.right - 1),
       top: Math.max(y, box.top + 1),
     });
-    if (hit) return Selection.near(doc.resolve(hit.pos));
+    if (hit) {
+      const $pos = doc.resolve(hit.pos);
+      const caret = Selection.findFrom($pos, 1, true) ?? Selection.findFrom($pos, -1, true);
+      if (caret) return caret;
+    }
   }
-  return Selection.atEnd(doc);
+  return caretAtEnd(doc);
+}
+
+/** The caret at the end of the note: in its last text, or, when the note ends
+ *  in a block with no text of its own (a rule, a footnote definition), a gap
+ *  cursor after that block, where typing starts a new paragraph. */
+function caretAtEnd(doc: Node): Selection {
+  const end = Selection.atEnd(doc);
+  return end instanceof TextSelection ? end : new GapCursor(doc.resolve(doc.content.size));
 }
 
 /** Standard PM idiom: is `type` active across (or stored for) the selection. */
