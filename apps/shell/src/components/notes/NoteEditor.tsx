@@ -26,6 +26,10 @@ import { NOTE_META_LINE } from "./note-typography";
 import { PaperSheet } from "./PaperSheet";
 
 const SAVE_DEBOUNCE_MS = 1500;
+/// What takes a click itself, so a click on it is never moved into the text:
+/// the text (its links and checkboxes included), the title, and any control.
+const TAKES_ITS_OWN_CLICK =
+  "a, button, input, textarea, select, label, summary, [role='button'], [contenteditable]";
 /// How long a closed editor waits on an unanswered save before giving up on
 /// it and keeping the text. An open editor keeps waiting, and says so: the
 /// request is not cancelled and may still land, and a second save sent beside
@@ -431,6 +435,20 @@ export function NoteEditor(props: Props) {
     scheduleSave();
   }
 
+  /// A click on the blank page from the top of the text down, below it or
+  /// beside a line, starts editing there. Above the text sit the meta line,
+  /// the title and any cards, which keep their clicks as they are.
+  function clickBlankPage(event: MouseEvent & { currentTarget: HTMLDivElement }) {
+    if (event.defaultPrevented || event.button !== 0 || !editor || !containerRef) return;
+    const target = event.target;
+    if (!(target instanceof Element) || !event.currentTarget.contains(target)) return;
+    if (target.closest(TAKES_ITS_OWN_CLICK)) return;
+    if (event.clientY < containerRef.getBoundingClientRect().top) return;
+    // A drag that selected something is a selection, not a click to type.
+    if (window.getSelection()?.isCollapsed === false) return;
+    editor.focusAt(event.clientX, event.clientY);
+  }
+
   function handleSaveShortcut(): boolean {
     // Mod-S returns true to swallow the browser's native save dialog.
     void flushSave();
@@ -577,7 +595,7 @@ export function NoteEditor(props: Props) {
       </Show>
 
       {/* ── Scroll region: the document sits on the shared paper sheet. ── */}
-      <DocumentScroll>
+      <DocumentScroll onClick={clickBlankPage}>
         <PaperSheet>
           <Show when={state() === "conflict"}>
             <Card elevation="flat" tone="danger" padding="sm" class="mb-6">
