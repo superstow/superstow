@@ -179,11 +179,13 @@ pub struct BridgeRow {
     pub last_used_at: Option<String>,
     pub revoked_at: Option<String>,
     pub auto_accept_hourly_cap: Option<i64>,
+    /// The version the bridge last reported; `None` until it reports one.
+    pub client_version: Option<String>,
 }
 
 const BRIDGE_COLUMNS: &str = "pairing_id, account_id, label, public_key, wrapped_content_key, \
      shared_key_version, bearer_token_hash, created_at, last_used_at, revoked_at, \
-     auto_accept_hourly_cap";
+     auto_accept_hourly_cap, client_version";
 
 /// A bridge being recorded at approval.
 pub struct NewBridge<'a> {

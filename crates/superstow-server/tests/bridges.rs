@@ -104,6 +104,39 @@ async fn note(app: &axum::Router, session: &str, id: &str, access: &str) {
     assert_eq!(status, StatusCode::CREATED, "{body}");
 }
 
+/// Change a note through the browser's batch write, at its current version.
+async fn change(app: &axum::Router, session: &str, id: &str, fields: Value) {
+    let (_, all) = send(
+        app,
+        Method::GET,
+        "/api/v1/account/notes",
+        Auth::Session(session),
+        None,
+    )
+    .await;
+    let version = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["note_id"] == json!(id))
+        .unwrap()["meta_version"]
+        .clone();
+    let mut change = json!({ "note_id": id, "expected_version": version });
+    change
+        .as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    let (status, body) = send(
+        app,
+        Method::POST,
+        "/api/v1/notes/batch",
+        Auth::Session(session),
+        Some(json!({ "notes": [change] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
 async fn paid_until_2099(db: &superstow_db::DbPool, account: &str) {
     sqlx::query(
         "UPDATE accounts SET paid_through_at = '2099-01-01T00:00:00Z' WHERE account_id = ?",
@@ -506,6 +539,284 @@ async fn trusted_edits_land_and_everything_else_waits_for_review() {
     assert!(ids.contains(&"prop_t2") && ids.contains(&"prop_s1"));
     assert_eq!(pending[0]["seal_key"], json!(1));
     assert_eq!(pending[0]["meta"], json!("bWV0YQ"));
+}
+
+/// The listing names each note's head, so a bridge holding that head's body
+/// knows it is current without asking for it again.
+#[tokio::test]
+async fn the_listing_names_each_notes_head() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    note(&app, &session, "note_trusted05", "trusted").await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let get = |uri: &'static str| {
+        let app = app.clone();
+        let token = token.clone();
+        async move {
+            send(&app, Method::GET, uri, Auth::Bridge(&token), None)
+                .await
+                .1
+        }
+    };
+    let listed_head = || async { get("/api/v1/bridge/notes").await[0]["head_snapshot_id"].clone() };
+
+    let head = get("/api/v1/bridge/notes/note_trusted05").await;
+    assert_eq!(listed_head().await, head["snapshot_id"]);
+
+    // An edit that lands moves the head the listing names.
+    let (_, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/bridge/proposals",
+        Auth::Bridge(&token),
+        Some(json!({
+            "proposal_id": "prop_h1", "target_note_id": "note_trusted05",
+            "base_snapshot_id": head["snapshot_id"], "body": "Ym9keQ", "meta": "bWV0YQ",
+            "seal_key": 1, "apply": { "snapshot_id": "snap_prop_h1", "payload": "bmV3" }
+        })),
+    )
+    .await;
+    assert_eq!(body["status"], json!("applied"), "{body}");
+    assert_eq!(listed_head().await, json!("snap_prop_h1"));
+}
+
+/// Several heads in one request, under exactly the per-note read's rules: a
+/// note the bridge may not read is left out just as a missing one is, so the
+/// answer cannot tell them apart.
+#[tokio::test]
+async fn a_bridge_reads_several_heads_and_nothing_it_may_not() {
+    let db = test_pool().await;
+    let app = build_router(AppState::for_tests(db.clone()));
+    let (session, account) = signup(&app).await;
+    note(&app, &session, "note_shared21", "shared").await;
+    note(&app, &session, "note_trusted21", "trusted").await;
+    note(&app, &session, "note_private21", "private").await;
+    let (other_session, _) = signup(&app).await;
+    note(&app, &other_session, "note_theirs21", "shared").await;
+    // Shared, then put in the trash.
+    note(&app, &session, "note_trashed21", "shared").await;
+    change(&app, &session, "note_trashed21", json!({ "trashed": true })).await;
+    // Shared, but its newest head is sealed under the content key. The API
+    // refuses to make one, so it is written directly: the read must pick the
+    // head first and then refuse it, never fall back to the older shared one.
+    note(&app, &session, "note_unsealed21", "shared").await;
+    sqlx::query(
+        "INSERT INTO snapshots (snapshot_id, note_id, payload, created_at, seal_key) \
+         VALUES ('snap_unsealed21', 'note_unsealed21', 'bmV3', '2999-01-01T00:00:00Z', 0)",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let heads = |ids: Value| {
+        let app = app.clone();
+        let token = token.clone();
+        async move {
+            send(
+                &app,
+                Method::POST,
+                "/api/v1/bridge/notes/heads",
+                Auth::Bridge(&token),
+                Some(json!({ "note_ids": ids })),
+            )
+            .await
+        }
+    };
+
+    let (status, got) = heads(json!([
+        "note_shared21",
+        "note_private21",
+        "note_theirs21",
+        "note_missing21",
+        "note_trusted21",
+        "note_shared21"
+    ]))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    assert_eq!(got["remaining"], json!([]), "{got}");
+    let listed = got["heads"].as_array().unwrap();
+    let ids: Vec<&str> = listed
+        .iter()
+        .map(|h| h["note_id"].as_str().unwrap())
+        .collect();
+    // Left out and answered once, as the per-note read answers each.
+    assert_eq!(ids, ["note_shared21", "note_trusted21"]);
+    for head in listed {
+        let (status, one) = send(
+            &app,
+            Method::GET,
+            &format!("/api/v1/bridge/notes/{}", head["note_id"].as_str().unwrap()),
+            Auth::Bridge(&token),
+            None,
+        )
+        .await;
+        assert_eq!((status, &one), (StatusCode::OK, head));
+    }
+
+    // Each refused note answers exactly as a note that does not exist.
+    let (_, missing) = heads(json!(["note_missing21"])).await;
+    assert_eq!(missing, json!({ "heads": [], "remaining": [] }));
+    for refused in [
+        "note_private21",
+        "note_theirs21",
+        "note_trashed21",
+        "note_unsealed21",
+    ] {
+        let (status, got) = heads(json!([refused])).await;
+        assert_eq!((status, &got), (StatusCode::OK, &missing), "{refused}");
+        // And the per-note read refuses it the same way.
+        let (status, _) = send(
+            &app,
+            Method::GET,
+            &format!("/api/v1/bridge/notes/{refused}"),
+            Auth::Bridge(&token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{refused}");
+    }
+    // Nothing asked for, nothing answered.
+    let (status, got) = heads(json!([])).await;
+    assert_eq!((status, &got), (StatusCode::OK, &missing));
+
+    // A session is not a bridge token, and a batch has a ceiling.
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        "/api/v1/bridge/notes/heads",
+        Auth::Session(&session),
+        Some(json!({ "note_ids": ["note_shared21"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let too_many: Vec<String> = (0..=superstow_server::routes::notes::MAX_HEADS_PER_REQUEST)
+        .map(|i| format!("note_{i:020}"))
+        .collect();
+    let (status, _) = heads(json!(too_many)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// A response that reaches its size budget stops early and names the ids it
+/// did not get to, so the bridge can ask again for them.
+#[tokio::test]
+async fn a_full_heads_response_names_the_ids_it_did_not_reach() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    // Each under axum's default request limit; five pass the response budget.
+    let large = "A".repeat(1_900_000);
+    let ids: Vec<String> = (0..6).map(|i| format!("note_large{i:02}")).collect();
+    for id in &ids {
+        let (status, body) = send(
+            &app,
+            Method::POST,
+            "/api/v1/notes",
+            Auth::Session(&session),
+            Some(json!({
+                "note_id": id, "meta": "bWV0YQ", "access": "shared", "seal_key": 1,
+                "initial_snapshot": { "payload": large, "nonce": "", "associated_data": "", "op_count": 0 },
+                "initial_ops": []
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let mut asked = ids.clone();
+    asked.insert(1, "note_missing22".into());
+    asked.push(ids[0].clone());
+    let (status, got) = send(
+        &app,
+        Method::POST,
+        "/api/v1/bridge/notes/heads",
+        Auth::Bridge(&token),
+        Some(json!({ "note_ids": asked })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let returned: Vec<&str> = got["heads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["note_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(returned, ids[..5]);
+    // The one not reached; the repeat of one already answered is not owed.
+    assert_eq!(got["remaining"], json!([ids[5]]));
+}
+
+/// A batch is one request against the bridge's budget, however many notes it
+/// names.
+#[tokio::test]
+async fn a_batch_of_heads_costs_one_request() {
+    let mut state = AppState::for_tests(test_pool().await);
+    state.bridge_limiter = std::sync::Arc::new(superstow_server::rate_limit::RateLimiter::new(
+        2,
+        std::time::Duration::from_secs(60),
+    ));
+    let app = build_router(state);
+    let (session, account) = signup(&app).await;
+    for i in 0..3 {
+        note(&app, &session, &format!("note_budget{i:02}"), "shared").await;
+    }
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let ids: Vec<String> = (0..3).map(|i| format!("note_budget{i:02}")).collect();
+    for want in [
+        StatusCode::OK,
+        StatusCode::OK,
+        StatusCode::TOO_MANY_REQUESTS,
+    ] {
+        let (status, body) = send(
+            &app,
+            Method::POST,
+            "/api/v1/bridge/notes/heads",
+            Auth::Bridge(&token),
+            Some(json!({ "note_ids": ids })),
+        )
+        .await;
+        assert_eq!(status, want, "{body}");
+        if status == StatusCode::OK {
+            assert_eq!(body["heads"].as_array().unwrap().len(), 3);
+        }
+    }
+}
+
+/// A bridge over its budget is told how long to wait, in the header and in
+/// the error's details alike.
+#[tokio::test]
+async fn a_limited_bridge_is_told_when_to_try_again() {
+    let mut state = AppState::for_tests(test_pool().await);
+    state.bridge_limiter = std::sync::Arc::new(superstow_server::rate_limit::RateLimiter::new(
+        1,
+        std::time::Duration::from_secs(60),
+    ));
+    let app = build_router(state);
+    let (session, account) = signup(&app).await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let ask = || {
+        Request::builder()
+            .uri("/api/v1/bridge/notes")
+            .header(header::AUTHORIZATION, format!("Bridge {token}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    assert_eq!(
+        app.clone().oneshot(ask()).await.unwrap().status(),
+        StatusCode::OK
+    );
+    let res = app.clone().oneshot(ask()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+    let header: u64 = res.headers()[header::RETRY_AFTER]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=60).contains(&header), "{header}");
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["code"], json!("rate_limited"));
+    // The bridge tells this limit from the others by this message.
+    assert_eq!(body["message"], json!("too many requests from this bridge"));
+    assert_eq!(body["details"]["retry_after_secs"], json!(header));
 }
 
 /// A bridge's proposal body and its apply payload are held to the encoded
@@ -2236,4 +2547,89 @@ async fn a_proposal_under_a_key_that_moved_on_cannot_be_undone() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
+/// A bridge's session read with a chosen `User-Agent`, or none.
+async fn session_as(app: &axum::Router, token: &str, user_agent: Option<&str>) -> Value {
+    let mut req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/bridge/session")
+        .header(header::AUTHORIZATION, format!("Bridge {token}"));
+    if let Some(ua) = user_agent {
+        req = req.header(header::USER_AGENT, ua);
+    }
+    let mut req = req.body(Body::empty()).unwrap();
+    req.extensions_mut().insert(ConnectInfo(SocketAddr::new(
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        9,
+    )));
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+async fn listed_client_version(app: &axum::Router, session: &str) -> Value {
+    let (_, listed) = send(
+        app,
+        Method::GET,
+        "/api/v1/bridges",
+        Auth::Session(session),
+        None,
+    )
+    .await;
+    listed[0]["client_version"].clone()
+}
+
+#[tokio::test]
+async fn a_bridge_version_is_recorded_from_its_user_agent() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+
+    // Nothing is known before the bridge calls with a version.
+    assert_eq!(listed_client_version(&app, &session).await, Value::Null);
+
+    session_as(&app, &token, Some("superstow-bridge/0.1.0")).await;
+    assert_eq!(listed_client_version(&app, &session).await, json!("0.1.0"));
+
+    // A pre-release suffix is kept as sent.
+    session_as(&app, &token, Some("superstow-bridge/0.2.0-rc.1")).await;
+    assert_eq!(
+        listed_client_version(&app, &session).await,
+        json!("0.2.0-rc.1")
+    );
+
+    // Junk, another client, an over-long value or no header at all keep the
+    // last version seen.
+    let long = format!("superstow-bridge/1.2.3-{}", "x".repeat(40));
+    for ua in [
+        Some("curl/8.0.0"),
+        Some("superstow-bridge/"),
+        Some("superstow-bridge/1.2"),
+        Some("superstow-bridge/1.2.x"),
+        Some("superstow-bridge/1.2.3 extra"),
+        Some("superstow-bridge/1.2.3-<b>"),
+        Some(long.as_str()),
+        None,
+    ] {
+        session_as(&app, &token, ua).await;
+        assert_eq!(
+            listed_client_version(&app, &session).await,
+            json!("0.2.0-rc.1"),
+            "{ua:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_bridge_session_names_the_latest_bridge() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let me = session_as(&app, &token, None).await;
+    assert_eq!(
+        me["latest_bridge_version"],
+        json!(superstow_server::routes::bridge::LATEST_BRIDGE_VERSION)
+    );
 }

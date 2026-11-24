@@ -2,8 +2,10 @@
 //! `return Err(ApiError::…)?` and the framework serializes the canonical
 //! JSON envelope the frontend's typed client already parses.
 
+use std::time::Duration;
+
 use axum::{
-    http::StatusCode,
+    http::{self, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -91,6 +93,13 @@ impl ApiError {
         )
     }
 
+    /// A refusal that says when to try again: `Retry-After` and the details'
+    /// `retry_after_secs`, both in whole seconds.
+    pub fn rate_limited_for(message: impl Into<String>, wait: Duration) -> Self {
+        Self::rate_limited(message)
+            .with_details(serde_json::json!({ "retry_after_secs": retry_after_secs(wait) }))
+    }
+
     pub fn invalid_input(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, ApiErrorCode::InvalidInput, message)
     }
@@ -130,6 +139,13 @@ impl ApiError {
             "finish setting up this account's key before writing notes",
         )
     }
+}
+
+/// A wait as `Retry-After` gives it: whole seconds, rounded up, so a client
+/// that waits that long finds its window open, and never 0, which would read
+/// as "now".
+fn retry_after_secs(wait: Duration) -> u64 {
+    wait.as_millis().div_ceil(1000).max(1) as u64
 }
 
 /// Translate a domain error from `superstow-engine` into the server's wire
@@ -200,13 +216,49 @@ impl IntoResponse for ApiError {
         if status.is_server_error() {
             eprintln!("server error: {self}");
         }
+        let retry_after = details
+            .as_ref()
+            .filter(|_| matches!(code, ApiErrorCode::RateLimited))
+            .and_then(|d| d["retry_after_secs"].as_u64());
         let body = ApiErrorBody {
             code,
             message: &message,
             details: details.as_ref(),
         };
-        (status, Json(body)).into_response()
+        let mut res = (status, Json(body)).into_response();
+        if let Some(secs) = retry_after {
+            res.headers_mut()
+                .insert(http::header::RETRY_AFTER, http::HeaderValue::from(secs));
+        }
+        res
     }
 }
 
 pub type ApiResult<T> = Result<T, ApiError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wait_is_whole_seconds_rounded_up_and_at_least_one() {
+        for (millis, secs) in [(0, 1), (1, 1), (999, 1), (1000, 1), (1001, 2), (59_400, 60)] {
+            assert_eq!(
+                retry_after_secs(std::time::Duration::from_millis(millis)),
+                secs,
+                "{millis} ms"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rate_limited_response_says_when_to_retry() {
+        let res = ApiError::rate_limited_for("slow down", std::time::Duration::from_millis(16_200))
+            .into_response();
+        assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(res.headers()[axum::http::header::RETRY_AFTER], "17");
+        // One without a wait has no header.
+        let res = ApiError::rate_limited("slow down").into_response();
+        assert!(res.headers().get(axum::http::header::RETRY_AFTER).is_none());
+    }
+}

@@ -101,6 +101,7 @@ pub fn build_router(state: AppState) -> Router {
     let bridge = Router::new()
         .route("/api/v1/bridge/session", get(routes::bridge::session))
         .route("/api/v1/bridge/notes", get(routes::bridge::notes))
+        .route("/api/v1/bridge/notes/heads", post(routes::bridge::heads))
         .route("/api/v1/bridge/notes/:id", get(routes::bridge::note))
         .route("/api/v1/bridge/rules", get(routes::bridge::rules))
         .route(

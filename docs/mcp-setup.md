@@ -40,6 +40,31 @@ Until the npm package is published, build it from source instead:
 `target/release/superstow-bridge --server https://your-superstow-address` as the
 command.
 
+### Updating the bridge
+
+The connect line pins an exact version (`@superstow/bridge@0.1.0`), on
+purpose: the bridge holds your shared key, so it never changes under you
+without your say. That also means it never updates by itself.
+
+When a newer bridge is out, you are told in two places:
+
+- **Settings**, **Agents**, **Bridges** shows, under each older bridge, its
+  version and the one available.
+- **The agent** is told once each time it starts, ahead of its first answer
+  from superstow, with the step that fits how the bridge was installed.
+
+To update:
+
+- **Installed with npx:** in the agent's MCP config, change
+  `@superstow/bridge@<old>` to `@superstow/bridge@<new>`, then restart the
+  agent.
+- **Built from source:** pull the latest source, run
+  `cargo build --release -p superstow-bridge`, then restart the agent.
+
+The bridge keeps its connection across the update; there is nothing to
+approve again. If you run your own Superstow server and it has not been
+updated yet, you will not see the notice.
+
 ### What the bridge can and cannot do
 
 - **It reads only what you share.** Mark a folder or a note **Shared** or

@@ -17,6 +17,7 @@ mod api;
 mod mcp;
 mod state;
 mod vault;
+mod version;
 
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -211,6 +212,13 @@ struct Live {
     /// Run as `connect`: what it says is read by the person at the terminal, not
     /// by an agent.
     connecting: bool,
+    /// How this bridge was installed, for the step that updates it.
+    install: version::Install,
+    /// This run has told the agent a newer bridge is out: once a run is enough.
+    update_told: bool,
+    /// This run has logged that a newer bridge is out, once, however often
+    /// the vault is opened again.
+    update_logged: bool,
 }
 
 impl Live {
@@ -391,6 +399,9 @@ impl Live {
                         "superstow-bridge: connected to account {}",
                         v.account_hint()
                     );
+                    if let Some(line) = self.take_update_log(v.latest_bridge_version()) {
+                        eprintln!("{line}");
+                    }
                     self.disconnected = false;
                     let mut changed = false;
                     if self.state.account_id.is_none() {
@@ -477,14 +488,9 @@ impl Live {
     }
 }
 
-impl mcp::Backend for Live {
-    fn reset(&mut self) {
-        self.vault = None;
-    }
-
-    /// Which account a newly bound bridge joined, once, ahead of the next
-    /// successful tool result.
-    fn take_notice(&mut self) -> Option<String> {
+impl Live {
+    /// Which account a newly bound bridge joined, once.
+    fn take_account_notice(&mut self) -> Option<String> {
         if !self.state.notice_owed {
             return None;
         }
@@ -498,6 +504,50 @@ impl mcp::Backend for Live {
         // A failed save only means the notice is shown again next run.
         let _ = self.save();
         Some(notice)
+    }
+
+    /// The log line saying a newer bridge is out, once a run.
+    fn take_update_log(&mut self, latest: Option<&str>) -> Option<String> {
+        if self.update_logged {
+            return None;
+        }
+        let latest = latest.filter(|l| version::is_newer(l, version::THIS_VERSION))?;
+        self.update_logged = true;
+        Some(format!(
+            "superstow-bridge: a newer bridge is available: {latest} (this one is {})",
+            version::THIS_VERSION
+        ))
+    }
+
+    /// That a newer bridge is out and how to move to it, once a run. Not kept
+    /// across runs: a bridge still old after a restart says it again.
+    fn take_update_notice(&mut self) -> Option<String> {
+        if self.update_told {
+            return None;
+        }
+        let notice = version::update_notice(
+            self.vault.as_ref()?.latest_bridge_version(),
+            version::THIS_VERSION,
+            self.install,
+        )?;
+        self.update_told = true;
+        Some(notice)
+    }
+}
+
+impl mcp::Backend for Live {
+    fn reset(&mut self) {
+        self.vault = None;
+    }
+
+    /// Which account a newly bound bridge joined, and that a newer bridge is
+    /// out, each once, ahead of the next successful tool result.
+    fn take_notice(&mut self) -> Option<String> {
+        let notices: Vec<String> = [self.take_account_notice(), self.take_update_notice()]
+            .into_iter()
+            .flatten()
+            .collect();
+        (!notices.is_empty()).then(|| notices.join("\n\n"))
     }
 
     fn record(&mut self) {
@@ -579,6 +629,11 @@ fn main() -> ExitCode {
         browser_opened: has_display(|name| std::env::var_os(name)),
         disconnected: false,
         connecting: matches!(cli.command, Some(Command::Connect)),
+        // The path only picks which update step the agent is told; a wrong
+        // answer costs a wrong hint, so nothing here relies on it.
+        install: version::install_of(std::env::current_exe().ok().as_deref()), // nosemgrep: rust.lang.security.current-exe.current-exe
+        update_told: false,
+        update_logged: false,
     };
 
     match cli.command {
@@ -712,6 +767,9 @@ mod tests {
             browser_opened: true,
             disconnected: false,
             connecting: false,
+            install: version::Install::Source,
+            update_told: false,
+            update_logged: false,
         }
     }
 
@@ -757,6 +815,121 @@ mod tests {
         let mut third = live(dir.path(), state::load(dir.path()).unwrap().unwrap());
         third.advance().unwrap();
         assert!(mcp::Backend::take_notice(&mut third).is_none());
+    }
+
+    /// A fake server whose session names `latest` as the newest bridge.
+    fn serve_session_announcing(
+        pair: &superstow_crypto::bridge_wrap::BridgeKeyPair,
+        account_id: &str,
+        latest: &str,
+    ) -> String {
+        let wrap = vault::tests::wrap_for(pair, account_id, 1);
+        api::fake::serve(vec![(
+            "GET",
+            "/bridge/session".into(),
+            json!({ "bridge_id": "pair_1", "account_id": account_id,
+                    "shared_key_version": 1, "wrapped_shared_key": wrap,
+                    "latest_bridge_version": latest })
+            .to_string(),
+        )])
+    }
+
+    /// An older bridge says so once a run, after the account notice when both
+    /// are owed, with the step for how it was installed. Opening the vault
+    /// again in the same run does not repeat it; the next run does.
+    #[test]
+    fn a_newer_bridge_is_named_once_a_run_beside_the_account_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::new("http://127.0.0.1:1");
+        state.server =
+            serve_session_announcing(&state.key_pair().unwrap(), "acct_0000wxyz", "99.0.0");
+        state.token = Some("pair_1.secret".into());
+        state.approval_secret = Some(vault::tests::APPROVED.into());
+        let mut first = live(dir.path(), state);
+        first.install = version::Install::Npx;
+        first.advance().unwrap();
+        let notice = mcp::Backend::take_notice(&mut first).unwrap();
+        let account = notice.find("wxyz").expect("the account notice");
+        let update = notice
+            .find(&format!(
+                "A newer Superstow bridge is available: 99.0.0 (this one is {}).",
+                version::THIS_VERSION
+            ))
+            .expect("the update notice");
+        assert!(account < update, "{notice}");
+        assert!(
+            notice.contains(&format!(
+                "change @superstow/bridge@{} to @superstow/bridge@99.0.0",
+                version::THIS_VERSION
+            )),
+            "{notice}"
+        );
+        assert!(mcp::Backend::take_notice(&mut first).is_none());
+        mcp::Backend::reset(&mut first);
+        first.advance().unwrap();
+        assert!(mcp::Backend::take_notice(&mut first).is_none());
+        // The log line went out at the first open, and not again at the reopen.
+        assert!(first.update_logged);
+        assert_eq!(first.take_update_log(Some("99.0.0")), None);
+
+        // The next run is bound already, so it says only this, for a source build.
+        let mut again = live(dir.path(), state::load(dir.path()).unwrap().unwrap());
+        again.install = version::Install::Source;
+        again.advance().unwrap();
+        let notice = mcp::Backend::take_notice(&mut again);
+        assert_eq!(
+            notice,
+            version::update_notice(
+                Some("99.0.0"),
+                version::THIS_VERSION,
+                version::Install::Source
+            )
+        );
+        assert!(notice.unwrap().contains("cargo build --release"));
+    }
+
+    /// No notice from a server that names no version, or one that names this
+    /// bridge's version, an older one, or junk.
+    #[test]
+    fn a_current_bridge_or_an_older_server_says_nothing() {
+        for latest in [
+            None,
+            Some(version::THIS_VERSION),
+            Some("0.0.1"),
+            Some("junk"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = State::new("http://127.0.0.1:1");
+            let pair = state.key_pair().unwrap();
+            state.server = match latest {
+                Some(latest) => serve_session_announcing(&pair, "acct_0000wxyz", latest),
+                None => serve_session(&pair, "acct_0000wxyz"),
+            };
+            state.token = Some("pair_1.secret".into());
+            state.approval_secret = Some(vault::tests::APPROVED.into());
+            state.account_id = Some("acct_0000wxyz".into());
+            let mut live = live(dir.path(), state);
+            live.advance().unwrap();
+            assert_eq!(mcp::Backend::take_notice(&mut live), None, "{latest:?}");
+            assert!(!live.update_logged, "{latest:?}");
+        }
+    }
+
+    /// The log line names both versions, and only a newer one uses it up.
+    #[test]
+    fn the_newer_bridge_log_line_goes_out_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut live = live(dir.path(), State::new("http://127.0.0.1:1"));
+        assert_eq!(live.take_update_log(None), None);
+        assert_eq!(live.take_update_log(Some(version::THIS_VERSION)), None);
+        assert_eq!(
+            live.take_update_log(Some("99.0.0")),
+            Some(format!(
+                "superstow-bridge: a newer bridge is available: 99.0.0 (this one is {})",
+                version::THIS_VERSION
+            ))
+        );
+        assert_eq!(live.take_update_log(Some("99.0.0")), None);
     }
 
     /// The highest key a bridge has opened survives a restart, so a server

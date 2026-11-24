@@ -45,6 +45,12 @@ impl<K: Hash + Eq> RateLimiter<K> {
     /// cost of full sliding-window accuracy isn't worth it at the rates we
     /// gate on (20/min).
     pub fn check(&self, key: K) -> bool {
+        self.try_acquire(key).is_ok()
+    }
+
+    /// As [`check`](Self::check), with a refusal carrying the time left in the
+    /// key's window, so the caller can say when to try again.
+    pub fn try_acquire(&self, key: K) -> Result<(), Duration> {
         let now = Instant::now();
         let mut map = self.inner.lock().expect("rate limiter mutex poisoned");
 
@@ -64,7 +70,13 @@ impl<K: Hash + Eq> RateLimiter<K> {
             entry.count = 0;
         }
         entry.count += 1;
-        entry.count <= self.max_per_window
+        if entry.count <= self.max_per_window {
+            Ok(())
+        } else {
+            Err(self
+                .window
+                .saturating_sub(now.duration_since(entry.started)))
+        }
     }
 }
 
@@ -83,6 +95,19 @@ mod tests {
         for _ in 0..3 {
             assert!(limiter.check(ip(1)));
         }
+        assert!(!limiter.check(ip(1)));
+    }
+
+    #[test]
+    fn a_refusal_says_how_long_is_left_in_the_window() {
+        let limiter = IpRateLimiter::new(1, Duration::from_secs(60));
+        assert_eq!(limiter.try_acquire(ip(1)), Ok(()));
+        let wait = limiter.try_acquire(ip(1)).expect_err("over budget");
+        assert!(
+            wait <= Duration::from_secs(60) && wait > Duration::from_secs(59),
+            "{wait:?}"
+        );
+        // `check` is the same budget.
         assert!(!limiter.check(ip(1)));
     }
 
