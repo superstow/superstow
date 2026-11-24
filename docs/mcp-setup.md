@@ -92,9 +92,9 @@ updated yet, you will not see the notice.
 
 | Tool | Does |
 |---|---|
-| `list_notes` | Paths and ids of the notes you shared, optionally under a folder |
+| `list_notes` | Paths and ids of the notes you shared, optionally under a folder, a page at a time: a reply that was cut off says so and ends with a `next_cursor` for the next page |
 | `read_note` | One note's body and frontmatter, by id or path |
-| `search_notes` | Searches the shared notes, on your machine |
+| `search_notes` | Searches the shared notes, on your machine; a search that stopped at its limit says so and ends with a `next_cursor` to search on from |
 | `propose_note` | A new note at a path |
 | `propose_edit` | A replacement body for a note, naming the snapshot it read |
 

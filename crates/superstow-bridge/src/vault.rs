@@ -276,7 +276,9 @@ impl Vault {
                     access: row.access,
                 });
             }
-            notes.sort_by(|a, b| a.path.cmp(&b.path));
+            // By path, then id: a total order, so a list or search cursor
+            // (the last note a page returned) marks one place in it.
+            notes.sort_by(|a, b| (&a.path, &a.note_id).cmp(&(&b.path, &b.note_id)));
             self.notes = notes;
             self.heads = heads;
             self.listed_at = Some(Instant::now());
@@ -1087,7 +1089,8 @@ pub(crate) mod tests {
     /// One note on a [`NoteServer`].
     struct FakeNote {
         id: String,
-        path: String,
+        /// `None` for an unfiled note.
+        path: Option<String>,
         snapshot_id: String,
         body: String,
         /// Listed, but its head answers as a deleted note's does.
@@ -1127,7 +1130,7 @@ pub(crate) mod tests {
             let notes: Vec<FakeNote> = (0..n)
                 .map(|i| FakeNote {
                     id: format!("n{i:04}"),
-                    path: format!("notes/n{i:04}"),
+                    path: Some(format!("notes/n{i:04}")),
                     snapshot_id: format!("s{i:04}"),
                     body: format!("body text {i}"),
                     gone: false,
@@ -1272,6 +1275,20 @@ pub(crate) mod tests {
             let mut notes = self.notes.lock().expect("not poisoned");
             notes[i].snapshot_id = format!("{}x", notes[i].snapshot_id);
             notes[i].body = text.to_string();
+        }
+
+        /// A new note at `path` (`None` for unfiled), listed from now on.
+        pub(crate) fn add(&self, id: &str, path: Option<&str>) {
+            self.notes.lock().expect("not poisoned").push(FakeNote {
+                id: id.to_string(),
+                path: path.map(str::to_string),
+                snapshot_id: format!("s-{id}"),
+                body: format!("body text {id}"),
+                gone: false,
+                headless: false,
+                head_key: 1,
+                corrupt: false,
+            });
         }
 
         /// Note `i` stays listed, but reads as a deleted note does.
