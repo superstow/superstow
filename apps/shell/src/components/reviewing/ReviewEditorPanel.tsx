@@ -17,6 +17,7 @@ import type { Frontmatter } from "@/lib/api/types";
 import { diffInline } from "@/lib/diff/inline";
 import { relativeTime } from "@/lib/format/datetime";
 import { displayCombo } from "@/lib/keyboard/registry";
+import { refetchNotes } from "@/lib/notes/store";
 import { ApiErrorResponse, transport } from "@/lib/transport";
 import { KeptBehindNotice } from "./KeptBehindNotice";
 import { carryToQueue, leftNoteMessage } from "./left-note";
@@ -377,6 +378,9 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
             }
           : { body: body() },
       );
+      // The server does not send this tab the events for its own writes, so
+      // the explorer learns of the new note (or the edit) only from here.
+      refetchNotes();
     };
     void resolveWith(action).catch((err) => {
       setError(
