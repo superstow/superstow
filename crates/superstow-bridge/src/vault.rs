@@ -65,8 +65,8 @@ pub enum VaultError {
 pub struct Bodies {
     /// The bodies read, by note id.
     pub texts: HashMap<String, String>,
-    /// How many notes had a head that would not open, so were not read.
-    pub unreadable: usize,
+    /// The notes whose head would not open, so were not read.
+    pub unreadable: HashSet<String>,
 }
 
 /// A wrap with no tag or a bad one. The log says what happened and which version
@@ -284,7 +284,9 @@ impl Vault {
                     access: row.access,
                 });
             }
-            notes.sort_by(|a, b| a.path.cmp(&b.path));
+            // By path, then id: a total order, so a list or search cursor
+            // (the last note a page returned) marks one place in it.
+            notes.sort_by(|a, b| (&a.path, &a.note_id).cmp(&(&b.path, &b.note_id)));
             self.notes = notes;
             self.heads = heads;
             self.listed_at = Some(Instant::now());
@@ -358,13 +360,13 @@ impl Vault {
     ///
     /// A note gone since the listing, or listed with no body, is left out, as
     /// the per-note read answers for it. A note whose head will not open is
-    /// counted in `unreadable` and passed over. A head under a newer key (the
+    /// named in `unreadable` and passed over. A head under a newer key (the
     /// key moved on) and any failure of the request itself are returned, so a
     /// caller never mistakes notes it could not read for notes without a match.
     pub fn bodies(&mut self, note_ids: &[&str]) -> Result<Bodies, VaultError> {
         let mut out = Bodies {
             texts: HashMap::with_capacity(note_ids.len()),
-            unreadable: 0,
+            unreadable: HashSet::new(),
         };
         let mut wanted = Vec::new();
         for &id in note_ids {
@@ -405,7 +407,9 @@ impl Vault {
                         Ok(body) => {
                             out.texts.insert(id.to_string(), body.text);
                         }
-                        Err(VaultError::Unreadable(_)) => out.unreadable += 1,
+                        Err(VaultError::Unreadable(_)) => {
+                            out.unreadable.insert(id.to_string());
+                        }
                         Err(e) => return Err(e),
                     }
                 }
@@ -1095,7 +1099,8 @@ pub(crate) mod tests {
     /// One note on a [`NoteServer`].
     struct FakeNote {
         id: String,
-        path: String,
+        /// `None` for an unfiled note.
+        path: Option<String>,
         snapshot_id: String,
         body: String,
         /// Listed, but its head answers as a deleted note's does.
@@ -1135,7 +1140,7 @@ pub(crate) mod tests {
             let notes: Vec<FakeNote> = (0..n)
                 .map(|i| FakeNote {
                     id: format!("n{i:04}"),
-                    path: format!("notes/n{i:04}"),
+                    path: Some(format!("notes/n{i:04}")),
                     snapshot_id: format!("s{i:04}"),
                     body: format!("body text {i}"),
                     gone: false,
@@ -1282,6 +1287,20 @@ pub(crate) mod tests {
             notes[i].body = text.to_string();
         }
 
+        /// A new note at `path` (`None` for unfiled), listed from now on.
+        pub(crate) fn add(&self, id: &str, path: Option<&str>) {
+            self.notes.lock().expect("not poisoned").push(FakeNote {
+                id: id.to_string(),
+                path: path.map(str::to_string),
+                snapshot_id: format!("s-{id}"),
+                body: format!("body text {id}"),
+                gone: false,
+                headless: false,
+                head_key: 1,
+                corrupt: false,
+            });
+        }
+
         /// Note `i` stays listed, but reads as a deleted note does.
         pub(crate) fn delete(&self, i: usize) {
             self.notes.lock().expect("not poisoned")[i].gone = true;
@@ -1410,7 +1429,7 @@ pub(crate) mod tests {
         assert!(!server.last_request().contains("n0001"));
         let mut got: Vec<&str> = read.texts.keys().map(String::as_str).collect();
         got.sort_unstable();
-        assert_eq!((got, read.unreadable), (vec!["n0000", "n0002"], 0));
+        assert_eq!((got, read.unreadable.len()), (vec!["n0000", "n0002"], 0));
         // The per-note read of it answers as for a deleted note.
         assert!(matches!(
             vault.body("n0001"),

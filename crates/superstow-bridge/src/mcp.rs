@@ -5,10 +5,11 @@
 
 use std::io::{BufRead, Write};
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::{json, Map, Value};
 
 use crate::api::HEADS_PER_REQUEST;
-use crate::vault::{Provenance, Vault, VaultError};
+use crate::vault::{Note, Provenance, Vault, VaultError};
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
 /// How many results a list or search returns unless asked for fewer.
@@ -41,12 +42,13 @@ fn tools() -> Value {
     json!([
         {
             "name": "list_notes",
-            "description": "List the notes shared with you: path, id, and level: trusted (your edits can land at once) or shared (they are reviewed).",
+            "description": "List the notes shared with you: path, id, and level: trusted (your edits can land at once) or shared (they are reviewed). Returns a page of at most limit notes. When there are more, the reply says the list was cut off and ends with a next_cursor line: call again with that cursor and the same folder for the next page, until a reply says it is the end of the list.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "folder": { "type": "string", "description": "Only notes at or under this folder path." },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": MAX_LIMIT }
+                    "limit": { "type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "description": "Most notes to return: 50 unless set." },
+                    "cursor": { "type": "string", "description": "The next_cursor from the previous page. Leave out for the first page." }
                 }
             }
         },
@@ -61,12 +63,13 @@ fn tools() -> Value {
         },
         {
             "name": "search_notes",
-            "description": "Search the shared notes' titles, frontmatter and text. Every word must appear.",
+            "description": "Search the shared notes' titles, frontmatter and text. Every word must appear. Returns at most limit matches. When it stops at the limit before searching every note, the reply says more may match and ends with a next_cursor line: call again with that cursor and the same query to search on from there. A reply with no next_cursor searched every note.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string" },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": MAX_LIMIT }
+                    "limit": { "type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "description": "Most matches to return: 50 unless set." },
+                    "cursor": { "type": "string", "description": "The next_cursor from the previous search. Leave out to search from the start." }
                 },
                 "required": ["query"]
             }
@@ -116,6 +119,45 @@ fn limit(args: &Map<String, Value>) -> usize {
     args.get("limit")
         .and_then(Value::as_u64)
         .map_or(DEFAULT_LIMIT, |n| (n as usize).clamp(1, MAX_LIMIT))
+}
+
+/// Where a page of a list or search ended: the path and id of the last note
+/// it returned, in the order the vault keeps its notes (by path, then id).
+/// The next page starts after that note, so a note added or removed between
+/// pages neither repeats one nor skips one, as a count of notes shown would.
+type Cursor = (Option<String>, String);
+
+fn cursor_for(note: &Note) -> String {
+    URL_SAFE_NO_PAD.encode(json!([note.path, note.note_id]).to_string())
+}
+
+/// The cursor the agent passed back, if any (null or empty is none). One the
+/// bridge did not give is refused rather than read as the first page.
+fn cursor(args: &Map<String, Value>) -> Result<Option<Cursor>, VaultError> {
+    let given = match args.get("cursor") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(c)) if c.trim().is_empty() => return Ok(None),
+        Some(given) => given,
+    };
+    given
+        .as_str()
+        .and_then(|c| URL_SAFE_NO_PAD.decode(c.trim()).ok())
+        .and_then(|bytes| serde_json::from_slice::<Cursor>(&bytes).ok())
+        .map(Some)
+        .ok_or_else(|| {
+            VaultError::Invalid(
+                "That cursor is not one this bridge gave. Leave cursor out to start from the \
+                 first page."
+                    .into(),
+            )
+        })
+}
+
+/// How many of `notes` (in the vault's order) come at or before `cursor`.
+fn skipped<N: std::borrow::Borrow<Note>>(notes: &[N], cursor: Option<&Cursor>) -> usize {
+    cursor.map_or(0, |(path, id)| {
+        notes.partition_point(|n| (&n.borrow().path, &n.borrow().note_id) <= (path, id))
+    })
 }
 
 fn call_tool(backend: &mut dyn Backend, name: &str, args: &Map<String, Value>) -> Value {
@@ -169,15 +211,21 @@ fn run_tool(
         "list_notes" => {
             let folder = arg_str(args, "folder").map(|f| f.trim_matches('/').to_string());
             let n = limit(args);
+            let after = cursor(args)?;
             let notes = vault.notes()?;
-            let lines: Vec<String> = notes
+            let inside: Vec<&Note> = notes
                 .iter()
                 .filter(|note| match (&folder, &note.path) {
                     (None, _) => true,
                     (Some(f), Some(p)) => p == f || p.starts_with(&format!("{f}/")),
                     (Some(_), None) => false,
                 })
-                .take(n)
+                .collect();
+            let total = inside.len();
+            let start = skipped(&inside, after.as_ref());
+            let page = &inside[start..total.min(start + n)];
+            let lines: Vec<String> = page
+                .iter()
                 .map(|note| {
                     format!(
                         "{}  ({}, {})",
@@ -187,11 +235,23 @@ fn run_tool(
                     )
                 })
                 .collect();
-            Ok(if lines.is_empty() {
-                "No shared notes here. The user shares notes and folders from the superstow web app."
-                    .into()
-            } else {
-                lines.join("\n")
+            let (first, last) = (start + 1, start + page.len());
+            Ok(match page.last() {
+                None if total == 0 => "No shared notes here. The user shares notes and folders \
+                     from the superstow web app."
+                    .into(),
+                None => format!("Nothing after that cursor: the list ended at {total} notes."),
+                Some(end) if last < total => format!(
+                    "{}\n\nCut off: notes {first}-{last} of {total} shown. For the next page, \
+                     call list_notes again with the same folder and cursor set to next_cursor.\n\
+                     next_cursor: {}",
+                    lines.join("\n"),
+                    cursor_for(end)
+                ),
+                Some(_) => format!(
+                    "{}\n\nEnd of the list: notes {first}-{last} of {total}.",
+                    lines.join("\n")
+                ),
             })
         }
         "read_note" => {
@@ -216,12 +276,17 @@ fn run_tool(
                 return Err(VaultError::Invalid("query is required".into()));
             }
             let n = limit(args);
+            let after = cursor(args)?;
             let notes = vault.notes()?.to_vec();
+            let start = skipped(&notes, after.as_ref());
+            let rest = &notes[start..];
             let mut hits = Vec::new();
             let mut unreadable = 0;
+            // Set when the search stops at its limit with notes still unread.
+            let mut next = None;
             // A batch read's worth at a time, so a search that has its hits
             // early reads no further.
-            'notes: for chunk in notes.chunks(HEADS_PER_REQUEST) {
+            'notes: for chunk in rest.chunks(HEADS_PER_REQUEST) {
                 let heads: Vec<String> = chunk
                     .iter()
                     .map(|note| {
@@ -240,12 +305,16 @@ fn run_tool(
                     .map(|(note, _)| note.note_id.as_str())
                     .collect();
                 // A note deleted since the listing is left out, and one that
-                // will not open is counted and said. A failed request ends
-                // the search: answering that nothing matched when notes went
-                // unread would be a wrong answer.
+                // will not open is counted and said, once it is searched past:
+                // a later page that resumes before it counts it instead. A
+                // failed request ends the search: answering that nothing
+                // matched when notes went unread would be a wrong answer.
                 let bodies = vault.bodies(&unmatched)?;
-                unreadable += bodies.unreadable;
                 for (note, head) in chunk.iter().zip(&heads) {
+                    if bodies.unreadable.contains(&note.note_id) {
+                        unreadable += 1;
+                        continue;
+                    }
                     let body = bodies
                         .texts
                         .get(&note.note_id)
@@ -258,12 +327,19 @@ fn run_tool(
                             note.note_id
                         ));
                         if hits.len() >= n {
+                            if rest.last().is_some_and(|l| l.note_id != note.note_id) {
+                                next = Some(cursor_for(note));
+                            }
                             break 'notes;
                         }
                     }
                 }
             }
-            Ok(match (hits.is_empty(), unreadable) {
+            let found = match (hits.is_empty(), unreadable) {
+                // Earlier pages may have matched: say only that none is left.
+                (true, 0) if after.is_some() => "No more matches after that cursor: every \
+                     shared note has now been searched."
+                    .into(),
                 (true, 0) => "No shared note matches.".into(),
                 (true, n) => {
                     format!("No match in the notes that could be read; {n} could not be read.")
@@ -271,6 +347,14 @@ fn run_tool(
                 (false, 0) => hits.join("\n"),
                 (false, 1) => format!("{}\n\n1 shared note could not be read.", hits.join("\n")),
                 (false, n) => format!("{}\n\n{n} shared notes could not be read.", hits.join("\n")),
+            };
+            Ok(match next {
+                None => found,
+                Some(c) => format!(
+                    "{found}\n\nStopped at the limit of {n} matches before searching every \
+                     note, so more may match. To search on, call search_notes again with the \
+                     same query and cursor set to next_cursor.\nnext_cursor: {c}"
+                ),
             })
         }
         "propose_note" => {
@@ -600,8 +684,262 @@ mod tests {
             "search_notes",
             json!({ "query": "body text", "limit": 5 }),
         );
-        assert_eq!(text.lines().count(), 5, "{text}");
+        assert_eq!(listed(&text).len(), 5, "{text}");
         assert_eq!(tally(&asked)["heads"], 1);
+    }
+
+    /// The ids a list or search reply names, in order.
+    fn listed(text: &str) -> Vec<String> {
+        text.lines()
+            .filter_map(|line| line.split_once("  (")?.1.split([',', ')']).next())
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// The cursor a reply ends with, if it was cut off.
+    fn next_cursor(text: &str) -> Option<String> {
+        text.lines()
+            .find_map(|line| line.strip_prefix("next_cursor: "))
+            .map(str::to_string)
+    }
+
+    /// Follow `tool`'s cursor from the first page to the last, returning
+    /// every reply.
+    fn every_page(b: &mut OnServer<'_>, tool: &str, args: Value) -> Vec<String> {
+        let mut pages = Vec::new();
+        let mut cursor = None;
+        loop {
+            let mut page = args.clone();
+            if let Some(c) = cursor.take() {
+                page["cursor"] = Value::String(c);
+            }
+            let (text, is_error, _) = run(b, tool, page);
+            assert!(!is_error, "{text}");
+            cursor = next_cursor(&text);
+            pages.push(text);
+            if cursor.is_none() || pages.len() > 50 {
+                return pages;
+            }
+        }
+    }
+
+    /// A list longer than its limit says it was cut off and gives a cursor;
+    /// following it reaches every note once, and the last page says the
+    /// list ended.
+    #[test]
+    fn a_list_cut_off_at_its_limit_says_so_and_pages_on() {
+        let server = NoteServer::new(5, usize::MAX);
+        let mut b = on(&server);
+        let pages = every_page(&mut b, "list_notes", json!({ "limit": 2 }));
+        assert_eq!(pages.len(), 3, "{pages:#?}");
+        assert!(
+            pages[0].contains("Cut off: notes 1-2 of 5 shown."),
+            "{}",
+            pages[0]
+        );
+        assert!(
+            pages[2].ends_with("End of the list: notes 5-5 of 5."),
+            "{}",
+            pages[2]
+        );
+        let all: Vec<String> = pages.iter().flat_map(|p| listed(p)).collect();
+        assert_eq!(all, ["n0000", "n0001", "n0002", "n0003", "n0004"]);
+    }
+
+    /// A list that fits says it is the whole list, with no cursor.
+    #[test]
+    fn a_complete_list_says_so() {
+        let server = NoteServer::new(3, usize::MAX);
+        let mut b = on(&server);
+        let (text, is_error, _) = run(&mut b, "list_notes", json!({}));
+        assert!(!is_error, "{text}");
+        assert_eq!(listed(&text).len(), 3, "{text}");
+        assert!(
+            text.ends_with("\n\nEnd of the list: notes 1-3 of 3."),
+            "{text}"
+        );
+        assert_eq!(next_cursor(&text), None, "{text}");
+    }
+
+    /// The cursor marks where the last page ended, not how many it showed: a
+    /// note added ahead of it between pages neither repeats nor skips one.
+    #[test]
+    fn a_note_added_between_pages_neither_repeats_nor_skips_one() {
+        let server = NoteServer::new(4, usize::MAX);
+        let mut b = on(&server);
+        let (first, _, _) = run(&mut b, "list_notes", json!({ "limit": 2 }));
+        assert_eq!(listed(&first), ["n0000", "n0001"]);
+        server.add("n_new", Some("notes/a-new"));
+        b.vault.as_mut().expect("opened").expire_listing();
+        let cursor = next_cursor(&first).expect("cut off");
+        let (second, _, _) = run(
+            &mut b,
+            "list_notes",
+            json!({ "limit": 2, "cursor": cursor }),
+        );
+        assert_eq!(listed(&second), ["n0002", "n0003"], "{second}");
+        assert!(
+            second.ends_with("End of the list: notes 4-5 of 5."),
+            "{second}"
+        );
+    }
+
+    /// Unfiled notes share one (empty) path; paging through them still
+    /// reaches each once.
+    #[test]
+    fn unfiled_notes_page_through_once_each() {
+        let server = NoteServer::new(0, usize::MAX);
+        for id in ["u3", "u1", "u2", "u0"] {
+            server.add(id, None);
+        }
+        let mut b = on(&server);
+        let pages = every_page(&mut b, "list_notes", json!({ "limit": 1 }));
+        let all: Vec<String> = pages.iter().flat_map(|p| listed(p)).collect();
+        assert_eq!(all, ["u0", "u1", "u2", "u3"], "{pages:#?}");
+    }
+
+    /// A cursor pages within the folder it was asked with.
+    #[test]
+    fn a_cursor_pages_within_a_folder() {
+        let server = NoteServer::new(3, usize::MAX);
+        server.add("o1", Some("other/one"));
+        server.add("o2", Some("other/two"));
+        let mut b = on(&server);
+        let pages = every_page(
+            &mut b,
+            "list_notes",
+            json!({ "folder": "notes", "limit": 2 }),
+        );
+        let all: Vec<String> = pages.iter().flat_map(|p| listed(p)).collect();
+        assert_eq!(all, ["n0000", "n0001", "n0002"], "{pages:#?}");
+        assert!(pages[0].contains("of 3 shown"), "{}", pages[0]);
+    }
+
+    /// A cursor the bridge did not give is refused, not read as the start.
+    #[test]
+    fn a_cursor_the_bridge_did_not_give_is_refused() {
+        let server = NoteServer::new(3, usize::MAX);
+        let mut b = on(&server);
+        for tool in ["list_notes", "search_notes"] {
+            let (text, is_error, _) = run(
+                &mut b,
+                tool,
+                json!({ "query": "body", "cursor": "not a cursor" }),
+            );
+            assert!(is_error, "{tool}: {text}");
+            assert!(text.contains("cursor"), "{tool}: {text}");
+        }
+        // Null or empty, as some clients send an optional argument, is the
+        // first page.
+        for empty in [Value::Null, json!("")] {
+            let (text, is_error, _) = run(&mut b, "list_notes", json!({ "cursor": empty }));
+            assert!(!is_error && listed(&text).len() == 3, "{text}");
+        }
+    }
+
+    /// A search that stops at its limit says more may match and gives a
+    /// cursor to search on from; following it finds the rest.
+    #[test]
+    fn a_search_stopped_at_its_limit_says_so_and_pages_on() {
+        let server = NoteServer::new(12, usize::MAX);
+        let mut b = on(&server);
+        let pages = every_page(
+            &mut b,
+            "search_notes",
+            json!({ "query": "body text", "limit": 5 }),
+        );
+        assert_eq!(pages.len(), 3, "{pages:#?}");
+        assert!(
+            pages[0].contains("Stopped at the limit of 5 matches"),
+            "{}",
+            pages[0]
+        );
+        let all: Vec<String> = pages.iter().flat_map(|p| listed(p)).collect();
+        let want: Vec<String> = (0..12).map(|i| format!("n{i:04}")).collect();
+        assert_eq!(all, want);
+        assert!(!pages[2].contains("Stopped"), "{}", pages[2]);
+    }
+
+    /// A note that will not open is counted on the page that searched past
+    /// it, not on an earlier page that stopped short of it as well.
+    #[test]
+    fn a_note_that_will_not_open_is_counted_on_one_page() {
+        let server = NoteServer::new(12, usize::MAX);
+        server.corrupt(8);
+        let mut b = on(&server);
+        let pages = every_page(
+            &mut b,
+            "search_notes",
+            json!({ "query": "body text", "limit": 5 }),
+        );
+        let said: Vec<bool> = pages
+            .iter()
+            .map(|p| p.contains("1 shared note could not be read."))
+            .collect();
+        assert_eq!(said, [false, true, false], "{pages:#?}");
+        let all: Vec<String> = pages.iter().flat_map(|p| listed(p)).collect();
+        let want: Vec<String> = (0..12)
+            .filter(|&i| i != 8)
+            .map(|i| format!("n{i:04}"))
+            .collect();
+        assert_eq!(all, want);
+    }
+
+    /// A search that follows a cursor and finds nothing more says so, not
+    /// that no note matches: earlier pages did find matches.
+    #[test]
+    fn a_search_past_its_last_match_says_there_are_no_more() {
+        // Only n0000..n0009 match, so the second page stops at its limit
+        // with n0010 and n0011 still to search.
+        let server = NoteServer::new(12, usize::MAX);
+        let mut b = on(&server);
+        let pages = every_page(
+            &mut b,
+            "search_notes",
+            json!({ "query": "n000", "limit": 5 }),
+        );
+        assert_eq!(pages.len(), 3, "{pages:#?}");
+        assert_eq!(
+            pages[2],
+            "No more matches after that cursor: every shared note has now been searched."
+        );
+    }
+
+    /// A search whose last match is the last note searched every note: it
+    /// is not cut off.
+    #[test]
+    fn a_search_that_reached_the_last_note_is_not_cut_off() {
+        let server = NoteServer::new(5, usize::MAX);
+        let mut b = on(&server);
+        let (text, is_error, _) = run(
+            &mut b,
+            "search_notes",
+            json!({ "query": "body text", "limit": 5 }),
+        );
+        assert!(!is_error, "{text}");
+        assert_eq!(listed(&text).len(), 5, "{text}");
+        assert_eq!(next_cursor(&text), None, "{text}");
+        assert!(!text.contains("Stopped"), "{text}");
+    }
+
+    /// The tool descriptions tell an agent to follow the cursor.
+    #[test]
+    fn the_paged_tools_describe_their_cursor() {
+        for tool in tools().as_array().expect("a list") {
+            let name = tool["name"].as_str().expect("named");
+            if name == "list_notes" || name == "search_notes" {
+                assert!(
+                    tool["description"]
+                        .as_str()
+                        .is_some_and(|d| d.contains("next_cursor")),
+                    "{tool}"
+                );
+                assert_eq!(
+                    tool["inputSchema"]["properties"]["cursor"]["type"],
+                    "string"
+                );
+            }
+        }
     }
 
     /// After a search, reading a note it read costs nothing.
