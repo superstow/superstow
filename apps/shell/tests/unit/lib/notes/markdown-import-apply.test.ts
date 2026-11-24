@@ -156,7 +156,12 @@ describe("applyImport", () => {
     expect(result.refsResolved).toBe(0);
   });
 
-  it("reports a ref whose target note failed to create, post-run", async () => {
+  /**
+   * Alpha was in the import, so the preview counted the link as resolvable.
+   * It was not set because Alpha's create failed, which the failures list
+   * names; it is not a link to nothing.
+   */
+  it("reports a ref whose target note failed to create as not set", async () => {
     const plan = buildImportPlan([
       { path: "Alpha.md", text: "---\ntype: project\n---\n" },
       { path: "decide.md", text: `---\ntype: decision\nproject: ${wl("Alpha")}\n---\n` },
@@ -170,9 +175,11 @@ describe("applyImport", () => {
     const result = await applyImport(plan, d);
 
     expect(result.failed).toBe(1);
-    expect(result.unresolvedRefs).toEqual([
-      { path: "decide.md", field: "project", targets: ["Alpha"] },
+    expect(result.failures).toEqual([{ path: "Alpha.md", message: "store refused" }]);
+    expect(result.unsetRefs).toEqual([
+      { path: "decide.md", field: "project", targets: ["Alpha"], reason: "failed" },
     ]);
+    expect(result.unresolvedRefs).toEqual([]);
   });
 
   it("counts notes carrying unmodeled frontmatter, post-run", async () => {

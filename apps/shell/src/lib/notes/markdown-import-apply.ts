@@ -86,19 +86,22 @@ export type ImportResult = {
   readonly failures: ReadonlyArray<{ path: string; message: string }>;
   /**
    * Post-run truth, not the plan's estimate: every ref target on a note this
-   * run created that names no note, so it could never resolve. Entries list
-   * the targets (by their wikilink target name) for each such field. A note
-   * whose create failed is not here -- its own failure is in `failures` --
-   * and nor is one the manifest skipped, which this run did not write.
+   * run created that names no note in the import, so it could never resolve.
+   * Entries list the targets (by their wikilink target name) for each such
+   * field. A note whose create failed is not here -- its own failure is in
+   * `failures` -- and nor is one the manifest skipped, which this run did not
+   * write.
    */
   readonly unresolvedRefs: ReadonlyArray<RefTargets>;
   /**
-   * Ref targets that name a note but were never set to its id, because the
-   * link pass did not finish for their note: the run stopped first, or the
-   * metadata patch failed. They stay as written, like unresolved ones, but a
-   * finished run would have linked them, so they are reported apart.
+   * Ref targets that name a note in the import but were never set to its id:
+   * the run stopped first (before linking their note, or before writing the
+   * target), or something failed (their note's metadata patch, or the
+   * target's create; both are in `failures`). They stay as written, like
+   * unresolved ones, but a run without the stop or the failure would have
+   * linked them, so they are reported apart.
    */
-  readonly unsetRefs: ReadonlyArray<RefTargets & { readonly reason: UnsetReason }>;
+  readonly unsetRefs: ReadonlyArray<UnsetRef>;
   /** Notes this run created that carry unmodeled frontmatter. */
   readonly notesWithRaw: number;
 };
@@ -110,9 +113,16 @@ export type RefTargets = {
   readonly targets: ReadonlyArray<string>;
 };
 
-/** Why a link that names a note was not set: the run stopped before linking
- *  its note, or the patch that would have linked it failed. */
+/** Why a link that names a note was not set: the run stopped, or a step it
+ *  depended on failed (its note's link patch, or the target's create). */
 export type UnsetReason = "stopped" | "failed";
+const UNSET_REASONS: ReadonlyArray<UnsetReason> = ["stopped", "failed"];
+
+/** Ref targets of one field that were not set, and why. */
+export type UnsetRef = RefTargets & { readonly reason: UnsetReason };
+
+/** What became of one ref target by the end of a run. */
+type TargetOutcome = "resolved" | "unresolved" | UnsetReason;
 
 /** Resolve a planned note's pending refs against the name map. A resolved
  *  target becomes its id; an unresolved one keeps the wikilink as written.
@@ -235,41 +245,52 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
   }
 
   // Post-run truth, not the plan's estimate, over the notes this run created.
-  // A target names a note if one has an id now or pass 1 stopped before
-  // reaching it; anything else could never resolve. A target that names a
-  // note but whose own note was not linked is "not set", not "unresolved".
+  // Each target is one of:
+  // - resolved: it names a note with an id, and its own note was linked;
+  // - not set: it names a note in the import, but the link was never written
+  //   because the run stopped (before linking its note, or before writing the
+  //   target) or something failed (its note's link patch, or the target's
+  //   create, both of which are in `failures`);
+  // - unresolved: it names no note in the import, so it could never resolve.
   const neverReached = new Set(
     plan.notes.slice(reached).map((n) => displayName(n.path).toLowerCase()),
   );
-  const namesANote = (target: string) => {
+  const createFailed = new Set(
+    plan.notes
+      .slice(0, reached)
+      .filter((n) => !idBySource.has(n.sourcePath))
+      .map((n) => displayName(n.path).toLowerCase()),
+  );
+  const classify = (target: string, noteUnset: UnsetReason | null): TargetOutcome => {
     const key = target.toLowerCase();
-    return idByName.has(key) || neverReached.has(key);
+    if (idByName.has(key)) return noteUnset ?? "resolved";
+    if (neverReached.has(key)) return "stopped";
+    if (createFailed.has(key)) return "failed";
+    return "unresolved";
   };
   const unresolvedRefs: RefTargets[] = [];
-  const unsetRefs: Array<RefTargets & { reason: UnsetReason }> = [];
+  const unsetRefs: UnsetRef[] = [];
   let notesWithRaw = 0;
   for (const note of plan.notes) {
     if (!createdHere.has(note.sourcePath)) continue;
     if (hasUnmodeledFrontmatter(note)) notesWithRaw++;
-    const unsetReason: UnsetReason | null = linked.has(note.sourcePath)
+    const noteUnset: UnsetReason | null = linked.has(note.sourcePath)
       ? null
       : linkFailed.has(note.sourcePath)
         ? "failed"
         : "stopped";
     for (const ref of note.pendingRefs) {
-      const unresolved = ref.targets.filter((t) => !namesANote(t));
-      if (unresolved.length > 0) {
-        unresolvedRefs.push({ path: note.sourcePath, field: ref.field, targets: unresolved });
-      }
-      if (unsetReason === null) continue;
-      const unset = ref.targets.filter(namesANote);
-      if (unset.length > 0) {
-        unsetRefs.push({
-          path: note.sourcePath,
-          field: ref.field,
-          targets: unset,
-          reason: unsetReason,
-        });
+      const byKind: Record<TargetOutcome, string[]> = {
+        resolved: [],
+        unresolved: [],
+        stopped: [],
+        failed: [],
+      };
+      for (const target of ref.targets) byKind[classify(target, noteUnset)].push(target);
+      const at = { path: note.sourcePath, field: ref.field };
+      if (byKind.unresolved.length > 0) unresolvedRefs.push({ ...at, targets: byKind.unresolved });
+      for (const reason of UNSET_REASONS) {
+        if (byKind[reason].length > 0) unsetRefs.push({ ...at, targets: byKind[reason], reason });
       }
     }
   }
