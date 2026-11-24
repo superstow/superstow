@@ -1,5 +1,15 @@
 import { A } from "@solidjs/router";
-import { createResource, createSignal, For, onMount, Show } from "solid-js";
+import {
+  type Accessor,
+  createResource,
+  createSignal,
+  createUniqueId,
+  For,
+  onMount,
+  type Setter,
+  Show,
+} from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
 import { Button } from "@/components/primitives/Button";
 import { Input } from "@/components/primitives/Input";
 import type { Bridge } from "@/lib/api/types";
@@ -26,7 +36,9 @@ import { SettingMessage, SettingsCard } from "./SettingsCard";
  * moment on a large vault, which the pending state covers.
  */
 export function BridgesCard() {
-  const [bridges, { refetch }] = createResource(() => transport.bridges.list());
+  const [bridges, { refetch, mutate }] = createResource(() => transport.bridges.list(), {
+    storage: keepRowsAcrossReloads,
+  });
   const disconnect = createArmedAction(async (bridgeId) => {
     try {
       await transport.bridges.revoke(bridgeId);
@@ -73,7 +85,19 @@ export function BridgesCard() {
           <ul class="flex flex-col list-none pl-0 m-0" data-testid="bridges-list">
             <For each={active()}>
               {(bridge) => (
-                <BridgeRow bridge={bridge} action={disconnect} onRenamed={() => void refetch()} />
+                <BridgeRow
+                  bridge={bridge}
+                  action={disconnect}
+                  onRenamed={(renamed) => {
+                    // Shown at once; the reload confirms it.
+                    mutate((list) =>
+                      list?.map((b) =>
+                        b.bridge_id === renamed.bridge_id ? { ...b, label: renamed.label } : b,
+                      ),
+                    );
+                    void refetch();
+                  }}
+                />
               )}
             </For>
           </ul>
@@ -90,13 +114,38 @@ export function BridgesCard() {
   );
 }
 
+/**
+ * The list as a store reconciled by bridge id, so a reload updates each row in
+ * place rather than handing `<For>` new objects: a row, and a rename open in
+ * it, survives a reload caused by anything else on the card.
+ */
+function keepRowsAcrossReloads(
+  init: ReadonlyArray<Bridge> | undefined,
+): [Accessor<ReadonlyArray<Bridge> | undefined>, Setter<ReadonlyArray<Bridge> | undefined>] {
+  const [store, setStore] = createStore<{ list: ReadonlyArray<Bridge> | undefined }>({
+    list: init,
+  });
+  const set = ((next: unknown) => {
+    const value = typeof next === "function" ? next(store.list) : next;
+    setStore("list", reconcile(value, { key: "bridge_id" }));
+    return store.list;
+  }) as Setter<ReadonlyArray<Bridge> | undefined>;
+  return [() => store.list, set];
+}
+
 function BridgeRow(props: {
   readonly bridge: Bridge;
   readonly action: ReturnType<typeof createArmedAction>;
-  readonly onRenamed: () => void;
+  readonly onRenamed: (renamed: Bridge) => void;
 }) {
   const id = () => props.bridge.bridge_id;
   const [renaming, setRenaming] = createSignal(false);
+  let renameButton: HTMLButtonElement | undefined;
+  // The form is gone once it closes, so focus goes back where it came from.
+  const closeRename = () => {
+    setRenaming(false);
+    renameButton?.focus();
+  };
   return (
     <li class="flex items-center justify-between gap-4 py-3 first:pt-0 last:pb-0 border-b border-hairline-3 last:border-b-0">
       <div class="flex flex-col gap-1 min-w-0 flex-1">
@@ -106,11 +155,11 @@ function BridgeRow(props: {
         >
           <RenameBridge
             bridge={props.bridge}
-            onDone={() => {
-              setRenaming(false);
-              props.onRenamed();
+            onDone={(renamed) => {
+              props.onRenamed(renamed);
+              closeRename();
             }}
-            onCancel={() => setRenaming(false)}
+            onCancel={closeRename}
           />
         </Show>
         <span class="font-mono text-caption text-fg-tertiary">
@@ -135,27 +184,35 @@ function BridgeRow(props: {
           </span>
         </Show>
       </div>
-      <div class="flex items-center gap-2 shrink-0">
-        <Show when={!renaming()}>
-          <Button variant="ghost" size="sm" onClick={() => setRenaming(true)}>
+      {/* Hidden while renaming, so the field has the row's width. */}
+      <Show when={!renaming()}>
+        <div class="flex items-center gap-2 shrink-0">
+          <Button
+            variant="ghost"
+            size="sm"
+            // Opening it would hide a disconnect under way.
+            disabled={props.action.pendingId() === id()}
+            onClick={() => setRenaming(true)}
+            ref={renameButton}
+          >
             Rename
           </Button>
-        </Show>
-        <Button
-          variant={props.action.armedId() === id() ? "danger" : "ghost"}
-          size="sm"
-          disabled={props.action.pendingId() === id()}
-          onClick={() => props.action.click(id())}
-        >
-          {props.action.pendingId() === id()
-            ? "Disconnecting…"
-            : props.action.armedId() === id()
-              ? "Confirm"
-              : props.bridge.revoke_unconfirmed
-                ? "Retry"
-                : "Disconnect"}
-        </Button>
-      </div>
+          <Button
+            variant={props.action.armedId() === id() ? "danger" : "ghost"}
+            size="sm"
+            disabled={props.action.pendingId() === id()}
+            onClick={() => props.action.click(id())}
+          >
+            {props.action.pendingId() === id()
+              ? "Disconnecting…"
+              : props.action.armedId() === id()
+                ? "Confirm"
+                : props.bridge.revoke_unconfirmed
+                  ? "Retry"
+                  : "Disconnect"}
+          </Button>
+        </div>
+      </Show>
     </li>
   );
 }
@@ -167,13 +224,14 @@ function BridgeRow(props: {
  */
 function RenameBridge(props: {
   readonly bridge: Bridge;
-  readonly onDone: () => void;
+  readonly onDone: (renamed: Bridge) => void;
   readonly onCancel: () => void;
 }) {
   const [name, setName] = createSignal(props.bridge.label);
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const problem = () => bridgeLabelProblem(name());
+  const problemId = createUniqueId();
   let field: HTMLInputElement | undefined;
   // Selected, so typing a new name replaces the old one.
   onMount(() => {
@@ -187,13 +245,15 @@ function RenameBridge(props: {
     setSaving(true);
     setError(null);
     try {
-      await transport.bridges.rename(props.bridge.bridge_id, label);
-      props.onDone();
+      props.onDone(await transport.bridges.rename(props.bridge.bridge_id, label));
+      return;
     } catch (err) {
       setError(`Couldn't rename the bridge: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setSaving(false);
     }
+    // The field was disabled while saving, which drops focus; give it back.
+    field?.focus();
   }
 
   return (
@@ -217,6 +277,8 @@ function RenameBridge(props: {
           maxLength={BRIDGE_LABEL_MAX * 2}
           autocomplete="off"
           invalid={problem() !== null}
+          aria-invalid={problem() !== null}
+          aria-describedby={problem() !== null ? problemId : undefined}
           disabled={saving()}
           aria-label={`Name for ${props.bridge.label}`}
           ref={field}
@@ -241,7 +303,12 @@ function RenameBridge(props: {
       </div>
       <Show when={problem()}>
         {(why) => (
-          <span class="font-sans text-caption text-danger" data-testid="bridge-name-problem">
+          <span
+            id={problemId}
+            role="alert"
+            class="font-sans text-caption text-danger"
+            data-testid="bridge-name-problem"
+          >
             {why()}
           </span>
         )}

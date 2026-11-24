@@ -154,6 +154,21 @@ describe("ApproveBridge", () => {
     expect(bridges.approve).not.toHaveBeenCalled();
   });
 
+  it("the name field is described by its hint, or by why the name will not do", async () => {
+    openedByLink("KG48S-00QZX");
+    renderAt("/connect?code=KG48S-00QZX");
+    confirmCode("00QZX");
+    await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
+
+    const name = screen.getByLabelText("Name it");
+    expect(name).not.toHaveAttribute("aria-invalid", "true");
+    expect(name).toHaveAccessibleDescription(/How it is listed in Settings/);
+
+    fireEvent.input(name, { target: { value: "x".repeat(65) } });
+    expect(name).toHaveAttribute("aria-invalid", "true");
+    expect(name).toHaveAccessibleDescription(/64 characters/);
+  });
+
   it("a whole typed code: only the fingerprint is looked up, and the secret goes to the approve", async () => {
     renderAt("/connect");
     fireEvent.input(screen.getByTestId("bridge-code"), {

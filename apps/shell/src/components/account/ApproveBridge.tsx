@@ -50,6 +50,7 @@ export function ApproveBridge() {
   const [stage, setStage] = createSignal<Stage>({ kind: "enter" });
   // What the bridge will be listed as: the label it asked with, until changed.
   const [name, setName] = createSignal("");
+  const nameProblem = () => bridgeLabelProblem(name());
   // Still the code the link supplied, so the person has not typed it.
   const fromLink = () => initial !== "" && plain(code()) === plain(initial);
   // For the request on screen. Never in a stage: a stage's text can reach the page.
@@ -236,21 +237,26 @@ export function ApproveBridge() {
                       onInput={(e) => setName(e.currentTarget.value)}
                       maxLength={BRIDGE_LABEL_MAX * 2}
                       autocomplete="off"
-                      invalid={bridgeLabelProblem(name()) !== null}
+                      invalid={nameProblem() !== null}
+                      aria-invalid={nameProblem() !== null}
+                      aria-describedby={
+                        nameProblem() === null ? "bridge-name-hint" : "bridge-name-problem"
+                      }
                       disabled={stage().kind === "approving"}
                       id="bridge-name"
                       data-testid="bridge-name"
                     />
                     <Show
-                      when={bridgeLabelProblem(name())}
+                      when={nameProblem()}
                       fallback={
-                        <span class="font-sans text-caption text-fg-tertiary">
+                        <span id="bridge-name-hint" class="font-sans text-caption text-fg-tertiary">
                           How it is listed in Settings. You can rename it there later.
                         </span>
                       }
                     >
                       {(problem) => (
                         <span
+                          id="bridge-name-problem"
                           class="font-sans text-caption text-danger"
                           data-testid="bridge-name-problem"
                         >
