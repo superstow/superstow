@@ -1,4 +1,13 @@
-import { createUniqueId, For, type JSX, onCleanup, onMount, Show } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  createUniqueId,
+  For,
+  type JSX,
+  onCleanup,
+  onMount,
+  Show,
+} from "solid-js";
 import { Portal } from "solid-js/web";
 
 export type ContextMenuItem = {
@@ -22,7 +31,7 @@ export type ContextMenuItem = {
 };
 
 type Props = {
-  /** Screen-coordinate anchor. The menu's top-left aligns here, clamped to viewport. */
+  /** Screen-coordinate anchor. The menu's top-left aligns here, moved to fit the window. */
   x: number;
   y: number;
   items: ReadonlyArray<ContextMenuItem>;
@@ -31,7 +40,36 @@ type Props = {
   closeOnSelect?: boolean;
 };
 
-const MENU_MIN_WIDTH = 180;
+/** The gap kept between the menu and every edge of the window. */
+const MENU_MARGIN = 8;
+
+type Point = { x: number; y: number };
+type Size = { width: number; height: number };
+
+/**
+ * Where a menu of `size` opened at `anchor` sits so all of it is inside a
+ * window of `view`, keeping MENU_MARGIN clear of each edge.
+ *
+ * Vertically it opens down from the click when it fits, up from the click
+ * when it fits there instead (as platform menus do), and otherwise sits
+ * against the bottom edge. Whichever it picks is then clamped into the
+ * window on both edges, so a click point outside the window (one left behind
+ * when the window shrinks under an open menu) still yields a menu fully in
+ * view. A menu taller than the window pins to the top; the menu's own
+ * max-height caps it there and it scrolls. Horizontally it moves left just
+ * far enough to stay inside, never past the left margin.
+ */
+export function fitMenu(anchor: Point, size: Size, view: Size): { left: number; top: number } {
+  const m = MENU_MARGIN;
+  const bottomLimit = view.height - m;
+  let top: number;
+  if (anchor.y + size.height <= bottomLimit) top = anchor.y;
+  else if (anchor.y - size.height >= m) top = anchor.y - size.height;
+  else top = bottomLimit - size.height;
+  top = Math.min(top, bottomLimit - size.height);
+  const left = Math.min(anchor.x, view.width - m - size.width);
+  return { left: Math.max(m, left), top: Math.max(m, top) };
+}
 
 /**
  * Lightweight popover menu. Portalled to <body> so it isn't clipped
@@ -46,6 +84,7 @@ const MENU_MIN_WIDTH = 180;
 export function ContextMenu(props: Props) {
   let containerRef: HTMLDivElement | undefined;
   const menuId = `menu-${createUniqueId()}`;
+  const [placed, setPlaced] = createSignal<{ left: number; top: number }>();
 
   function close() {
     props.onClose();
@@ -79,6 +118,8 @@ export function ContextMenu(props: Props) {
     const idx = active instanceof HTMLButtonElement ? btns.indexOf(active) : -1;
     const next = btns[((idx === -1 ? 0 : idx) + delta + btns.length) % btns.length];
     next?.focus();
+    // A menu taller than the window scrolls; keep the focused item visible.
+    next?.scrollIntoView?.({ block: "nearest" });
   }
 
   function onPointerDownOutside(e: PointerEvent) {
@@ -86,9 +127,31 @@ export function ContextMenu(props: Props) {
     if (e.target instanceof Node && !containerRef.contains(e.target)) close();
   }
 
+  // Measure the rendered menu and place it so it fits the window. This runs
+  // after the menu is on the page and before the browser paints, and again
+  // when the anchor or the items change (a menu left open can be re-aimed or
+  // grow) and when the window is resized.
+  function place() {
+    if (!containerRef) return;
+    const r = containerRef.getBoundingClientRect();
+    setPlaced(
+      fitMenu(
+        { x: props.x, y: props.y },
+        { width: r.width, height: r.height },
+        { width: window.innerWidth, height: window.innerHeight },
+      ),
+    );
+  }
+
+  createEffect(() => {
+    void props.items;
+    place();
+  });
+
   onMount(() => {
     document.addEventListener("keydown", onKeyDown);
     document.addEventListener("pointerdown", onPointerDownOutside, true);
+    window.addEventListener("resize", place);
     // Defer focus to the next microtask so the menu has mounted.
     queueMicrotask(() => {
       const first = containerRef?.querySelector<HTMLButtonElement>("button:not([disabled])");
@@ -99,20 +162,12 @@ export function ContextMenu(props: Props) {
   onCleanup(() => {
     document.removeEventListener("keydown", onKeyDown);
     document.removeEventListener("pointerdown", onPointerDownOutside, true);
+    window.removeEventListener("resize", place);
   });
 
-  // Clamp position so the menu stays inside the viewport.
-  function pos(): { left: string; top: string } {
-    if (typeof window === "undefined") return { left: `${props.x}px`, top: `${props.y}px` };
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const estW = MENU_MIN_WIDTH;
-    const rowH = props.items.some((i) => i.description) ? 52 : 40;
-    const estH = Math.min(rowH * props.items.length + 8, 360);
-    const left = Math.min(props.x, vw - estW - 8);
-    const top = Math.min(props.y, vh - estH - 8);
-    return { left: `${Math.max(8, left)}px`, top: `${Math.max(8, top)}px` };
-  }
+  // Until the menu has been measured it sits at the click point; the
+  // measurement lands before the first paint.
+  const pos = () => placed() ?? { left: props.x, top: props.y };
 
   return (
     <Portal>
@@ -120,8 +175,18 @@ export function ContextMenu(props: Props) {
         ref={containerRef}
         role="menu"
         aria-orientation="vertical"
-        class="fixed z-context-menu min-w-[180px] rounded-md border border-hairline-1 bg-surface-raised shadow-popover py-1"
-        style={pos()}
+        // `w-max` sizes the menu to its content wherever it is placed, so the
+        // measurement is not squeezed by a click near the right edge. Both
+        // caps keep it inside the window; past the height cap it scrolls.
+        // Scrolling clips on both axes, so `p-1` leaves room on every side
+        // for an item's focus outline, which sits 4px outside the item.
+        class="fixed z-context-menu w-max min-w-[180px] overflow-y-auto rounded-md border border-hairline-1 bg-surface-raised shadow-popover p-1"
+        style={{
+          left: `${pos().left}px`,
+          top: `${pos().top}px`,
+          "max-height": `calc(100dvh - ${2 * MENU_MARGIN}px)`,
+          "max-width": `calc(100dvw - ${2 * MENU_MARGIN}px)`,
+        }}
         data-testid="context-menu"
       >
         <For each={props.items}>
