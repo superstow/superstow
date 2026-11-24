@@ -20,7 +20,8 @@ import { SettingMessage, SettingsCard } from "./SettingsCard";
 
 /** The pre- and post-import advisory: information only, nothing is rejected.
  *  The preview shows plan-time estimates; the result stage shows post-run
- *  actuals. Same copy, same styling, same testid. */
+ *  actuals. Same copy, same styling, same testid. Absent when it has nothing
+ *  to list. */
 function AdvisoryPanel(props: {
   hiddenSkipped: number;
   /** Frontmatter links that did not resolve (plan-time or post-run). */
@@ -32,42 +33,57 @@ function AdvisoryPanel(props: {
 }) {
   const links = (n: number) => `${n} frontmatter link${n === 1 ? "" : "s"}`;
   const wasNotSet = (n: number) => `${links(n)} ${n === 1 ? "was" : "were"} not set`;
+  const anything = () =>
+    props.hiddenSkipped +
+      props.unresolvedRefs +
+      props.complexNotes +
+      (props.unset?.stopped ?? 0) +
+      (props.unset?.failed ?? 0) >
+    0;
   return (
-    <div class="border border-warning/20 bg-warning-soft rounded-md px-4 py-3 flex flex-col gap-2">
-      <p class="m-0 font-sans text-caption text-fg-secondary">
-        <span class="text-fg font-medium">Advisory. Nothing is rejected.</span> Everything imports;
-        these are worth a glance afterwards.
-      </p>
-      <Show when={props.hiddenSkipped > 0}>
-        <p class="m-0 font-sans text-caption text-fg-secondary" data-testid="import-hidden-skipped">
-          {skippedHidden(props.hiddenSkipped)}, as other markdown editors hide them (app settings,
-          trash and the like).
-        </p>
-      </Show>
-      <Show when={props.unresolvedRefs > 0}>
+    <Show when={anything()}>
+      <div class="border border-warning/20 bg-warning-soft rounded-md px-4 py-3 flex flex-col gap-2">
         <p class="m-0 font-sans text-caption text-fg-secondary">
-          {links(props.unresolvedRefs)} did not resolve, kept as written.
+          <span class="text-fg font-medium">Advisory. Nothing is rejected.</span> Everything
+          imports; these are worth a glance afterwards.
         </p>
-      </Show>
-      <Show when={(props.unset?.stopped ?? 0) > 0}>
-        <p class="m-0 font-sans text-caption text-fg-secondary" data-testid="import-links-not-set">
-          {wasNotSet(props.unset?.stopped ?? 0)} because the import stopped, kept as written.
-        </p>
-      </Show>
-      <Show when={(props.unset?.failed ?? 0) > 0}>
-        <p class="m-0 font-sans text-caption text-fg-secondary" data-testid="import-links-failed">
-          {wasNotSet(props.unset?.failed ?? 0)} because linking failed, kept as written. The notes
-          are listed below.
-        </p>
-      </Show>
-      <Show when={props.complexNotes > 0}>
-        <p class="m-0 font-sans text-caption text-fg-secondary">
-          {props.complexNotes} note{props.complexNotes === 1 ? "" : "s"}{" "}
-          {props.complexNotes === 1 ? "carries" : "carry"} unmodeled frontmatter, preserved verbatim
-          and round-tripped on export.
-        </p>
-      </Show>
-    </div>
+        <Show when={props.hiddenSkipped > 0}>
+          <p
+            class="m-0 font-sans text-caption text-fg-secondary"
+            data-testid="import-hidden-skipped"
+          >
+            {skippedHidden(props.hiddenSkipped)}, as other markdown editors hide them (app settings,
+            trash and the like).
+          </p>
+        </Show>
+        <Show when={props.unresolvedRefs > 0}>
+          <p class="m-0 font-sans text-caption text-fg-secondary">
+            {links(props.unresolvedRefs)} did not resolve, kept as written.
+          </p>
+        </Show>
+        <Show when={(props.unset?.stopped ?? 0) > 0}>
+          <p
+            class="m-0 font-sans text-caption text-fg-secondary"
+            data-testid="import-links-not-set"
+          >
+            {wasNotSet(props.unset?.stopped ?? 0)} because the import stopped, kept as written.
+          </p>
+        </Show>
+        <Show when={(props.unset?.failed ?? 0) > 0}>
+          <p class="m-0 font-sans text-caption text-fg-secondary" data-testid="import-links-failed">
+            {wasNotSet(props.unset?.failed ?? 0)} because linking failed, kept as written. The notes
+            are listed below.
+          </p>
+        </Show>
+        <Show when={props.complexNotes > 0}>
+          <p class="m-0 font-sans text-caption text-fg-secondary">
+            {props.complexNotes} note{props.complexNotes === 1 ? "" : "s"}{" "}
+            {props.complexNotes === 1 ? "carries" : "carry"} unmodeled frontmatter, preserved
+            verbatim and round-tripped on export.
+          </p>
+        </Show>
+      </div>
+    </Show>
   );
 }
 

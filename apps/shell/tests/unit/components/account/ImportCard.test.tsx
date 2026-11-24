@@ -15,6 +15,7 @@
  */
 
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { zipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ImportCard } from "@/components/account/ImportCard";
 import { sessionStore } from "@/lib/session";
@@ -237,6 +238,60 @@ describe("ImportCard result advisory", () => {
     expect(screen.getByText(/unmodeled frontmatter/)).toHaveTextContent(
       "1 note carries unmodeled frontmatter",
     );
+  }, 15000);
+
+  /**
+   * A box that says "worth a glance" over an empty list is noise. With nothing
+   * to flag, neither stage shows the advisory.
+   */
+  it("shows no advisory when there is nothing to flag", async () => {
+    const { container } = render(() => <ImportCard />);
+    await toPreview(container, 2);
+    expect(screen.queryByText(/Nothing is rejected/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Import 2 notes$/ }));
+    await waitFor(() => expect(screen.getByText("Import complete")).toBeInTheDocument(), {
+      timeout: 8000,
+    });
+    expect(screen.queryByText(/Nothing is rejected/)).not.toBeInTheDocument();
+  }, 15000);
+
+  it("shows no advisory after a run that skipped everything", async () => {
+    const { container } = render(() => <ImportCard />);
+    const input = container.querySelector("input[type=file][accept*=zip]") as HTMLInputElement;
+    const enc = new TextEncoder();
+    // A re-import: every note is named in the manifest, so the run skips it.
+    // The notes themselves carry an unresolved link and nested frontmatter,
+    // which the preview flags but this run does not write.
+    const bytes = zipSync({
+      "vault/decide.md": enc.encode(`---\ntype: decision\nproject: ${wl("Ghost")}\n---\nBody`),
+      "vault/nested.md": enc.encode("---\nplugin:\n  a: 1\n---\nBody"),
+      "vault/manifest.json": enc.encode(
+        JSON.stringify({
+          version: 1,
+          notes: [
+            { id: "existing-1", path: "decide", refs: {} },
+            { id: "existing-2", path: "nested", refs: {} },
+          ],
+        }),
+      ),
+    });
+    const zip = new File([bytes], "again.zip", { type: "application/zip" });
+    Object.defineProperty(zip, "arrayBuffer", { value: async () => bytes.buffer });
+    Object.defineProperty(input, "files", { value: [zip], configurable: true });
+    fireEvent.change(input);
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Import 2 notes$/ })).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/Nothing is rejected/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Import 2 notes$/ }));
+
+    await waitFor(() => expect(screen.getByText("Import complete")).toBeInTheDocument(), {
+      timeout: 8000,
+    });
+    expect(screen.getByText(/2 already present/)).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing is rejected/)).not.toBeInTheDocument();
   }, 15000);
 
   /**
