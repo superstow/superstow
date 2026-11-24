@@ -33,41 +33,60 @@ function select(candidates: ImportFile[]): ImportSelection {
   return { files, hidden: candidates.length - files.length };
 }
 
-/** Read a `.zip` archive: markdown entries become files; manifest.json is parsed. */
+/**
+ * Read a `.zip` archive: markdown entries become files; manifest.json is parsed.
+ *
+ * Paths are kept as the zip has them, so a zip of a folder imports as that
+ * folder. The one exception is superstow's own export re-zipped inside a
+ * folder: when every note shares one top folder and a superstow manifest sits
+ * directly in it, that folder is dropped so the paths match the manifest again.
+ * The export itself has its manifest at the zip root and is never stripped.
+ */
 export function readImportArchive(
   bytes: Uint8Array,
 ): ImportSelection & { manifest: ExportManifest | null } {
   const entries = unzipSync(bytes);
   const files: ImportFile[] = [];
   let manifest: ExportManifest | null = null;
+  // The folder holding the manifest: "" at the zip root, null when none.
+  let manifestFolder: string | null = null;
   for (const [name, data] of Object.entries(entries)) {
     // A directory entry is named with a trailing slash. An empty file is not
     // one: an empty note is still a note, and a folder import keeps it too.
     if (name.endsWith("/")) continue;
     if (name === "manifest.json" || name.endsWith("/manifest.json")) {
-      manifest = parseManifest(decoder.decode(data));
+      // Another tool's manifest.json is not ours; it must not displace ours.
+      const parsed = parseManifest(decoder.decode(data));
+      if (parsed !== null) {
+        manifest = parsed;
+        manifestFolder = name.slice(0, -"manifest.json".length).replace(/\/$/, "");
+      }
       continue;
     }
     if (MD.test(name)) files.push({ path: name.replace(/^\/+/, ""), text: decoder.decode(data) });
   }
-  // A zip of a folder has that folder as every entry's first segment; a zip of
-  // a folder's contents ("select all, compress") has none, and its first
-  // segments are real folders, a hidden one included. Strip only a shared one.
   const root = sharedTopFolder(files.map((f) => f.path));
   const rooted =
-    root === null ? files : files.map((f) => ({ ...f, path: f.path.slice(root.length + 1) }));
+    root === null || root !== manifestFolder
+      ? files
+      : files.map((f) => ({ ...f, path: f.path.slice(root.length + 1) }));
   return { ...select(rooted), manifest };
 }
 
-/** Build files from a picked folder's entries ({relativePath, text}). */
+/**
+ * Build files from a picked folder's entries ({relativePath, text}). The picked
+ * folder stays the first segment of every path, so it imports as a folder with
+ * its subfolders inside it. It was chosen by name, so a dot at the start of its
+ * own name does not hide it; hidden folders inside it are still skipped.
+ */
 export function filesFromEntries(
   entries: ReadonlyArray<{ relativePath: string; text: string }>,
 ): ImportSelection {
-  return select(
-    entries
-      .filter((e) => MD.test(e.relativePath))
-      .map((e) => ({ path: stripTopFolder(e.relativePath), text: e.text })),
-  );
+  const candidates = entries
+    .filter((e) => MD.test(e.relativePath))
+    .map((e) => ({ path: e.relativePath.replace(/^\/+/, ""), text: e.text }));
+  const files = candidates.filter((f) => !isHiddenPath(belowTopFolder(f.path)));
+  return { files, hidden: candidates.length - files.length };
 }
 
 /** The first path segment every path shares as a folder, or null. */
@@ -79,11 +98,10 @@ function sharedTopFolder(paths: ReadonlyArray<string>): string | null {
   return paths.every((p) => p.startsWith(`${top}/`)) ? top : null;
 }
 
-/** Drop a single leading folder segment (the chosen vault/zip root). */
-function stripTopFolder(path: string): string {
-  const clean = path.replace(/^\/+/, "");
-  const slash = clean.indexOf("/");
-  return slash === -1 ? clean : clean.slice(slash + 1);
+/** A path without its first folder segment (the picked folder). */
+function belowTopFolder(path: string): string {
+  const slash = path.indexOf("/");
+  return slash === -1 ? path : path.slice(slash + 1);
 }
 
 function parseManifest(text: string): ExportManifest | null {
