@@ -636,4 +636,40 @@ describe("ReviewEditorPanel - the explorer after an accept", () => {
       { timeout: 3000 },
     );
   });
+
+  it("a note that landed before the accept failed still shows in the explorer", async () => {
+    await unlockForTest();
+    const p = store.proposals.get("prop-002");
+    if (!p) throw new Error("seed proposal prop-002 is missing");
+    store.proposals.set("prop-002", { ...p, path: "specs/error-handling" });
+
+    const explorer = await createRoot(async (dispose) => {
+      onTestFinished(dispose);
+      const notes = createNotesStore();
+      enableNotesOnClient();
+      await vi.waitFor(() => expect(notes.listed()).toBe(true), { timeout: 3000 });
+      return notes;
+    });
+    _resetMockBusForTests();
+
+    // A retry after a lost answer: the accept commits, then a later step fails.
+    const accept = transport.proposals.accept.bind(transport.proposals);
+    vi.spyOn(transport.proposals, "accept").mockImplementation(async (...args) => {
+      await accept(...args);
+      throw new Error(
+        "Accepted, but your changes could not be saved. Open the note to set them again.",
+      );
+    });
+
+    renderAt("prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
+
+    await vi.waitFor(
+      () => expect(explorer.liveNotes().some((n) => n.path === "specs/error-handling")).toBe(true),
+      { timeout: 3000 },
+    );
+  });
 });
