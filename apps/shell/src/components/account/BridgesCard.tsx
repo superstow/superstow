@@ -1,7 +1,9 @@
 import { A } from "@solidjs/router";
-import { createResource, For, onMount, Show } from "solid-js";
+import { createResource, createSignal, For, onMount, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
+import { Input } from "@/components/primitives/Input";
 import type { Bridge } from "@/lib/api/types";
+import { BRIDGE_LABEL_MAX, bridgeLabelProblem, cleanBridgeLabel } from "@/lib/bridges/label";
 import { BRIDGE_PACKAGE } from "@/lib/bridges/setup";
 import { newerBridgeThan } from "@/lib/bridges/version";
 import {
@@ -16,7 +18,8 @@ import { ResecureSharing } from "./ResecureSharing";
 import { SettingMessage, SettingsCard } from "./SettingsCard";
 
 /**
- * Settings → Agents → Bridges: how to connect one, and the ones connected.
+ * Settings → Agents → Bridges: how to connect one, and the ones connected,
+ * each of which can be renamed in place.
  *
  * Disconnecting a bridge also rotates the shared key, so the bridge cannot
  * read anything written after, even with what it already holds. That takes a
@@ -69,7 +72,9 @@ export function BridgesCard() {
         >
           <ul class="flex flex-col list-none pl-0 m-0" data-testid="bridges-list">
             <For each={active()}>
-              {(bridge) => <BridgeRow bridge={bridge} action={disconnect} />}
+              {(bridge) => (
+                <BridgeRow bridge={bridge} action={disconnect} onRenamed={() => void refetch()} />
+              )}
             </For>
           </ul>
         </Show>
@@ -88,12 +93,26 @@ export function BridgesCard() {
 function BridgeRow(props: {
   readonly bridge: Bridge;
   readonly action: ReturnType<typeof createArmedAction>;
+  readonly onRenamed: () => void;
 }) {
   const id = () => props.bridge.bridge_id;
+  const [renaming, setRenaming] = createSignal(false);
   return (
     <li class="flex items-center justify-between gap-4 py-3 first:pt-0 last:pb-0 border-b border-hairline-3 last:border-b-0">
-      <div class="flex flex-col gap-1 min-w-0">
-        <span class="font-sans text-ui text-fg truncate">{props.bridge.label}</span>
+      <div class="flex flex-col gap-1 min-w-0 flex-1">
+        <Show
+          when={renaming()}
+          fallback={<span class="font-sans text-ui text-fg truncate">{props.bridge.label}</span>}
+        >
+          <RenameBridge
+            bridge={props.bridge}
+            onDone={() => {
+              setRenaming(false);
+              props.onRenamed();
+            }}
+            onCancel={() => setRenaming(false)}
+          />
+        </Show>
         <span class="font-mono text-caption text-fg-tertiary">
           {props.bridge.fingerprint}
           {" · "}
@@ -116,20 +135,118 @@ function BridgeRow(props: {
           </span>
         </Show>
       </div>
-      <Button
-        variant={props.action.armedId() === id() ? "danger" : "ghost"}
-        size="sm"
-        disabled={props.action.pendingId() === id()}
-        onClick={() => props.action.click(id())}
-      >
-        {props.action.pendingId() === id()
-          ? "Disconnecting…"
-          : props.action.armedId() === id()
-            ? "Confirm"
-            : props.bridge.revoke_unconfirmed
-              ? "Retry"
-              : "Disconnect"}
-      </Button>
+      <div class="flex items-center gap-2 shrink-0">
+        <Show when={!renaming()}>
+          <Button variant="ghost" size="sm" onClick={() => setRenaming(true)}>
+            Rename
+          </Button>
+        </Show>
+        <Button
+          variant={props.action.armedId() === id() ? "danger" : "ghost"}
+          size="sm"
+          disabled={props.action.pendingId() === id()}
+          onClick={() => props.action.click(id())}
+        >
+          {props.action.pendingId() === id()
+            ? "Disconnecting…"
+            : props.action.armedId() === id()
+              ? "Confirm"
+              : props.bridge.revoke_unconfirmed
+                ? "Retry"
+                : "Disconnect"}
+        </Button>
+      </div>
     </li>
+  );
+}
+
+/**
+ * A bridge's name as a field, saved on Enter or Save and left as it was on
+ * Escape or Cancel. The name is plain text the server keeps, so a rename seals
+ * nothing and needs no key.
+ */
+function RenameBridge(props: {
+  readonly bridge: Bridge;
+  readonly onDone: () => void;
+  readonly onCancel: () => void;
+}) {
+  const [name, setName] = createSignal(props.bridge.label);
+  const [saving, setSaving] = createSignal(false);
+  const [error, setError] = createSignal<string | null>(null);
+  const problem = () => bridgeLabelProblem(name());
+  let field: HTMLInputElement | undefined;
+  // Selected, so typing a new name replaces the old one.
+  onMount(() => {
+    field?.focus();
+    field?.select();
+  });
+
+  async function save() {
+    const label = cleanBridgeLabel(name());
+    if (label === null || saving()) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await transport.bridges.rename(props.bridge.bridge_id, label);
+      props.onDone();
+    } catch (err) {
+      setError(`Couldn't rename the bridge: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form
+      class="flex flex-col gap-2"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save();
+      }}
+    >
+      <div class="flex items-center gap-2">
+        <Input
+          value={name()}
+          onInput={(e) => setName(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              props.onCancel();
+            }
+          }}
+          maxLength={BRIDGE_LABEL_MAX * 2}
+          autocomplete="off"
+          invalid={problem() !== null}
+          disabled={saving()}
+          aria-label={`Name for ${props.bridge.label}`}
+          ref={field}
+        />
+        <Button
+          type="submit"
+          variant="secondary"
+          size="sm"
+          disabled={saving() || problem() !== null}
+        >
+          {saving() ? "Saving…" : "Save"}
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={saving()}
+          onClick={props.onCancel}
+        >
+          Cancel
+        </Button>
+      </div>
+      <Show when={problem()}>
+        {(why) => (
+          <span class="font-sans text-caption text-danger" data-testid="bridge-name-problem">
+            {why()}
+          </span>
+        )}
+      </Show>
+      <Show when={error()}>{(msg) => <SettingMessage tone="error">{msg()}</SettingMessage>}</Show>
+    </form>
   );
 }

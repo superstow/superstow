@@ -298,6 +298,27 @@ pub async fn replace_wrap(
     Ok(result.rows_affected() > 0)
 }
 
+/// Rename one of the account's connected bridges. False if it has no such
+/// bridge, or that bridge is disconnected.
+pub async fn rename_bridge(
+    pool: &DbPool,
+    account_id: &str,
+    pairing_id: &str,
+    label: &str,
+) -> Result<bool, DbError> {
+    let result = sqlx::query(
+        "UPDATE mcp_pairings SET label = ? \
+         WHERE account_id = ? AND pairing_id = ? AND public_key IS NOT NULL \
+           AND revoked_at IS NULL",
+    )
+    .bind(label)
+    .bind(account_id)
+    .bind(pairing_id)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
 /// Revoke a bridge: its token and its wrap go, now.
 pub async fn revoke_bridge(
     pool: &DbPool,

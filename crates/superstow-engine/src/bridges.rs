@@ -80,6 +80,14 @@ fn validate_label(label: &str) -> EngineResult<()> {
     Ok(())
 }
 
+/// A name the person gave a bridge: trimmed, then held to the same rules as
+/// the label a bridge asks with.
+fn clean_label(label: &str) -> EngineResult<String> {
+    let label = label.trim();
+    validate_label(label)?;
+    Ok(label.to_string())
+}
+
 fn expiry_from_now() -> String {
     (OffsetDateTime::now_utc() + Duration::minutes(REQUEST_LIFETIME_MINUTES))
         .format(&Rfc3339)
@@ -194,6 +202,8 @@ impl Engine {
     /// sealed to the bridge's public key. The wrap must be for the account's
     /// current shared key version. The browser chooses the bridge's id: its
     /// sealed list of approved bridges names the bridge before this is sent.
+    /// `label` is the name the person gave it; `None` keeps the one the bridge
+    /// asked with.
     pub async fn approve_bridge_request(
         &self,
         account_id: &str,
@@ -201,8 +211,10 @@ impl Engine {
         bridge_id: &str,
         wrapped_shared_key: &str,
         shared_key_version: i64,
+        label: Option<&str>,
     ) -> EngineResult<BridgeRow> {
         crate::validation::validate_client_id(bridge_id, "bridge_id")?;
+        let label = label.map(clean_label).transpose()?;
         if !bridge_id.starts_with("pair_") {
             return Err(EngineError::invalid_input("bridge_id is malformed"));
         }
@@ -246,7 +258,7 @@ impl Engine {
             &bridges::NewBridge {
                 pairing_id: bridge_id,
                 account_id,
-                label: &request.label,
+                label: label.as_deref().unwrap_or(&request.label),
                 public_key: &request.public_key,
                 wrapped_shared_key,
                 shared_key_version,
@@ -281,6 +293,24 @@ impl Engine {
 
     pub async fn list_bridges(&self, account_id: &str) -> EngineResult<Vec<BridgeRow>> {
         Ok(bridges::list_bridges(&self.db, account_id).await?)
+    }
+
+    /// Rename one of the account's connected bridges: trimmed, 1 to 64
+    /// printable characters. Someone else's bridge, or a disconnected one, is
+    /// not found.
+    pub async fn rename_bridge(
+        &self,
+        account_id: &str,
+        pairing_id: &str,
+        label: &str,
+    ) -> EngineResult<BridgeRow> {
+        let label = clean_label(label)?;
+        if !bridges::rename_bridge(&self.db, account_id, pairing_id, &label).await? {
+            return Err(EngineError::not_found("bridge not found"));
+        }
+        bridges::get_bridge(&self.db, pairing_id)
+            .await?
+            .ok_or_else(|| EngineError::not_found("bridge not found"))
     }
 
     /// Revoke a bridge. The browser then rotates the shared key, so what the

@@ -359,6 +359,15 @@ pub struct BridgeApproveRequest {
     pub bridge_id: String,
     pub wrapped_shared_key: String,
     pub shared_key_version: i64,
+    /// The name the person gave the bridge; absent keeps the one it asked with.
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BridgeRenameRequest {
+    pub label: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -385,6 +394,8 @@ pub struct BridgeSession {
     pub wrapped_shared_key: String,
     /// The newest bridge release, so an older bridge can tell its agent.
     pub latest_bridge_version: Option<String>,
+    /// What the person calls this bridge, so it names itself as they listed it.
+    pub label: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

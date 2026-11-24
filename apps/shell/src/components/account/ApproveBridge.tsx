@@ -6,6 +6,7 @@ import { Input } from "@/components/primitives/Input";
 import { PageHeader } from "@/components/primitives/PageHeader";
 import type { Bridge, BridgeRequest } from "@/lib/api/types";
 import { approvalSecretFor, forgetApprovalSecret, parseApprovalCode } from "@/lib/bridge-approval";
+import { BRIDGE_LABEL_MAX, bridgeLabelProblem, cleanBridgeLabel } from "@/lib/bridges/label";
 import { relativeTime } from "@/lib/format/datetime";
 import { transport } from "@/lib/transport";
 
@@ -37,6 +38,9 @@ type Stage =
  * (taken out of the address before this page starts), or from the whole code the
  * person types. Only the fingerprint is ever looked up. Without the secret nothing
  * is approved.
+ *
+ * The person names the bridge here, starting from the label it asked with, and
+ * it is listed under that name.
  */
 export function ApproveBridge() {
   const [params] = useSearchParams();
@@ -44,6 +48,8 @@ export function ApproveBridge() {
   const [code, setCode] = createSignal(initial);
   const [confirmation, setConfirmation] = createSignal("");
   const [stage, setStage] = createSignal<Stage>({ kind: "enter" });
+  // What the bridge will be listed as: the label it asked with, until changed.
+  const [name, setName] = createSignal("");
   // Still the code the link supplied, so the person has not typed it.
   const fromLink = () => initial !== "" && plain(code()) === plain(initial);
   // For the request on screen. Never in a stage: a stage's text can reach the page.
@@ -75,6 +81,7 @@ export function ApproveBridge() {
     setStage({ kind: "looking" });
     try {
       const request = await transport.bridges.find(parsed.fingerprint);
+      if (request) setName(request.label);
       setStage(request ? { kind: "found", request } : { kind: "missing" });
     } catch (err) {
       setStage({ kind: "failed", message: err instanceof Error ? err.message : String(err) });
@@ -82,9 +89,11 @@ export function ApproveBridge() {
   }
 
   async function approve(request: BridgeRequest) {
+    const label = cleanBridgeLabel(name());
+    if (label === null) return;
     setStage({ kind: "approving", request });
     try {
-      const bridge = await transport.bridges.approve(request, approvalSecret ?? "");
+      const bridge = await transport.bridges.approve(request, approvalSecret ?? "", label);
       forgetApprovalSecret();
       setStage({ kind: "approved", bridge });
     } catch (err) {
@@ -218,6 +227,38 @@ export function ApproveBridge() {
                       it.
                     </p>
                   </Show>
+                  <div class="flex flex-col gap-2">
+                    <label for="bridge-name" class="font-sans text-caption text-fg-tertiary">
+                      Name it
+                    </label>
+                    <Input
+                      value={name()}
+                      onInput={(e) => setName(e.currentTarget.value)}
+                      maxLength={BRIDGE_LABEL_MAX * 2}
+                      autocomplete="off"
+                      invalid={bridgeLabelProblem(name()) !== null}
+                      disabled={stage().kind === "approving"}
+                      id="bridge-name"
+                      data-testid="bridge-name"
+                    />
+                    <Show
+                      when={bridgeLabelProblem(name())}
+                      fallback={
+                        <span class="font-sans text-caption text-fg-tertiary">
+                          How it is listed in Settings. You can rename it there later.
+                        </span>
+                      }
+                    >
+                      {(problem) => (
+                        <span
+                          class="font-sans text-caption text-danger"
+                          data-testid="bridge-name-problem"
+                        >
+                          {problem()}
+                        </span>
+                      )}
+                    </Show>
+                  </div>
                   <p class="font-sans text-caption text-fg-secondary m-0 max-w-prose">
                     Approve only if this code matches the one your bridge shows. It will be able to
                     read the notes and folders you share with agents, and propose changes. Your
@@ -227,7 +268,7 @@ export function ApproveBridge() {
                   <div class="flex gap-3">
                     <Button
                       variant="primary"
-                      disabled={stage().kind === "approving"}
+                      disabled={stage().kind === "approving" || cleanBridgeLabel(name()) === null}
                       onClick={() => void approve(request())}
                     >
                       {stage().kind === "approving" ? "Approving…" : "Approve"}

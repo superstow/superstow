@@ -153,6 +153,17 @@ async fn approved_bridge(
     session: &str,
     account: &str,
 ) -> (BridgeKeyPair, String) {
+    approved_bridge_named(app, session, account, None).await
+}
+
+/// As `approved_bridge`, with the name the person gave it when approving it,
+/// if they gave one.
+async fn approved_bridge_named(
+    app: &axum::Router,
+    session: &str,
+    account: &str,
+    name: Option<&str>,
+) -> (BridgeKeyPair, String) {
     let pair = BridgeKeyPair::generate();
     let public = URL_SAFE_NO_PAD.encode(pair.public);
     let (status, created) = send(
@@ -184,19 +195,23 @@ async fn approved_bridge(
     assert_eq!(fingerprint(&relayed), fp);
     let wrap = seal_to(&relayed, &[0x5a; 32], &ad_for_bridge_wrap(account, 1)).unwrap();
     let request_id = created["request_id"].as_str().unwrap();
-    let (status, _) = send(
+    let mut approval = json!({
+        "bridge_id": format!("pair_{}", &public[..20]),
+        "wrapped_shared_key": wrap,
+        "shared_key_version": 1,
+    });
+    if let Some(name) = name {
+        approval["label"] = json!(name);
+    }
+    let (status, approved) = send(
         app,
         Method::POST,
         &format!("/api/v1/bridges/requests/{request_id}/approve"),
         Auth::Session(session),
-        Some(json!({
-            "bridge_id": format!("pair_{}", &public[..20]),
-            "wrapped_shared_key": wrap,
-            "shared_key_version": 1,
-        })),
+        Some(approval),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::OK, "{approved}");
 
     let poll = |secret: &str| json!({ "poll_secret": secret });
     let secret = created["poll_secret"].as_str().unwrap();
@@ -2632,4 +2647,215 @@ async fn a_bridge_session_names_the_latest_bridge() {
         me["latest_bridge_version"],
         json!(superstow_server::routes::bridge::LATEST_BRIDGE_VERSION)
     );
+}
+
+/// The bridge's id, from its token.
+fn bridge_id_of(token: &str) -> &str {
+    token.split('.').next().unwrap()
+}
+
+/// What the account's list of bridges calls `bridge_id`.
+async fn listed_label(app: &axum::Router, session: &str, bridge_id: &str) -> Value {
+    let (_, bridges) = send(
+        app,
+        Method::GET,
+        "/api/v1/bridges",
+        Auth::Session(session),
+        None,
+    )
+    .await;
+    bridges
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["bridge_id"] == json!(bridge_id))
+        .unwrap()["label"]
+        .clone()
+}
+
+async fn rename(
+    app: &axum::Router,
+    session: &str,
+    bridge_id: &str,
+    label: Value,
+) -> (StatusCode, Value) {
+    send(
+        app,
+        Method::PATCH,
+        &format!("/api/v1/bridges/{bridge_id}"),
+        Auth::Session(session),
+        Some(json!({ "label": label })),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_bridge_is_stored_under_the_name_given_at_approval() {
+    let db = test_pool().await;
+    let app = build_router(AppState::for_tests(db.clone()));
+    let (session, account) = signup(&app).await;
+    paid_until_2099(&db, &account).await;
+
+    // Named when approved, trimmed; the bridge learns the name from its session.
+    let (_, named) = approved_bridge_named(&app, &session, &account, Some("  work laptop ")).await;
+    assert_eq!(
+        listed_label(&app, &session, bridge_id_of(&named)).await,
+        json!("work laptop")
+    );
+    let me = session_as(&app, &named, None).await;
+    assert_eq!(me["label"], json!("work laptop"));
+
+    // No name given (an older page): the label the bridge asked with.
+    let (_, unnamed) = approved_bridge(&app, &session, &account).await;
+    assert_eq!(
+        listed_label(&app, &session, bridge_id_of(&unnamed)).await,
+        json!("test laptop")
+    );
+    assert_eq!(
+        session_as(&app, &unnamed, None).await["label"],
+        json!("test laptop")
+    );
+}
+
+#[tokio::test]
+async fn an_approval_with_an_unusable_name_is_refused() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    for name in [
+        String::new(),
+        "   ".into(),
+        "x".repeat(65),
+        "two\nlines".into(),
+    ] {
+        let pair = BridgeKeyPair::generate();
+        let public = URL_SAFE_NO_PAD.encode(pair.public);
+        let (_, created) = send(
+            &app,
+            Method::POST,
+            "/api/v1/bridge/requests",
+            Auth::None,
+            Some(json!({ "public_key": public, "label": "test laptop" })),
+        )
+        .await;
+        let wrap = seal_to(&pair.public, &[0x5a; 32], &ad_for_bridge_wrap(&account, 1)).unwrap();
+        let request_id = created["request_id"].as_str().unwrap();
+        let (status, body) = send(
+            &app,
+            Method::POST,
+            &format!("/api/v1/bridges/requests/{request_id}/approve"),
+            Auth::Session(&session),
+            Some(json!({
+                "bridge_id": format!("pair_{}", &public[..20]),
+                "wrapped_shared_key": wrap,
+                "shared_key_version": 1,
+                "label": name,
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name:?} {body}");
+    }
+    let (_, bridges) = send(
+        &app,
+        Method::GET,
+        "/api/v1/bridges",
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    assert_eq!(bridges, json!([]));
+}
+
+#[tokio::test]
+async fn the_owner_can_rename_a_bridge() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let id = bridge_id_of(&token);
+
+    let (status, body) = rename(&app, &session, id, json!("  desk  ")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["label"], json!("desk"));
+    assert_eq!(body["bridge_id"], json!(id));
+    assert_eq!(listed_label(&app, &session, id).await, json!("desk"));
+    // The bridge is told its new name.
+    assert_eq!(session_as(&app, &token, None).await["label"], json!("desk"));
+
+    // 64 characters is the most, counted as characters, not bytes.
+    let longest = "\u{e9}".repeat(64);
+    let (status, _) = rename(&app, &session, id, json!(longest)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed_label(&app, &session, id).await, json!(longest));
+}
+
+#[tokio::test]
+async fn a_rename_to_an_unusable_name_is_refused_and_changes_nothing() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let id = bridge_id_of(&token);
+    for label in [
+        json!(""),
+        json!("   "),
+        json!("x".repeat(65)),
+        json!("two\nlines"),
+        json!("tab\there"),
+        json!(null),
+        json!(7),
+    ] {
+        let (status, body) = rename(&app, &session, id, label.clone()).await;
+        assert!(status.is_client_error(), "{label} {status} {body}");
+    }
+    // Anything but the label is refused too.
+    let (status, _) = send(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/bridges/{id}"),
+        Auth::Session(&session),
+        Some(json!({ "label": "fine", "public_key": "x" })),
+    )
+    .await;
+    assert!(status.is_client_error());
+    assert_eq!(listed_label(&app, &session, id).await, json!("test laptop"));
+}
+
+#[tokio::test]
+async fn only_the_owner_can_rename_a_bridge_and_only_while_connected() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    let (other_session, _) = signup(&app).await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let id = bridge_id_of(&token);
+
+    // Someone else's bridge reads as missing, and so does one that never was.
+    let (status, _) = rename(&app, &other_session, id, json!("mine now")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = rename(&app, &session, "pair_nosuchbridge", json!("x")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // No session, no rename; and a bridge cannot rename itself.
+    for auth in [Auth::None, Auth::Bridge(&token)] {
+        let (status, _) = send(
+            &app,
+            Method::PATCH,
+            &format!("/api/v1/bridges/{id}"),
+            auth,
+            Some(json!({ "label": "x" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(listed_label(&app, &session, id).await, json!("test laptop"));
+
+    // A disconnected bridge keeps the name it had.
+    let (status, _) = send(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/bridges/{id}"),
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = rename(&app, &session, id, json!("after")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(listed_label(&app, &session, id).await, json!("test laptop"));
 }

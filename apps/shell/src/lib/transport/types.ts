@@ -201,8 +201,12 @@ export interface BridgesGateway {
    */
   find(code: string): Promise<BridgeRequest | null>;
   /** Approve it, with the approval secret the bridge gave this browser. The secret
-   *  goes in the sealed pin and tags each wrap, and is not sent. */
-  approve(request: BridgeRequest, approvalSecret: string): Promise<Bridge>;
+   *  goes in the sealed pin and tags each wrap, and is not sent. `label` is the name
+   *  the person gave it; without one it keeps the label it asked with. */
+  approve(request: BridgeRequest, approvalSecret: string, label?: string): Promise<Bridge>;
+  /** Rename a connected bridge. The name is plain text the server keeps; nothing
+   *  sealed changes. */
+  rename(bridgeId: string, label: string): Promise<Bridge>;
   /** Refuse it here: takes back any pin an unanswered approve left on. The deny
    *  itself is not sent. Anyone who has seen a bridge's code can find its request,
    *  so a deny the server honoured would let them turn the bridge away; it expires

@@ -251,6 +251,7 @@ export function createApiClient(config: ApiClientConfig) {
         bridgeId: string,
         wrappedSharedKey: string,
         sharedKeyVersion: number,
+        label?: string,
       ) =>
         request<Bridge>(
           "POST",
@@ -259,9 +260,12 @@ export function createApiClient(config: ApiClientConfig) {
             bridge_id: bridgeId,
             wrapped_shared_key: wrappedSharedKey,
             shared_key_version: sharedKeyVersion,
+            ...(label === undefined ? {} : { label }),
           },
           LOCKED_WRITE_TIMEOUT_MS,
         ),
+      rename: (bridgeId: string, label: string) =>
+        request<Bridge>("PATCH", `/bridges/${encodeURIComponent(bridgeId)}`, { label }),
       revoke: (bridgeId: string) =>
         request<void>(
           "DELETE",
