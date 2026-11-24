@@ -31,12 +31,23 @@ export function isHiddenPath(path: string): boolean {
  * Split candidate markdown files into kept and hidden. With `keepsTopFolder`,
  * the first path segment is a folder the user chose by name, so a dot at the
  * start of its own name does not hide it; hidden folders inside it still do.
+ * A path in `listed` (an export manifest's notes) is never hidden: it was a
+ * note in the account it was exported from, not another tool's hidden file.
  */
-function select(candidates: ImportFile[], keepsTopFolder: boolean): ImportSelection {
+function select(
+  candidates: ImportFile[],
+  keepsTopFolder: boolean,
+  listed: ReadonlySet<string> = new Set(),
+): ImportSelection {
   const files = candidates.filter(
-    (f) => !isHiddenPath(keepsTopFolder ? belowTopFolder(f.path) : f.path),
+    (f) => listed.has(f.path) || !isHiddenPath(keepsTopFolder ? belowTopFolder(f.path) : f.path),
   );
   return { files, hidden: candidates.length - files.length };
+}
+
+/** The file paths an export manifest lists, as the export zip names them. */
+function listedPaths(manifest: ExportManifest): Set<string> {
+  return new Set(manifest.notes.map((entry) => `${entry.path}.md`));
 }
 
 /**
@@ -48,7 +59,8 @@ function select(candidates: ImportFile[], keepsTopFolder: boolean): ImportSelect
  * directly in it, that folder is dropped so the paths match the manifest again.
  * The export itself has its manifest at the zip root and is never stripped.
  * A kept top folder is treated like a picked folder: a dot at the start of
- * its own name does not hide it.
+ * its own name does not hide it. A note the manifest lists is never skipped
+ * as hidden, so an export restores in full.
  */
 export function readImportArchive(
   bytes: Uint8Array,
@@ -77,10 +89,14 @@ export function readImportArchive(
     if (MD.test(name)) files.push({ path: name.replace(/^\/+/, ""), text: decoder.decode(data) });
   }
   const root = sharedTopFolder(files.map((f) => f.path));
-  if (root === null) return { ...select(files, false), manifest };
-  if (root !== manifestFolder) return { ...select(files, true), manifest };
-  const rooted = files.map((f) => ({ ...f, path: f.path.slice(root.length + 1) }));
-  return { ...select(rooted, false), manifest };
+  if (root !== null && root === manifestFolder && manifest !== null) {
+    const rooted = files.map((f) => ({ ...f, path: f.path.slice(root.length + 1) }));
+    return { ...select(rooted, false, listedPaths(manifest)), manifest };
+  }
+  // Manifest paths are relative to its own folder, so they name these paths
+  // only when the manifest sits at the zip root.
+  const listed = manifest !== null && manifestFolder === "" ? listedPaths(manifest) : undefined;
+  return { ...select(files, root !== null, listed), manifest };
 }
 
 /**

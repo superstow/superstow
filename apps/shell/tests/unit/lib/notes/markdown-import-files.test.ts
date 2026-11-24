@@ -103,6 +103,39 @@ describe("readImportArchive", () => {
     expect(hidden).toBe(1);
   });
 
+  it("imports a note an export's manifest lists, even under a dot-named folder", () => {
+    const zip = zipSync({
+      ".notes/top.md": enc.encode("listed"),
+      "work/plan.md": enc.encode("listed too"),
+      ".trash/x.md": enc.encode("not listed"),
+      "manifest.json": enc.encode(
+        JSON.stringify({
+          version: 1,
+          notes: [
+            { id: "a", path: ".notes/top", refs: {} },
+            { id: "b", path: "work/plan", refs: {} },
+          ],
+        }),
+      ),
+    });
+    const { files, hidden } = readImportArchive(zip);
+    expect(files.map((f) => f.path).sort()).toEqual([".notes/top.md", "work/plan.md"]);
+    expect(hidden).toBe(1);
+  });
+
+  it("imports a listed dot-named note from an export re-zipped in a folder", () => {
+    const zip = zipSync({
+      "my-export/.notes/top.md": enc.encode("listed"),
+      "my-export/.trash/x.md": enc.encode("not listed"),
+      "my-export/manifest.json": enc.encode(
+        JSON.stringify({ version: 1, notes: [{ id: "a", path: ".notes/top", refs: {} }] }),
+      ),
+    });
+    const { files, hidden } = readImportArchive(zip);
+    expect(files.map((f) => f.path)).toEqual([".notes/top.md"]);
+    expect(hidden).toBe(1);
+  });
+
   it("keeps the top folder when its manifest.json is not a superstow export", () => {
     const zip = zipSync({
       "vault/plan.md": enc.encode("a"),
