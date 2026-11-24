@@ -10,7 +10,7 @@
 //!   queries filter on the note's level and key, not on anything the bridge
 //!   sends.
 //! - **The signed-in browser** (the normal session): find a request by its
-//!   fingerprint, approve it, list and revoke bridges. There is no deny: a
+//!   fingerprint, approve it, list, rename and revoke bridges. There is no deny: a
 //!   request belongs to no account until one approves it, and anyone who has
 //!   seen the code can find it, so a deny from them must not reach the bridge.
 //!   The browser just drops a request it refuses, and it expires.
@@ -39,8 +39,8 @@ use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::wire::{
     Bridge, BridgeApproveRequest, BridgeCreateRequest, BridgeCreated, BridgePoll,
-    BridgePollRequest, BridgeProposalResult, BridgeRequestView, BridgeSession, SharedDoc,
-    SharedHeads, SharedNote, SharedSnapshot,
+    BridgePollRequest, BridgeProposalResult, BridgeRenameRequest, BridgeRequestView, BridgeSession,
+    SharedDoc, SharedHeads, SharedNote, SharedSnapshot,
 };
 
 /// The newest bridge release, announced to bridges in their session so an
@@ -199,6 +199,7 @@ pub async fn session(Extension(ctx): Extension<BridgeContext>) -> ApiResult<Json
         shared_key_version: ctx.bridge.shared_key_version.unwrap_or(0),
         wrapped_shared_key: wrapped,
         latest_bridge_version: Some(LATEST_BRIDGE_VERSION.to_string()),
+        label: ctx.bridge.label,
     }))
 }
 
@@ -412,6 +413,7 @@ pub async fn approve(
             &req.bridge_id,
             &req.wrapped_shared_key,
             req.shared_key_version,
+            req.label.as_deref(),
         )
         .await?;
     Ok(Json(view(bridge)))
@@ -424,6 +426,20 @@ pub async fn list(
 ) -> ApiResult<Json<Vec<Bridge>>> {
     let rows = state.engine.list_bridges(&ctx.account_id).await?;
     Ok(Json(rows.into_iter().map(view).collect()))
+}
+
+/// `PATCH /api/v1/bridges/:id`: rename one of the account's connected bridges.
+pub async fn rename(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    Path(bridge_id): Path<String>,
+    Json(req): Json<BridgeRenameRequest>,
+) -> ApiResult<Json<Bridge>> {
+    let bridge = state
+        .engine
+        .rename_bridge(&ctx.account_id, &bridge_id, &req.label)
+        .await?;
+    Ok(Json(view(bridge)))
 }
 
 /// `DELETE /api/v1/bridges/:id`. The browser rotates the shared key after.

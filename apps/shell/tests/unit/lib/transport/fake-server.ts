@@ -487,7 +487,7 @@ export function installFakeServer(initialKdf: KdfParams) {
       approved.add(r.request_id);
       const bridge = {
         bridge_id: bridgeId,
-        label: r.label,
+        label: typeof body?.label === "string" ? body.label.trim() : r.label,
         public_key: r.public_key,
         fingerprint: r.fingerprint,
         shared_key_version: sharedKeyVersion,
@@ -496,6 +496,21 @@ export function installFakeServer(initialKdf: KdfParams) {
       };
       bridges.push(bridge);
       return json(200, { ...bridge, created_at: STAMP, last_used_at: null });
+    }
+    const renameId = path.match(/^\/bridges\/([^/]+)$/)?.[1];
+    if (renameId && method === "PATCH") {
+      const b = bridges.find((x) => x.bridge_id === renameId);
+      if (!b || b.revoked_at !== null)
+        return json(404, { code: "not_found", message: "bridge not found" });
+      const label = typeof body?.label === "string" ? body.label.trim() : "";
+      if (label === "" || [...label].length > 64) {
+        return json(400, {
+          code: "invalid_input",
+          message: "label must be 1 to 64 printable characters",
+        });
+      }
+      b.label = label;
+      return json(200, { ...b, created_at: STAMP, last_used_at: null });
     }
     const revokeId = path.match(/^\/bridges\/([^/]+)$/)?.[1];
     if (revokeId && method === "DELETE") {

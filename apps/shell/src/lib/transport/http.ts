@@ -1314,7 +1314,7 @@ export function createHttpTransport({
       );
     },
 
-    async approve(request: BridgeRequest, approvalSecret: string): Promise<Bridge> {
+    async approve(request: BridgeRequest, approvalSecret: string, label?: string): Promise<Bridge> {
       const pk = decodePublicKey(request.public_key);
       if (pk === null || fingerprintOf(pk) !== request.fingerprint) {
         throw new Error("This bridge's key does not match its code. Nothing was shared.");
@@ -1352,6 +1352,7 @@ export function createHttpTransport({
                 pin.bridge_id,
                 sealed.wrapped,
                 sealed.version,
+                label,
               );
             } catch (err) {
               refused = err instanceof ApiErrorResponse && err.status < 500;
@@ -1427,6 +1428,8 @@ export function createHttpTransport({
       }
       return landed.length > 0 ? "disconnected" : "denied";
     },
+
+    rename: (bridgeId, label) => api.bridges.rename(bridgeId, label),
 
     resecureChoices: () => vault.resecureChoices(),
 

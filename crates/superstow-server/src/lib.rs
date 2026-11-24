@@ -83,7 +83,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/proposals/:id/undo", post(routes::proposals::undo))
         .route("/api/v1/ws", get(ws::handler))
         .route("/api/v1/bridges", get(routes::bridge::list))
-        .route("/api/v1/bridges/:id", delete(routes::bridge::revoke))
+        .route(
+            "/api/v1/bridges/:id",
+            delete(routes::bridge::revoke).patch(routes::bridge::rename),
+        )
         .route(
             "/api/v1/bridges/requests",
             get(routes::bridge::find_requests),

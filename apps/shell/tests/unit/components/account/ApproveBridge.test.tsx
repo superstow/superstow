@@ -121,8 +121,52 @@ describe("ApproveBridge", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(screen.getByTestId("bridge-approved")).toBeInTheDocument());
-    expect(bridges.approve).toHaveBeenCalledWith(request, SECRET);
+    expect(bridges.approve).toHaveBeenCalledWith(request, SECRET, "bridge on laptop");
     expect(approvalSecretFor("KG48S-00QZX")).toBeNull();
+  });
+
+  it("names the bridge as the person chooses, starting from the label it asked with", async () => {
+    openedByLink("KG48S-00QZX");
+    renderAt("/connect?code=KG48S-00QZX");
+    confirmCode("00QZX");
+    await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
+
+    const name = screen.getByLabelText("Name it");
+    expect(name).toHaveValue("bridge on laptop");
+    fireEvent.input(name, { target: { value: "  work laptop " } });
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+
+    await waitFor(() => expect(screen.getByTestId("bridge-approved")).toBeInTheDocument());
+    expect(bridges.approve).toHaveBeenCalledWith(request, SECRET, "work laptop");
+  });
+
+  it("will not approve under a name the server would refuse, and says why", async () => {
+    openedByLink("KG48S-00QZX");
+    renderAt("/connect?code=KG48S-00QZX");
+    confirmCode("00QZX");
+    await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
+
+    fireEvent.input(screen.getByLabelText("Name it"), { target: { value: "   " } });
+
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+    expect(screen.getByTestId("bridge-name-problem")).toHaveTextContent("Give the bridge a name.");
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    expect(bridges.approve).not.toHaveBeenCalled();
+  });
+
+  it("the name field is described by its hint, or by why the name will not do", async () => {
+    openedByLink("KG48S-00QZX");
+    renderAt("/connect?code=KG48S-00QZX");
+    confirmCode("00QZX");
+    await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
+
+    const name = screen.getByLabelText("Name it");
+    expect(name).not.toHaveAttribute("aria-invalid", "true");
+    expect(name).toHaveAccessibleDescription(/How it is listed in Settings/);
+
+    fireEvent.input(name, { target: { value: "x".repeat(65) } });
+    expect(name).toHaveAttribute("aria-invalid", "true");
+    expect(name).toHaveAccessibleDescription(/64 characters/);
   });
 
   it("a whole typed code: only the fingerprint is looked up, and the secret goes to the approve", async () => {
@@ -136,7 +180,7 @@ describe("ApproveBridge", () => {
     expect(bridges.find).toHaveBeenCalledWith("KG48S-00QZX");
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(screen.getByTestId("bridge-approved")).toBeInTheDocument());
-    expect(bridges.approve).toHaveBeenCalledWith(request, SECRET);
+    expect(bridges.approve).toHaveBeenCalledWith(request, SECRET, "bridge on laptop");
   });
 
   it("the code alone, typed or from a link with no secret, looks nothing up", async () => {

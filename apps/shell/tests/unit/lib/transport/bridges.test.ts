@@ -192,6 +192,37 @@ describe("bridges in the web transport", () => {
     return transport.bridges.approve(r as NonNullable<typeof r>, APPROVAL_SECRET);
   }
 
+  it("stores a bridge under the name given at approval, and renames it", async () => {
+    const k = bridgeKey(0x31);
+    server.addBridgeRequest({
+      request_id: "breq_named",
+      public_key: k.b64,
+      fingerprint: k.fingerprint,
+      label: "bridge on laptop",
+    });
+    const r = await transport.bridges.find(k.fingerprint);
+    const bridge = await transport.bridges.approve(
+      r as NonNullable<typeof r>,
+      APPROVAL_SECRET,
+      "work laptop",
+    );
+    expect(bridge.label).toBe("work laptop");
+    expect((await transport.bridges.list()).map((b) => b.label)).toEqual(["work laptop"]);
+
+    const wrapBefore = server.bridges[0]?.wrapped;
+    const renamed = await transport.bridges.rename(bridge.bridge_id, "desk");
+    expect(renamed.label).toBe("desk");
+    expect((await transport.bridges.list()).map((b) => b.label)).toEqual(["desk"]);
+    // A name is plain text the server keeps: renaming seals nothing.
+    expect(server.bridges[0]?.wrapped).toBe(wrapBefore);
+    expect(server.sharedKeyVersion()).toBe(1);
+  });
+
+  it("without a name, a bridge keeps the label it asked with", async () => {
+    const bridge = await approve(0x32, "breq_unnamed");
+    expect(bridge.label).toBe("breq_unnamed");
+  });
+
   it("never saves a note's text under a shared key older than this session used", async () => {
     const note = await transport.notes.createNote({ body: "shared body", path: "work/a" });
     await transport.folders.settings.set("work", "shared");
