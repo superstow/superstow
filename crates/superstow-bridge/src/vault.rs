@@ -144,6 +144,8 @@ pub struct Vault {
     bodies: HashMap<String, (String, String)>,
     /// The newest bridge release, as the session named it.
     latest_bridge_version: Option<String>,
+    /// What this bridge is called in superstow, as the session named it.
+    label: Option<String>,
 }
 
 impl Vault {
@@ -204,12 +206,18 @@ impl Vault {
             rules_floor: 0,
             bodies: HashMap::new(),
             latest_bridge_version: session.latest_bridge_version,
+            label: session.label,
         })
     }
 
     /// The newest bridge release the server named, if it named one.
     pub fn latest_bridge_version(&self) -> Option<&str> {
         self.latest_bridge_version.as_deref()
+    }
+
+    /// What this bridge is called in superstow, if the server said.
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
     }
 
     /// Start from the highest rules version an earlier run opened.

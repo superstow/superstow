@@ -109,6 +109,10 @@ pub struct BridgeSession {
     /// The newest bridge release; an older server names none.
     #[serde(default)]
     pub latest_bridge_version: Option<String>,
+    /// What this bridge is called in superstow, which the person chose when
+    /// approving it or renamed it to since; an older server names none.
+    #[serde(default)]
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
