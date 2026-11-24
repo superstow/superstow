@@ -5,7 +5,7 @@
 
 import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TopBar } from "@/components/chrome/TopBar";
 import { WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
 import { takeNewNote } from "@/lib/notes/new-note";
@@ -14,7 +14,7 @@ import { _resetPendingCountForTests } from "@/lib/proposals/pending-count";
 import { WORKSPACE_HOME } from "@/lib/routes";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
-import { seed } from "../../../support/fake-transport";
+import { seed, store } from "../../../support/fake-transport";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 import { createWorkspaceUi } from "../../../support/workspace-ui";
 
@@ -27,6 +27,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   sessionStore.signOut();
   lockForTest();
 });
@@ -69,6 +70,34 @@ describe("TopBar", () => {
       { timeout: 3000 },
     );
     expect(chip).toHaveAttribute("href", "/reviewing");
+    expect(chip).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("keeps the review entry with an empty queue, disabled and saying so", async () => {
+    store.proposals.clear();
+    renderBar();
+    const chip = await screen.findByRole(
+      "button",
+      { name: "Nothing to review" },
+      { timeout: 3000 },
+    );
+    expect(chip).toHaveAttribute("aria-disabled", "true");
+    expect(chip).toHaveAttribute("title", "The review queue is empty");
+    expect(screen.queryByRole("link", { name: /review/ })).toBeNull();
+  });
+
+  it("claims nothing about the queue until the count has loaded", async () => {
+    let settle: (rows: never[]) => void = () => {};
+    vi.spyOn(transport.proposals, "list").mockReturnValue(
+      new Promise((resolve) => {
+        settle = resolve;
+      }),
+    );
+    renderBar();
+    expect(screen.queryByText("Nothing to review")).toBeNull();
+    expect(screen.queryByText(/to review$/)).toBeNull();
+    settle([]);
+    expect(await screen.findByText("Nothing to review")).toBeInTheDocument();
   });
 
   it("toggles the explorer and says which way it will go", () => {

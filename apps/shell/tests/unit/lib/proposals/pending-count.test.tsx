@@ -22,12 +22,14 @@ describe("usePendingCount", () => {
       .spyOn(transport.proposals, "list")
       .mockImplementation(() => new Promise((resolve) => releases.push(resolve)));
 
-    const reader: { count?: () => number } = {};
+    const reader: { count?: () => number | null } = {};
     render(() => {
       reader.count = usePendingCount();
       return null;
     });
     expect(list).toHaveBeenCalledTimes(1);
+    // Not known yet: no claim that the queue is empty.
+    expect(reader.count?.()).toBeNull();
 
     // A proposal arrives while the first list is still on its way: that list
     // may not include it, so a second fetch must follow.
@@ -35,6 +37,7 @@ describe("usePendingCount", () => {
     expect(list).toHaveBeenCalledTimes(1);
     releases[0]?.([]);
     await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    expect(reader.count?.()).toBe(0);
     releases[1]?.([{} as Proposal]);
     await vi.waitFor(() => expect(reader.count?.()).toBe(1));
   });

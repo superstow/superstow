@@ -156,6 +156,13 @@
 .topbar-chip--accent:hover {
   color: var(--color-text);
 }
+/* The review entry with nothing waiting: still there, but quiet and inert. */
+.topbar-chip--empty {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--ink-08);
+  color: var(--color-text-tertiary);
+  cursor: default;
+}
 .topbar-chip__dot {
   width: 6px;
   height: 6px;
