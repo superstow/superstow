@@ -29,15 +29,17 @@ export function SettingsCard(props: {
   const content = children(() => props.children);
   return (
     <Card elevation="flat" class="gap-5" id={props.id} data-testid={props["data-testid"]}>
-      <div class="flex items-start justify-between gap-4">
-        <div class="flex flex-col gap-1 min-w-0">
-          <h3 class="m-0 font-sans font-medium text-body text-fg">{props.title}</h3>
-          <Show when={description()}>
-            <p class="m-0 font-sans text-caption text-fg-tertiary">{description()}</p>
+      {/* The description runs under the title row, not beside the actions,
+          so it spans the card like the content below it. */}
+      <div class="flex flex-col gap-1 min-w-0">
+        <div class="flex items-center justify-between gap-4">
+          <h3 class="m-0 font-sans font-medium text-body text-fg min-w-0">{props.title}</h3>
+          <Show when={actions()}>
+            <div class="flex items-center gap-2 shrink-0">{actions()}</div>
           </Show>
         </div>
-        <Show when={actions()}>
-          <div class="flex items-center gap-2 shrink-0">{actions()}</div>
+        <Show when={description()}>
+          <p class="m-0 font-sans text-caption text-fg-tertiary">{description()}</p>
         </Show>
       </div>
       <Show when={content()}>
