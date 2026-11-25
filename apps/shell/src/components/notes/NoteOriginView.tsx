@@ -1,6 +1,19 @@
 import { Show } from "solid-js";
+import type { AgentProvenance } from "@/lib/api/types";
 import { shortSessionId } from "@/lib/format/id";
 import type { NoteOrigin } from "@/lib/notes/origin";
+
+/** "from <bridge> · <model> · <session>", each part only once it is known. */
+function agentLine(from: string | null, provenance: AgentProvenance): string {
+  const sessionId = provenance.session_id;
+  return [
+    from === null ? null : `from ${from}`,
+    provenance.model,
+    sessionId ? shortSessionId(sessionId) : null,
+  ]
+    .filter((part): part is string => !!part)
+    .join(" · ");
+}
 
 /**
  * Where a note came from, as the frontmatter column shows it: "from <bridge>
@@ -25,12 +38,14 @@ export function NoteOriginView(props: { readonly origin: NoteOrigin }) {
         >
           {(agent) => (
             <>
-              <dd class="m-0 font-mono text-[12px] text-fg-secondary">
-                from {agent().from}
-                <Show when={agent().provenance.model}>{(m) => <span> · {m()}</span>}</Show>
-                <Show when={agent().provenance.session_id}>
-                  {(s) => <span> · {shortSessionId(s())}</span>}
-                </Show>
+              {/* While the bridge's name is looked up, the line leaves "from"
+                  out and says it is busy, rather than ending on a lone "from". */}
+              <dd
+                class="m-0 font-mono text-[12px] text-fg-secondary"
+                data-testid="note-origin-line"
+                aria-busy={agent().from === null ? "true" : undefined}
+              >
+                {agentLine(agent().from, agent().provenance)}
               </dd>
               <Show when={agent().provenance.prompt_hint}>
                 {(h) => (

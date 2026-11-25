@@ -228,6 +228,46 @@ describe("NoteRightPane (referenced by)", () => {
     expect(line).not.toContain("disconnected");
   });
 
+  it("leaves no dangling 'from' while the bridge's name is still loading", async () => {
+    // A list that never settles: the drawer is still looking the bridge up.
+    const list = vi.spyOn(transport.pairings, "list").mockReturnValue(new Promise<never>(() => {}));
+    onTestFinished(() => list.mockRestore());
+    renderPane(() => (
+      <NoteRightPane
+        frontmatter={{}}
+        noteId="note-x"
+        origin={{ pairing_id: "pair-001", model: "claude-opus-4.8" }}
+        onChange={() => {}}
+        onClose={() => {}}
+      />
+    ));
+    await waitFor(() => expect(list).toHaveBeenCalled());
+    const line = screen.getByTestId("note-origin-line");
+    // Assistive tech is told the value is still coming, and hears no lone "from".
+    expect(line.getAttribute("aria-busy")).toBe("true");
+    expect(line.textContent).not.toMatch(/\bfrom\b/);
+    expect(line.textContent).toBe("claude-opus-4.8");
+    expect(line.textContent).not.toContain("pair-001");
+  });
+
+  it("marks the origin line settled once the bridge's name arrives", async () => {
+    renderPane(() => (
+      <NoteRightPane
+        frontmatter={{}}
+        noteId="note-x"
+        origin={{ pairing_id: "pair-001", model: "claude-opus-4.8" }}
+        onChange={() => {}}
+        onClose={() => {}}
+      />
+    ));
+    await waitFor(() =>
+      expect(screen.getByTestId("note-origin-line").textContent).toBe(
+        "from Claude Code (dev) · claude-opus-4.8",
+      ),
+    );
+    expect(screen.getByTestId("note-origin-line").getAttribute("aria-busy")).toBeNull();
+  });
+
   it("shows the session id on the origin line when the model is absent", async () => {
     renderPane(() => (
       <NoteRightPane

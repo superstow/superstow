@@ -34,7 +34,7 @@ export function bridgeName(pairingId: string, lookup: BridgeLookup): string | nu
   if (lookup.state === "loading") return null;
   if (lookup.state === "failed") return UNKNOWN_BRIDGE;
   const pairing = lookup.pairings.find((p) => p.pairing_id === pairingId);
-  return pairing && pairing.revoked_at === null ? pairing.label : DISCONNECTED_BRIDGE;
+  return pairing && !pairing.revoked_at ? pairing.label : DISCONNECTED_BRIDGE;
 }
 
 /**
