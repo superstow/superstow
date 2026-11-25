@@ -1,8 +1,11 @@
 import { createEffect, createSignal, createUniqueId, type JSX, onCleanup, Show } from "solid-js";
+import { isDialogOpen } from "@/lib/keyboard/registry";
 
 type InfoTipProps = {
   /** The button's accessible name and the explanation's, e.g. "About frontmatter". */
   label: string;
+  /** True while whatever holds the tip is hidden (a closed drawer); closes it. */
+  hostHidden?: boolean;
   children: JSX.Element;
 };
 
@@ -10,9 +13,9 @@ type InfoTipProps = {
  * A small info button that shows a short explanation on click (a toggletip,
  * not a hover tooltip, so it works by touch and keyboard alike). It is a
  * disclosure: the button carries `aria-expanded` and `aria-controls`, and the
- * explanation follows it in reading order as a `note`. Escape (with focus on
- * the button), a press anywhere outside, and focus moving out of it (a Tab
- * into the field it would otherwise cover) close it.
+ * explanation follows it in reading order as a `note`. Escape (wherever focus
+ * is), a press anywhere outside, focus moving out of it (a Tab into the field
+ * it would otherwise cover) and its host being hidden close it.
  *
  * The explanation is positioned against the nearest positioned ancestor, so
  * the caller decides where it hangs (RightPane hangs it under its header).
@@ -23,15 +26,20 @@ export function InfoTip(props: InfoTipProps) {
   let root: HTMLDivElement | undefined;
   let button: HTMLButtonElement | undefined;
 
-  // Native listener, not Solid's delegated one, so stopping the event here
-  // keeps it from the shell's document listener: Escape closes the tip and
-  // leaves a narrow screen's drawer open.
+  // Escape closes the open tip wherever focus is: a click on the
+  // explanation's text leaves focus on the body, outside the tip. The window
+  // capture listener runs before any other key handler and stops the event,
+  // so this Escape closes only the tip and leaves a narrow screen's drawer
+  // (which the shell closes on Escape) open. A dialog above the tip keeps
+  // its own Escape. Focus returns to the button unless it is somewhere else
+  // on purpose.
   function onKeyDown(e: KeyboardEvent) {
-    if (e.key !== "Escape" || !open()) return;
+    if (e.key !== "Escape" || isDialogOpen()) return;
     e.preventDefault();
     e.stopPropagation();
     setOpen(false);
-    button?.focus();
+    const active = document.activeElement;
+    if (!active || active === document.body || root?.contains(active)) button?.focus();
   }
 
   // Close once keyboard focus leaves, so the tip never hides the field the
@@ -43,21 +51,29 @@ export function InfoTip(props: InfoTipProps) {
   }
 
   createEffect(() => {
+    if (props.hostHidden) setOpen(false);
+  });
+
+  createEffect(() => {
     if (!open()) return;
     const onPointerDown = (e: PointerEvent) => {
       if (e.target instanceof Node && root?.contains(e.target)) return;
       setOpen(false);
     };
     document.addEventListener("pointerdown", onPointerDown, true);
-    onCleanup(() => document.removeEventListener("pointerdown", onPointerDown, true));
+    window.addEventListener("keydown", onKeyDown, true);
+    onCleanup(() => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    });
   });
 
   return (
-    <div ref={root} class="inline-flex" on:keydown={onKeyDown} on:focusout={onFocusOut}>
+    <div ref={root} class="inline-flex" on:focusout={onFocusOut}>
       <button
         ref={button}
         type="button"
-        class="inline-flex p-[5px] -my-[5px] rounded-sm bg-transparent border-none text-fg-tertiary cursor-pointer transition-colors duration-fast ease-superstow hover:text-fg aria-expanded:text-fg-secondary focus-ring"
+        class="inline-flex p-[5px] -my-px rounded-sm bg-transparent border-none text-fg-tertiary cursor-pointer transition-colors duration-fast ease-superstow hover:text-fg aria-expanded:text-fg-secondary focus-ring"
         aria-label={props.label}
         aria-expanded={open()}
         aria-controls={panelId}

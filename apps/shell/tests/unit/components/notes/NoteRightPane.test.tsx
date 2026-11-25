@@ -4,7 +4,7 @@
  */
 
 import { MemoryRouter, Route } from "@solidjs/router";
-import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
@@ -358,8 +358,19 @@ describe("NoteRightPane (header)", () => {
     const tip = screen.getByRole("note", { name: "About frontmatter" }).textContent ?? "";
     expect(tip).toContain("YAML");
     expect(tip).toContain("plain markdown");
-    expect(tip).toContain("status");
-    expect(tip).toContain("referenced by");
     expect(tip).toContain("Tip:");
+  });
+
+  it("ties the meta line and referenced by to a saved note, true in the review rail too", () => {
+    renderPane(() => <NoteRightPane frontmatter={{}} onChange={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "About frontmatter" }));
+    const tip = screen.getByRole("note", { name: "About frontmatter" });
+    expect(tip.textContent).toContain(
+      "Once a note is saved, Superstow shows its status and date on the line above the title",
+    );
+    // The section's name is set apart from the sentence, as the drawer shows it.
+    const label = within(tip).getByText("referenced by");
+    expect(label.tagName).toBe("SPAN");
+    expect(label).toHaveClass("font-mono");
   });
 });

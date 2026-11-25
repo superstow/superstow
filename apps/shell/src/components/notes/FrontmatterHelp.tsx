@@ -5,6 +5,8 @@
  */
 export function FrontmatterHelp() {
   const key = "font-mono text-[11.5px] text-fg";
+  // As the drawer's own "referenced by" heading shows it, so it reads as a name.
+  const label = "font-mono text-[10.5px] tracking-[0.04em] text-fg";
   return (
     <>
       <p class="m-0">
@@ -13,11 +15,11 @@ export function FrontmatterHelp() {
         markdown files.
       </p>
       <p class="m-0">
-        Superstow shows <code class={key}>status</code> and <code class={key}>date</code> on the
-        line above the title. <code class={key}>project</code>, <code class={key}>parent</code>,{" "}
+        <code class={key}>project</code>, <code class={key}>parent</code>,{" "}
         <code class={key}>supersedes</code> and <code class={key}>related</code> link to another
-        note by its id. Once a note is saved, the notes that link to it are listed under referenced
-        by.
+        note by its id. Once a note is saved, Superstow shows its <code class={key}>status</code>{" "}
+        and <code class={key}>date</code> on the line above the title, and lists the notes that link
+        to it under <span class={label}>referenced by</span>.
       </p>
       <p class="m-0">
         Tip: reuse the same short keys across your notes. Agents search frontmatter along with the

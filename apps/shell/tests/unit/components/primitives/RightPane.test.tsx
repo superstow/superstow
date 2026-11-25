@@ -7,6 +7,7 @@
 import { fireEvent, render, screen } from "@solidjs/testing-library";
 import { describe, expect, it } from "vitest";
 import { RightPane } from "@/components/primitives/RightPane";
+import { createWorkspaceUi, renderWithUi } from "../../../support/workspace-ui";
 
 function renderPane() {
   return render(() => (
@@ -80,6 +81,64 @@ describe("RightPane", () => {
     expect(document.activeElement).toBe(infoButton());
     // The shell closes a narrow-screen drawer on Escape; the tip goes first.
     expect(reachedDocument).toBe(false);
+  });
+
+  it("closes on Escape when focus is outside it, and only the tip closes", () => {
+    renderPane();
+    fireEvent.click(infoButton());
+    // A click on the explanation's own text leaves focus on the page body.
+    infoButton().blur();
+    expect(document.activeElement).toBe(document.body);
+    let reachedDocument = false;
+    const onDocKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") reachedDocument = true;
+    };
+    document.addEventListener("keydown", onDocKey);
+    try {
+      fireEvent.keyDown(document.body, { key: "Escape" });
+    } finally {
+      document.removeEventListener("keydown", onDocKey);
+    }
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
+    expect(infoButton()).toHaveAttribute("aria-expanded", "false");
+    expect(document.activeElement).toBe(infoButton());
+    // A narrow screen's drawer stays open: the shell never sees this Escape.
+    expect(reachedDocument).toBe(false);
+  });
+
+  it("lets Escape through once the tip is closed", () => {
+    renderPane();
+    let reachedDocument = false;
+    const onDocKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") reachedDocument = true;
+    };
+    document.addEventListener("keydown", onDocKey);
+    try {
+      fireEvent.keyDown(document.body, { key: "Escape" });
+    } finally {
+      document.removeEventListener("keydown", onDocKey);
+    }
+    expect(reachedDocument).toBe(true);
+  });
+
+  it("closes the tip when the drawer closes", () => {
+    const ui = createWorkspaceUi();
+    ui.setInfoOpen(true);
+    renderWithUi(ui, () => (
+      <RightPane label="Frontmatter" info={<p>What frontmatter is.</p>}>
+        body
+      </RightPane>
+    ));
+    fireEvent.click(infoButton());
+    expect(screen.getByRole("note")).toBeInTheDocument();
+
+    ui.setInfoOpen(false);
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
+
+    // Reopened, the drawer shows its fields, not a tip left over from before.
+    ui.setInfoOpen(true);
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
+    expect(infoButton()).toHaveAttribute("aria-expanded", "false");
   });
 
   it("closes on a press outside it", () => {
