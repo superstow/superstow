@@ -388,7 +388,6 @@ export function NoteReadView(props: Props) {
                 origin={metadata()?.origin}
                 imported={metadata()?.imported}
                 onChange={saveMetadata}
-                onClose={() => ui?.setInfoOpen(false)}
               />
             </Show>
           </Portal>

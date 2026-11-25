@@ -69,7 +69,7 @@ afterEach(() => {
 });
 
 describe("ReviewEditorPanel frontmatter rail", () => {
-  it("shows the proposed frontmatter as YAML and closes through the drawer", async () => {
+  it("shows the proposed frontmatter as YAML and closes through the toolbar toggle", async () => {
     await unlockForTest();
     seedProposal();
     const { ui } = renderAtInShell("prop-fm");
@@ -82,7 +82,9 @@ describe("ReviewEditorPanel frontmatter rail", () => {
     // Whatever the agent wrote is visible as written, not sanitised away.
     expect(area.value).toContain("2026-09-05T23:30:18.021Z");
 
-    fireEvent.click(screen.getByRole("button", { name: "Collapse pane" }));
+    // The rail has no close control of its own; the toggle that opened it closes it.
+    expect(screen.queryByRole("button", { name: /collapse/i })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("edit-frontmatter"));
     await waitFor(() => expect(ui.infoOpen()).toBe(false));
     expect(screen.queryByTestId("review-frontmatter-yaml")).not.toBeInTheDocument();
   });

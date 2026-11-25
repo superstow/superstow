@@ -1,5 +1,6 @@
 import { useNavigate } from "@solidjs/router";
 import { createMemo, createResource, For, Show } from "solid-js";
+import { FrontmatterHelp } from "@/components/notes/FrontmatterHelp";
 import { FrontmatterYamlField } from "@/components/notes/FrontmatterYamlField";
 import { NoteOriginView } from "@/components/notes/NoteOriginView";
 import { RightPane } from "@/components/primitives/RightPane";
@@ -20,8 +21,6 @@ type Props = {
   imported?: true;
   /** Persist a frontmatter edit; a returned save reports its failure inline. */
   onChange: (next: Frontmatter) => unknown;
-  /** Hide the pane (the top bar's frontmatter toggle shows it again). */
-  onClose: () => void;
 };
 
 /**
@@ -56,7 +55,7 @@ export function NoteRightPane(props: Props) {
   );
 
   return (
-    <RightPane label="Frontmatter" onCollapse={props.onClose}>
+    <RightPane label="Frontmatter" info={<FrontmatterHelp />}>
       <FrontmatterYamlField frontmatter={props.frontmatter} onChange={props.onChange} />
 
       {/* ── referenced by (reverse lookup) ── */}

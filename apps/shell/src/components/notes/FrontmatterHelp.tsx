@@ -1,0 +1,27 @@
+/**
+ * What frontmatter is and how Superstow uses it, shown behind the info button
+ * in the frontmatter drawer (the note's and the review rail's). Each claim
+ * here is something the app does: keep it in step when that changes.
+ */
+export function FrontmatterHelp() {
+  const key = "font-mono text-[11.5px] text-fg";
+  return (
+    <>
+      <p class="m-0">
+        Frontmatter is the fields at the top of a note, one <code class={key}>key: value</code> per
+        line in YAML. It is the block a markdown file starts with, so an export gives you plain
+        markdown files.
+      </p>
+      <p class="m-0">
+        Superstow shows <code class={key}>status</code> and <code class={key}>date</code> on the
+        line above the title. <code class={key}>project</code>, <code class={key}>parent</code>,{" "}
+        <code class={key}>supersedes</code> and <code class={key}>related</code> link to another
+        note by its id, and the notes that link here are listed under referenced by.
+      </p>
+      <p class="m-0">
+        Tip: reuse the same short keys across your notes. Agents search frontmatter along with the
+        text, so consistent keys make notes easier to find.
+      </p>
+    </>
+  );
+}

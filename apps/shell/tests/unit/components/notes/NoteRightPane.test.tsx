@@ -40,9 +40,7 @@ afterEach(() => {
 
 describe("NoteRightPane (frontmatter as YAML)", () => {
   function renderYaml(frontmatter: Frontmatter, onChange: (next: Frontmatter) => void) {
-    renderPane(() => (
-      <NoteRightPane frontmatter={frontmatter} onChange={onChange} onClose={() => {}} />
-    ));
+    renderPane(() => <NoteRightPane frontmatter={frontmatter} onChange={onChange} />);
     return screen.getByTestId("frontmatter-yaml") as HTMLTextAreaElement;
   }
 
@@ -147,7 +145,6 @@ describe("NoteRightPane (referenced by)", () => {
         noteId={targetId}
         frontmatter={{ status: "accepted", date: "2026-06-13" }}
         onChange={() => {}}
-        onClose={() => {}}
       />
     ));
     await waitFor(() => expect(screen.getByTestId("referenced-by")).toBeInTheDocument(), {
@@ -165,7 +162,6 @@ describe("NoteRightPane (referenced by)", () => {
         noteId="note-with-no-inbound-refs"
         frontmatter={{ date: "2026-06-13" }}
         onChange={() => {}}
-        onClose={() => {}}
       />
     ));
     await waitFor(() => expect(screen.getByTestId("frontmatter-yaml")).toBeInTheDocument(), {
@@ -186,7 +182,6 @@ describe("NoteRightPane (referenced by)", () => {
           session_id: "a4f1e0c2-7d3b-4e19-9c05-3f9a2b1c8e7d",
         }}
         onChange={() => {}}
-        onClose={() => {}}
       />
     ));
     // The pairing id resolves async to its human label, not the raw id.
@@ -213,7 +208,6 @@ describe("NoteRightPane (referenced by)", () => {
           noteId="note-x"
           origin={{ pairing_id: "pair-001" }}
           onChange={() => {}}
-          onClose={() => {}}
         />
       </RouteErrorBoundary>
     ));
@@ -238,7 +232,6 @@ describe("NoteRightPane (referenced by)", () => {
         noteId="note-x"
         origin={{ pairing_id: "pair-001", model: "claude-opus-4.8" }}
         onChange={() => {}}
-        onClose={() => {}}
       />
     ));
     await waitFor(() => expect(list).toHaveBeenCalled());
@@ -257,7 +250,6 @@ describe("NoteRightPane (referenced by)", () => {
         noteId="note-x"
         origin={{ pairing_id: "pair-001", model: "claude-opus-4.8" }}
         onChange={() => {}}
-        onClose={() => {}}
       />
     ));
     await waitFor(() =>
@@ -275,7 +267,6 @@ describe("NoteRightPane (referenced by)", () => {
         noteId="note-z"
         origin={{ pairing_id: "pair-001", session_id: "b81d5c93-2f6a-4c07" }}
         onChange={() => {}}
-        onClose={() => {}}
       />
     ));
     await waitFor(() =>
@@ -286,7 +277,7 @@ describe("NoteRightPane (referenced by)", () => {
 
   it("says Superstow for a note with no record of where it came from", () => {
     renderPane(() => (
-      <NoteRightPane frontmatter={{}} noteId="note-y" onChange={() => {}} onClose={() => {}} />
+      <NoteRightPane frontmatter={{}} noteId="note-y" onChange={() => {}} />
     ));
     expect(screen.getByTestId("note-origin").textContent).toBe("originSuperstow");
   });
@@ -298,7 +289,6 @@ describe("NoteRightPane (referenced by)", () => {
         noteId="note-y"
         imported
         onChange={() => {}}
-        onClose={() => {}}
       />
     ));
     expect(screen.getByTestId("note-origin").textContent).toBe("originImported");
@@ -311,7 +301,6 @@ describe("NoteRightPane (referenced by)", () => {
         noteId="note-x"
         origin={{ pairing_id: "pair-gone", model: "claude-opus-4.8" }}
         onChange={() => {}}
-        onClose={() => {}}
       />
     ));
     await waitFor(() =>
@@ -331,7 +320,6 @@ describe("NoteRightPane (referenced by)", () => {
         noteId="note-x"
         origin={{ pairing_id: "pair-001" }}
         onChange={() => {}}
-        onClose={() => {}}
       />
     ));
     await waitFor(() =>
@@ -350,11 +338,28 @@ describe("NoteRightPane (referenced by)", () => {
         noteId="note-x"
         origin={{ pairing_id: "pair-001" }}
         onChange={() => {}}
-        onClose={() => {}}
       />
     ));
     await waitFor(() =>
       expect(screen.getByTestId("note-origin").textContent).toContain("from Laptop agent"),
     );
+  });
+});
+
+describe("NoteRightPane (header)", () => {
+  it("has no collapse button; the top bar toggle closes the drawer", () => {
+    renderPane(() => <NoteRightPane frontmatter={{}} onChange={() => {}} />);
+    expect(screen.queryByRole("button", { name: /collapse/i })).not.toBeInTheDocument();
+  });
+
+  it("explains frontmatter behind the info button", () => {
+    renderPane(() => <NoteRightPane frontmatter={{}} onChange={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "About frontmatter" }));
+    const tip = screen.getByRole("note", { name: "About frontmatter" }).textContent ?? "";
+    expect(tip).toContain("YAML");
+    expect(tip).toContain("plain markdown");
+    expect(tip).toContain("status");
+    expect(tip).toContain("referenced by");
+    expect(tip).toContain("Tip:");
   });
 });
