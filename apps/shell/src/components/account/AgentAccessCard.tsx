@@ -42,7 +42,7 @@ export function AgentAccessCard() {
         </>
       }
     >
-      <ul class="flex flex-col gap-1.5 list-none pl-0 m-0 max-w-prose">
+      <ul class="flex flex-col gap-1.5 list-none pl-0 m-0">
         <For each={ACCESS_LEVELS}>
           {(level) => (
             <li class="flex items-baseline gap-2.5 font-sans text-caption text-fg-tertiary">
@@ -62,16 +62,13 @@ export function AgentAccessCard() {
       </ul>
 
       <Show when={!trustedAllowed() && hasTrusted()}>
-        <p
-          class="m-0 font-sans text-ui text-fg-secondary max-w-prose"
-          data-testid="agent-access-lapsed"
-        >
+        <p class="m-0 font-sans text-ui text-fg-secondary" data-testid="agent-access-lapsed">
           Your paid time has ended, so agents' changes to what you marked trusted come to you for
           review. Add time under Plan and they land straight away again.
         </p>
       </Show>
 
-      <p class="m-0 font-sans text-caption text-fg-tertiary max-w-prose">
+      <p class="m-0 font-sans text-caption text-fg-tertiary">
         To set a level, right-click a folder or note in the explorer, or press and hold on a touch
         screen. Making something private takes it back out of what agents can read. It cannot undo
         what an agent has already read.

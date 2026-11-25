@@ -345,7 +345,7 @@ function ImportSteps(props: { current: Step }) {
 function RestingState(props: { onPickFolder: () => void; onPickZip: () => void }) {
   return (
     <div class="flex flex-col gap-4">
-      <p class="m-0 font-sans text-caption text-fg-tertiary max-w-prose">
+      <p class="m-0 font-sans text-caption text-fg-tertiary">
         Vaults from rich-markdown apps get the deepest treatment: wikilink refs, callouts and plugin
         frontmatter are kept intact.
       </p>
