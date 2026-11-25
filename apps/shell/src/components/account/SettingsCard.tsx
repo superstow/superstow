@@ -9,8 +9,8 @@ import { Card } from "@/components/primitives/Card";
  * Spacing: 24px inside the card, 4px between title and description, 20px
  * down to the content, 16px between blocks of content.
  *
- * Width: only the description keeps a reading measure. The content spans the
- * card's full inner width, so nothing inside it should cap its own width.
+ * Width: everything spans the card's full inner width, the description
+ * included, so nothing inside a card should cap its own width.
  *
  * Each slot is resolved once with `children()`: reading a JSX prop builds it,
  * so testing it in `when` and rendering it again would build it twice.
@@ -33,7 +33,7 @@ export function SettingsCard(props: {
         <div class="flex flex-col gap-1 min-w-0">
           <h3 class="m-0 font-sans font-medium text-body text-fg">{props.title}</h3>
           <Show when={description()}>
-            <p class="m-0 font-sans text-caption text-fg-tertiary max-w-prose">{description()}</p>
+            <p class="m-0 font-sans text-caption text-fg-tertiary">{description()}</p>
           </Show>
         </div>
         <Show when={actions()}>

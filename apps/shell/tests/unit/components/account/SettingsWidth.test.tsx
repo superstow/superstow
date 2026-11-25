@@ -1,8 +1,8 @@
 /**
- * Every Settings card's content spans the card's inner width. jsdom cannot
- * measure layout, so this checks the cause instead: no element in a card's
- * content carries a max-width class. Only the card's description line keeps
- * a reading measure.
+ * Everything in a Settings card spans the card's inner width: the title's
+ * description line, the actions and the content. jsdom cannot measure
+ * layout, so this checks the cause instead: no element inside a card
+ * carries a max-width class.
  */
 
 import { MemoryRouter, Route } from "@solidjs/router";
@@ -23,19 +23,14 @@ afterEach(() => {
   sessionStore.signOut();
 });
 
-/** The card's parts other than its title block: what the card holds. */
-function contentOf(card: Element): Element[] {
-  return Array.from(card.children).filter((part) => part.querySelector("h3") === null);
-}
-
-function cappedIn(part: Element): string[] {
-  return [part, ...Array.from(part.querySelectorAll("*"))]
+function cappedIn(card: Element): string[] {
+  return Array.from(card.querySelectorAll("*"))
     .map((el) => el.getAttribute("class") ?? "")
     .filter((cls) => /(^|\s)max-w-/.test(cls));
 }
 
 describe("Settings card width", () => {
-  it("caps nothing inside any card's content", async () => {
+  it("caps nothing inside any card", async () => {
     render(() => (
       <MemoryRouter>
         <Route path="*" component={() => <SettingsPanel />} />
@@ -57,9 +52,7 @@ describe("Settings card width", () => {
     }
 
     const capped = cards.flatMap((card) =>
-      contentOf(card).flatMap((part) =>
-        cappedIn(part).map((cls) => `${card.querySelector("h3")?.textContent}: ${cls}`),
-      ),
+      cappedIn(card).map((cls) => `${card.querySelector("h3")?.textContent}: ${cls}`),
     );
     expect(capped).toEqual([]);
   });
