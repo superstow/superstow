@@ -16,7 +16,8 @@ export function FrontmatterHelp() {
         Superstow shows <code class={key}>status</code> and <code class={key}>date</code> on the
         line above the title. <code class={key}>project</code>, <code class={key}>parent</code>,{" "}
         <code class={key}>supersedes</code> and <code class={key}>related</code> link to another
-        note by its id, and the notes that link here are listed under referenced by.
+        note by its id. Once a note is saved, the notes that link to it are listed under referenced
+        by.
       </p>
       <p class="m-0">
         Tip: reuse the same short keys across your notes. Agents search frontmatter along with the

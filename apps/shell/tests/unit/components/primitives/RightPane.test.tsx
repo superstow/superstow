@@ -89,6 +89,27 @@ describe("RightPane", () => {
     expect(screen.queryByRole("note")).not.toBeInTheDocument();
   });
 
+  it("closes when keyboard focus moves past it into the pane", () => {
+    renderPane();
+    infoButton().focus();
+    fireEvent.click(infoButton());
+    expect(screen.getByRole("note")).toBeInTheDocument();
+
+    // Tab from the button lands in the first field, which the tip would cover.
+    fireEvent.focusOut(infoButton(), { relatedTarget: screen.getByTestId("pane-field") });
+
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
+    expect(infoButton()).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("stays open when focus goes nowhere, as on a click on the explanation text", () => {
+    renderPane();
+    infoButton().focus();
+    fireEvent.click(infoButton());
+    fireEvent.focusOut(infoButton(), { relatedTarget: null });
+    expect(screen.getByRole("note")).toBeInTheDocument();
+  });
+
   it("stays open on a press inside the explanation", () => {
     renderPane();
     fireEvent.click(infoButton());
