@@ -333,8 +333,8 @@ export function ReviewingPanel(props: Props) {
     setBusy(proposalId, true);
     try {
       await transport.proposals.undo(proposalId);
-      // An undone new note loses the origin its accept recorded; the server
-      // does not tell this tab of its own write.
+      // An undone new note loses the origin its accept recorded. Refetch now
+      // so the drawer shows it at once, without waiting for the event.
       refetchNotes();
       await refetch();
       setHidden(proposalId, false);

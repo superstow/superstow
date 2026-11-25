@@ -390,9 +390,10 @@ impl Engine {
             if !notes::set_origin_if_unset(&mut *tx, note_id, account_id, &origin_of(&proposal))
                 .await?
             {
-                return Err(EngineError::conflict(
+                // Unreachable while the check above holds. Not a 409: the
+                // browser reads a 409 as "settled" and would keep the note.
+                return Err(EngineError::invalid_input(
                     "the note this accept names already has an origin",
-                    json!({ "note_id": note_id }),
                 ));
             }
         }
