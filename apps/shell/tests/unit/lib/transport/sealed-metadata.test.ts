@@ -439,6 +439,32 @@ describe("sealed metadata", () => {
     }
   });
 
+  it("seals an import's marker with the note and keeps it through later edits", async () => {
+    const imported = await transport.notes.createNote({
+      body: "b",
+      path: "inbox/from elsewhere",
+      imported: true,
+    });
+    const made = await transport.notes.createNote({ body: "b", path: "inbox/made here" });
+    expect(imported.imported).toBe(true);
+    expect(made).not.toHaveProperty("imported");
+    // Not something the server can read or keep a column of.
+    expect(server.stored()).not.toContain("imported");
+    const create = server.calls.find((c) => c.method === "POST" && c.path === "/notes");
+    expect(Object.keys(create?.body ?? {}).sort()).toEqual(
+      Object.keys(wire.note_create_request).sort(),
+    );
+
+    await transport.notes.updateMetadata(imported.note_id, {
+      path: "work/renamed",
+      frontmatter: { status: "done" },
+    });
+    await transport.folders.settings.set("work", "shared");
+    const listed = new Map((await transport.notes.list()).map((n) => [n.note_id, n]));
+    expect(listed.get(imported.note_id)?.imported).toBe(true);
+    expect(listed.get(made.note_id)).not.toHaveProperty("imported");
+  });
+
   it("searches titles, frontmatter and bodies without sending the query", async () => {
     const byBody = await transport.notes.createNote({ body: "the zebra crossing", path: "misc/a" });
     const byTitle = await transport.notes.createNote({ body: "nothing here", path: "zebra notes" });

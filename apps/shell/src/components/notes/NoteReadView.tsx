@@ -386,6 +386,7 @@ export function NoteReadView(props: Props) {
                 frontmatter={metadata()?.frontmatter ?? {}}
                 noteId={metadata()?.note_id}
                 origin={metadata()?.origin}
+                imported={metadata()?.imported}
                 onChange={saveMetadata}
                 onClose={() => ui?.setInfoOpen(false)}
               />

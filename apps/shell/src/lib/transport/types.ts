@@ -79,6 +79,8 @@ export interface CreateNoteInput {
   /** Frontmatter to start the note with, kept verbatim. */
   readonly frontmatter?: Frontmatter;
   readonly path?: string;
+  /** An import is writing it: sealed with its metadata, shown as its origin. */
+  readonly imported?: true;
 }
 
 export interface PatchBodyInput {

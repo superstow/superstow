@@ -202,7 +202,7 @@ export function ImportCard() {
       // Path and frontmatter go in with the create, so a note is filed the
       // moment it exists rather than by a follow-up patch that can not happen.
       createNote: async ({ body, path, frontmatter }) => {
-        const meta = await transport.notes.createNote({ body, path, frontmatter });
+        const meta = await transport.notes.createNote({ body, path, frontmatter, imported: true });
         return meta.note_id;
       },
       updateMetadata: (noteId, patch) =>

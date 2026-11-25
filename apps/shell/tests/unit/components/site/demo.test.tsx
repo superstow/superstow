@@ -180,6 +180,13 @@ describe("AppDemo", () => {
     expect(screen.getByTestId("note-access")).toHaveTextContent("Trusted · from scratch");
   });
 
+  it("a note made in Superstow says so, as every note has an origin", () => {
+    const vault = vaultAt("shared");
+    render(() => <AppDemo vault={vault} />);
+    if (!vault.frontmatterOpen()) vault.toggleFrontmatter();
+    expect(screen.getByTestId("note-origin")).toHaveTextContent("Superstow");
+  });
+
   it("closes a tab from its cross", () => {
     const vault = vaultAt("shared");
     render(() => <AppDemo vault={vault} />);

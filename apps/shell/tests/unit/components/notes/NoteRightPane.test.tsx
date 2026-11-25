@@ -13,7 +13,7 @@ import type { Frontmatter } from "@/lib/api/types";
 import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
-import { seed } from "../../../support/fake-transport";
+import { store as fakeStore, seed } from "../../../support/fake-transport";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 // NoteRightPane uses useNavigate (the "Referenced by" rows), so renders need a
@@ -201,7 +201,7 @@ describe("NoteRightPane (referenced by)", () => {
     expect(section.textContent).not.toContain("a4f1e0c2-7d3b");
   });
 
-  it("falls back to the pairing id when the pairings fail to load", async () => {
+  it("names no bridge when the pairings fail to load", async () => {
     const list = vi.spyOn(transport.pairings, "list").mockRejectedValue(new Error("502"));
     onTestFinished(() => list.mockRestore());
     const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -220,7 +220,12 @@ describe("NoteRightPane (referenced by)", () => {
     await waitFor(() => expect(list).toHaveBeenCalled());
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(screen.queryByText("This page stopped working.")).toBeNull();
-    expect(screen.getByTestId("note-origin").textContent).toContain("pair-001");
+    // Without the list it cannot say whether the bridge is still connected, and
+    // the raw id means nothing to a person.
+    const line = screen.getByTestId("note-origin").textContent;
+    expect(line).toContain("from a bridge");
+    expect(line).not.toContain("pair-001");
+    expect(line).not.toContain("disconnected");
   });
 
   it("shows the session id on the origin line when the model is absent", async () => {
@@ -239,10 +244,77 @@ describe("NoteRightPane (referenced by)", () => {
     expect(screen.getByTestId("note-origin").textContent).toContain("b81d5c93");
   });
 
-  it("renders no origin line when the note has no provenance", () => {
+  it("says Superstow for a note with no record of where it came from", () => {
     renderPane(() => (
       <NoteRightPane frontmatter={{}} noteId="note-y" onChange={() => {}} onClose={() => {}} />
     ));
-    expect(screen.queryByTestId("note-origin")).not.toBeInTheDocument();
+    expect(screen.getByTestId("note-origin").textContent).toBe("originSuperstow");
+  });
+
+  it("says Imported for a note the import wrote", () => {
+    renderPane(() => (
+      <NoteRightPane
+        frontmatter={{}}
+        noteId="note-y"
+        imported
+        onChange={() => {}}
+        onClose={() => {}}
+      />
+    ));
+    expect(screen.getByTestId("note-origin").textContent).toBe("originImported");
+  });
+
+  it("says a disconnected bridge when the pairing is no longer listed", async () => {
+    renderPane(() => (
+      <NoteRightPane
+        frontmatter={{}}
+        noteId="note-x"
+        origin={{ pairing_id: "pair-gone", model: "claude-opus-4.8" }}
+        onChange={() => {}}
+        onClose={() => {}}
+      />
+    ));
+    await waitFor(() =>
+      expect(screen.getByTestId("note-origin").textContent).toContain("from a disconnected bridge"),
+    );
+    expect(screen.getByTestId("note-origin").textContent).not.toContain("pair-gone");
+    expect(screen.getByTestId("note-origin").textContent).toContain("claude-opus-4.8");
+  });
+
+  it("says a disconnected bridge once the bridge is disconnected", async () => {
+    const pairing = fakeStore.pairings.get("pair-001");
+    if (!pairing) throw new Error("seeded pairing missing");
+    pairing.revoked_at = "2026-11-25T00:00:00.000Z";
+    renderPane(() => (
+      <NoteRightPane
+        frontmatter={{}}
+        noteId="note-x"
+        origin={{ pairing_id: "pair-001" }}
+        onChange={() => {}}
+        onClose={() => {}}
+      />
+    ));
+    await waitFor(() =>
+      expect(screen.getByTestId("note-origin").textContent).toContain("from a disconnected bridge"),
+    );
+    expect(screen.getByTestId("note-origin").textContent).not.toContain("Claude Code (dev)");
+  });
+
+  it("names the bridge by its current name, after a rename", async () => {
+    const pairing = fakeStore.pairings.get("pair-001");
+    if (!pairing) throw new Error("seeded pairing missing");
+    pairing.label = "Laptop agent";
+    renderPane(() => (
+      <NoteRightPane
+        frontmatter={{}}
+        noteId="note-x"
+        origin={{ pairing_id: "pair-001" }}
+        onChange={() => {}}
+        onClose={() => {}}
+      />
+    ));
+    await waitFor(() =>
+      expect(screen.getByTestId("note-origin").textContent).toContain("from Laptop agent"),
+    );
   });
 });

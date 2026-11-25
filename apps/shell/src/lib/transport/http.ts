@@ -887,6 +887,7 @@ export function createHttpTransport({
           path: input.path ?? null,
           frontmatter: input.frontmatter ?? {},
           structure: null,
+          ...(input.imported ? { imported: true } : {}),
         }),
       );
     },

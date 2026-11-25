@@ -91,6 +91,7 @@ function noteWire(note: FakeNote): NoteMetadata {
     updated_at: note.updated_at,
     deleted_at: note.deleted_at,
     ...(note.unfiled_name ? { unfiled_name: note.unfiled_name } : {}),
+    ...(note.imported ? { imported: true } : {}),
   } as NoteMetadata;
 }
 
@@ -418,6 +419,7 @@ export function createFakeTransport(): Transport {
           body: input.body ?? "",
           snapshot_id: `snap-${noteId}-1`,
           op_count: 0,
+          ...(input.imported ? { imported: true as const } : {}),
         };
         store.notes.set(noteId, note);
         publish({ type: "note.updated", note_id: noteId, snapshot_id: note.snapshot_id });

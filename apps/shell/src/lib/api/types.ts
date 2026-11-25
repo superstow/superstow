@@ -184,6 +184,9 @@ export type NoteMetadata = {
   readonly unfiled_name?: string;
   /** Present only when the note was created by an accepted agent proposal. */
   readonly origin?: AgentProvenance;
+  /** An import wrote it. Recorded only from when imports began marking their
+   *  notes, so an older imported note reads as made in Superstow. */
+  readonly imported?: true;
   /**
    * A bridge filed this note without review, and its folder is not trusted:
    * it waits in the review queue until the person keeps or removes it.

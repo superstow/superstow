@@ -140,6 +140,25 @@ describe("ImportCard stop", () => {
   });
 });
 
+describe("ImportCard origin", () => {
+  it("marks every note it writes as imported", async () => {
+    const create = vi.spyOn(transport.notes, "createNote");
+    const { container } = render(() => <ImportCard />);
+    await toPreview(container, 2);
+    fireEvent.click(screen.getByRole("button", { name: /^Import 2 notes$/ }));
+
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+    for (const [input] of create.mock.calls) expect(input.imported).toBe(true);
+    const ids = await Promise.all(
+      create.mock.results.map(async (r) => (await (r.value as ReturnType<typeof create>)).note_id),
+    );
+    const listed = new Map((await transport.notes.list()).map((n) => [n.note_id, n]));
+    for (const id of ids) expect(listed.get(id)?.imported).toBe(true);
+    // The notes already there are not touched.
+    expect([...listed.values()].filter((n) => n.imported)).toHaveLength(2);
+  });
+});
+
 describe("ImportCard hidden folders", () => {
   it("leaves hidden folders out of the preview and says how many", async () => {
     const { container } = render(() => <ImportCard />);

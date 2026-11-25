@@ -34,6 +34,7 @@ import type { RuleKind } from "@/lib/api/types";
 import { storageReadout } from "@/lib/billing/storage-readout";
 import { displayCombo } from "@/lib/keyboard/registry";
 import { displayNameFromPath } from "@/lib/notes/display-name";
+import type { NoteOrigin } from "@/lib/notes/origin";
 import { type TreeNode, treeNodeKey } from "@/lib/notes/tree";
 import { isMenuKey, NARROW_QUERY } from "@/lib/ui/workspace-layout";
 import type { DemoBlock, DemoNote } from "./demo-data";
@@ -52,6 +53,18 @@ const DEMO_STORAGE = storageReadout({
   bridge_limit: 1,
   payments: [],
 });
+
+/** A sample note's origin: its agent's, or Superstow, as every note has one. */
+function demoOrigin(note: DemoNote): NoteOrigin {
+  const o = note.origin;
+  return o
+    ? {
+        kind: "agent",
+        from: o.agent,
+        provenance: { pairing_id: "sample", model: o.model, prompt_hint: o.hint },
+      }
+    : { kind: "superstow" };
+}
 
 /** The still toolbar: the first groups of the real one, for the look. */
 const TOOLBAR: ReadonlyArray<ReadonlyArray<{ readonly icon?: string; readonly glyph?: string }>> = [
@@ -241,18 +254,7 @@ export function AppDemo(props: { readonly vault?: DemoVault; readonly class?: st
                     </pre>
                   )}
                 </Show>
-                <Show when={note().origin}>
-                  {(origin) => (
-                    <NoteOriginView
-                      from={origin().agent}
-                      origin={{
-                        pairing_id: "sample",
-                        model: origin().model,
-                        prompt_hint: origin().hint,
-                      }}
-                    />
-                  )}
-                </Show>
+                <NoteOriginView origin={demoOrigin(note())} />
               </RightPane>
             )}
           </Show>

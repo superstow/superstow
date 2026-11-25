@@ -6,6 +6,7 @@ import { RightPane } from "@/components/primitives/RightPane";
 import type { AgentProvenance, Frontmatter } from "@/lib/api/types";
 import { groupBackrefs, referencedBy } from "@/lib/notes/backrefs";
 import { noteDisplayName } from "@/lib/notes/display-name";
+import { type BridgeLookup, noteOrigin } from "@/lib/notes/origin";
 import { createNotesStore } from "@/lib/notes/store";
 import { transport } from "@/lib/transport";
 
@@ -15,6 +16,8 @@ type Props = {
   noteId?: string;
   /** Agent origin, when the note was created from an accepted proposal. */
   origin?: AgentProvenance;
+  /** An import wrote the note. */
+  imported?: true;
   /** Persist a frontmatter edit; a returned save reports its failure inline. */
   onChange: (next: Frontmatter) => unknown;
   /** Hide the pane (the top bar's frontmatter toggle shows it again). */
@@ -23,28 +26,27 @@ type Props = {
 
 /**
  * The note's right drawer: its frontmatter as plain YAML, the notes that point
- * at it, and where it came from when an agent created it.
+ * at it, and where it came from: an agent's bridge, an import, or Superstow.
  */
 export function NoteRightPane(props: Props) {
   const store = createNotesStore();
 
-  // Resolve the origin pairing's human label. Fetch only when the note has an
-  // origin; read `.latest` (never the suspending accessor) per the explorer
+  // Resolve the origin bridge's current name. Fetch only when an agent made the
+  // note; read `.latest` (never the suspending accessor) per the explorer
   // reactivity rule, since this pane renders under the shell's Suspense.
   const [pairings] = createResource(
     () => (props.origin ? "origin" : null),
     () => transport.pairings.list(),
     { initialValue: [] },
   );
-  const originLabel = (): string | null => {
-    const o = props.origin;
-    if (!o) return null;
-    return (
-      // `.latest` throws on an errored resource; without the list, the id is the label.
-      (pairings.error ? [] : (pairings.latest ?? [])).find((p) => p.pairing_id === o.pairing_id)
-        ?.label ?? o.pairing_id
-    );
-  };
+  const bridges = (): BridgeLookup =>
+    // `.latest` throws on an errored resource, so the error is asked first.
+    pairings.error
+      ? { state: "failed" }
+      : pairings.loading
+        ? { state: "loading" }
+        : { state: "ready", pairings: pairings.latest };
+  const origin = () => noteOrigin({ origin: props.origin, imported: props.imported }, bridges());
 
   // Reverse lookup: notes whose refs point at this one, grouped by key. Pure
   // over the live notes list (plaintext frontmatter the client already holds).
@@ -85,10 +87,8 @@ export function NoteRightPane(props: Props) {
         </section>
       </Show>
 
-      {/* ── origin (read-only agent provenance) ── */}
-      <Show when={props.origin}>
-        {(origin) => <NoteOriginView from={originLabel()} origin={origin()} />}
-      </Show>
+      {/* ── origin (read-only provenance, on every note) ── */}
+      <NoteOriginView origin={origin()} />
     </RightPane>
   );
 }
