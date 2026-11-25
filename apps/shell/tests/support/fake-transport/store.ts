@@ -22,6 +22,8 @@ export type FakeNote = {
   deleted_at: string | null;
   unfiled_name?: string;
   imported?: true;
+  /** The agent whose proposal made it, recorded when that proposal was accepted. */
+  origin?: import("@/lib/api/types").AgentProvenance;
   // Body state.
   body: string;
   snapshot_id: string;
@@ -54,6 +56,8 @@ export type FakeProposal = {
    * stale-read verdict from this against the note's current head.
    */
   base_snapshot_id?: string | null;
+  /** A new note's accept: the note it made, whose origin an undo takes off. */
+  made_note_id?: string;
   /** Test fixture knobs, not wire fields. */
   force_decrypt_error?: boolean;
   force_conflict_on_accept?: boolean;

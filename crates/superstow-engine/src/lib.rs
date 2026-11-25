@@ -33,7 +33,7 @@ pub use error::{EngineError, EngineResult};
 pub use events::{EventSink, FnEventSink, NullEventSink};
 pub use input::{
     ChangePassphraseInput, KdfParams, KeyWrapInput, LoginInput, NoteCreateInput, NotePatchInput,
-    ProposalAcceptInput, SignupInput,
+    ProposalAcceptInput, ProposalUndoInput, SignupInput,
 };
 pub use proposals::{ProposalStatusFilter, ProposalWithTarget};
 

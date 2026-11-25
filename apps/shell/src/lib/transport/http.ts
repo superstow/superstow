@@ -127,6 +127,10 @@ const isRequestGone = (err: unknown) => err instanceof ApiErrorResponse && err.s
 const TYPED_PRIVATE_MESSAGE =
   "This text was typed while the note was private, and the note is shared with agents now, so it was not saved. Copy it to keep it.";
 
+/** An accept of a proposal another try or device has settled already. */
+const ALREADY_SETTLED =
+  "This proposal was already settled, so any changes made here were not applied. Open the note to make them.";
+
 /** Not code "conflict": the review queue answers that with its changed-text
  *  dialog, and the person has to read this. */
 const acceptRefused = (message: string) =>
@@ -698,11 +702,17 @@ export function createHttpTransport({
     }, wasResealed);
   }
 
+  /** How History lists a settled proposal, or undefined when it is not listed
+   *  or the list did not load. */
+  async function settledAs(proposalId: string): Promise<Proposal["status"] | undefined> {
+    const resolved = await api.proposals.list("resolved").catch(() => null);
+    return resolved?.find((p) => p.proposal_id === proposalId)?.status;
+  }
+
   /** Whether a proposal the server says is settled ended with nobody asking for
    *  its note. Unknown counts as no: a stray note is better than a lost one. */
   async function settledWithoutNote(proposalId: string): Promise<boolean> {
-    const resolved = await api.proposals.list("resolved").catch(() => null);
-    const status = resolved?.find((p) => p.proposal_id === proposalId)?.status;
+    const status = await settledAs(proposalId);
     return status === "rejected" || status === "dismissed";
   }
 
@@ -1045,9 +1055,14 @@ export function createHttpTransport({
       return dropUnansweredTry(proposalId);
     },
     undo: async (proposalId: string) => {
-      await api.proposals.undo(proposalId);
-      // The head went back to an earlier snapshot this tab has no id for.
       const target = acceptedTargets.get(proposalId);
+      // Not an edit this tab accepted: it may be a new note's, whose accept
+      // recorded the agent as the note's origin. Naming the note takes that off
+      // again, so a later accept can use the note. The server ignores it for an
+      // edit (one accepted before a reload or in another tab).
+      const made = target === undefined && key ? await noteIdForProposal(key, proposalId) : null;
+      await api.proposals.undo(proposalId, made ? { note_id: made } : undefined);
+      // The head went back to an earlier snapshot this tab has no id for.
       acceptedTargets.delete(proposalId);
       if (target) vault.setHead(target, null);
       else bodies.clear();
@@ -1196,15 +1211,21 @@ export function createHttpTransport({
         const kept = made ? null : vault.peek(noteId);
         // The id can be seen once the first try's note is shared, and freed by a
         // purge: a bridge can then file its own note under it. Refused before the
-        // accept, which could not be taken back.
+        // accept, which could not be taken back. An earlier try's accept that
+        // landed with no answer has given the note an origin too, its agent's:
+        // that proposal is settled, and is said to be.
         if (kept?.origin) {
+          if ((await settledAs(proposal.proposal_id)) === "accepted") {
+            throw acceptRefused(ALREADY_SETTLED);
+          }
           throw acceptRefused(
             "A note under this proposal's id was not made here, so nothing was accepted.",
           );
         }
         if (kept?.unreadable) throw bodyRefusal({ code: "quarantined" }, "accept");
         try {
-          await api.proposals.accept(proposal.proposal_id, {});
+          // Names the note, so the server records the proposal's agent as its origin.
+          await api.proposals.accept(proposal.proposal_id, { note_id: noteId });
         } catch (err) {
           // With no answer, or a gateway's, the accept may still land, and a stray
           // note is better than an accepted proposal with none. A refusal takes back
@@ -1217,9 +1238,7 @@ export function createHttpTransport({
             await w.mutate(purgePlan(noteId)).catch(() => undefined);
           }
           if (!settled) throw err;
-          throw acceptRefused(
-            "This proposal was already settled, so any changes made here were not applied. Open the note to make them.",
-          );
+          throw acceptRefused(ALREADY_SETTLED);
         }
         if (made) return noteId;
         let settledKept: Awaited<ReturnType<typeof settleKept>>;

@@ -415,6 +415,59 @@ describe("HttpTransport", () => {
     key.fill(0);
   });
 
+  it("names the note a new-note accept made, so the server records the agent as its origin", async () => {
+    const key = await contentKeyFromServer();
+    const item = {
+      proposal: proposal({}, "agent wrote this", key),
+      body: "agent wrote this",
+    } as unknown as DecryptedProposal;
+
+    const noteId = await transport.proposals.accept(item);
+
+    const accept = server.calls.find((c) => c.path === "/proposals/prop_1/accept");
+    expect(accept?.body).toEqual({ note_id: noteId });
+    // Listed straight after, as the review queue's refresh does: no reload.
+    const listed = (await transport.notes.list()).find((n) => n.note_id === noteId);
+    expect(listed?.origin).toEqual({ pairing_id: "pair_1" });
+    key.fill(0);
+  });
+
+  it("an undo of a new note's accept names the note, so its origin comes off again", async () => {
+    const key = await contentKeyFromServer();
+    const item = {
+      proposal: proposal({}, "agent wrote this", key),
+      body: "agent wrote this",
+    } as unknown as DecryptedProposal;
+    const noteId = await transport.proposals.accept(item);
+
+    await transport.proposals.undo("prop_1");
+
+    const undo = server.calls.find((c) => c.path === "/proposals/prop_1/undo");
+    expect(undo?.body).toEqual({ note_id: noteId });
+    const listed = (await transport.notes.list()).find((n) => n.note_id === noteId);
+    expect(listed?.origin).toBeUndefined();
+    // Reopened, it can be accepted onto the same note again.
+    expect(await transport.proposals.accept(item)).toBe(noteId);
+    key.fill(0);
+  });
+
+  it("an undo of an edit's accept names no note", async () => {
+    const key = await contentKeyFromServer();
+    const target = await transport.notes.createNote({ body: "before" });
+    server.acceptsFor(target.note_id);
+    const item = {
+      proposal: proposal({ target_note_id: target.note_id }, "after", key),
+      body: "after",
+    } as unknown as DecryptedProposal;
+    await transport.proposals.accept(item);
+
+    await transport.proposals.undo("prop_1");
+
+    const undo = server.calls.find((c) => c.path === "/proposals/prop_1/undo");
+    expect(undo?.body).toBeUndefined();
+    key.fill(0);
+  });
+
   it("accepts an edit with a sealed `payload` head snapshot", async () => {
     const key = await contentKeyFromServer();
     const target = await transport.notes.createNote({ body: "before" });
