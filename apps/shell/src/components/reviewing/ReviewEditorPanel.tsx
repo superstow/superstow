@@ -17,6 +17,7 @@ import type { Frontmatter } from "@/lib/api/types";
 import { diffInline } from "@/lib/diff/inline";
 import { relativeTime } from "@/lib/format/datetime";
 import { displayCombo } from "@/lib/keyboard/registry";
+import { refetchNotes } from "@/lib/notes/store";
 import { ApiErrorResponse, transport } from "@/lib/transport";
 import { KeptBehindNotice } from "./KeptBehindNotice";
 import { carryToQueue, leftNoteMessage } from "./left-note";
@@ -363,20 +364,27 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
       // Frontmatter and path are a new note's alone. An edit shows no rail,
       // so sending the proposal's frontmatter would overwrite the target's
       // with something the reviewer never saw (an empty map on most edits).
-      await transport.proposals.accept(
-        props.loaded.item,
-        isNewNote
-          ? {
-              body: body(),
-              frontmatter: frontmatter(),
-              // Sent only when the reviewer actually retargeted, so an
-              // untouched accept still files it exactly where the proposal said.
-              ...(notePath().trim() !== (props.loaded.item.proposal.path ?? "")
-                ? { path: notePath().trim() }
-                : {}),
-            }
-          : { body: body() },
-      );
+      try {
+        await transport.proposals.accept(
+          props.loaded.item,
+          isNewNote
+            ? {
+                body: body(),
+                frontmatter: frontmatter(),
+                // Sent only when the reviewer actually retargeted, so an
+                // untouched accept still files it exactly where the proposal said.
+                ...(notePath().trim() !== (props.loaded.item.proposal.path ?? "")
+                  ? { path: notePath().trim() }
+                  : {}),
+              }
+            : { body: body() },
+        );
+      } finally {
+        // The server does not send this tab the events for its own writes, so
+        // the explorer learns of the new note (or the edit) only from here.
+        // Also on a throw: some failures come after the accept committed.
+        refetchNotes();
+      }
     };
     void resolveWith(action).catch((err) => {
       setError(

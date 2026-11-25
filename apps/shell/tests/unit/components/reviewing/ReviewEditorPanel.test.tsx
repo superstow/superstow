@@ -7,10 +7,11 @@
 
 import { createMemoryHistory, MemoryRouter, Route, useParams } from "@solidjs/router";
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
-import type { JSX } from "solid-js";
+import { createRoot, type JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { takeCarried } from "@/components/reviewing/left-note";
 import { ReviewEditorPanel } from "@/components/reviewing/ReviewEditorPanel";
+import { _resetNotesStoreForTests, createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
 import { _resetMockBusForTests } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
@@ -59,6 +60,7 @@ beforeEach(() => {
   lockForTest();
   // Fresh in-memory draft backend per test (jsdom has no IndexedDB).
   _resetMockBusForTests();
+  _resetNotesStoreForTests();
   seed();
 });
 
@@ -66,6 +68,7 @@ afterEach(() => {
   sessionStore.signOut();
   lockForTest();
   _resetMockBusForTests();
+  _resetNotesStoreForTests();
   vi.restoreAllMocks();
 });
 
@@ -595,5 +598,78 @@ describe("ReviewEditorPanel — frontmatter rail and destination", () => {
     const notes = await transport.notes.list();
     const created = notes.find((n) => !["note-001", "note-002", "note-003"].includes(n.note_id));
     expect(created?.path).toBe("captures/as-proposed");
+  });
+});
+
+describe("ReviewEditorPanel - the explorer after an accept", () => {
+  /**
+   * The server does not send a tab the events for its own writes, so nothing
+   * but the accepting surface can tell the explorer a note was made. The fake
+   * transport echoes every write on the bus; clearing the bus once the explorer
+   * has listed stops that echo, as the server would.
+   */
+  it("a new note accepted from the editor shows in the explorer in its folder", async () => {
+    await unlockForTest();
+    const p = store.proposals.get("prop-002");
+    if (!p) throw new Error("seed proposal prop-002 is missing");
+    store.proposals.set("prop-002", { ...p, path: "specs/error-handling" });
+
+    const explorer = await createRoot(async (dispose) => {
+      onTestFinished(dispose);
+      const notes = createNotesStore();
+      enableNotesOnClient();
+      await vi.waitFor(() => expect(notes.listed()).toBe(true), { timeout: 3000 });
+      return notes;
+    });
+    _resetMockBusForTests();
+    expect(explorer.liveNotes().some((n) => n.path === "specs/error-handling")).toBe(false);
+
+    renderAt("prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
+    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
+
+    await vi.waitFor(
+      () => expect(explorer.liveNotes().some((n) => n.path === "specs/error-handling")).toBe(true),
+      { timeout: 3000 },
+    );
+  });
+
+  it("a note that landed before the accept failed still shows in the explorer", async () => {
+    await unlockForTest();
+    const p = store.proposals.get("prop-002");
+    if (!p) throw new Error("seed proposal prop-002 is missing");
+    store.proposals.set("prop-002", { ...p, path: "specs/error-handling" });
+
+    const explorer = await createRoot(async (dispose) => {
+      onTestFinished(dispose);
+      const notes = createNotesStore();
+      enableNotesOnClient();
+      await vi.waitFor(() => expect(notes.listed()).toBe(true), { timeout: 3000 });
+      return notes;
+    });
+    _resetMockBusForTests();
+
+    // A retry after a lost answer: the accept commits, then a later step fails.
+    const accept = transport.proposals.accept.bind(transport.proposals);
+    vi.spyOn(transport.proposals, "accept").mockImplementation(async (...args) => {
+      await accept(...args);
+      throw new Error(
+        "Accepted, but your changes could not be saved. Open the note to set them again.",
+      );
+    });
+
+    renderAt("prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
+
+    await vi.waitFor(
+      () => expect(explorer.liveNotes().some((n) => n.path === "specs/error-handling")).toBe(true),
+      { timeout: 3000 },
+    );
   });
 });
