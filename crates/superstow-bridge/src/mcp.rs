@@ -91,13 +91,14 @@ fn tools() -> Value {
         },
         {
             "name": "propose_edit",
-            "description": "Propose a replacement body for a shared note. On a trusted note it can land at once, depending on the user's plan, if nobody changed it since you read it; otherwise it waits for review.",
+            "description": "Propose a replacement body for a shared note, and optionally new frontmatter. On a trusted note it can land at once, depending on the user's plan, if nobody changed it since you read it; otherwise it waits for review.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "note": { "type": "string", "description": "A note id or exact path." },
                     "base_snapshot_id": { "type": "string", "description": "The snapshot_id read_note returned." },
                     "body": { "type": "string", "description": "The whole new body, markdown." },
+                    "frontmatter": { "type": "object", "description": "Optional. The whole new frontmatter, flat key/value metadata, as read_note showed it with your changes made: a key you leave out is removed. Only the keys you changed are applied. Leave it out to keep the frontmatter as it is." },
                     "summary": { "type": "string" },
                     "model": { "type": "string" }
                 },
@@ -257,8 +258,7 @@ fn run_tool(
         "read_note" => {
             let wanted = arg_str(args, "note")
                 .ok_or_else(|| VaultError::Invalid("note is required".into()))?;
-            let note = vault.find(wanted)?;
-            let body = vault.body(&note.note_id)?;
+            let (note, body) = vault.read(wanted)?;
             Ok(format!(
                 "path: {}\nid: {}\naccess: {}\nsnapshot_id: {}\nfrontmatter: {}\n\n{}",
                 note.path.as_deref().unwrap_or("(unfiled)"),
@@ -384,9 +384,24 @@ fn run_tool(
             })?;
             let body = arg_str(args, "body")
                 .ok_or_else(|| VaultError::Invalid("body is required".into()))?;
+            let frontmatter = match args.get("frontmatter") {
+                None => None,
+                Some(Value::Object(map)) => Some(map),
+                Some(_) => {
+                    return Err(VaultError::Invalid(
+                        "frontmatter must be an object of keys and values".into(),
+                    ))
+                }
+            };
             let note = vault.find(wanted)?;
-            let res =
-                vault.propose_edit(&note, base, body, arg_str(args, "summary"), &provenance)?;
+            let res = vault.propose_edit(
+                &note,
+                base,
+                body,
+                frontmatter,
+                arg_str(args, "summary"),
+                &provenance,
+            )?;
             Ok(describe(
                 &res,
                 note.path.as_deref().unwrap_or(&note.note_id),
@@ -398,9 +413,19 @@ fn run_tool(
 
 fn describe(res: &Value, path: &str) -> String {
     if res["status"] == "applied" {
-        format!("Saved to {path}. It is in a trusted place, so it landed at once; the user can undo it.")
-    } else {
-        format!("Proposed for {path}. It waits in the user's review queue.")
+        return format!("Saved to {path}. It is in a trusted place, so it landed at once; the user can undo it.");
+    }
+    let queued = format!("Proposed for {path}. It waits in the user's review queue.");
+    match res["frontmatter_moved"].as_array() {
+        Some(keys) if !keys.is_empty() => {
+            let keys: Vec<&str> = keys.iter().filter_map(Value::as_str).collect();
+            format!(
+                "{queued} The user changed {} since you read the note, so it did not land at \
+                 once; their values for those keys are kept.",
+                keys.join(", ")
+            )
+        }
+        _ => queued,
     }
 }
 

@@ -18,6 +18,7 @@ use superstow_crypto::{
 use zeroize::Zeroizing;
 
 use crate::api::{ApiError, Client, SharedSnapshot, HEADS_PER_REQUEST};
+use crate::frontmatter::{self, Change};
 
 /// How long a listing is trusted before it is fetched again. An agent's tool
 /// calls come in bursts; this keeps a burst to one listing without letting a
@@ -86,6 +87,11 @@ pub struct Note {
     pub path: Option<String>,
     pub frontmatter: Map<String, Value>,
     pub access: String,
+    /// The version of the record listed, for a write that replaces it.
+    pub meta_version: i64,
+    /// The whole record as opened, fields this bridge does not read included,
+    /// so a write that changes its frontmatter keeps the rest as it was.
+    record: Map<String, Value>,
 }
 
 /// As strict as the browser's `decodeMeta`: every field must be there, `null`
@@ -142,6 +148,10 @@ pub struct Vault {
     rules_floor: u32,
     /// Bodies read, by note id: the snapshot each was read at, and its text.
     bodies: HashMap<String, (String, String)>,
+    /// The frontmatter each note's last read showed the agent, with the head
+    /// it read: what an edit's frontmatter is compared with, to tell which
+    /// keys the agent changed.
+    reads: HashMap<String, (String, Map<String, Value>)>,
     /// The newest bridge release, as the session named it.
     latest_bridge_version: Option<String>,
     /// What this bridge is called in superstow, as the session named it.
@@ -205,6 +215,7 @@ impl Vault {
             rules_at: None,
             rules_floor: 0,
             bodies: HashMap::new(),
+            reads: HashMap::new(),
             latest_bridge_version: session.latest_bridge_version,
             label: session.label,
         })
@@ -268,7 +279,10 @@ impl Vault {
                 else {
                     continue;
                 };
-                let Ok(record) = serde_json::from_slice::<MetaRecord>(&plain) else {
+                let Ok(Value::Object(whole)) = serde_json::from_slice::<Value>(&plain) else {
+                    continue;
+                };
+                let Ok(record) = MetaRecord::deserialize(&Value::Object(whole.clone())) else {
                     continue;
                 };
                 if record.v != 1 {
@@ -282,6 +296,8 @@ impl Vault {
                     path: record.path,
                     frontmatter: record.frontmatter,
                     access: row.access,
+                    meta_version: row.meta_version,
+                    record: whole,
                 });
             }
             // By path, then id: a total order, so a list or search cursor
@@ -339,6 +355,19 @@ impl Vault {
             snapshot_id: id.clone(),
             text: text.clone(),
         })
+    }
+
+    /// Read a note for the agent: its metadata and current body. The
+    /// frontmatter shown is kept with the head read, as the base an edit's
+    /// frontmatter is compared with.
+    pub fn read(&mut self, id_or_path: &str) -> Result<(Note, Body), VaultError> {
+        let note = self.find(id_or_path)?;
+        let body = self.body(&note.note_id)?;
+        self.reads.insert(
+            note.note_id.clone(),
+            (body.snapshot_id.clone(), note.frontmatter.clone()),
+        );
+        Ok((note, body))
     }
 
     /// A note's current body: held, when the listing names the head it was
@@ -539,6 +568,7 @@ impl Vault {
             body,
             path,
             &frontmatter,
+            &[],
             summary,
             provenance,
         )?;
@@ -563,15 +593,42 @@ impl Vault {
     }
 
     /// Propose a replacement body for a shared note, naming the head the agent
-    /// read. Lands at once on a trusted note if that head is still current.
+    /// read, and with `frontmatter` the whole new map. Lands at once on a
+    /// trusted note if that head is still current and no key the agent changed
+    /// has changed since its read.
+    ///
+    /// Of `frontmatter`, only the keys that differ from the map the agent's
+    /// read showed are a change: those are sealed for the browser, and applied
+    /// onto the note's frontmatter as it is now. Leaving it out changes none.
     pub fn propose_edit(
         &mut self,
         note: &Note,
         base_snapshot_id: &str,
         body: &str,
+        frontmatter: Option<&Map<String, Value>>,
         summary: Option<&str>,
         provenance: &Provenance,
     ) -> Result<Value, VaultError> {
+        let changes = match frontmatter {
+            None => Vec::new(),
+            Some(next) => {
+                frontmatter::check(next).map_err(VaultError::Invalid)?;
+                let read = self
+                    .reads
+                    .get(&note.note_id)
+                    .filter(|(head, _)| head == base_snapshot_id)
+                    .map(|(_, fm)| fm)
+                    .ok_or_else(|| {
+                        VaultError::Invalid(
+                            "to change a note's frontmatter, read it with read_note first and pass \
+                             the snapshot_id that read returned as base_snapshot_id: the change is \
+                             worked out from the frontmatter that read showed"
+                                .into(),
+                        )
+                    })?;
+                frontmatter::changes(read, next)
+            }
+        };
         self.check_key_current()?;
         let proposal_id = new_proposal_id();
         let path = note.path.clone().unwrap_or_default();
@@ -582,11 +639,12 @@ impl Vault {
             body,
             &path,
             &note.frontmatter,
+            &changes,
             summary,
             provenance,
         )?;
         let rules = self.rules()?;
-        let direct = lands_directly(&note.access, note.path.as_deref(), rules);
+        let mut direct = lands_directly(&note.access, note.path.as_deref(), rules);
         let ruled = note
             .path
             .as_deref()
@@ -597,15 +655,46 @@ impl Vault {
                 note.note_id, note.access, ruled
             );
         }
+        // The record to land with the body, when the frontmatter changes: the
+        // note's as it is now, read fresh, with only the agent's keys changed.
+        let mut record = None;
+        let mut moved = Vec::new();
+        if direct && !changes.is_empty() {
+            self.listed_at = None;
+            self.check_key_current()?;
+            let now = self.find(&note.note_id)?;
+            match frontmatter::apply(&now.frontmatter, &changes) {
+                Ok(merged) => {
+                    let mut whole = now.record.clone();
+                    whole.insert("frontmatter".into(), Value::Object(merged));
+                    record = Some((whole, now.meta_version));
+                }
+                Err(keys) => {
+                    direct = false;
+                    moved = keys;
+                }
+            }
+        }
         if direct {
             let snapshot_id = uuid::Uuid::new_v4().to_string();
             request["apply"] = json!({
                 "snapshot_id": snapshot_id,
                 "payload": self.seal(body.as_bytes(), &ad_for_snapshot(&note.note_id, &snapshot_id))?,
             });
+            if let Some((whole, version)) = record {
+                request["apply"]["note_meta"] = json!(self.seal(
+                    &serde_json::to_vec(&whole).expect("serialises"),
+                    &ad_for_note_meta(&note.note_id),
+                )?);
+                request["apply"]["meta_version"] = json!(version);
+            }
         }
         self.bodies.remove(&note.note_id);
-        Ok(self.client.propose(&request)?)
+        let mut res = self.client.propose(&request)?;
+        if !moved.is_empty() {
+            res["frontmatter_moved"] = json!(moved);
+        }
+        Ok(res)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -617,16 +706,23 @@ impl Vault {
         body: &str,
         path: &str,
         frontmatter: &Map<String, Value>,
+        changes: &[Change],
         summary: Option<&str>,
         provenance: &Provenance,
     ) -> Result<Value, VaultError> {
         // The target and base travel readable for the server's checks, and
         // sealed here too: the browser accepts only if the two agree, so the
         // server cannot point this body at another note.
-        let meta = json!({
+        let mut meta = json!({
             "v": 1, "path": path, "frontmatter": frontmatter, "summary": summary,
             "target": target, "base": base,
         });
+        // An edit's frontmatter change, key by key, for the browser to show and
+        // apply. Left out when there is none, as an older bridge leaves it out:
+        // the `frontmatter` above is the note's as listed, never a change.
+        if !changes.is_empty() {
+            meta["frontmatter_changes"] = json!(changes);
+        }
         Ok(json!({
             "proposal_id": proposal_id,
             "target_note_id": target,

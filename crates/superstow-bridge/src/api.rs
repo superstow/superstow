@@ -119,6 +119,10 @@ pub struct BridgeSession {
 pub struct SharedNote {
     pub note_id: String,
     pub meta: Option<String>,
+    /// Moves on with every change to the note's record: an edit that rewrites
+    /// the record names the version it read, and the server refuses any other.
+    #[serde(default)]
+    pub meta_version: i64,
     pub access: String,
     pub seal_key: u32,
     /// The note's current head, so a body already read at it need not be
