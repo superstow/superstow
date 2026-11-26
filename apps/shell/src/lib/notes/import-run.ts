@@ -10,7 +10,8 @@
  * reads `importHoldsIdleLock`), the screen is kept awake, and leaving the page
  * asks first. If the vault locks anyway, `endSession` stops the run here: the
  * request in flight is aborted and nothing after it starts, and the result is
- * kept for the same account to see once it unlocks.
+ * kept for the same account to see once it unlocks. Signing out or deleting
+ * the account keeps nothing (`discardImport`): nobody can come back for it.
  */
 
 import { createSignal } from "solid-js";
@@ -102,6 +103,21 @@ export function stopImport(): void {
 export function stopImportForLock(): void {
   cancelling?.abort();
   stopping?.abort();
+}
+
+/**
+ * Signing out: stop as a lock does, but keep nothing. The result holds note
+ * paths and names in plaintext, and after a sign-out or an account deletion
+ * nobody can unlock to see it. A run still settling finds itself no longer
+ * current and records nothing.
+ */
+export function discardImport(): void {
+  stopImportForLock();
+  current = null;
+  stopping = null;
+  cancelling = null;
+  setActive(null);
+  setFinished(null);
 }
 
 /**
@@ -203,10 +219,5 @@ function holdWhileRunning(): () => void {
 
 /** Back to nothing running and nothing kept. Tests only. */
 export function resetImportRunForTest(): void {
-  stopImportForLock();
-  current = null;
-  stopping = null;
-  cancelling = null;
-  setActive(null);
-  setFinished(null);
+  discardImport();
 }

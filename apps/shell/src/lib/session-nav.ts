@@ -34,7 +34,9 @@ export function useSessionNav() {
      */
     lockVault() {
       const lock = () => {
-        endSession();
+        // The same account can unlock again, so a running import's result is
+        // kept to show then.
+        endSession({ keepImport: true });
         toUnlock();
       };
       const saving = flushOpenEditors();

@@ -556,19 +556,23 @@ function PreviewState(props: {
               </span>
             </Show>
             {/* A drop pauses the run rather than failing what is left; it
-                carries on by itself, and Stop still stops it. */}
-            <Show when={props.waiting}>
+                carries on by itself, and Stop still stops it. The status region
+                stays in place and only its text changes: one added already
+                filled is often not read out. It shares a block with the line
+                under it, so while empty it adds no gap. */}
+            <div class="flex flex-col min-w-0">
               <p
                 class="m-0 font-sans text-caption text-warning"
+                classList={{ "mb-1.5": props.waiting }}
                 role="status"
                 data-testid="import-waiting"
               >
-                Waiting for the network…
+                <Show when={props.waiting}>Waiting for the network…</Show>
               </p>
-            </Show>
-            <p class="m-0 font-sans text-caption text-fg-tertiary" data-testid="import-keep-open">
-              Keep this tab open until the import finishes.
-            </p>
+              <p class="m-0 font-sans text-caption text-fg-tertiary" data-testid="import-keep-open">
+                Keep this tab open until the import finishes.
+              </p>
+            </div>
           </div>
         )}
       </Show>

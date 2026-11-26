@@ -39,12 +39,27 @@ export function isAbort(err: unknown): boolean {
   return (err as { name?: unknown } | null)?.name === "AbortError";
 }
 
+/** A 5xx from the server itself, not one of the "not now" statuses: the kind
+ *  that gets only `SERVER_ERROR_TRIES`. */
+export function isServerError(err: unknown): boolean {
+  return (
+    err instanceof ApiErrorResponse && err.status >= 500 && !TRANSIENT_STATUSES.has(err.status)
+  );
+}
+
 /**
  * How long to wait before trying again after `err`, or `null` when it is not
  * worth trying again: a refusal of this request, or a 500 that has had its
- * tries. `tries` is how many tries have failed before this one.
+ * tries. `tries` is how many tries have failed before this one, and sets the
+ * wait. `serverErrors` is how many of those were server errors: they alone
+ * count against a 500's tries, so a gateway outage before it does not use
+ * them up.
  */
-export function retryDelayMs(err: unknown, tries: number): number | null {
+export function retryDelayMs(
+  err: unknown,
+  tries: number,
+  serverErrors: number = tries,
+): number | null {
   // No answer at all. A bare TypeError is not taken for one: that is a bug.
   if (err instanceof NetworkError || err instanceof RequestTimeoutError) return backoffMs(tries);
   if (!(err instanceof ApiErrorResponse)) return null;
@@ -55,7 +70,7 @@ export function retryDelayMs(err: unknown, tries: number): number | null {
     return backoffMs(tries);
   }
   if (TRANSIENT_STATUSES.has(err.status)) return backoffMs(tries);
-  if (err.status >= 500 && tries + 1 < SERVER_ERROR_TRIES) return backoffMs(tries);
+  if (err.status >= 500 && serverErrors + 1 < SERVER_ERROR_TRIES) return backoffMs(tries);
   return null;
 }
 

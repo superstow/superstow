@@ -11,6 +11,8 @@
 import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
 import { render, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { finishedImport, resetImportRunForTest, startImport } from "@/lib/notes/import-run";
+import { buildImportPlan } from "@/lib/notes/markdown-import";
 import { sessionStore } from "@/lib/session";
 import { useSessionNav } from "@/lib/session-nav";
 import { transport } from "@/lib/transport";
@@ -54,6 +56,19 @@ describe("useSessionNav", () => {
     nav.lockVault();
     expect(transport.isUnlocked()).toBe(false);
     expect(sessionStore.getStatus()).not.toBe("authenticated");
+  });
+
+  it("lockVault keeps a finished import to show once unlocked", async () => {
+    resetImportRunForTest();
+    const plan = buildImportPlan([{ path: "a.md", text: "A" }]);
+    await startImport(
+      { plan, sourceName: "vault", manifest: null, hidden: 0 },
+      { accountId: "ACRN-A" },
+    );
+    const { nav } = navAt("/settings");
+    nav.lockVault();
+    expect(finishedImport("ACRN-A")?.result.created).toBe(1);
+    resetImportRunForTest();
   });
 
   it("lockVault returns the user to where they were", async () => {

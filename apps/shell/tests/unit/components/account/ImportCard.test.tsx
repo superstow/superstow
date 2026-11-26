@@ -699,6 +699,23 @@ describe("ImportCard failure list", () => {
  * failed every note left, and the lock threw the result away.
  */
 describe("ImportCard through a drop and a lock", () => {
+  it("has its network status region in place before there is anything to say", async () => {
+    // A live region added already filled is often not read out, so it is
+    // there, empty, from the start of the run.
+    const realCreate = transport.notes.createNote.bind(transport.notes);
+    vi.spyOn(transport.notes, "createNote").mockImplementation(async (input) => {
+      await new Promise((r) => setTimeout(r, 20));
+      return realCreate(input);
+    });
+    const { container } = render(() => <ImportCard />);
+    await toPreview(container, 3);
+    fireEvent.click(screen.getByRole("button", { name: /^Import 3 notes$/ }));
+    const region = await screen.findByTestId("import-waiting");
+    expect(region).toHaveAttribute("role", "status");
+    expect(region).toBeEmptyDOMElement();
+    await waitFor(() => expect(screen.getByText("Import complete")).toBeInTheDocument());
+  });
+
   it("says it is waiting for the network, and carries on when it is back", async () => {
     const realCreate = transport.notes.createNote.bind(transport.notes);
     let drop = true;
@@ -711,8 +728,8 @@ describe("ImportCard through a drop and a lock", () => {
     await toPreview(container, 3);
     fireEvent.click(screen.getByRole("button", { name: /^Import 3 notes$/ }));
 
-    expect(await screen.findByTestId("import-waiting")).toHaveTextContent(
-      "Waiting for the network…",
+    await waitFor(() =>
+      expect(screen.getByTestId("import-waiting")).toHaveTextContent("Waiting for the network…"),
     );
     expect(screen.getByTestId("import-keep-open")).toHaveTextContent(
       "Keep this tab open until the import finishes.",
@@ -746,7 +763,7 @@ describe("ImportCard through a drop and a lock", () => {
     await waitFor(() => expect(create.mock.calls.length).toBeGreaterThanOrEqual(3));
 
     // Lock vault: the key goes and the page with it.
-    endSession();
+    endSession({ keepImport: true });
     first.unmount();
     await waitFor(() => expect(importRunning()).toBe(false));
 

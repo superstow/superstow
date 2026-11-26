@@ -161,7 +161,7 @@ describe("a running import", () => {
     const run = startImport(source(20));
     await vi.waitFor(() => expect(create.mock.calls.length).toBeGreaterThanOrEqual(3));
     // Lock vault, the idle lock and a forget elsewhere all end here.
-    endSession();
+    endSession({ keepImport: true });
     await run;
 
     const kept = finishedImport();
@@ -192,6 +192,32 @@ describe("a running import", () => {
     await run;
     expect(signal?.aborted).toBe(true);
     expect(finishedImport()?.locked).toBe(true);
+  });
+
+  it("keeps nothing when the account signs out or is deleted mid-import", async () => {
+    // Sign-out and account deletion end here too, with nobody to come back
+    // to the result: it is plaintext, so it goes with the key.
+    const create = slowCreates(20);
+    const run = startImport(source(20), { accountId: "ACRN-A" });
+    await vi.waitFor(() => expect(create.mock.calls.length).toBeGreaterThanOrEqual(3));
+    endSession();
+    await run;
+    expect(importRunning()).toBe(false);
+    expect(finishedImport("ACRN-A")).toBeNull();
+    // Nothing more was tried after it.
+    expect(create.mock.calls.length).toBeLessThan(20);
+  });
+
+  it("drops a result kept through a lock once the account signs out", async () => {
+    const create = slowCreates(20);
+    const run = startImport(source(20), { accountId: "ACRN-A" });
+    await vi.waitFor(() => expect(create.mock.calls.length).toBeGreaterThanOrEqual(3));
+    endSession({ keepImport: true });
+    await run;
+    expect(finishedImport("ACRN-A")?.locked).toBe(true);
+    // Sign out from the unlock screen.
+    endSession();
+    expect(finishedImport("ACRN-A")).toBeNull();
   });
 
   it("does not hand one account's result to another", async () => {

@@ -1,6 +1,6 @@
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Frontmatter, FrontmatterValue } from "@/lib/api/types";
-import { isAbort, retryDelayMs, waitForNetwork } from "@/lib/notes/import-retry";
+import { isAbort, isServerError, retryDelayMs, waitForNetwork } from "@/lib/notes/import-retry";
 import {
   displayName,
   hasUnmodeledFrontmatter,
@@ -210,6 +210,10 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
     deps.onProgress?.({ done: ++done, total, phase, path: note.sourcePath });
 
   const stopped = () => deps.signal?.aborted === true;
+  // Set when a try came back aborted without the run being told to stop: the
+  // run ends there all the same, and says it stopped.
+  let brokeOff = false;
+  const halted = () => brokeOff || stopped();
   const wait = deps.wait ?? waitForNetwork;
   let waiting = false;
   const setWaiting = (now: boolean) => {
@@ -224,6 +228,7 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
    * is unsettled, so the caller can tell that from a refusal.
    */
   async function persist<T>(call: () => Promise<T>): Promise<T> {
+    let serverErrors = 0;
     for (let tries = 0; ; tries++) {
       try {
         const answer = await call();
@@ -236,7 +241,8 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
         if (isAbort(err) || (stopped() && !(err instanceof ApiErrorResponse))) {
           throw new StoppedMidway();
         }
-        const delay = retryDelayMs(err, tries);
+        const delay = retryDelayMs(err, tries, serverErrors);
+        if (isServerError(err)) serverErrors++;
         if (delay === null) {
           setWaiting(false);
           throw err; // refused: this one's failure, even as the run stops
@@ -255,7 +261,7 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
   const createdHere = new Set<string>();
   let reached = 0;
   for (const note of plan.notes) {
-    if (stopped()) break;
+    if (halted()) break;
     reached++;
     const existing = deps.manifest?.get(note.sourcePath);
     if (existing !== undefined) {
@@ -287,6 +293,7 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
         // read as stopped, not failed.
         reached--;
         failures.push({ path: note.sourcePath, message: UNCONFIRMED_MESSAGE });
+        brokeOff = true;
         break;
       }
       failed++;
@@ -303,7 +310,7 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
   const linked = new Set<string>();
   const linkFailed = new Set<string>();
   for (const note of toLink) {
-    if (stopped()) break;
+    if (halted()) break;
     const noteId = idBySource.get(note.sourcePath);
     if (noteId === undefined) {
       tick("linking", note); // its create failed and was already counted
@@ -323,7 +330,10 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
       linked.add(note.sourcePath);
     } catch (err) {
       // Its links stay as written, which the post-run pass reports as stopped.
-      if (err instanceof StoppedMidway) break;
+      if (err instanceof StoppedMidway) {
+        brokeOff = true;
+        break;
+      }
       // The note itself is in and filed; only its links are missing.
       linkFailed.add(note.sourcePath);
       failures.push({ path: note.sourcePath, message: `links not set: ${errorMessage(err)}` });
@@ -387,7 +397,7 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
     skipped,
     failed,
     refsResolved,
-    stopped: stopped(),
+    stopped: halted(),
     failures,
     unresolvedRefs,
     unsetRefs,

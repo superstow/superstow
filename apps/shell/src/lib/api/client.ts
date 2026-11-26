@@ -81,13 +81,20 @@ function abortError(signal: AbortSignal): unknown {
 /**
  * The request never got an answer: no network, or the connection dropped
  * mid-way. fetch says so with a bare TypeError; this names it, so a caller
- * that waits out a drop does not also wait out a bug. Still a TypeError, as
- * fetch's own is.
+ * that waits out a drop does not also wait out a bug. Still a TypeError, with
+ * fetch's own message, as fetch's own is.
+ *
+ * fetch also rejects with a TypeError for a few causes that are not a drop
+ * (a request the page's content policy blocks, mixed content, a bad header
+ * value) and does not say which. Those are named a NetworkError too; a caller
+ * that waits them out still has to offer a way to give up.
  */
 export class NetworkError extends TypeError {
+  readonly path: string;
   constructor(path: string, cause: TypeError) {
-    super(`${cause.message} (${path})`, { cause });
+    super(cause.message, { cause });
     this.name = "NetworkError";
+    this.path = path;
   }
 }
 
@@ -144,6 +151,11 @@ export function createApiClient(config: ApiClientConfig) {
     const bearer = config.sessionStore.getBearer();
     if (bearer) headers.authorization = `Bearer ${bearer}`;
 
+    // Outside the try below: a body or URL that will not build is a bug, and
+    // must not be taken for a network drop.
+    const url = buildUrl(path);
+    const sent = body === undefined ? undefined : JSON.stringify(body);
+
     // The deadline covers the body as well as the headers: a large list can
     // stall mid-download just as well as before the response starts.
     const deadline = timeoutMs === undefined && !signal ? null : new AbortController();
@@ -159,11 +171,11 @@ export function createApiClient(config: ApiClientConfig) {
     signal?.addEventListener("abort", giveUp, { once: true });
     try {
       signal?.throwIfAborted();
-      const res = await fetch(buildUrl(path), {
+      const res = await fetch(url, {
         method,
         credentials: "include",
         headers,
-        body: body === undefined ? undefined : JSON.stringify(body),
+        body: sent,
         ...(deadline ? { signal: deadline.signal } : {}),
       });
 
@@ -188,7 +200,7 @@ export function createApiClient(config: ApiClientConfig) {
       if (deadline?.signal.aborted && !(err instanceof ApiErrorResponse)) {
         throw new RequestTimeoutError(path);
       }
-      // Nothing else in here throws a TypeError: fetch, or reading the body, did.
+      // fetch, or reading the body: no answer, as far as this can tell.
       if (err instanceof TypeError) throw new NetworkError(path, err);
       throw err;
     } finally {

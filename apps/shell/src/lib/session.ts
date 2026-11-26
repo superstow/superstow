@@ -13,7 +13,7 @@
 
 import { clientIdStore } from "./client-id";
 import { resetFolderSettingsStore } from "./folders/settings-store";
-import { stopImportForLock } from "./notes/import-run";
+import { discardImport, stopImportForLock } from "./notes/import-run";
 import { resetNotesStore } from "./notes/store";
 import { claimUnsavedEdits, forgetUnsavedEdits } from "./notes/unsaved-edits";
 import { holdSignedIn, releaseSignedIn } from "./session/signed-in-tabs";
@@ -33,14 +33,18 @@ export { createTestSessionStore, sessionStore };
  * Drop all session-scoped state. Used by the explicit lock, sign-out and any
  * other path that returns the app to a closed vault (e.g. a rejected request).
  * Unsaved edits kept from closed editors go too: they are plaintext, and the
- * key that could seal them is going. A running import stops. The route is responsible for navigation;
- * this function only touches memory.
+ * key that could seal them is going. A running import stops. The route is
+ * responsible for navigation; this function only touches memory.
+ *
+ * `keepImport` is for a lock, which the same account can undo: the import's
+ * result is kept to show after unlocking. Anything else (sign-out, a deleted
+ * account) keeps none of it.
  */
-export function endSession(): void {
+export function endSession(opts: { readonly keepImport?: boolean } = {}): void {
   // Before the key goes: a running import aborts its request rather than
-  // carrying on behind the lock screen. What it made is kept to show after
-  // unlocking.
-  stopImportForLock();
+  // carrying on behind the lock screen.
+  if (opts.keepImport) stopImportForLock();
+  else discardImport();
   sessionStore.signOut();
   void releaseSignedIn();
   transport.lock();

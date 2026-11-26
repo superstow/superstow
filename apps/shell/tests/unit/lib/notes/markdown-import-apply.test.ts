@@ -708,6 +708,49 @@ describe("applyImport over a network that drops", () => {
     expect(r.waits).toEqual([1000, 2000, 4000, 8000]);
   });
 
+  it("gives a 500 its own tries, not ones a gateway outage used up", async () => {
+    // A restart: the proxy answers 502 for a while, then the fresh server
+    // trips once before it settles.
+    const plan = buildImportPlan(files(1));
+    const errors = [
+      ...Array.from(
+        { length: 7 },
+        () => new ApiErrorResponse(502, { code: "server_error", message: "bad gateway" }),
+      ),
+      new ApiErrorResponse(500, { code: "server_error", message: "it broke" }),
+    ];
+    const { deps } = fakeStore();
+    const createNote: ImportApplyDeps["createNote"] = async (input) => {
+      const err = errors.shift();
+      if (err) throw err;
+      return deps.createNote(input);
+    };
+    const r = recorder();
+    const result = await applyImport(plan, { ...deps, createNote, wait: r.wait });
+    expect(result.failed).toBe(0);
+    expect(result.created).toBe(1);
+  });
+
+  it("calls itself stopped when an aborted create ends the run early", async () => {
+    // The run is not told to stop, but a create comes back aborted: what is
+    // left is neither made nor failed, so the run did not complete.
+    const plan = buildImportPlan([
+      { path: "Alpha.md", text: "---\ntype: project\n---\n" },
+      { path: "decide.md", text: `---\ntype: decision\nproject: ${wl("Alpha")}\n---\n` },
+      { path: "zed.md", text: "Z" },
+    ]);
+    const { deps } = fakeStore();
+    const updateMetadata = vi.fn(deps.updateMetadata);
+    const createNote: ImportApplyDeps["createNote"] = async (input) => {
+      if (input.path === "zed") throw new DOMException("The operation was aborted.", "AbortError");
+      return deps.createNote(input);
+    };
+    const result = await applyImport(plan, { ...deps, createNote, updateMetadata });
+    expect(result.created).toBe(2);
+    expect(result.stopped).toBe(true);
+    expect(updateMetadata).not.toHaveBeenCalled();
+  });
+
   it("tries a link patch again too", async () => {
     const plan = buildImportPlan([
       { path: "Alpha.md", text: "---\ntype: project\n---\n" },
