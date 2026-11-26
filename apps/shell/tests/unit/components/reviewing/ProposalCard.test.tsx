@@ -49,6 +49,23 @@ describe("ProposalCard", () => {
     expect(screen.getByText(/note-002/)).toBeInTheDocument();
   });
 
+  it("shows an edit's frontmatter changes, so a queue accept is not blind to them", () => {
+    const item = makeItem({
+      badge: "edit",
+      proposal: makeProposal({
+        target_note_id: "note-002",
+        frontmatter_changes: [
+          { key: "status", from: "draft", to: "done" },
+          { key: "stale", from: true },
+        ],
+      }),
+    });
+    render(() => <ProposalCard item={item} />);
+    const [status, stale] = screen.getAllByTestId("frontmatter-change");
+    expect(status).toHaveTextContent("status:draft→todone");
+    expect(stale).toHaveTextContent("stale:true→toremoved");
+  });
+
   it("renders the model and a shortened session id in the meta row", () => {
     const item = makeItem({
       proposal: makeProposal({

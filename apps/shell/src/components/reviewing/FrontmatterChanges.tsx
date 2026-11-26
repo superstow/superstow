@@ -1,0 +1,64 @@
+import { For, Show } from "solid-js";
+import type { Frontmatter, FrontmatterChange, FrontmatterValue } from "@/lib/api/types";
+import { changedSinceRead } from "@/lib/proposals/frontmatter-changes";
+
+/** A value as one short line: lists by their items, a key not there as such. */
+function shown(present: boolean, value: FrontmatterValue | undefined): string {
+  if (!present) return "not set";
+  if (value === null || value === undefined) return "null";
+  if (Array.isArray(value)) return `[${value.join(", ")}]`;
+  return String(value);
+}
+
+/**
+ * An agent's edit to a note's frontmatter, key by key, as part of what it
+ * proposes: each key from its value to the agent's. Given the note's
+ * frontmatter as it is now, a key the person changed after the agent read the
+ * note is marked: accepting keeps the person's value there.
+ */
+export function FrontmatterChanges(props: {
+  changes: ReadonlyArray<FrontmatterChange>;
+  /** The note's frontmatter now, when known. */
+  current?: Frontmatter | null;
+}) {
+  const before = (c: FrontmatterChange) => {
+    const now = props.current;
+    return now
+      ? shown(Object.hasOwn(now, c.key), now[c.key])
+      : shown(Object.hasOwn(c, "from"), c.from);
+  };
+  const moved = (c: FrontmatterChange) => !!props.current && changedSinceRead(props.current, c);
+  return (
+    <div class="flex flex-col gap-1" data-testid="frontmatter-changes">
+      <p class="m-0 font-sans text-caption text-fg-tertiary">Frontmatter</p>
+      <ul class="m-0 p-0 list-none flex flex-col gap-1">
+        <For each={props.changes}>
+          {(c) => (
+            <li
+              class="font-mono text-caption flex flex-wrap items-baseline gap-x-2"
+              data-testid="frontmatter-change"
+              data-kept={moved(c) ? "true" : undefined}
+            >
+              <span class="text-fg">{c.key}:</span>
+              <span class="text-fg-tertiary" classList={{ "line-through": !moved(c) }}>
+                {before(c)}
+              </span>
+              <span class="text-fg-tertiary" aria-hidden="true">
+                →
+              </span>
+              <span class="sr-only">to</span>
+              <span class="text-accent-ink" classList={{ "line-through": moved(c) }}>
+                {Object.hasOwn(c, "to") ? shown(true, c.to) : "removed"}
+              </span>
+              <Show when={moved(c)}>
+                <span class="w-full font-sans text-fg-secondary">
+                  You changed this after the agent read the note, so your value is kept.
+                </span>
+              </Show>
+            </li>
+          )}
+        </For>
+      </ul>
+    </div>
+  );
+}

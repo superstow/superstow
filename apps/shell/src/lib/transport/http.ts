@@ -33,6 +33,7 @@ import type {
   Folder,
   FolderSetting,
   Frontmatter,
+  FrontmatterChange,
   NoteCreateRequest,
   NoteMetadata,
   NoteSnapshot,
@@ -74,6 +75,11 @@ import {
 import { displayNameFromPath } from "@/lib/notes/display-name";
 import type { NoteMeta } from "@/lib/notes/sealed-meta";
 import { eachLimited, rankNotes, searchTerms } from "@/lib/notes/search";
+import {
+  applyFrontmatterChanges,
+  parseFrontmatterChanges,
+  revertFrontmatterChanges,
+} from "@/lib/proposals/frontmatter-changes";
 import type { DeviceBackend } from "./device-record";
 import { createDraftsGateway } from "./drafts";
 import { type DraftBackend, eraseAllDrafts } from "./drafts-store";
@@ -429,6 +435,12 @@ export function createHttpTransport({
   // The target of each edit this tab accepted, so an undo knows which note's
   // head it moved back.
   const acceptedTargets = new Map<string, string>();
+  // The frontmatter changes each edit this page opened carries, with its note
+  // (null: one that carries none), and of an edit this tab accepted, the ones
+  // that changed the note: what an undo puts back. Both by proposal id.
+  type NoteChanges = { noteId: string; changes: ReadonlyArray<FrontmatterChange> };
+  const openedChanges = new Map<string, NoteChanges | null>();
+  const acceptedChanges = new Map<string, ReadonlyArray<FrontmatterChange>>();
   // The heads tries at a new-note accept sealed, by note: what `settleKept` asks is
   // whether the note still has one. Every try's, since one with no answer may be the
   // one that lands. Only a try in this page knows; after a lock the note counts as
@@ -1017,6 +1029,7 @@ export function createHttpTransport({
     summary?: string | null;
     target?: string | null;
     base?: string | null;
+    frontmatter_changes?: unknown;
   };
 
   /** A bridge proposal's sealed metadata, or null when it will not open or
@@ -1024,28 +1037,83 @@ export function createHttpTransport({
    *  travel in the clear for the server's checks; the sealed copy is what
    *  proves the agent meant this note, so a server cannot point a proposal's
    *  body at another note, a private one included. */
-  function proposalMeta(p: Proposal): ProposalMeta | null {
+  function proposalMeta(
+    p: Proposal,
+  ): (ProposalMeta & { changes: ReadonlyArray<FrontmatterChange> }) | null {
     if (!p.seal_key || !p.meta) return null;
     try {
       const plain = vault.openShared(p.meta, adForProposalMeta(p.proposal_id), p.seal_key);
       const m = JSON.parse(textDecoder.decode(plain)) as ProposalMeta;
       if ((m.target ?? null) !== p.target_note_id) return null;
       if ((m.base ?? null) !== (p.base_snapshot_id ?? null)) return null;
-      return m;
+      // An edit's frontmatter changes, key by key. A list that will not read is
+      // a proposal that will not read: accepting the body alone would drop
+      // what the agent asked without saying so.
+      const changes = parseFrontmatterChanges(m.frontmatter_changes);
+      if (changes === null || (changes.length > 0 && p.target_note_id === null)) return null;
+      return { ...m, changes };
     } catch {
       return null;
     }
   }
 
+  /** An edit's frontmatter changes, as its sealed metadata carries them. */
+  const changesOf = (p: Proposal) => (p.seal_key ? (proposalMeta(p)?.changes ?? []) : []);
+
   function openProposal(p: Proposal): Proposal {
     const m = proposalMeta(p);
+    openedChanges.set(
+      p.proposal_id,
+      m && p.target_note_id !== null && m.changes.length > 0
+        ? { noteId: p.target_note_id, changes: m.changes }
+        : null,
+    );
     if (m === null) return p;
     return {
       ...p,
       ...(typeof m.path === "string" ? { path: m.path } : {}),
       ...(m.frontmatter && typeof m.frontmatter === "object" ? { frontmatter: m.frontmatter } : {}),
       ...(typeof m.summary === "string" ? { summary: m.summary } : {}),
+      ...(m.changes.length > 0 ? { frontmatter_changes: m.changes } : {}),
     };
+  }
+
+  /**
+   * Rewrite one note's frontmatter with `change`, planned against the note as
+   * the server holds it: a write planned on an older copy is refused for its
+   * version and planned again, so a key another device changed meanwhile is
+   * seen. Nothing is written when nothing changes.
+   */
+  async function rewriteFrontmatter(
+    noteId: string,
+    change: (current: Frontmatter) => Frontmatter,
+  ): Promise<void> {
+    await vault.mutate((s) => {
+      const current = s.notes.get(noteId);
+      if (!current || current.record.deleted_at !== null) {
+        throw new PlanError("not_found", "note not found");
+      }
+      const frontmatter = change(current.meta.frontmatter);
+      if (JSON.stringify(frontmatter) === JSON.stringify(current.meta.frontmatter)) return {};
+      return { notes: [{ noteId, meta: { ...current.meta, frontmatter } }] };
+    });
+  }
+
+  /** The frontmatter changes an undo of `proposalId` puts back, and its note:
+   *  this tab's accept's, else the proposal's own, read from History when this
+   *  page has not opened it. */
+  async function changesToUndo(proposalId: string): Promise<NoteChanges | null> {
+    const target = acceptedTargets.get(proposalId);
+    let found: NoteChanges | null | undefined;
+    if (target) {
+      found = { noteId: target, changes: acceptedChanges.get(proposalId) ?? [] };
+    } else if (openedChanges.has(proposalId)) {
+      found = openedChanges.get(proposalId);
+    } else {
+      const row = (await api.proposals.list("resolved")).find((p) => p.proposal_id === proposalId);
+      found = row?.target_note_id ? { noteId: row.target_note_id, changes: changesOf(row) } : null;
+    }
+    return found && found.changes.length > 0 ? found : null;
   }
 
   const proposals = {
@@ -1074,6 +1142,8 @@ export function createHttpTransport({
       return dropUnansweredTry(proposalId);
     },
     undo: async (proposalId: string) => {
+      // Read while it is still settled: the undo puts it back in the queue.
+      const fm = await changesToUndo(proposalId);
       const target = acceptedTargets.get(proposalId);
       // Not an edit this tab accepted: it may be a new note's, whose accept
       // recorded the agent as the note's origin. Naming the note takes that off
@@ -1083,8 +1153,22 @@ export function createHttpTransport({
       await api.proposals.undo(proposalId, made ? { note_id: made } : undefined);
       // The head went back to an earlier snapshot this tab has no id for.
       acceptedTargets.delete(proposalId);
+      acceptedChanges.delete(proposalId);
       if (target) vault.setHead(target, null);
       else bodies.clear();
+      // The keys the edit changed go back too, each only while it still holds
+      // the agent's value: one the person changed since is theirs.
+      if (fm) {
+        try {
+          await rewriteFrontmatter(fm.noteId, (current) =>
+            revertFrontmatterChanges(current, fm.changes),
+          );
+        } catch {
+          throw new Error(
+            "Undone, but the frontmatter could not be put back. Open the note to set it again.",
+          );
+        }
+      }
     },
 
     async readBody(proposal: Proposal): Promise<ProposalBodyResult> {
@@ -1176,14 +1260,26 @@ export function createHttpTransport({
         // The accept has committed by now, so a failure here must not read as
         // a failed accept: retrying would hit a proposal that is no longer
         // pending. Say what actually happened instead.
-        if (opts?.frontmatter) {
-          try {
+        // The agent's own changes land key by key on the note as it is now,
+        // never over a key the person changed after the agent read it. An edit
+        // that carries none writes no frontmatter at all.
+        const changes = opts?.frontmatter ? [] : changesOf(proposal);
+        try {
+          if (opts?.frontmatter) {
             await updateMeta(targetId, { frontmatter: opts.frontmatter });
-          } catch {
-            throw new Error(
-              "Accepted, but the frontmatter changes could not be saved. Open the note to set them again.",
-            );
+          } else if (changes.length > 0) {
+            let written: ReadonlyArray<FrontmatterChange> = [];
+            await rewriteFrontmatter(targetId, (current) => {
+              const result = applyFrontmatterChanges(current, changes);
+              written = result.written;
+              return result.frontmatter;
+            });
+            acceptedChanges.set(proposal.proposal_id, written);
           }
+        } catch {
+          throw new Error(
+            "Accepted, but the frontmatter changes could not be saved. Open the note to set them again.",
+          );
         }
         return targetId;
       }
@@ -1315,6 +1411,8 @@ export function createHttpTransport({
     vault.clear();
     bodies.clear();
     acceptedTargets.clear();
+    openedChanges.clear();
+    acceptedChanges.clear();
     firstHeads.clear();
     openedMade.clear();
     headKeys.clear();

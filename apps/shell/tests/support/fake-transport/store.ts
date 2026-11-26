@@ -48,6 +48,8 @@ export type FakeProposal = {
    */
   path?: string | null;
   frontmatter?: import("@/lib/api/types").Frontmatter;
+  /** An edit's changes to its note's frontmatter, as the transport opens them. */
+  frontmatter_changes?: ReadonlyArray<import("@/lib/api/types").FrontmatterChange>;
   /** Stored review hints, as the wire carries them. */
   hints?: import("@/lib/api/types").ProposalHint[];
   /**

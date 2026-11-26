@@ -136,6 +136,17 @@ export type FrontmatterValue = string | number | boolean | null | ReadonlyArray<
 export type Frontmatter = Readonly<Record<string, FrontmatterValue>>;
 
 /**
+ * One key an agent's edit changes in a note's frontmatter: its value as the
+ * agent read it (`from`) and as it proposes it (`to`). A side left out is a
+ * key that was not there, or that the edit removes.
+ */
+export type FrontmatterChange = {
+  readonly key: string;
+  readonly from?: FrontmatterValue;
+  readonly to?: FrontmatterValue;
+};
+
+/**
  * Stable structural identity for the op-log. Captures section + paragraph
  * IDs so renames/reorders don't lose track of what's what. Heading text
  * lives on the wire (routing-visible, same posture as path/frontmatter);
@@ -490,6 +501,9 @@ export type Proposal = {
    *  version n, with its path, frontmatter and summary in `meta`. */
   readonly seal_key?: number;
   readonly meta?: string;
+  /** From the transport, opened from `meta`: an edit's changes to the note's
+   *  frontmatter. Absent when it changes none. */
+  readonly frontmatter_changes?: ReadonlyArray<FrontmatterChange>;
   /** From the transport, not the server: sealed under an older shared key than this
    *  device knows is current, so it is never landed. */
   readonly kept_behind?: true;
