@@ -17,8 +17,8 @@ import {
 import {
   failureListText,
   formatCount,
-  groupFailures,
   type ImportFailure,
+  summariseFailures,
 } from "@/lib/notes/markdown-import-failures";
 import {
   type ImportSelection,
@@ -681,7 +681,7 @@ function FailureList(props: { failures: ReadonlyArray<ImportFailure> }) {
   const listId = createUniqueId();
   const [expanded, setExpanded] = createSignal(false);
   const { copied, copy } = createCopy();
-  const groups = createMemo(() => groupFailures(props.failures));
+  const clauses = createMemo(() => summariseFailures(props.failures));
   const total = () => props.failures.length;
   const shown = createMemo(() =>
     expanded() ? props.failures : props.failures.slice(0, FAILURE_ROWS_SHOWN),
@@ -694,10 +694,15 @@ function FailureList(props: { failures: ReadonlyArray<ImportFailure> }) {
           class="m-0 flex-1 min-w-0 font-sans text-caption text-fg-secondary"
           data-testid="import-failure-summary"
         >
-          <span class="text-warning font-medium">{formatCount(total())} failed:</span>{" "}
-          {groups()
-            .map((g) => `${formatCount(g.count)} ${g.reason}`)
-            .join("; ")}
+          <For each={clauses()}>
+            {(clause, i) => (
+              <>
+                {i() > 0 ? ". " : ""}
+                <span class="text-warning font-medium">{clause.lead}:</span>{" "}
+                {clause.groups.map((g) => `${formatCount(g.count)} ${g.reason}`).join("; ")}
+              </>
+            )}
+          </For>
         </p>
         {/* Always in the page, so the confirmation is read out when it lands. */}
         <span class="shrink-0 font-sans text-caption text-fg-tertiary leading-7" role="status">

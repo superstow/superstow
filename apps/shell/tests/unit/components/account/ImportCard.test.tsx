@@ -337,9 +337,11 @@ describe("ImportCard result advisory", () => {
     expect(screen.getByTestId("import-links-failed")).toHaveTextContent(
       "1 frontmatter link was not set because an import step failed, kept as written. The failures are listed below.",
     );
+    // The note is in, so the summary does not call it failed, matching the tile.
     expect(screen.getByTestId("import-failure-summary")).toHaveTextContent(
-      "1 failed: 1 links not set (could not reach the server)",
+      '1 imported without links: 1 with the error "offline"',
     );
+    expect(screen.getByTestId("import-failure-summary")).not.toHaveTextContent(/failed/);
     expect(screen.getByTestId("import-failure-row")).toHaveTextContent(
       "vault/one.mdlinks not set: offline",
     );
