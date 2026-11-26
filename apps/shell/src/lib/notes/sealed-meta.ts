@@ -49,6 +49,12 @@ const decoder = new TextDecoder();
 
 export function encodeMeta(meta: NoteMeta): Uint8Array {
   checkMeta(meta);
+  return serialiseMeta(meta);
+}
+
+/** The bytes `encodeMeta` seals, without its checks: for measuring a record
+ *  before deciding whether to check it at all. */
+export function serialiseMeta(meta: NoteMeta): Uint8Array {
   return encoder.encode(
     JSON.stringify({
       v: META_VERSION,

@@ -1,5 +1,5 @@
 import { zipSync } from "fflate";
-import { stringify as stringifyYaml } from "yaml";
+import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import type { Frontmatter, FrontmatterValue } from "@/lib/api/types";
 import { displayName, IMPORT_RAW_KEY } from "@/lib/notes/markdown-import";
 
@@ -61,17 +61,39 @@ function exportFrontmatter(
     out[key] = value;
   }
 
-  // Re-expand the preserved nested/mixed values.
-  const raw = note.frontmatter[IMPORT_RAW_KEY];
-  if (typeof raw === "string" && raw.length > 0) {
-    try {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === "object") Object.assign(out, parsed);
-    } catch {
-      // a corrupt passthrough blob is dropped rather than failing the export
-    }
+  // Re-expand the entries the import kept aside. They come back after the
+  // fields, not in their first place: the order across the two is not kept.
+  const kept = readRaw(note.frontmatter[IMPORT_RAW_KEY]);
+  for (const [key, value] of Object.entries(kept)) {
+    // Defined rather than assigned, so a key named `__proto__` stays a key.
+    Object.defineProperty(out, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return out;
+}
+
+/** The kept-aside entries in the raw key's value: YAML text, maybe split into
+ *  a list of pieces, or JSON from imports made before that. A corrupt value is
+ *  dropped rather than failing the export. */
+function readRaw(raw: FrontmatterValue | undefined): Record<string, unknown> {
+  const text = Array.isArray(raw) ? raw.join("") : typeof raw === "string" ? raw : "";
+  if (text.length === 0) return {};
+  const asMapping = (v: unknown) =>
+    v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+  try {
+    return asMapping(JSON.parse(text));
+  } catch {
+    // Not JSON: the YAML the import writes now.
+  }
+  try {
+    return asMapping(parseYaml(text));
+  } catch {
+    return {};
+  }
 }
 
 /** Turn a ref value (id or id list) back into double-bracket wikilink(s). A
