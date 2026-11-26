@@ -964,6 +964,7 @@ export function createSealedVault({
       deleted_at: record.deleted_at,
       ...(meta.path === null && meta.unfiled_name ? { unfiled_name: meta.unfiled_name } : {}),
       ...(record.origin ? { origin: record.origin } : {}),
+      ...(meta.imported ? { imported: true as const } : {}),
       ...(awaitsConfirm(record) &&
       (undecodable || resolveAccess(meta.path, rulesFrom(rules.value)) !== "trusted")
         ? { landed_outside_trusted: true as const }

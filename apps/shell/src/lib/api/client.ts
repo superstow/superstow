@@ -35,6 +35,7 @@ import type {
   Proposal,
   ProposalAcceptRequest,
   ProposalRejectRequest,
+  ProposalUndoRequest,
   Session,
   VaultDoc,
 } from "./types";
@@ -287,7 +288,8 @@ export function createApiClient(config: ApiClientConfig) {
       reject: (proposalId: string, body: ProposalRejectRequest) =>
         request<Proposal>("POST", `/proposals/${proposalId}/reject`, body),
       dismiss: (proposalId: string) => request<void>("DELETE", `/proposals/${proposalId}`),
-      undo: (proposalId: string) => request<Proposal>("POST", `/proposals/${proposalId}/undo`),
+      undo: (proposalId: string, body?: ProposalUndoRequest) =>
+        request<Proposal>("POST", `/proposals/${proposalId}/undo`, body),
     },
   } as const;
 }

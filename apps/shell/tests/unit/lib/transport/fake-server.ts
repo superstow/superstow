@@ -73,6 +73,9 @@ export function installFakeServer(initialKdf: KdfParams) {
   // The text the proposal read: the real server refuses an accept once the head
   // carries other text. A re-seal or a rename keeps it.
   let acceptBody = "";
+  // The agent a new note's accept records as the note's origin: the pairing the
+  // tests' proposals come from.
+  const acceptPairing = "pair_1";
   const bodyOf = (n: FakeNote) => n.snapshot.body_of ?? n.snapshot.snapshot_id;
   // How many heads one response carries, as the real server's size budget.
   let headsCap = Number.POSITIVE_INFINITY;
@@ -398,6 +401,15 @@ export function installFakeServer(initialKdf: KdfParams) {
       return new Response(null, { status: 204 });
     }
     if (proposalId && method === "POST" && proposalId[2] === "accept") {
+      // A new note's accept names the note the browser made, and the server
+      // records the proposal's agent on it: once, on a note with none.
+      if (typeof body?.note_id === "string") {
+        const made = notes.get(body.note_id);
+        if (!made) return json(404, { code: "not_found", message: "note not found" });
+        if (made.origin) return json(400, { code: "invalid_input", message: "has an origin" });
+        made.origin = { pairing_id: acceptPairing };
+        return json(200, {});
+      }
       const target = acceptTarget ? notes.get(acceptTarget) : undefined;
       if (target && bodyOf(target) !== acceptBody) {
         return conflict({ current_head_op_id: "", changed_paragraphs: [] });
@@ -424,6 +436,8 @@ export function installFakeServer(initialKdf: KdfParams) {
       return json(200, {});
     }
     if (proposalId && method === "POST" && proposalId[2] === "undo") {
+      const made = typeof body?.note_id === "string" ? notes.get(body.note_id) : undefined;
+      if (made?.origin?.pairing_id === acceptPairing) delete made.origin;
       const before = undone.get(proposalId[1] as string);
       const target = acceptTarget ? notes.get(acceptTarget) : undefined;
       if (before && target) target.snapshot = before;

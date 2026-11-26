@@ -23,7 +23,7 @@ use superstow_db::{
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 use crate::error::{EngineError, EngineResult};
-use crate::input::ProposalAcceptInput;
+use crate::input::{ProposalAcceptInput, ProposalUndoInput};
 use crate::ops::{build_op_rows, OpProvenance};
 use crate::{now_iso, Engine};
 
@@ -200,13 +200,70 @@ async fn note_updated(
     Ok((event_id, payload))
 }
 
+/// The origin a proposal's agent leaves on a note it made: the same fields an
+/// accepted edit stamps on its op.
+fn origin_of(proposal: &ProposalRow) -> notes::NoteOrigin<'_> {
+    notes::NoteOrigin {
+        pairing_id: &proposal.pairing_id,
+        model: proposal.model.as_deref(),
+        prompt_hint: proposal.prompt_hint.as_deref(),
+        session_id: proposal.session_id.as_deref(),
+    }
+}
+
+/// Whether a note was made at or after a proposal: the one way the server can
+/// tell a note made for the proposal from one that was there before it. A
+/// time that does not parse counts as not.
+fn made_since(note: &NoteRow, proposal: &ProposalRow) -> bool {
+    let at = |s: &str| OffsetDateTime::parse(s, &Rfc3339).ok();
+    match (at(&note.created_at), at(&proposal.created_at)) {
+        (Some(made), Some(proposed)) => made >= proposed,
+        _ => false,
+    }
+}
+
+/// The note a new note's accept names, checked as far as the server can. The
+/// browser derives its id from the content key, so the server cannot confirm
+/// it is the proposal's note; it confirms what it can see: the note is this
+/// account's, was made since the proposal, and has no origin yet. So an accept
+/// can only mark a note with no origin, made after the proposal was filed, and
+/// only once.
+async fn check_accepted_note(
+    tx: &mut sqlx::Transaction<'static, sqlx::Sqlite>,
+    account_id: &str,
+    proposal: &ProposalRow,
+    note_id: &str,
+) -> EngineResult<()> {
+    if note_id.trim().is_empty() || note_id.len() > 128 {
+        return Err(EngineError::invalid_input(
+            "note_id is missing or malformed",
+        ));
+    }
+    let note = notes::get_by_id(&mut **tx, note_id, account_id)
+        .await?
+        .ok_or_else(|| EngineError::not_found("the note this accept names was not found"))?;
+    if note.origin_pairing_id.is_some() {
+        return Err(EngineError::invalid_input(
+            "the note this accept names already has an origin",
+        ));
+    }
+    if !made_since(&note, proposal) {
+        return Err(EngineError::invalid_input(
+            "the note this accept names was made before the proposal",
+        ));
+    }
+    Ok(())
+}
+
 impl Engine {
     /// Accept a proposal: optionally apply the reviewer's edited ops (stamped
     /// with the proposal's agent provenance) and materialise a fresh head
     /// snapshot, then flip the proposal to `Accepted`. Emits `proposal.resolved`.
     /// A new-note proposal is accepted with no ops: the client seals and
     /// creates the note itself (it holds the key), then calls this to flip the
-    /// proposal. Ops on a new-note proposal are therefore refused.
+    /// proposal, naming that note in `note_id` so the proposal's agent origin is
+    /// recorded on it here, in the same transaction. Ops on a new-note proposal
+    /// are therefore refused, and so is a `note_id` on an edit.
     pub async fn accept_proposal<F>(
         &self,
         account_id: &str,
@@ -281,6 +338,14 @@ impl Engine {
                 "edited_ops only apply to an edit; accept a new note by creating it first",
             ));
         }
+        if let Some(note_id) = &input.note_id {
+            if proposal.target_note_id.is_some() {
+                return Err(EngineError::invalid_input(
+                    "note_id only names the note a new note's accept made",
+                ));
+            }
+            check_accepted_note(&mut tx, account_id, &proposal, note_id).await?;
+        }
 
         if let Some(note_id) = &proposal.target_note_id {
             // Accepted ops carry the proposal's agent provenance so the change's
@@ -318,6 +383,20 @@ impl Engine {
                 notes::touch_updated_at(&mut *tx, note_id, account_id, &now).await?;
             }
         }
+        // A new note's agent origin, recorded as the bridge's direct write
+        // records it. Checked above under the same write lock, so the guard
+        // here only fails if that check and this write ever drift apart.
+        if let Some(note_id) = &input.note_id {
+            if !notes::set_origin_if_unset(&mut *tx, note_id, account_id, &origin_of(&proposal))
+                .await?
+            {
+                // Unreachable while the check above holds. Not a 409: the
+                // browser reads a 409 as "settled" and would keep the note.
+                return Err(EngineError::invalid_input(
+                    "the note this accept names already has an origin",
+                ));
+            }
+        }
         set_status_from(
             &mut tx,
             proposal_id,
@@ -347,6 +426,10 @@ impl Engine {
             emitted.push(
                 note_updated(&mut tx, account_id, note_id, Some(&snap.snapshot_id), &now).await?,
             );
+        }
+        // The new note now has an origin: other tabs and devices list it again.
+        if let Some(note_id) = &input.note_id {
+            emitted.push(note_updated(&mut tx, account_id, note_id, None, &now).await?);
         }
         tx.commit().await.map_err(DbError::from)?;
 
@@ -456,10 +539,13 @@ impl Engine {
     /// when already pending (returns it unchanged, no event). Auto-accepted
     /// new-note proposals cannot be undone this way (the note is a normal note
     /// now — delete it instead). Interactive accepts have a ten-second window.
+    /// For a reviewed new note, `input.note_id` names the note its accept
+    /// recorded an origin on, and the undo takes that origin off.
     pub async fn undo_proposal<F>(
         &self,
         account_id: &str,
         proposal_id: &str,
+        input: ProposalUndoInput,
         event_builder: F,
     ) -> EngineResult<ProposalRow>
     where
@@ -529,6 +615,22 @@ impl Engine {
         let now = now_iso();
 
         let mut restored = None;
+        // A new note's accept recorded the proposal's origin on the note the
+        // browser named; the undo takes it off, so the note reads as it did
+        // before and a later accept of the reopened proposal can record it
+        // again. Only that exact origin, on a note made since the proposal, and
+        // nothing at all when the note has another or none.
+        if proposal.status == ProposalStatus::Accepted && proposal.target_note_id.is_none() {
+            if let Some(note_id) = &input.note_id {
+                let made = notes::get_by_id(&mut *tx, note_id, account_id).await?;
+                if made.is_some_and(|note| made_since(&note, &proposal))
+                    && notes::clear_origin_if(&mut *tx, note_id, account_id, &origin_of(&proposal))
+                        .await?
+                {
+                    restored = Some(note_updated(&mut tx, account_id, note_id, None, &now).await?);
+                }
+            }
+        }
         // Reverse the accept's ops + materialised snapshot (both stamped with
         // `resolved_at`) so reads revert together, then restore `updated_at` to
         // the latest surviving op/snapshot.
@@ -1082,7 +1184,7 @@ mod tests {
         .unwrap();
 
         engine
-            .undo_proposal(ACCOUNT, &id, |_| json!({}))
+            .undo_proposal(ACCOUNT, &id, Default::default(), |_| json!({}))
             .await
             .unwrap();
 
@@ -1281,6 +1383,296 @@ mod tests {
             .unwrap();
         assert!(queue[0].target.is_none());
         assert!(!queue[0].stale_read);
+    }
+
+    /* ── a reviewed new note's origin ── */
+
+    const MODEL: &str = "claude-test";
+    const HINT: &str = "asked to file the notes";
+    const SESSION: &str = "sess-1";
+
+    /// A new-note proposal from `pair-q`, saying which model and run made it.
+    async fn insert_agent_proposal(engine: &Engine, created_at: &str) -> String {
+        let id = insert_proposal(engine, None, ProposalStatus::Pending, created_at).await;
+        sqlx::query(
+            "UPDATE proposals SET model = ?, prompt_hint = ?, session_id = ? WHERE proposal_id = ?",
+        )
+        .bind(MODEL)
+        .bind(HINT)
+        .bind(SESSION)
+        .bind(&id)
+        .execute(&engine.db)
+        .await
+        .unwrap();
+        id
+    }
+
+    /// A note made at `created_at` in `account`, with the origin given, if any.
+    async fn insert_made_note(
+        engine: &Engine,
+        account: &str,
+        note_id: &str,
+        created_at: &str,
+        origin: Option<&str>,
+    ) {
+        notes::insert(
+            &engine.db,
+            &NoteRow {
+                note_id: note_id.into(),
+                account_id: account.into(),
+                path: None,
+                frontmatter: "{}".into(),
+                structure: None,
+                created_at: created_at.into(),
+                updated_at: created_at.into(),
+                deleted_at: None,
+                origin_pairing_id: origin.map(str::to_string),
+                origin_model: None,
+                origin_prompt_hint: None,
+                origin_session_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    fn accept_naming(note_id: &str) -> ProposalAcceptInput {
+        ProposalAcceptInput {
+            note_id: Some(note_id.into()),
+            ..Default::default()
+        }
+    }
+
+    async fn origin_on(engine: &Engine, account: &str, note_id: &str) -> [Option<String>; 4] {
+        let n = notes::get_by_id(&engine.db, note_id, account)
+            .await
+            .unwrap()
+            .unwrap();
+        [
+            n.origin_pairing_id,
+            n.origin_model,
+            n.origin_prompt_hint,
+            n.origin_session_id,
+        ]
+    }
+
+    fn the_proposals_origin() -> [Option<String>; 4] {
+        [
+            Some("pair-q".into()),
+            Some(MODEL.into()),
+            Some(HINT.into()),
+            Some(SESSION.into()),
+        ]
+    }
+
+    async fn status_of(engine: &Engine, id: &str) -> ProposalStatus {
+        proposals::get_by_id(&engine.db, id, ACCOUNT)
+            .await
+            .unwrap()
+            .unwrap()
+            .status
+    }
+
+    #[tokio::test]
+    async fn accepting_a_new_note_records_the_proposals_origin_on_it() {
+        let engine = queue_fixture().await;
+        let id = insert_agent_proposal(&engine, EARLY).await;
+        // The browser makes the note, then accepts naming it.
+        insert_made_note(&engine, ACCOUNT, "note-made", LATE, None).await;
+
+        engine
+            .accept_proposal(ACCOUNT, &id, accept_naming("note-made"), |_| json!({}))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            origin_on(&engine, ACCOUNT, "note-made").await,
+            the_proposals_origin()
+        );
+        assert_eq!(status_of(&engine, &id).await, ProposalStatus::Accepted);
+    }
+
+    #[tokio::test]
+    async fn a_new_note_accept_tells_other_tabs_the_note_changed() {
+        let engine = queue_fixture().await;
+        let id = insert_agent_proposal(&engine, EARLY).await;
+        insert_made_note(&engine, ACCOUNT, "note-made", LATE, None).await;
+
+        engine
+            .accept_proposal(ACCOUNT, &id, accept_naming("note-made"), |_| json!({}))
+            .await
+            .unwrap();
+
+        let payloads: Vec<String> =
+            sqlx::query_scalar("SELECT payload FROM events WHERE account_id = ? ORDER BY event_id")
+                .bind(ACCOUNT)
+                .fetch_all(&engine.db)
+                .await
+                .unwrap();
+        assert!(
+            payloads
+                .iter()
+                .any(|p| p.contains("note.updated") && p.contains("note-made")),
+            "{payloads:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_older_clients_new_note_accept_names_no_note_and_still_lands() {
+        let engine = queue_fixture().await;
+        let id = insert_agent_proposal(&engine, EARLY).await;
+
+        engine
+            .accept_proposal(ACCOUNT, &id, ProposalAcceptInput::default(), |_| json!({}))
+            .await
+            .unwrap();
+
+        assert_eq!(status_of(&engine, &id).await, ProposalStatus::Accepted);
+    }
+
+    /// The server cannot check the browser's id for the note, so it checks what
+    /// it can: the note is this account's, has no origin yet, and was made after
+    /// the proposal. Anything else is refused and nothing is written.
+    #[tokio::test]
+    async fn a_new_note_accept_refuses_a_note_it_cannot_vouch_for() {
+        let engine = queue_fixture().await;
+        accounts::insert(
+            &engine.db,
+            &AccountRow {
+                account_id: "ACRN-SOMEONE-ELSE-0002".into(),
+                passphrase_hash: "h".into(),
+                kdf_params: "{}".into(),
+                status: AccountStatus::Active,
+                paid_through_at: None,
+                last_login_at: None,
+                created_at: EARLY.into(),
+            },
+        )
+        .await
+        .unwrap();
+        let middle = "2026-07-21T11:00:00Z";
+        insert_made_note(&engine, "ACRN-SOMEONE-ELSE-0002", "note-theirs", LATE, None).await;
+        insert_made_note(&engine, ACCOUNT, "note-agents", LATE, Some("pair-q")).await;
+        insert_made_note(&engine, ACCOUNT, "note-older", EARLY, None).await;
+
+        for note_id in [
+            "note-missing",
+            "note-theirs",
+            "note-agents",
+            "note-older",
+            "",
+        ] {
+            let id = insert_agent_proposal(&engine, middle).await;
+            let refused = engine
+                .accept_proposal(ACCOUNT, &id, accept_naming(note_id), |_| json!({}))
+                .await;
+            assert!(refused.is_err(), "{note_id}: accepted");
+            assert_eq!(
+                status_of(&engine, &id).await,
+                ProposalStatus::Pending,
+                "{note_id}"
+            );
+        }
+        assert_eq!(
+            origin_on(&engine, "ACRN-SOMEONE-ELSE-0002", "note-theirs").await,
+            [None, None, None, None]
+        );
+        assert_eq!(
+            origin_on(&engine, ACCOUNT, "note-agents").await,
+            [Some("pair-q".into()), None, None, None]
+        );
+        assert_eq!(
+            origin_on(&engine, ACCOUNT, "note-older").await,
+            [None, None, None, None]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_edits_accept_names_no_note() {
+        let engine = queue_fixture().await;
+        insert_note(&engine, "note-e", EARLY).await;
+        insert_made_note(&engine, ACCOUNT, "note-other", LATE, None).await;
+        let id = insert_proposal(&engine, Some("note-e"), ProposalStatus::Pending, LATE).await;
+
+        let refused = engine
+            .accept_proposal(ACCOUNT, &id, accept_naming("note-other"), |_| json!({}))
+            .await;
+
+        assert!(refused.is_err());
+        assert_eq!(status_of(&engine, &id).await, ProposalStatus::Pending);
+        assert_eq!(
+            origin_on(&engine, ACCOUNT, "note-other").await,
+            [None, None, None, None]
+        );
+    }
+
+    /// An undo puts the note back as it was before the accept, so it reads as
+    /// before and a later accept can record the origin on it again.
+    #[tokio::test]
+    async fn undo_takes_the_origin_back_off_and_a_second_accept_records_it_again() {
+        let engine = queue_fixture().await;
+        let id = insert_agent_proposal(&engine, EARLY).await;
+        insert_made_note(&engine, ACCOUNT, "note-made", LATE, None).await;
+        engine
+            .accept_proposal(ACCOUNT, &id, accept_naming("note-made"), |_| json!({}))
+            .await
+            .unwrap();
+
+        engine
+            .undo_proposal(
+                ACCOUNT,
+                &id,
+                ProposalUndoInput {
+                    note_id: Some("note-made".into()),
+                },
+                |_| json!({}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            origin_on(&engine, ACCOUNT, "note-made").await,
+            [None, None, None, None]
+        );
+        assert_eq!(status_of(&engine, &id).await, ProposalStatus::Pending);
+
+        engine
+            .accept_proposal(ACCOUNT, &id, accept_naming("note-made"), |_| json!({}))
+            .await
+            .unwrap();
+        assert_eq!(
+            origin_on(&engine, ACCOUNT, "note-made").await,
+            the_proposals_origin()
+        );
+    }
+
+    #[tokio::test]
+    async fn undo_leaves_an_origin_the_accept_did_not_record() {
+        let engine = queue_fixture().await;
+        let id = insert_agent_proposal(&engine, EARLY).await;
+        insert_made_note(&engine, ACCOUNT, "note-made", LATE, None).await;
+        engine
+            .accept_proposal(ACCOUNT, &id, ProposalAcceptInput::default(), |_| json!({}))
+            .await
+            .unwrap();
+        // Another agent note, recorded by the bridge's own write.
+        insert_made_note(&engine, ACCOUNT, "note-bridge", LATE, Some("pair-q")).await;
+
+        engine
+            .undo_proposal(
+                ACCOUNT,
+                &id,
+                ProposalUndoInput {
+                    note_id: Some("note-bridge".into()),
+                },
+                |_| json!({}),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            origin_on(&engine, ACCOUNT, "note-bridge").await,
+            [Some("pair-q".into()), None, None, None]
+        );
     }
 
     #[tokio::test]

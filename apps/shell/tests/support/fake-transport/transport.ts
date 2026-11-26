@@ -91,6 +91,8 @@ function noteWire(note: FakeNote): NoteMetadata {
     updated_at: note.updated_at,
     deleted_at: note.deleted_at,
     ...(note.unfiled_name ? { unfiled_name: note.unfiled_name } : {}),
+    ...(note.imported ? { imported: true } : {}),
+    ...(note.origin ? { origin: note.origin } : {}),
   } as NoteMetadata;
 }
 
@@ -260,8 +262,11 @@ function acceptProposal(
       body,
       snapshot_id: `snap-${noteId}-1`,
       op_count: 0,
+      // As the server records it on the note the accept names.
+      origin: { pairing_id: proposal.pairing_id },
     };
     store.notes.set(noteId, note);
+    proposal.made_note_id = noteId;
     publish({ type: "note.updated", note_id: noteId, snapshot_id: note.snapshot_id });
   }
   resolveProposal(proposal, "accepted");
@@ -418,6 +423,7 @@ export function createFakeTransport(): Transport {
           body: input.body ?? "",
           snapshot_id: `snap-${noteId}-1`,
           op_count: 0,
+          ...(input.imported ? { imported: true as const } : {}),
         };
         store.notes.set(noteId, note);
         publish({ type: "note.updated", note_id: noteId, snapshot_id: note.snapshot_id });
@@ -456,6 +462,8 @@ export function createFakeTransport(): Transport {
         if (proposal.status === "pending") return;
         proposal.status = "pending";
         proposal.resolved_at = null;
+        const made = proposal.made_note_id ? store.notes.get(proposal.made_note_id) : undefined;
+        if (made) delete made.origin;
         publish({ type: "proposal.created", proposal: proposalWire(proposal) });
       },
       async readBody(proposal): Promise<ProposalBodyResult> {

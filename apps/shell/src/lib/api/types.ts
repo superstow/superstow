@@ -184,6 +184,9 @@ export type NoteMetadata = {
   readonly unfiled_name?: string;
   /** Present only when the note was created by an accepted agent proposal. */
   readonly origin?: AgentProvenance;
+  /** An import wrote it. Recorded only from when imports began marking their
+   *  notes, so an older imported note reads as made in Superstow. */
+  readonly imported?: true;
   /**
    * A bridge filed this note without review, and its folder is not trusted:
    * it waits in the review queue until the person keeps or removes it.
@@ -495,10 +498,8 @@ export type Proposal = {
 export type ProposalAcceptRequest = {
   /**
    * Client-supplied ops describing the user's edits in the edit-first
-   * flow. The server resolves note_id from the proposal (target for
-   * edits, or a freshly-minted id for new-note proposals), so the
-   * client doesn't carry it on the wire — matches `NoteCreateRequest.
-   * initial_ops`.
+   * flow. The ops' note is the proposal's target, so they carry no
+   * note_id — matches `NoteCreateRequest.initial_ops`.
    */
   readonly edited_ops?: ReadonlyArray<Omit<Op, "op_id" | "created_at" | "note_id">>;
   /**
@@ -512,6 +513,18 @@ export type ProposalAcceptRequest = {
     readonly payload: string;
     readonly seal_key?: number;
   };
+  /**
+   * A new note's accept only: the note this page made for the proposal. Its id
+   * comes from the content key, so the server cannot work it out; it records
+   * the proposal's agent as the note's origin. Refused on an edit.
+   */
+  readonly note_id?: string;
+};
+
+/** An undo of a new note's accept names the note, so the origin the accept
+ *  recorded comes off again. Ignored for an edit. */
+export type ProposalUndoRequest = {
+  readonly note_id: string;
 };
 
 export type ProposalRejectRequest = {

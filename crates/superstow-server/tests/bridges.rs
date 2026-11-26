@@ -2859,3 +2859,143 @@ async fn only_the_owner_can_rename_a_bridge_and_only_while_connected() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(listed_label(&app, &session, id).await, json!("test laptop"));
 }
+
+/// The note list's `origin` for one note.
+async fn listed_origin(app: &axum::Router, session: &str, note_id: &str) -> Value {
+    let (_, list) = send(
+        app,
+        Method::GET,
+        "/api/v1/account/notes",
+        Auth::Session(session),
+        None,
+    )
+    .await;
+    list.as_array()
+        .and_then(|l| l.iter().find(|n| n["note_id"] == json!(note_id)))
+        .unwrap_or_else(|| panic!("{note_id} is not listed: {list}"))
+        .get("origin")
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// A new note an agent proposes and the person accepts from review is made by
+/// the browser, which names it in the accept: the note then lists the agent as
+/// its origin, as a note the bridge wrote directly does. An undo takes it off.
+#[tokio::test]
+async fn an_accepted_new_note_lists_the_agent_that_proposed_it() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let (status, proposed) = send(
+        &app,
+        Method::POST,
+        "/api/v1/bridge/proposals",
+        Auth::Bridge(&token),
+        Some(json!({
+            "proposal_id": "prop_o1", "body": "Ym9keQ", "meta": "bWV0YQ", "seal_key": 1,
+            "model": "claude-test", "session_id": "sess-o1",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{proposed}");
+    assert_eq!(proposed["status"], json!("pending"), "{proposed}");
+    let (_, pending) = send(
+        &app,
+        Method::GET,
+        "/api/v1/account/proposals?status=pending",
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    let pairing = pending[0]["pairing_id"].clone();
+    assert!(pairing.is_string(), "{pending}");
+
+    note(&app, &session, "note_o1", "shared").await;
+    let accept = |body: Value| {
+        let app = app.clone();
+        let session = session.clone();
+        async move {
+            send(
+                &app,
+                Method::POST,
+                "/api/v1/proposals/prop_o1/accept",
+                Auth::Session(&session),
+                Some(body),
+            )
+            .await
+        }
+    };
+    let (status, body) = accept(json!({ "note_id": "note_o1" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let origin = listed_origin(&app, &session, "note_o1").await;
+    assert_eq!(origin["pairing_id"], pairing, "{origin}");
+    assert_eq!(origin["model"], json!("claude-test"), "{origin}");
+    assert_eq!(origin["session_id"], json!("sess-o1"), "{origin}");
+
+    // An undo body that does not parse is refused, not read as none.
+    let undo = |body: Option<Value>| {
+        let app = app.clone();
+        let session = session.clone();
+        async move {
+            send(
+                &app,
+                Method::POST,
+                "/api/v1/proposals/prop_o1/undo",
+                Auth::Session(&session),
+                body,
+            )
+            .await
+        }
+    };
+    let (status, body) = undo(Some(json!({ "note_id": 7 }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = undo(Some(json!({ "note_id": "note_o1" }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(listed_origin(&app, &session, "note_o1").await, Value::Null);
+
+    // Accepted again: recorded again.
+    let (status, body) = accept(json!({ "note_id": "note_o1" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        listed_origin(&app, &session, "note_o1").await["pairing_id"],
+        pairing
+    );
+}
+
+/// An undo with no body, as an older client sends it, still undoes.
+#[tokio::test]
+async fn an_undo_with_no_body_still_undoes() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let (status, proposed) = send(
+        &app,
+        Method::POST,
+        "/api/v1/bridge/proposals",
+        Auth::Bridge(&token),
+        Some(
+            json!({ "proposal_id": "prop_o2", "body": "Ym9keQ", "meta": "bWV0YQ", "seal_key": 1 }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{proposed}");
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/proposals/prop_o2/accept",
+        Auth::Session(&session),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/proposals/prop_o2/undo",
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], json!("pending"), "{body}");
+}

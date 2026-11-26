@@ -1552,6 +1552,13 @@ pub(crate) mod tests {
                 json!({ "v": 1, "path": null, "frontmatter": { "t": 1 },
                                    "structure": { "headings": [] } })
             ),
+            // The browser marks an imported note inside its sealed metadata; an
+            // extra field is read past, not refused.
+            row(
+                "n_imported",
+                json!({ "v": 1, "path": "g", "frontmatter": {}, "structure": null,
+                        "imported": true })
+            ),
             row(
                 "n_no_frontmatter",
                 json!({ "v": 1, "path": "b", "structure": null })
@@ -1599,7 +1606,7 @@ pub(crate) mod tests {
             .map(|n| n.note_id.clone())
             .collect();
         listed.sort();
-        assert_eq!(listed, ["n_ok", "n_shape"]);
+        assert_eq!(listed, ["n_imported", "n_ok", "n_shape"]);
     }
 
     #[test]
