@@ -667,3 +667,90 @@ async fn heads_needs_a_session() {
     let res = app.oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 }
+
+/// A large note fits through the notes routes up to what the engine stores:
+/// an 8 MB sealed body. The route used to keep axum's 2 MB default request
+/// limit, so a note from about 1.5 MB of markdown failed to save at all.
+#[tokio::test]
+async fn a_large_note_can_be_created_and_saved() {
+    let app = build_app().await;
+    let token = signup_and_token(&app).await;
+    let big = "A".repeat(6 * 1024 * 1024);
+    let req = authed(
+        req_json(
+            Method::POST,
+            "/api/v1/notes",
+            json!({
+                "initial_snapshot": {
+                    "payload": big, "nonce": "", "associated_data": "", "op_count": 0
+                },
+                "initial_ops": []
+            }),
+        ),
+        &token,
+    );
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let note = read_json(res.into_body()).await;
+    let note_id = note["note_id"].as_str().unwrap();
+    let head = read_json(
+        app.clone()
+            .oneshot(authed(
+                req_empty(Method::GET, &format!("/api/v1/notes/{note_id}")),
+                &token,
+            ))
+            .await
+            .unwrap()
+            .into_body(),
+    )
+    .await;
+
+    // A save sends the whole new body and the ops that produced it, which for
+    // a large paste are about as big again.
+    let req = authed(
+        req_json(
+            Method::PATCH,
+            &format!("/api/v1/notes/{note_id}"),
+            json!({
+                "previous_snapshot_id": head["snapshot_id"],
+                "snapshot": {
+                    "snapshot_id": "snap_big0001",
+                    "payload": big, "nonce": "", "associated_data": "", "op_count": 1
+                },
+                "ops": [{
+                    "kind": "paragraph.replace",
+                    "payload_ciphertext": big,
+                    "nonce": "",
+                    "associated_data": ""
+                }]
+            }),
+        ),
+        &token,
+    );
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
+/// A request far past what one note can hold is refused for its size before
+/// it is read, with a 413 the app can name.
+#[tokio::test]
+async fn a_note_request_over_the_limit_is_refused_for_its_size() {
+    let app = build_app().await;
+    let token = signup_and_token(&app).await;
+    let req = authed(
+        req_json(
+            Method::POST,
+            "/api/v1/notes",
+            json!({
+                "initial_snapshot": {
+                    "payload": "A".repeat(20 * 1024 * 1024),
+                    "nonce": "", "associated_data": "", "op_count": 0
+                },
+                "initial_ops": []
+            }),
+        ),
+        &token,
+    );
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
