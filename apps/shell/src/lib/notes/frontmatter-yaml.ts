@@ -16,7 +16,7 @@ export function frontmatterToYaml(frontmatter: Frontmatter): string {
  *  letters, digits, `_`, `-` or spaces, with no space at either end. */
 const KEY_RULE = /^[A-Za-z_](?:[A-Za-z0-9_\- ]{0,62}[A-Za-z0-9_-])?$/;
 /** The server's value limits: a string's UTF-8 bytes, and a list's length. */
-const VALUE_MAX_BYTES = 65_536;
+export const VALUE_MAX_BYTES = 65_536;
 const LIST_MAX_ITEMS = 32;
 
 const utf8Bytes = (s: string) => new TextEncoder().encode(s).length;
@@ -25,9 +25,17 @@ export type YamlParseResult =
   | { readonly ok: true; readonly frontmatter: Frontmatter }
   | { readonly ok: false; readonly error: string };
 
+/** Why the server would refuse `key` as a frontmatter key, or `null`. */
+export function keyError(key: string): string | null {
+  return KEY_RULE.test(key) ? null : `"${key}" isn't a usable frontmatter key.`;
+}
+
 /** One value as the server will store it, or the reason it would refuse it.
  *  Nothing is coerced: what would change on save is refused instead. */
-function checkValue(key: string, value: unknown): { value: FrontmatterValue } | { error: string } {
+export function checkValue(
+  key: string,
+  value: unknown,
+): { value: FrontmatterValue } | { error: string } {
   if (value === null || value === undefined) return { value: null };
   if (typeof value === "boolean") return { value };
   if (typeof value === "number") {
@@ -62,7 +70,8 @@ function checkValue(key: string, value: unknown): { value: FrontmatterValue } | 
  */
 export function frontmatterError(frontmatter: Readonly<Record<string, unknown>>): string | null {
   for (const [key, value] of Object.entries(frontmatter)) {
-    if (!KEY_RULE.test(key)) return `"${key}" isn't a usable frontmatter key.`;
+    const badKey = keyError(key);
+    if (badKey) return badKey;
     const checked = checkValue(key, value);
     if ("error" in checked) return checked.error;
   }

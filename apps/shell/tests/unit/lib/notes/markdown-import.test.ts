@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 import {
   buildImportPlan,
   hasUnmodeledFrontmatter,
@@ -56,7 +57,7 @@ describe("buildImportPlan", () => {
     expect(fm?.done).toBe(true);
   });
 
-  it("accepts hyphenated keys and preserves nested values as raw JSON", () => {
+  it("accepts hyphenated keys and preserves nested values as raw YAML", () => {
     const plan = buildImportPlan([
       {
         path: "n.md",
@@ -65,7 +66,7 @@ describe("buildImportPlan", () => {
     ]);
     const fm = plan.notes[0]?.frontmatter;
     expect(fm?.["created-at"]).toBe("2026-01-01");
-    expect(JSON.parse(String(fm?.[IMPORT_RAW_KEY]))).toEqual({ meta: { a: 1, b: 2 } });
+    expect(parseYaml(String(fm?.[IMPORT_RAW_KEY]))).toEqual({ meta: { a: 1, b: 2 } });
     expect(plan.stats.complexNotes).toBe(1);
     expect(plan.warnings.some((w) => w.kind === "complex_value")).toBe(true);
   });

@@ -1,7 +1,12 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { type ExportManifest, manifestToImportMap } from "@/lib/notes/markdown-export";
-import { buildImportPlan, type ImportPlan } from "@/lib/notes/markdown-import";
+import {
+  buildImportPlan,
+  type ImportPlan,
+  type ImportWarning,
+  SKIPPING_WARNINGS,
+} from "@/lib/notes/markdown-import";
 import {
   applyImport,
   type ImportApplyDeps,
@@ -27,6 +32,8 @@ type AdvisoryCounts = {
   readonly complexNotes: number;
   /** Post-run only: links that name a note but were not set, by reason. */
   readonly unset?: Readonly<Record<UnsetReason, number>>;
+  /** Preview only: files the plan leaves out, listed apart. */
+  readonly notImported?: number;
 };
 
 /** The pre- and post-import advisory: information only, nothing is rejected.
@@ -40,10 +47,20 @@ function AdvisoryPanel(props: AdvisoryCounts) {
   return (
     <Show when={lines().length > 0}>
       <div class="border border-warning/20 bg-warning-soft rounded-md px-4 py-3 flex flex-col gap-2">
-        <p class="m-0 font-sans text-caption text-fg-secondary">
-          <span class="text-fg font-medium">Advisory. Nothing is rejected.</span> Everything
-          imports; these are worth a glance afterwards.
-        </p>
+        <Show
+          when={(props.notImported ?? 0) === 0}
+          fallback={
+            <p class="m-0 font-sans text-caption text-fg-secondary">
+              <span class="text-fg font-medium">Advisory.</span> These import; they are worth a
+              glance afterwards.
+            </p>
+          }
+        >
+          <p class="m-0 font-sans text-caption text-fg-secondary">
+            <span class="text-fg font-medium">Advisory. Nothing is rejected.</span> Everything
+            imports; these are worth a glance afterwards.
+          </p>
+        </Show>
         <For each={lines()}>
           {(line) => (
             <p class="m-0 font-sans text-caption text-fg-secondary" data-testid={line.testid}>
@@ -403,10 +420,15 @@ function PreviewState(props: {
   const needsLook = createMemo(
     () => props.plan.warnings.filter((w) => w.kind === "unresolved_ref").length,
   );
-  // Hidden-folder files plus any whose path could not become a note.
-  const skipped = createMemo(
-    () => props.hiddenSkipped + props.plan.warnings.filter((w) => w.kind === "invalid_path").length,
+  // Files the plan leaves out (a path or size the upload refuses), and the
+  // notes it changes on the way in, listed before anything is sent.
+  const notImported = createMemo(() => props.plan.warnings.filter(isSkipping));
+  const renamed = createMemo(() => props.plan.warnings.filter((w) => w.kind === "trimmed_path"));
+  const keptAside = createMemo(() =>
+    props.plan.notes.flatMap((n) => n.keptAside.map((k) => ({ path: n.path, text: k.reason }))),
   );
+  // Hidden-folder files plus any the plan leaves out.
+  const skipped = createMemo(() => props.hiddenSkipped + notImported().length);
   const refTargets = (note: ImportPlan["notes"][number]) =>
     note.pendingRefs.flatMap((r) => r.targets);
 
@@ -456,10 +478,30 @@ function PreviewState(props: {
         </div>
       </div>
 
+      <NoticeList
+        title="Not imported"
+        note="The server would refuse these, so nothing is sent for them."
+        testid="import-not-imported"
+        items={notImported().map(warningItem)}
+      />
+      <NoticeList
+        title="Kept aside"
+        note="Not usable as fields, so kept as written and given back on export."
+        testid="import-kept-aside"
+        items={keptAside()}
+      />
+      <NoticeList
+        title="Renamed"
+        note="A name can't start or end with a space."
+        testid="import-renamed"
+        items={renamed().map(warningItem)}
+      />
+
       <AdvisoryPanel
         hiddenSkipped={props.hiddenSkipped}
         unresolvedRefs={needsLook()}
         complexNotes={props.plan.stats.complexNotes}
+        notImported={notImported().length}
       />
 
       <Show when={props.progress}>
@@ -510,6 +552,48 @@ function PreviewState(props: {
         </Button>
       </div>
     </div>
+  );
+}
+
+const isSkipping = (w: ImportWarning) => SKIPPING_WARNINGS.has(w.kind);
+const warningItem = (w: ImportWarning): NoticeItem => ({ path: w.path, text: w.message });
+
+type NoticeItem = { readonly path: string; readonly text: string };
+
+/** A titled list of what the preview found, one line per item, in a box that
+ *  scrolls rather than growing the page. Absent when it has nothing to list. */
+function NoticeList(props: {
+  title: string;
+  note: string;
+  testid: string;
+  items: ReadonlyArray<NoticeItem>;
+}) {
+  return (
+    <Show when={props.items.length > 0}>
+      <div data-testid={props.testid}>
+        <div class="flex items-baseline gap-2 mb-1">
+          <p class="eyebrow-label m-0">{props.title}</p>
+          <span class="font-mono text-[11px] text-fg-tertiary tabular-nums">
+            {props.items.length}
+          </span>
+        </div>
+        <p class="m-0 mb-2 font-sans text-caption text-fg-tertiary">{props.note}</p>
+        <ul class="list-none m-0 p-0 border border-hairline-3 rounded-md max-h-[160px] overflow-y-auto">
+          <For each={props.items}>
+            {(item) => (
+              <li class="flex gap-2.5 px-3 py-1.5 border-b border-hairline-3 last:border-b-0 min-w-0">
+                <span class="font-mono text-caption text-fg shrink-0 max-w-[40%] truncate">
+                  {item.path}
+                </span>
+                <span class="font-sans text-caption text-fg-secondary min-w-0 break-words">
+                  {item.text}
+                </span>
+              </li>
+            )}
+          </For>
+        </ul>
+      </div>
+    </Show>
   );
 }
 

@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 import type { Frontmatter } from "@/lib/api/types";
 import { type ExportNote, exportNotes } from "@/lib/notes/markdown-export";
-import { buildImportPlan, type ImportFile } from "@/lib/notes/markdown-import";
+import { buildImportPlan, type ImportFile, splitFrontmatter } from "@/lib/notes/markdown-import";
 import { applyImport } from "@/lib/notes/markdown-import-apply";
+import { checkMeta } from "@/lib/notes/sealed-meta";
 
 // Build wikilink markup without a literal double-open-bracket in source.
 const wl = (name: string) => `"[\u005b${name}]]"`;
@@ -14,13 +16,16 @@ const wl = (name: string) => `"[\u005b${name}]]"`;
  */
 async function roundTrip(
   files: ReadonlyArray<ImportFile>,
+  onFailures: (failures: ReadonlyArray<unknown>) => void = (f) => expect(f).toEqual([]),
 ): Promise<Array<{ path: string; text: string }>> {
   const plan = buildImportPlan(files);
-  // The store mints the ids, as a real one does.
+  // The store mints the ids, as a real one does, and refuses what the real
+  // upload refuses: the same check runs before every seal.
   const stored = new Map<string, { body: string; path: string; frontmatter: Frontmatter }>();
   let n = 0;
-  await applyImport(plan, {
+  const result = await applyImport(plan, {
     createNote: async (input) => {
+      checkMeta({ ...input, structure: null, imported: true });
       const noteId = `id-${++n}`;
       stored.set(noteId, { ...input });
       return noteId;
@@ -28,9 +33,11 @@ async function roundTrip(
     updateMetadata: async (noteId, patch) => {
       const existing = stored.get(noteId);
       if (!existing) throw new Error(`no such note: ${noteId}`);
+      checkMeta({ ...existing, frontmatter: patch.frontmatter, structure: null });
       stored.set(noteId, { ...existing, frontmatter: patch.frontmatter });
     },
   });
+  onFailures(result.failures);
 
   const notes: ExportNote[] = [...stored].map(([id, s]) => ({
     id,
@@ -114,5 +121,49 @@ describe("markdown round-trip parity", () => {
         "ref/Nested meta.md",
       ].sort(),
     );
+  });
+});
+
+describe("frontmatter the upload refuses as a field", () => {
+  const related = Array.from({ length: 33 }, (_, i) => `  - ${wl(`N${i}`)}`).join("\n");
+  const tags = Array.from({ length: 40 }, (_, i) => `  - t${i}`).join("\n");
+  const FRONTMATTER = [
+    "type: capture",
+    "título: hola",
+    "date.created: 2026-01-01",
+    "Cost (USD): 12.5",
+    "2024: a year",
+    `${"k".repeat(70)}: long key`,
+    `tags:\n${tags}`,
+    `related:\n${related}`,
+    `desc: ${"d".repeat(70 * 1024)}`,
+    "limit: .inf",
+    `project: ${wl("Alpha")}`,
+    "",
+  ].join("\n");
+  const FILES: ImportFile[] = [
+    { path: "Alpha.md", text: "Alpha body\n" },
+    { path: "vault/odd .md", text: `---\n${FRONTMATTER}---\nBody\n` },
+  ];
+
+  it("imports every note with no failure", async () => {
+    const out = await roundTrip(FILES);
+    expect(out.map((f) => f.path).sort()).toEqual(["Alpha.md", "vault/odd.md"]);
+  });
+
+  it("gives back the original frontmatter on export, values and all", async () => {
+    const out = await roundTrip(FILES);
+    const odd = new Map(out.map((f) => [f.path, f.text])).get("vault/odd.md") ?? "";
+    const { frontmatter, body } = splitFrontmatter(odd);
+    // The fields come first and the kept-aside keys after them, so this is
+    // the same mapping, not the same text.
+    expect(parseYaml(frontmatter ?? "")).toEqual(parseYaml(FRONTMATTER));
+    expect(body).toBe("Body\n");
+  });
+
+  it("is a fixed point on a second pass", async () => {
+    const out1 = await roundTrip(FILES);
+    const out2 = await roundTrip(out1);
+    expect(out2).toEqual(out1);
   });
 });

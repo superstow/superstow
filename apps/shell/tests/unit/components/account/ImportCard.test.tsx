@@ -507,3 +507,53 @@ describe("ImportCard progress detail", () => {
     });
   }, 15000);
 });
+
+describe("ImportCard preview checks", () => {
+  /** A folder with a note the upload refuses as is, one too large, and one
+   *  whose name ends in a space. */
+  function pickTroubles(container: HTMLElement) {
+    const input = container.querySelector("input[type=file]") as HTMLInputElement;
+    const tags = Array.from({ length: 33 }, (_, i) => `  - t${i}`).join("\n");
+    const files = [
+      mdFile("vault/bad.md", `---\ntype: capture\ntítulo: hola\ntags:\n${tags}\n---\nBody`),
+      mdFile("vault/big.md", "a".repeat(7 * 1024 * 1024)),
+      mdFile("vault/name .md", "ok"),
+    ];
+    Object.defineProperty(input, "files", { value: files, configurable: true });
+    fireEvent.change(input);
+  }
+
+  it("lists what is kept aside, renamed and not imported, before the import", async () => {
+    const { container } = render(() => <ImportCard />);
+    pickTroubles(container);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Import 2 notes$/ })).toBeInTheDocument(),
+    );
+    const kept = screen.getByTestId("import-kept-aside");
+    expect(kept).toHaveTextContent("vault/bad");
+    expect(kept).toHaveTextContent("título");
+    expect(kept).toHaveTextContent("tags");
+    const refused = screen.getByTestId("import-not-imported");
+    expect(refused).toHaveTextContent("vault/big.md");
+    expect(refused).toHaveTextContent("7.0 MB");
+    expect(screen.getByTestId("import-renamed")).toHaveTextContent('imported as "vault/name"');
+    expect(screen.getByTestId("import-counts")).toHaveTextContent(
+      "3 found, 1 skipped, 2 to import",
+    );
+    // Something is not imported, so the advisory does not say nothing is.
+    expect(screen.queryByText(/Nothing is rejected/)).not.toBeInTheDocument();
+  });
+
+  it("then imports the rest with no failure", async () => {
+    const { container } = render(() => <ImportCard />);
+    pickTroubles(container);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Import 2 notes$/ })).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Import 2 notes$/ }));
+    await waitFor(() => expect(screen.getByText("Import complete")).toBeInTheDocument(), {
+      timeout: 8000,
+    });
+    expect(screen.queryByText(/failed/)).not.toBeInTheDocument();
+  }, 15000);
+});
