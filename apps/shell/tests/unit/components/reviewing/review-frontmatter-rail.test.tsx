@@ -39,6 +39,27 @@ function renderAtInShell(proposalId: string) {
   return { ui, ...utils };
 }
 
+type CssRule = { selector: string; props: string[]; specificity: number };
+
+/**
+ * Flat rules from generated UnoCSS. Its utility selectors are one class plus
+ * attribute and pseudo-class parts, so specificity is a plain count of those.
+ */
+function cssRules(css: string): CssRule[] {
+  return [...css.matchAll(/([^{}\n]+)\{([^{}]*)\}/g)].map(([, selector = "", body = ""]) => {
+    const bare = selector.replace(/\\./g, "_").replace(/\[[^\]]*\]/g, "[]");
+    const specificity =
+      (bare.match(/\./g)?.length ?? 0) +
+      (bare.match(/\[\]/g)?.length ?? 0) +
+      (bare.match(/(^|[^:]):(?!:)/g)?.length ?? 0);
+    const props = body
+      .split(";")
+      .map((decl) => decl.split(":")[0]?.trim() ?? "")
+      .filter(Boolean);
+    return { selector: selector.trim(), props, specificity };
+  });
+}
+
 /** Seed a new-note proposal carrying frontmatter of its own. */
 function seedProposal() {
   store.proposals.set("prop-fm", {
@@ -178,6 +199,23 @@ describe("ReviewEditorPanel frontmatter rail", () => {
     const pressedHover = pressedRules.filter((line) => line.includes(":hover["));
     expect(pressedHover.join("\n")).toContain("var(--color-accent-soft)");
     expect(pressedHover.join("\n")).toContain("var(--accent-ink)");
+
+    // The rules also have to win. The toggle carries the ghost Button's own
+    // fill and ink (bg-transparent, hover:bg-surface and so on), so in each
+    // pressed state the strongest rule for each property must be a pressed
+    // one, and strictly stronger so no rule order can tip it.
+    const rules = cssRules(css);
+    for (const hovered of [false, true]) {
+      for (const prop of ["background-color", "color"]) {
+        const matching = rules.filter(
+          (r) => r.props.includes(prop) && (hovered || !r.selector.includes(":hover")),
+        );
+        const pressed = matching.filter((r) => r.selector.includes("[aria-pressed"));
+        const others = matching.filter((r) => !r.selector.includes("[aria-pressed"));
+        const best = (rs: CssRule[]) => Math.max(-1, ...rs.map((r) => r.specificity));
+        expect(best(pressed), `${prop}, hovered=${hovered}`).toBeGreaterThan(best(others));
+      }
+    }
   });
 
   it("an edit proposal has no rail of its own", async () => {
