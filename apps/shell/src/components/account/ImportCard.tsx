@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { type ExportManifest, manifestToImportMap } from "@/lib/notes/markdown-export";
 import {
@@ -15,12 +15,19 @@ import {
   type UnsetReason,
 } from "@/lib/notes/markdown-import-apply";
 import {
-  filesFromEntries,
+  failureListText,
+  formatCount,
+  type ImportFailure,
+  summariseFailures,
+} from "@/lib/notes/markdown-import-failures";
+import {
   type ImportSelection,
   readImportArchive,
+  readPickedFolder,
 } from "@/lib/notes/markdown-import-files";
 import { refetchNotes } from "@/lib/notes/store";
 import { transport } from "@/lib/transport";
+import { createCopy } from "@/lib/ui/copy";
 import { SettingMessage, SettingsCard } from "./SettingsCard";
 
 /** What the advisory counts. */
@@ -181,14 +188,11 @@ export function ImportCard() {
     const list = Array.from(input.files ?? []);
     input.value = "";
     if (list.length === 0) return;
-    const entries = await Promise.all(
-      list.map(async (f) => ({
-        relativePath: f.webkitRelativePath || f.name,
-        text: await f.text(),
-      })),
+    const selection = await readPickedFolder(
+      list.map((f) => ({ relativePath: f.webkitRelativePath || f.name, read: () => f.text() })),
     );
     const root = list[0]?.webkitRelativePath.split("/")[0] ?? "folder";
-    toPreview(filesFromEntries(entries), root, null);
+    toPreview(selection, root, null);
   }
 
   async function onZipChange(e: Event) {
@@ -602,7 +606,6 @@ function NoticeList(props: {
 }
 
 function ResultState(props: { result: ImportResult; hidden: number; onDone: () => void }) {
-  const flagged = () => props.result.failures.length;
   // Post-run actuals, not the plan's estimate.
   const unresolvedRefs = createMemo(() =>
     props.result.unresolvedRefs.reduce((sum, r) => sum + r.targets.length, 0),
@@ -647,16 +650,8 @@ function ResultState(props: { result: ImportResult; hidden: number; onDone: () =
         unset={unset()}
         notImported={props.result.notImported}
       />
-      <Show when={flagged() > 0}>
-        <ul class="flex flex-col gap-1 list-none pl-0 m-0">
-          <For each={props.result.failures}>
-            {(f) => (
-              <li class="font-mono text-caption text-fg-tertiary truncate">
-                {f.path}: {f.message}
-              </li>
-            )}
-          </For>
-        </ul>
+      <Show when={props.result.failures.length > 0}>
+        <FailureList failures={props.result.failures} />
       </Show>
       <p class="m-0 font-sans text-caption text-fg-tertiary">
         Re-importing the same export will not create duplicates: note ids are matched from the
@@ -668,6 +663,97 @@ function ResultState(props: { result: ImportResult; hidden: number; onDone: () =
           Done
         </Button>
       </div>
+    </div>
+  );
+}
+
+/** Rows the failure list shows before "Show all". */
+const FAILURE_ROWS_SHOWN = 20;
+
+/**
+ * What failed, for a run that lost the server as much as for one bad note: a
+ * line per cause with its count, then the first rows, the rest behind "Show
+ * all". A collapsed row is not rendered, so a run with thousands of failures
+ * costs twenty rows until someone asks for the rest. "Copy list" keeps the
+ * whole list, each note's own message included.
+ */
+function FailureList(props: { failures: ReadonlyArray<ImportFailure> }) {
+  const listId = createUniqueId();
+  const [expanded, setExpanded] = createSignal(false);
+  const { copied, copy } = createCopy();
+  const clauses = createMemo(() => summariseFailures(props.failures));
+  const total = () => props.failures.length;
+  const shown = createMemo(() =>
+    expanded() ? props.failures : props.failures.slice(0, FAILURE_ROWS_SHOWN),
+  );
+
+  return (
+    <div class="flex flex-col gap-2 min-w-0" data-testid="import-failures">
+      <div class="flex items-start gap-2 min-w-0">
+        <p
+          class="m-0 flex-1 min-w-0 font-sans text-caption text-fg-secondary"
+          data-testid="import-failure-summary"
+        >
+          <For each={clauses()}>
+            {(clause, i) => (
+              <>
+                {i() > 0 ? ". " : ""}
+                <span class="text-warning font-medium">{clause.lead}:</span>{" "}
+                {clause.groups.map((g) => `${formatCount(g.count)} ${g.reason}`).join("; ")}
+              </>
+            )}
+          </For>
+        </p>
+        {/* Always in the page, so the confirmation is read out when it lands. */}
+        <span class="shrink-0 font-sans text-caption text-fg-tertiary leading-7" role="status">
+          {copied() === "list" ? "Copied" : ""}
+        </span>
+        <Button
+          variant="secondary"
+          size="sm"
+          class="shrink-0"
+          onClick={() => void copy(failureListText(props.failures), "list")}
+        >
+          Copy list
+        </Button>
+      </div>
+
+      {/* In a box that scrolls rather than growing the page, like the preview. */}
+      <ul
+        id={listId}
+        class="list-none m-0 p-0 border border-hairline-3 rounded-md max-h-[280px] overflow-y-auto"
+        aria-label="Failed notes"
+        // A scrolling box has to be reachable to scroll it from the keyboard.
+        tabindex="0"
+      >
+        <For each={shown()}>
+          {(f) => (
+            <li
+              class="flex flex-col gap-0.5 px-3 py-2 border-b border-hairline-3 last:border-b-0 min-w-0"
+              data-testid="import-failure-row"
+            >
+              <span class="font-mono text-caption text-fg truncate" title={f.path}>
+                {f.path}
+              </span>
+              <span class="font-sans text-caption text-fg-tertiary break-words">{f.message}</span>
+            </li>
+          )}
+        </For>
+      </ul>
+
+      <Show when={total() > FAILURE_ROWS_SHOWN}>
+        <div>
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-expanded={expanded()}
+            aria-controls={listId}
+            onClick={() => setExpanded((open) => !open)}
+          >
+            {expanded() ? "Show fewer" : `Show all (${formatCount(total())})`}
+          </Button>
+        </div>
+      </Show>
     </div>
   );
 }

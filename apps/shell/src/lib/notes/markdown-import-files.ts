@@ -99,19 +99,37 @@ export function readImportArchive(
   return { ...select(files, root !== null, listed), manifest };
 }
 
+/** A file from a picked folder: its path inside the pick, and how to read it. */
+export type PickedEntry = {
+  readonly relativePath: string;
+  readonly read: () => Promise<string>;
+};
+
 /**
- * Build files from a picked folder's entries ({relativePath, text}). The picked
- * folder stays the first segment of every path, so it imports as a folder with
- * its subfolders inside it. It was chosen by name, so a dot at the start of its
- * own name does not hide it; hidden folders inside it are still skipped.
+ * Read a picked folder's markdown files. The picked folder stays the first
+ * segment of every path, so it imports as a folder with its subfolders inside
+ * it. It was chosen by name, so a dot at the start of its own name does not
+ * hide it; hidden folders inside it are still skipped.
+ *
+ * Which files to keep is decided by name and path alone, before anything is
+ * read: a vault's attachments and other tools' hidden folders can be most of
+ * its size, and none of them become notes.
  */
-export function filesFromEntries(
-  entries: ReadonlyArray<{ relativePath: string; text: string }>,
-): ImportSelection {
-  const candidates = entries
-    .filter((e) => MD.test(e.relativePath))
-    .map((e) => ({ path: e.relativePath.replace(/^\/+/, ""), text: e.text }));
-  return select(candidates, true);
+export async function readPickedFolder(
+  entries: ReadonlyArray<PickedEntry>,
+): Promise<ImportSelection> {
+  const kept: Array<{ path: string; entry: PickedEntry }> = [];
+  let hidden = 0;
+  for (const entry of entries) {
+    if (!MD.test(entry.relativePath)) continue;
+    const path = entry.relativePath.replace(/^\/+/, "");
+    if (isHiddenPath(belowTopFolder(path))) hidden++;
+    else kept.push({ path, entry });
+  }
+  const files = await Promise.all(
+    kept.map(async ({ path, entry }) => ({ path, text: await entry.read() })),
+  );
+  return { files, hidden };
 }
 
 /** The first path segment every path shares as a folder, or null. */
