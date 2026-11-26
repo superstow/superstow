@@ -105,19 +105,28 @@ type StructureUnsaved = "too_large" | "failed";
 
 /**
  * Said once, quietly, while a note's section structure is not saved. Nothing
- * the person wrote is at risk, so it is a line of text, not a warning.
+ * the person wrote is at risk, so it is a line of text, not a warning. It sits
+ * below the text so its arrival never moves the line being typed, and the
+ * live region is mounted empty so a screen reader announces the line when it
+ * arrives.
  */
-function StructureUnsavedNote(props: { why: StructureUnsaved }) {
+function StructureUnsavedNote(props: { why: StructureUnsaved | null }) {
   return (
-    <p
+    <div
       role="status"
-      class="font-sans text-caption text-fg-tertiary m-0 mb-4"
-      data-testid="note-structure-unsaved"
+      class="font-sans text-caption text-fg-tertiary"
+      data-testid="note-structure-status"
     >
-      {props.why === "too_large"
-        ? "This note is too large to also save the outline of its sections. Your text is saved as normal."
-        : "The outline of this note's sections was not saved this time. Your text is saved, and the outline is saved again with your next change."}
-    </p>
+      <Show when={props.why}>
+        {(why) => (
+          <p class="m-0 mt-8" data-testid="note-structure-unsaved">
+            {why() === "too_large"
+              ? "This note is too large to also save the outline of its sections. Your text is saved as normal."
+              : "The outline of this note's sections was not saved this time. Your text is saved, and the outline is saved again with your next change."}
+          </p>
+        )}
+      </Show>
+    </div>
   );
 }
 
@@ -403,19 +412,15 @@ export function NoteReadView(props: Props) {
                     </>
                   }
                   beforeBody={
-                    <>
-                      <Show when={structureUnsaved()}>
-                        {(why) => <StructureUnsavedNote why={why()} />}
-                      </Show>
-                      <NoteProposals
-                        noteId={props.noteId}
-                        body={(liveSnapshot() ?? data()).body}
-                        snapshotId={(liveSnapshot() ?? data()).snapshotId}
-                        canAccept={allSaved()}
-                        onNoteChanged={() => void reloadInPlace()}
-                      />
-                    </>
+                    <NoteProposals
+                      noteId={props.noteId}
+                      body={(liveSnapshot() ?? data()).body}
+                      snapshotId={(liveSnapshot() ?? data()).snapshotId}
+                      canAccept={allSaved()}
+                      onNoteChanged={() => void reloadInPlace()}
+                    />
                   }
+                  afterBody={<StructureUnsavedNote why={structureUnsaved()} />}
                   onSavedStateChange={setAllSaved}
                   onStructureChange={saveStructure}
                   onSaved={(s) => setLiveSnapshot(s)}
