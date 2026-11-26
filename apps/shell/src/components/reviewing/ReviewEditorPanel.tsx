@@ -419,7 +419,9 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   return (
     <div class="flex flex-col h-full min-h-0">
       {/* ── Review ribbon ── */}
-      <div class="flex items-center gap-3 px-4 py-2.5 bg-accent-soft-2 border-b border-hairline-2">
+      {/* A phone wraps it: what does not fit moves to a line of its own,
+          kept to the right, with Discard and Accept always side by side. */}
+      <div class="flex items-center gap-3 px-4 py-2.5 bg-accent-soft-2 border-b border-hairline-2 max-md:flex-wrap max-md:justify-end max-md:gap-y-2">
         <Button
           variant="secondary"
           size="sm"
@@ -495,19 +497,21 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
             <span class="review-fm-toggle__word">Frontmatter</span>
           </Button>
         </Show>
-        <Button variant="ghost" size="sm" disabled={busy()} onClick={() => void onDiscard()}>
-          Discard
-        </Button>
-        <Button
-          variant="primary"
-          size="sm"
-          disabled={busy() || !!props.loaded.item.proposal.kept_behind}
-          onClick={() => void onAccept()}
-          data-testid="review-accept"
-        >
-          <span aria-hidden="true" class="icon-sm mr-1.5 i-iconoir-check" />
-          Accept
-        </Button>
+        <div class="flex items-center gap-3">
+          <Button variant="ghost" size="sm" disabled={busy()} onClick={() => void onDiscard()}>
+            Discard
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={busy() || !!props.loaded.item.proposal.kept_behind}
+            onClick={() => void onAccept()}
+            data-testid="review-accept"
+          >
+            <span aria-hidden="true" class="icon-sm mr-1.5 i-iconoir-check" />
+            Accept
+          </Button>
+        </div>
       </div>
 
       <Show when={props.loaded.item.proposal.kept_behind}>
