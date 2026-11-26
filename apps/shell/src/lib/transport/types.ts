@@ -81,7 +81,21 @@ export interface CreateNoteInput {
   readonly path?: string;
   /** An import is writing it: sealed with its metadata, shown as its origin. */
   readonly imported?: true;
+  /**
+   * Ties the tries of one create together, for a caller that tries again after
+   * a network error. The store still mints the id: on the first try it puts it
+   * here, and a later try with the same attempt goes out under that id. The
+   * server refuses a second create under an id it holds, so a refusal for it
+   * means an earlier try landed with no answer, and that note is returned
+   * rather than a second one made.
+   */
+  readonly attempt?: CreateAttempt;
+  /** Gives the create up: the request is aborted. Abandoned, it may still land. */
+  readonly signal?: AbortSignal;
 }
+
+/** One create's tries: see `CreateNoteInput.attempt`. Written by the store. */
+export type CreateAttempt = { noteId?: string };
 
 export interface PatchBodyInput {
   /** Plaintext. */

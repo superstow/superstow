@@ -582,6 +582,7 @@ export function createHttpTransport({
     body: string | null,
     meta: NoteMeta,
     sealedHead?: (snapshotId: string) => void,
+    signal?: AbortSignal,
   ): Promise<NoteMetadata> {
     // Sealed against rules read inside the lock; if another device changes them
     // before the create lands, the server refuses it and the level is worked out
@@ -608,12 +609,15 @@ export function createHttpTransport({
           op_count: 0,
         };
       }
-      return api.notes.create({
-        note_id: noteId,
-        initial_snapshot: initialSnapshot,
-        initial_ops: [],
-        ...sealed,
-      });
+      return api.notes.create(
+        {
+          note_id: noteId,
+          initial_snapshot: initialSnapshot,
+          initial_ops: [],
+          ...sealed,
+        },
+        signal,
+      );
     }, rulesMoved);
     vault.remember(record, meta, sealKey);
     return written(noteId);
@@ -891,15 +895,30 @@ export function createHttpTransport({
     async createNote(input: CreateNoteInput): Promise<NoteMetadata> {
       // One request: the note, its sealed path and its access level land
       // together, so it is never briefly unfiled or briefly mis-shared.
-      const noteId = newNoteId();
-      return vault.writing((w) =>
-        createHeld(w, noteId, input.body, {
-          path: input.path ?? null,
-          frontmatter: input.frontmatter ?? {},
-          structure: null,
-          ...(input.imported ? { imported: true } : {}),
-        }),
-      );
+      // A later try of one attempt goes out under the id its first try minted.
+      const again = input.attempt?.noteId !== undefined;
+      const noteId = input.attempt?.noteId ?? newNoteId();
+      if (input.attempt) input.attempt.noteId = noteId;
+      const meta: NoteMeta = {
+        path: input.path ?? null,
+        frontmatter: input.frontmatter ?? {},
+        structure: null,
+        ...(input.imported ? { imported: true } : {}),
+      };
+      return vault.writing(async (w) => {
+        try {
+          return await createHeld(w, noteId, input.body, meta, undefined, input.signal);
+        } catch (err) {
+          // Refused for its id, with no details: an earlier try of this create
+          // landed although its answer never came. That note is the answer.
+          if (!again || !(err instanceof ApiErrorResponse) || err.status !== 409 || err.details) {
+            throw err;
+          }
+          await w.refreshNotes();
+          if (!vault.peek(noteId)) throw err;
+          return written(noteId);
+        }
+      });
     },
 
     async patchBody(noteId: string, input: PatchBodyInput): Promise<DecryptedSnapshot> {

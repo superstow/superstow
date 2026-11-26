@@ -24,6 +24,7 @@ export { ApiErrorResponse } from "@/lib/api/errors";
 export type { EnvelopeErrorCode } from "./errors";
 export { EnvelopeError, TransportLockedError } from "./errors";
 export type {
+  CreateAttempt,
   CreateNoteInput,
   DecryptedSnapshot,
   Draft,

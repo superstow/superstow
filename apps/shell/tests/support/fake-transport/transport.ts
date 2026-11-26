@@ -410,7 +410,12 @@ export function createFakeTransport(): Transport {
       },
       async createNote(input: CreateNoteInput) {
         requireUnlocked();
-        const noteId = mintId("note");
+        // As the web transport: a later try of one attempt reuses its id, and
+        // finding that note already made answers with it, not with a second.
+        const noteId = input.attempt?.noteId ?? mintId("note");
+        if (input.attempt) input.attempt.noteId = noteId;
+        const made = store.notes.get(noteId);
+        if (made) return noteWire(made);
         const now = nowIso();
         const note: FakeNote = {
           note_id: noteId,
