@@ -17,6 +17,9 @@ export interface IdleLockOptions {
   readonly timeoutMs: () => number | null;
   /** Called once, the first time the period elapses. */
   readonly onIdle: () => void;
+  /** While true, the lock is held off: work the person started and is waiting
+   *  on, such as an import, counts as activity for as long as it runs. */
+  readonly held?: () => boolean;
   readonly now?: () => number;
   readonly checkEveryMs?: number;
 }
@@ -42,6 +45,11 @@ export function startIdleLock(options: IdleLockOptions): IdleLock {
 
   const check = () => {
     if (fired) return;
+    if (options.held?.()) {
+      // Counted from the last look, so letting go starts a whole period.
+      lastActive = now();
+      return;
+    }
     const timeout = options.timeoutMs();
     if (timeout === null) return;
     // A garbled stored value must not quietly disable the lock: `x >= NaN` is

@@ -1,10 +1,13 @@
+import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Frontmatter, FrontmatterValue } from "@/lib/api/types";
+import { isAbort, isServerError, retryDelayMs, waitForNetwork } from "@/lib/notes/import-retry";
 import {
   displayName,
   hasUnmodeledFrontmatter,
   type ImportPlan,
   type PlannedNote,
 } from "@/lib/notes/markdown-import";
+import type { CreateAttempt } from "@/lib/transport/types";
 
 /**
  * Apply an import plan: create each planned note and resolve its frontmatter
@@ -26,6 +29,13 @@ import {
  * A note's path is set when it is created rather than patched on afterwards.
  * That is the difference between a half-finished run leaving notes in the
  * right folders and leaving a heap of unfiled ones.
+ *
+ * A network error is not a note's failure. A run that met one used to fail
+ * every note left, a few milliseconds each, and call itself complete before
+ * the network came back. Now the run waits and tries the same note again (see
+ * `import-retry.ts`), and only a refusal of one note is that note's failure.
+ * The tries of one create share an attempt, so a create that landed with no
+ * answer is found on the next try rather than made twice.
  */
 
 /** Which pass the run is in — the two cost very different amounts per item. */
@@ -48,6 +58,8 @@ export type ImportApplyDeps = {
     body: string;
     path: string;
     frontmatter: Frontmatter;
+    /** The same object on every try of this note's create. */
+    attempt: CreateAttempt;
   }) => Promise<string>;
   /** Rewrite a note's frontmatter, once its refs resolve to real ids. */
   readonly updateMetadata: (noteId: string, patch: { frontmatter: Frontmatter }) => Promise<void>;
@@ -66,10 +78,28 @@ export type ImportApplyDeps = {
   /**
    * Stops the run between notes. The note being written when it fires
    * finishes (a create cannot be taken back half way), and nothing after it
-   * starts. Notes already written stay.
+   * starts. Notes already written stay. A wait for the network ends at once.
    */
   readonly signal?: AbortSignal;
+  /** Told when the run starts waiting for the network, and when it stops. */
+  readonly onWaiting?: (waiting: boolean) => void;
+  /** Wait before trying again; `waitForNetwork` unless a test stands in. It
+   *  ends early when `signal` aborts. */
+  readonly wait?: (ms: number, signal?: AbortSignal) => Promise<void>;
 };
+
+/** What a note the run stopped on, after a try that may have landed, is
+ *  reported with: it may be there, and this run cannot say. */
+export const UNCONFIRMED_MESSAGE =
+  "The import stopped before the server confirmed this note. It may be in your notes.";
+
+/** The run stopped while a try of its own was unsettled: it got no answer,
+ *  or was aborted, so it may or may not have landed. */
+class StoppedMidway extends Error {
+  constructor() {
+    super("stopped");
+  }
+}
 
 export type ImportResult = {
   readonly created: number;
@@ -179,14 +209,59 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
   const tick = (phase: ImportPhase, note: PlannedNote) =>
     deps.onProgress?.({ done: ++done, total, phase, path: note.sourcePath });
 
+  const stopped = () => deps.signal?.aborted === true;
+  // Set when a try came back aborted without the run being told to stop: the
+  // run ends there all the same, and says it stopped.
+  let brokeOff = false;
+  const halted = () => brokeOff || stopped();
+  const wait = deps.wait ?? waitForNetwork;
+  let waiting = false;
+  const setWaiting = (now: boolean) => {
+    if (waiting === now) return;
+    waiting = now;
+    deps.onWaiting?.(now);
+  };
+
+  /**
+   * Run `call` until it answers or is refused, waiting out the network
+   * between tries. Throws `StoppedMidway` when the run is stopped while a try
+   * is unsettled, so the caller can tell that from a refusal.
+   */
+  async function persist<T>(call: () => Promise<T>): Promise<T> {
+    let serverErrors = 0;
+    for (let tries = 0; ; tries++) {
+      try {
+        const answer = await call();
+        setWaiting(false);
+        return answer;
+      } catch (err) {
+        // An aborted request, like one with no answer, may have landed. And
+        // an error of this page's own as the run stops (the vault locking
+        // under it) is the stop's, not the note's.
+        if (isAbort(err) || (stopped() && !(err instanceof ApiErrorResponse))) {
+          throw new StoppedMidway();
+        }
+        const delay = retryDelayMs(err, tries, serverErrors);
+        if (isServerError(err)) serverErrors++;
+        if (delay === null) {
+          setWaiting(false);
+          throw err; // refused: this one's failure, even as the run stops
+        }
+        if (stopped()) throw new StoppedMidway();
+        setWaiting(true);
+        await wait(delay, deps.signal);
+        if (stopped()) throw new StoppedMidway();
+      }
+    }
+  }
+
   // Pass 1 — write every note, filed, and record the id the store assigned so
   // refs have something real to point at.
-  const stopped = () => deps.signal?.aborted === true;
   // Source paths this run created, and how far into the plan pass 1 got.
   const createdHere = new Set<string>();
   let reached = 0;
   for (const note of plan.notes) {
-    if (stopped()) break;
+    if (halted()) break;
     reached++;
     const existing = deps.manifest?.get(note.sourcePath);
     if (existing !== undefined) {
@@ -198,17 +273,29 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
       tick("writing", note);
       continue;
     }
+    const attempt: CreateAttempt = {};
     try {
-      const noteId = await deps.createNote({
-        body: note.body,
-        path: note.path,
-        frontmatter: note.frontmatter,
-      });
+      const noteId = await persist(() =>
+        deps.createNote({
+          body: note.body,
+          path: note.path,
+          frontmatter: note.frontmatter,
+          attempt,
+        }),
+      );
       idBySource.set(note.sourcePath, noteId);
       idByName.set(displayName(note.path).toLowerCase(), noteId);
       createdHere.add(note.sourcePath);
       created++;
     } catch (err) {
+      if (err instanceof StoppedMidway) {
+        // Not written as far as this run knows, so not reached: links to it
+        // read as stopped, not failed.
+        reached--;
+        failures.push({ path: note.sourcePath, message: UNCONFIRMED_MESSAGE });
+        brokeOff = true;
+        break;
+      }
       failed++;
       failures.push({ path: note.sourcePath, message: errorMessage(err) });
     }
@@ -223,7 +310,7 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
   const linked = new Set<string>();
   const linkFailed = new Set<string>();
   for (const note of toLink) {
-    if (stopped()) break;
+    if (halted()) break;
     const noteId = idBySource.get(note.sourcePath);
     if (noteId === undefined) {
       tick("linking", note); // its create failed and was already counted
@@ -236,10 +323,17 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
       continue;
     }
     try {
-      await deps.updateMetadata(noteId, { frontmatter: { ...note.frontmatter, ...fields } });
+      await persist(() =>
+        deps.updateMetadata(noteId, { frontmatter: { ...note.frontmatter, ...fields } }),
+      );
       refsResolved += resolved;
       linked.add(note.sourcePath);
     } catch (err) {
+      // Its links stay as written, which the post-run pass reports as stopped.
+      if (err instanceof StoppedMidway) {
+        brokeOff = true;
+        break;
+      }
       // The note itself is in and filed; only its links are missing.
       linkFailed.add(note.sourcePath);
       failures.push({ path: note.sourcePath, message: `links not set: ${errorMessage(err)}` });
@@ -303,7 +397,7 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
     skipped,
     failed,
     refsResolved,
-    stopped: stopped(),
+    stopped: halted(),
     failures,
     unresolvedRefs,
     unsetRefs,

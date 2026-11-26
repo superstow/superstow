@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { NetworkError, RequestTimeoutError } from "@/lib/api/client";
+import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Frontmatter } from "@/lib/api/types";
 import { buildImportPlan } from "@/lib/notes/markdown-import";
 import {
@@ -530,5 +532,286 @@ describe("progress reporting", () => {
     const plan = buildImportPlan([{ path: "a.md", text: "A" }]);
     const result = await applyImport(plan, fakeStore().deps);
     expect(result.stopped).toBe(false);
+  });
+});
+
+/**
+ * A long import has to outlast a network drop. With the network off for 15 s
+ * at note 290 of 2000, every note after it failed in a few milliseconds each
+ * and the run said "complete" before the network came back. A network error
+ * now pauses the run and tries the same note again; only a real refusal of
+ * one note is that note's failure.
+ */
+describe("applyImport over a network that drops", () => {
+  /** What the API client throws when fetch gets no answer. */
+  const offline = () => new NetworkError("/notes", new TypeError("Failed to fetch"));
+
+  const files = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({ path: `n${i}.md`, text: `Body ${i}` }));
+
+  /**
+   * A store behind a network that fails `drops` creates from the `from`th
+   * call on, and then comes back. Like the web transport it mints the id
+   * into the attempt on the first try and, when a later try of the same
+   * attempt finds that id taken, answers with the note the earlier try made.
+   * With `lands`, a dropped create reached the server and only its answer
+   * was lost: the case where a careless retry makes a second note.
+   */
+  function flakyStore(opts: {
+    drops: number;
+    from?: number;
+    error?: () => unknown;
+    lands?: boolean;
+  }) {
+    const notes = new Map<string, StoredNote>();
+    let minted = 0;
+    let calls = 0;
+    let left = opts.drops;
+    const createNote: ImportApplyDeps["createNote"] = async ({ attempt, ...input }) => {
+      calls++;
+      attempt.noteId ??= `store-${++minted}`;
+      const id = attempt.noteId;
+      if (calls >= (opts.from ?? 1) && left > 0) {
+        left--;
+        if (opts.lands ?? true) notes.set(id, input);
+        throw opts.error ? opts.error() : offline();
+      }
+      if (notes.has(id)) return id;
+      notes.set(id, input);
+      return id;
+    };
+    return { createNote, notes, calls: () => calls };
+  }
+
+  function recorder() {
+    const waits: number[] = [];
+    const waiting: boolean[] = [];
+    return {
+      waits,
+      waiting,
+      wait: async (ms: number) => {
+        waits.push(ms);
+      },
+      onWaiting: (w: boolean) => {
+        waiting.push(w);
+      },
+    };
+  }
+
+  it("waits out a drop and imports every note once, none failed, none twice", async () => {
+    const plan = buildImportPlan(files(5));
+    const store = flakyStore({ drops: 4, from: 3 });
+    const { deps } = fakeStore({ createNote: store.createNote });
+    const r = recorder();
+    const result = await applyImport(plan, { ...deps, wait: r.wait, onWaiting: r.onWaiting });
+
+    expect(result.failed).toBe(0);
+    expect(result.failures).toEqual([]);
+    expect(result.created).toBe(5);
+    expect(store.notes.size).toBe(5);
+    expect(r.waits).toEqual([1000, 2000, 4000, 8000]);
+    // It says it is waiting, and says when it is no longer.
+    expect(r.waiting).toEqual([true, false]);
+  });
+
+  it("keeps trying every 15 s once the backoff tops out", async () => {
+    const plan = buildImportPlan(files(1));
+    const store = flakyStore({ drops: 8, lands: false });
+    const { deps } = fakeStore({ createNote: store.createNote });
+    const r = recorder();
+    const result = await applyImport(plan, { ...deps, wait: r.wait });
+    expect(result.created).toBe(1);
+    expect(r.waits).toEqual([1, 2, 4, 8, 15, 15, 15, 15].map((s) => s * 1000));
+  });
+
+  it.each([
+    ["a gateway's 502", () => new ApiErrorResponse(502, { code: "server_error", message: "x" })],
+    ["a 503", () => new ApiErrorResponse(503, { code: "server_error", message: "x" })],
+    ["a 504", () => new ApiErrorResponse(504, { code: "server_error", message: "x" })],
+    ["a 408", () => new ApiErrorResponse(408, { code: "server_error", message: "x" })],
+    ["a request that timed out", () => new RequestTimeoutError("/notes")],
+  ])("tries again after %s", async (_label, error) => {
+    const plan = buildImportPlan(files(3));
+    const store = flakyStore({ drops: 2, from: 2, error });
+    const { deps } = fakeStore({ createNote: store.createNote });
+    const r = recorder();
+    const result = await applyImport(plan, { ...deps, wait: r.wait });
+    expect(result.failed).toBe(0);
+    expect(store.notes.size).toBe(3);
+    expect(r.waits).toHaveLength(2);
+  });
+
+  it("does not wait out a bare TypeError: that is a bug, not the network", async () => {
+    const plan = buildImportPlan(files(2));
+    const store = flakyStore({
+      drops: 1,
+      lands: false,
+      error: () => new TypeError("x is undefined"),
+    });
+    const { deps } = fakeStore({ createNote: store.createNote });
+    const r = recorder();
+    const result = await applyImport(plan, { ...deps, wait: r.wait });
+    expect(result.failed).toBe(1);
+    expect(r.waits).toEqual([]);
+  });
+
+  it("waits as long as a 429 says before trying again", async () => {
+    const plan = buildImportPlan(files(2));
+    const store = flakyStore({
+      drops: 1,
+      error: () =>
+        new ApiErrorResponse(429, {
+          code: "rate_limited",
+          message: "slow down",
+          details: { retry_after_secs: 30 },
+        }),
+    });
+    const { deps } = fakeStore({ createNote: store.createNote });
+    const r = recorder();
+    const result = await applyImport(plan, { ...deps, wait: r.wait });
+    expect(result.failed).toBe(0);
+    expect(r.waits).toEqual([30_000]);
+  });
+
+  it("fails only the note a 4xx refuses, and moves straight on", async () => {
+    const plan = buildImportPlan(files(3));
+    const store = flakyStore({
+      drops: 1,
+      from: 2,
+      lands: false,
+      error: () => new ApiErrorResponse(413, { code: "invalid_input", message: "too large" }),
+    });
+    const { deps } = fakeStore({ createNote: store.createNote });
+    const r = recorder();
+    const result = await applyImport(plan, { ...deps, wait: r.wait });
+    expect(result.created).toBe(2);
+    expect(result.failed).toBe(1);
+    expect(result.failures).toEqual([{ path: "n1.md", message: "too large" }]);
+    expect(r.waits).toEqual([]);
+  });
+
+  it("gives up a note after a few tries when the server keeps failing on it (500)", async () => {
+    const plan = buildImportPlan(files(2));
+    const { deps } = fakeStore();
+    let tries = 0;
+    const createNote: ImportApplyDeps["createNote"] = async (input) => {
+      if (input.path !== "n0") return deps.createNote(input);
+      tries++;
+      throw new ApiErrorResponse(500, { code: "server_error", message: "it broke" });
+    };
+    const r = recorder();
+    const result = await applyImport(plan, { ...deps, createNote, wait: r.wait });
+    expect(result.failed).toBe(1);
+    expect(result.failures).toEqual([{ path: "n0.md", message: "it broke" }]);
+    expect(result.created).toBe(1);
+    expect(tries).toBe(5);
+    expect(r.waits).toEqual([1000, 2000, 4000, 8000]);
+  });
+
+  it("gives a 500 its own tries, not ones a gateway outage used up", async () => {
+    // A restart: the proxy answers 502 for a while, then the fresh server
+    // trips once before it settles.
+    const plan = buildImportPlan(files(1));
+    const errors = [
+      ...Array.from(
+        { length: 7 },
+        () => new ApiErrorResponse(502, { code: "server_error", message: "bad gateway" }),
+      ),
+      new ApiErrorResponse(500, { code: "server_error", message: "it broke" }),
+    ];
+    const { deps } = fakeStore();
+    const createNote: ImportApplyDeps["createNote"] = async (input) => {
+      const err = errors.shift();
+      if (err) throw err;
+      return deps.createNote(input);
+    };
+    const r = recorder();
+    const result = await applyImport(plan, { ...deps, createNote, wait: r.wait });
+    expect(result.failed).toBe(0);
+    expect(result.created).toBe(1);
+  });
+
+  it("calls itself stopped when an aborted create ends the run early", async () => {
+    // The run is not told to stop, but a create comes back aborted: what is
+    // left is neither made nor failed, so the run did not complete.
+    const plan = buildImportPlan([
+      { path: "Alpha.md", text: "---\ntype: project\n---\n" },
+      { path: "decide.md", text: `---\ntype: decision\nproject: ${wl("Alpha")}\n---\n` },
+      { path: "zed.md", text: "Z" },
+    ]);
+    const { deps } = fakeStore();
+    const updateMetadata = vi.fn(deps.updateMetadata);
+    const createNote: ImportApplyDeps["createNote"] = async (input) => {
+      if (input.path === "zed") throw new DOMException("The operation was aborted.", "AbortError");
+      return deps.createNote(input);
+    };
+    const result = await applyImport(plan, { ...deps, createNote, updateMetadata });
+    expect(result.created).toBe(2);
+    expect(result.stopped).toBe(true);
+    expect(updateMetadata).not.toHaveBeenCalled();
+  });
+
+  it("tries a link patch again too", async () => {
+    const plan = buildImportPlan([
+      { path: "Alpha.md", text: "---\ntype: project\n---\n" },
+      { path: "decide.md", text: `---\ntype: decision\nproject: ${wl("Alpha")}\n---\n` },
+    ]);
+    const { deps, patched } = fakeStore();
+    let drops = 2;
+    const updateMetadata: ImportApplyDeps["updateMetadata"] = async (id, patch) => {
+      if (drops-- > 0) throw offline();
+      return deps.updateMetadata(id, patch);
+    };
+    const r = recorder();
+    const result = await applyImport(plan, { ...deps, updateMetadata, wait: r.wait });
+    expect(result.failures).toEqual([]);
+    expect(result.refsResolved).toBe(1);
+    expect(patched).toHaveLength(1);
+    expect(r.waits).toEqual([1000, 2000]);
+  });
+
+  it("stops at once when stopped while waiting, and says the note may be in", async () => {
+    const plan = buildImportPlan(files(4));
+    const store = flakyStore({ drops: 100, from: 2 });
+    const { deps } = fakeStore({ createNote: store.createNote });
+    const controller = new AbortController();
+    const result = await applyImport(plan, {
+      ...deps,
+      signal: controller.signal,
+      wait: async () => controller.abort(),
+    });
+    expect(result.stopped).toBe(true);
+    expect(result.created).toBe(1);
+    expect(result.failed).toBe(0);
+    expect(result.failures).toEqual([
+      { path: "n1.md", message: expect.stringMatching(/may be in your notes/) },
+    ]);
+    expect(store.calls()).toBe(2);
+  });
+
+  it("stops when a create in flight is aborted, as a lock does", async () => {
+    const plan = buildImportPlan(files(4));
+    const controller = new AbortController();
+    const { deps, notes } = fakeStore();
+    let n = 0;
+    const createNote: ImportApplyDeps["createNote"] = async (input) => {
+      if (++n === 2) {
+        controller.abort();
+        throw new DOMException("The operation was aborted.", "AbortError");
+      }
+      return deps.createNote(input);
+    };
+    const wait = vi.fn(async () => {});
+    const result = await applyImport(plan, {
+      ...deps,
+      createNote,
+      signal: controller.signal,
+      wait,
+    });
+    expect(result.stopped).toBe(true);
+    expect(result.created).toBe(1);
+    expect(notes.size).toBe(1);
+    expect(wait).not.toHaveBeenCalled();
+    expect(n).toBe(2);
   });
 });

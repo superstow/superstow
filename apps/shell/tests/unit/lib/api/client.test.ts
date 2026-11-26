@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api, READ_TIMEOUT_MS, RequestTimeoutError } from "@/lib/api/client";
+import { api, NetworkError, READ_TIMEOUT_MS, RequestTimeoutError } from "@/lib/api/client";
 import { clientIdStore } from "@/lib/client-id";
 
 describe("api client — x-client-id header", () => {
@@ -126,5 +126,25 @@ describe("api client - read timeout", () => {
       .mockResolvedValue(new Response(JSON.stringify({}), { status: 200 }));
     await api.notes.patch("note-1", {} as never);
     expect((fetchSpy.mock.calls[0]?.[1] as RequestInit).signal).toBeUndefined();
+  });
+});
+
+describe("api client - no answer", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("names a fetch with no answer a NetworkError, with fetch's own message", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Failed to fetch"));
+    const read = api.account.get();
+    await expect(read).rejects.toBeInstanceOf(NetworkError);
+    await expect(read).rejects.toThrow(/^Failed to fetch$/);
+  });
+
+  it("does not take a body that will not serialise for a network drop", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const body = { initial_snapshot: 1n } as unknown as Parameters<typeof api.notes.create>[0];
+    const create = api.notes.create(body);
+    await expect(create).rejects.toBeInstanceOf(TypeError);
+    await expect(create).rejects.not.toBeInstanceOf(NetworkError);
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
