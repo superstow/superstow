@@ -774,7 +774,6 @@ mod tests {
     #[test]
     fn a_limit_outside_its_range_is_refused_with_the_range() {
         let server = NoteServer::new(3, usize::MAX);
-        let mut b = on(&server);
         for tool in ["list_notes", "search_notes"] {
             for bad in [
                 json!(0),
@@ -784,6 +783,9 @@ mod tests {
                 json!("10"),
                 json!(true),
             ] {
+                // A fresh connection each time, so no cached listing hides
+                // a listing request made before the limit was checked.
+                let mut b = on(&server);
                 let (text, is_error, asked) =
                     run(&mut b, tool, json!({ "query": "body", "limit": bad }));
                 assert!(is_error, "{tool} {bad}: {text}");
@@ -796,6 +798,7 @@ mod tests {
                     "{tool} {bad}: {asked:?}"
                 );
             }
+            let mut b = on(&server);
             for (good, shown) in [(json!(500), 3), (json!(2.0), 2), (Value::Null, 3)] {
                 let (text, is_error, _) =
                     run(&mut b, tool, json!({ "query": "body", "limit": good }));
