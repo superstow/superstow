@@ -61,7 +61,7 @@ export function DeleteAccountCard() {
         </>
       }
     >
-      <form class="flex flex-col gap-4 max-w-sm" onSubmit={erase}>
+      <form class="flex flex-col gap-4" onSubmit={erase}>
         <SettingField for="delete-passphrase" label="Your passphrase">
           <Input
             id="delete-passphrase"

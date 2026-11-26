@@ -33,7 +33,7 @@ type Props = {
   layout?: "stacked" | "split";
 };
 
-const NOTE = "font-sans text-caption text-fg-secondary max-w-prose m-0";
+const NOTE = "font-sans text-caption text-fg-secondary m-0";
 
 export function ConnectAgentGuide(props: Props) {
   const origin = typeof window === "undefined" ? "" : window.location.origin;
@@ -62,7 +62,7 @@ export function ConnectAgentGuide(props: Props) {
       }
     >
       <p
-        class="font-sans text-caption text-fg max-w-prose m-0 px-3 py-2 border border-warning/20 bg-warning-soft"
+        class="font-sans text-caption text-fg m-0 px-3 py-2 border border-warning/20 bg-warning-soft"
         role="note"
         data-testid="connect-agent-share-first"
       >
@@ -121,7 +121,7 @@ export function ConnectAgentGuide(props: Props) {
   );
 
   const FirstUse = () => (
-    <p class="font-sans text-caption text-fg-tertiary max-w-prose m-0">
+    <p class="font-sans text-caption text-fg-tertiary m-0">
       The first time the agent uses Superstow, the bridge opens Superstow in your browser and asks
       you to approve it. On a machine with no browser (over SSH, say), open the link it prints
       instead. Check the code matches the one the bridge shows. It can then read only what you
