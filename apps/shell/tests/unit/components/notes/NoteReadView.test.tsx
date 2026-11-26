@@ -14,7 +14,7 @@ import { EnvelopeError } from "@/lib/crypto";
 import { _resetNotesStoreForTests, refetchNotes } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
-import { seed } from "../../../support/fake-transport";
+import { seed, store } from "../../../support/fake-transport";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 import { createWorkspaceUi, renderWithUi } from "../../../support/workspace-ui";
 
@@ -203,6 +203,75 @@ describe("NoteReadView", () => {
 
     // The body still saves. Its section ids wait for the structure they build on.
     expect(update).not.toHaveBeenCalled();
+  });
+
+  /** Type at the end of the open note and wait for its body save to land. */
+  async function editAndSave(saved: { mock: { results: Array<{ value: unknown }> } }) {
+    const editable = screen
+      .getByTestId("note-editor-surface")
+      .querySelector<HTMLElement>("[contenteditable]") as HTMLElement;
+    const before = saved.mock.results.length;
+    editable.textContent = `${editable.textContent} edited`;
+    fireEvent.input(editable, { bubbles: true });
+    await waitFor(() => expect(saved.mock.results.length).toBeGreaterThan(before), {
+      timeout: 3000,
+    });
+    await saved.mock.results.at(-1)?.value;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+
+  it("does not send a structure too large to store, and says so calmly", async () => {
+    // One long paragraph: its structure is about its own size again, past
+    // what a note's metadata may hold, while the body is well within its own.
+    const note = store.notes.get("note-001");
+    if (note) note.body = "word ".repeat(120_000);
+    await unlockForTest();
+    const update = vi.spyOn(transport.notes, "updateMetadata");
+    onTestFinished(() => update.mockRestore());
+    const saved = vi.spyOn(transport.notes, "patchBody");
+    onTestFinished(() => saved.mockRestore());
+    renderView(() => <NoteReadView noteId="note-001" />);
+    await waitFor(() => expect(screen.getByTestId("note-editor-surface")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    await waitFor(() => expect(screen.getByTestId("note-breadcrumb").textContent).not.toBe(""));
+
+    await editAndSave(saved);
+
+    // Never sent: the server would refuse it, and nothing would say so.
+    expect(update).not.toHaveBeenCalled();
+    const notice = screen.getByTestId("note-structure-unsaved");
+    expect(notice).toHaveTextContent(/too large/);
+    expect(notice).toHaveTextContent(/text is saved/);
+
+    // Said once, not once a save.
+    await editAndSave(saved);
+    expect(screen.getAllByTestId("note-structure-unsaved")).toHaveLength(1);
+  });
+
+  it("says when a note's structure failed to save, until one saves", async () => {
+    await unlockForTest();
+    const update = vi
+      .spyOn(transport.notes, "updateMetadata")
+      .mockRejectedValue(new ApiErrorResponse(502, { code: "server_error", message: "deploying" }));
+    onTestFinished(() => update.mockRestore());
+    const saved = vi.spyOn(transport.notes, "patchBody");
+    onTestFinished(() => saved.mockRestore());
+    renderView(() => <NoteReadView noteId="note-001" />);
+    await waitFor(() => expect(screen.getByText(/First capture body/)).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    await waitFor(() => expect(screen.getByTestId("note-breadcrumb").textContent).not.toBe(""));
+
+    await editAndSave(saved);
+    await waitFor(() => expect(update).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(screen.getByTestId("note-structure-unsaved")).toHaveTextContent(/next change/),
+    );
+
+    update.mockRestore();
+    await editAndSave(saved);
+    await waitFor(() => expect(screen.queryByTestId("note-structure-unsaved")).toBeNull());
   });
 
   it("offers no frontmatter to edit until the list that holds it has loaded", async () => {

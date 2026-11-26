@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import type { NoteMetadata } from "@/lib/api/types";
 import { newNoteId } from "@/lib/crypto";
 import { adForNoteMeta, adForSnapshot, encryptEnvelope } from "@/lib/crypto/envelope";
 import { maxPlainBytes, sealedLength } from "@/lib/crypto/envelope-size";
@@ -9,7 +10,10 @@ import {
   bodyOverLimit,
   formatSize,
   META_SEALED_MAX,
+  structureOverLimit,
 } from "@/lib/notes/note-limits";
+import { serialiseMeta } from "@/lib/notes/sealed-meta";
+import { mergeStructure } from "@/lib/notes/sections";
 
 describe("sealedLength", () => {
   it("is the length of a real envelope, for a note body and its metadata", () => {
@@ -107,6 +111,46 @@ describe("note limits", () => {
     const over = bodyOverLimit("\u20ac".repeat(2_500_000));
     expect(over?.bytes).toBe(7_500_000);
     expect(bodyOverLimit("a".repeat(2_500_000))).toBeNull();
+  });
+
+  describe("a note's structure", () => {
+    const note: NoteMetadata = {
+      note_id: "n1",
+      path: "notes/big",
+      frontmatter: { tags: ["a"] },
+      structure: null,
+      created_at: "2026-11-26T00:00:00Z",
+      updated_at: "2026-11-26T00:00:00Z",
+      deleted_at: null,
+      imported: true,
+    };
+
+    it("fits for an ordinary note", () => {
+      expect(structureOverLimit(note, mergeStructure(null, "# A\n\nsome text"))).toBeNull();
+    });
+
+    it("is over for a note whose structure outgrows the metadata limit", () => {
+      // Each paragraph costs its normalised text plus an id, so one long
+      // paragraph is about its own size again.
+      const over = structureOverLimit(note, mergeStructure(null, "word ".repeat(120_000)));
+      expect(over).not.toBeNull();
+      expect(over?.bytes).toBeGreaterThan(over?.max ?? Number.POSITIVE_INFINITY);
+    });
+
+    it("measures the whole record the write would seal, frontmatter included", () => {
+      const structure = mergeStructure(null, "word ".repeat(70_000));
+      expect(structureOverLimit(note, structure)).toBeNull();
+      const bigFrontmatter = { ...note, frontmatter: { summary: "x".repeat(200_000) } };
+      const over = structureOverLimit(bigFrontmatter, structure);
+      // The bytes the transport would seal for this note, not an estimate.
+      const record = serialiseMeta({
+        path: bigFrontmatter.path,
+        frontmatter: bigFrontmatter.frontmatter,
+        structure,
+        imported: true,
+      });
+      expect(over?.bytes).toBe(record.length);
+    });
   });
 
   it("formats sizes plainly", () => {
