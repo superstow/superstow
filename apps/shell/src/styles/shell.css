@@ -431,6 +431,45 @@
   .topbar-chip--empty .topbar-chip__label {
     display: none;
   }
+  /* A note page's bar also holds the save status and the frontmatter
+     toggle, so on a phone the brand is its mark alone and the review entry
+     with notes waiting is its count alone; both say their full name to
+     assistive tech (TopBar.tsx). */
+  .app-topbar__wordmark [data-component="wordmark"],
+  .topbar-chip--accent .topbar-chip__label {
+    display: none;
+  }
+  /* Never narrower than the new-note button, which an overfull bar used
+     to squeeze under the search button. */
+  .app-topbar__tabs {
+    flex: 1 0 auto;
+  }
+  .app-topbar__end {
+    flex-shrink: 1;
+    gap: 6px;
+    min-width: 0;
+  }
+  .topbar-cmdk,
+  .topbar-chip {
+    flex-shrink: 0;
+  }
+  /* What is left over goes to the save status (portalled in, inside the
+     portal's own box): a long one, an error, ends in an ellipsis rather
+     than pushing the bar past the screen's edge. */
+  .app-topbar__status,
+  .app-topbar__status > *,
+  .app-topbar__status [aria-live] {
+    display: flex;
+    min-width: 0;
+  }
+  .app-topbar__status {
+    overflow: hidden;
+  }
+  .app-topbar__status [aria-live] > span:not([aria-hidden]) {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .app-explorer,
   .app-frontmatter {
     position: absolute;
