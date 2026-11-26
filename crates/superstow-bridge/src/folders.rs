@@ -6,7 +6,7 @@
 //! share or trust it, so a private folder is never an entry, and every count
 //! is of shared notes, so none says anything of a private note.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
@@ -65,6 +65,11 @@ fn at_or_under(path: &str, folder: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
+/// Whether a level lets an agent see the folder.
+fn is_open(level: &str) -> bool {
+    level == "shared" || level == "trusted"
+}
+
 fn count(n: usize, what: &str) -> String {
     if n == 1 {
         format!("1 {what}")
@@ -86,7 +91,8 @@ struct Folder {
 /// One page of the shared folders directly below `under` (the top when
 /// `None`): those with no other shared folder between `under` and them. A
 /// shared folder inside one that is not shared is listed by its whole path,
-/// as `list_notes` names its notes; the folder above it is not an entry.
+/// as `list_notes` names its notes; the folder above it is not an entry. An
+/// empty one there is left out until a shared note names that path.
 pub fn list(
     notes: &[Note],
     levels: &FolderLevels,
@@ -105,7 +111,7 @@ pub fn list(
             continue;
         }
         let level = levels.level(path);
-        if level == "shared" || level == "trusted" {
+        if is_open(&level) {
             let folder = Folder {
                 level,
                 notes: 0,
@@ -121,6 +127,14 @@ pub fn list(
             }
         }
     }
+    // A folder known only from a rule, with no shared note in it yet, would
+    // name each folder above it. Leave it out when one of those is not open
+    // and no shared note's path names it already, so a private folder's name
+    // is told only where `list_notes` already tells it.
+    let named: HashSet<&str> = paths.iter().flat_map(|p| parents(p)).collect();
+    folders.retain(|path, folder| {
+        folder.notes > 0 || parents(path).all(|p| named.contains(p) || is_open(&levels.level(p)))
+    });
     // Each folder's nearest shared folder above it, if any.
     let nearest: Vec<(&str, Option<&str>)> = folders
         .keys()
@@ -322,6 +336,54 @@ mod tests {
              inbox/careful  (shared, 1 note)\n\
              \n\
              2 shared notes here are not in a folder listed: list_notes shows them.\n\
+             End of the list: folders 1-1 of 1."
+        );
+    }
+
+    /// A shared folder with no shared note in it yet would name the folder
+    /// above it. When that folder is private and no shared note's path names
+    /// it already, the empty folder is left out, so the private name is not
+    /// told. Once a shared note shows the path, the folder is listed.
+    #[test]
+    fn an_empty_shared_folder_does_not_name_a_private_one_above_it() {
+        let notes = notes(&[Some("work/plan"), Some("work/open/bands/2026")]);
+        let levels = FolderLevels::of(&[
+            ("work", "shared"),
+            ("work/salaries", "private"),
+            ("work/salaries/empty", "shared"),
+            ("work/open", "private"),
+            ("work/open/bands", "shared"),
+            ("work/open/bands/next-year", "trusted"),
+            ("hidden-parent/empty", "shared"),
+            ("drafts", "trusted"),
+        ]);
+        let top = list(&notes, &levels, None, None, 50);
+        assert_eq!(
+            top,
+            "drafts  (trusted, 0 notes)\n\
+             work  (shared, 2 notes, 1 subfolder)\n\
+             \n\
+             End of the list: folders 1-2 of 2."
+        );
+        assert!(!top.contains("hidden-parent"), "{top}");
+        let work = list(&notes, &levels, Some("work"), None, 50);
+        assert_eq!(
+            work,
+            "work: shared, 2 notes.\n\
+             \n\
+             work/open/bands  (shared, 1 note, 1 subfolder)\n\
+             \n\
+             1 shared note here is not in a folder listed: list_notes shows it.\n\
+             End of the list: folders 1-1 of 1."
+        );
+        assert!(!work.contains("salaries"), "{work}");
+        assert_eq!(
+            list(&notes, &levels, Some("work/open/bands"), None, 50),
+            "work/open/bands: shared, 1 note.\n\
+             \n\
+             work/open/bands/next-year  (trusted, 0 notes)\n\
+             \n\
+             1 shared note here is not in a folder listed: list_notes shows it.\n\
              End of the list: folders 1-1 of 1."
         );
     }
