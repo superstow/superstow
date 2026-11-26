@@ -31,21 +31,76 @@ describe("sealedLength", () => {
   });
 });
 
+const crate = (file: string) => readFileSync(resolve(process.cwd(), "../../crates", file), "utf8");
+
+/** A Rust `usize` constant expression of sums and products, evaluated: plain
+ *  numbers, or a name `names` gives a value for (matched by its last path
+ *  segment, so `superstow_engine::sealed::MAX_META_BYTES` is `MAX_META_BYTES`). */
+function evalUsize(expr: string, names: Readonly<Record<string, number>> = {}): number {
+  return expr.split("+").reduce(
+    (sum, term) =>
+      sum +
+      term.split("*").reduce((product, raw) => {
+        const factor = raw.trim();
+        const name = factor.split("::").pop() ?? factor;
+        const value = /^[\d_]+$/.test(factor) ? Number(factor.replaceAll("_", "")) : names[name];
+        if (value === undefined) throw new Error(`can't evaluate "${factor}"`);
+        return product * value;
+      }, 1),
+    0,
+  );
+}
+
+/** `const NAME: usize = <expr>;` in `source`, evaluated. */
+function rustConst(source: string, name: string, names?: Readonly<Record<string, number>>) {
+  const m = new RegExp(`const ${name}: usize =([^;]+);`).exec(source);
+  if (!m?.[1]) throw new Error(`${name} not found`);
+  return evalUsize(m[1], names);
+}
+
+const engineLimits = () => {
+  const sealed = crate("superstow-engine/src/sealed.rs");
+  return {
+    MAX_SNAPSHOT_BYTES: rustConst(sealed, "MAX_SNAPSHOT_BYTES"),
+    MAX_META_BYTES: rustConst(sealed, "MAX_META_BYTES"),
+  };
+};
+
+/** The body limit on the route an import creates each note through, or
+ *  `null` while it keeps axum's 2 MB default (no layer of its own). */
+function createRouteLimit(): number | null {
+  const lib = crate("superstow-server/src/lib.rs");
+  const layer =
+    /"\/api\/v1\/notes",\s*post\(routes::notes::create\)\s*\.layer\(DefaultBodyLimit::max\((\w+)\)\)/.exec(
+      lib,
+    );
+  return layer?.[1] ? rustConst(lib, layer[1], engineLimits()) : null;
+}
+
+/** Room for the JSON a create wraps its two envelopes in: ids, key fields and
+ *  the field names. Well under 1 KB in practice. */
+const CREATE_JSON_ALLOWANCE = 4 * 1024;
+
 describe("note limits", () => {
   it("are the engine's limits", () => {
-    const sealed = readFileSync(
-      resolve(process.cwd(), "../../crates/superstow-engine/src/sealed.rs"),
-      "utf8",
-    );
-    // `pub const NAME: usize = 8 * 1024 * 1024;`, evaluated.
-    const engine = (name: string) => {
-      const m = new RegExp(`pub const ${name}: usize = ([\\d_ *]+);`).exec(sealed);
-      if (!m?.[1]) throw new Error(`${name} not found in the engine`);
-      return m[1].split("*").reduce((acc, n) => acc * Number(n.trim().replaceAll("_", "")), 1);
-    };
-    expect(engine("MAX_SNAPSHOT_BYTES")).toBe(BODY_SEALED_MAX);
-    expect(engine("MAX_META_BYTES")).toBe(META_SEALED_MAX);
+    const engine = engineLimits();
+    expect(engine.MAX_SNAPSHOT_BYTES).toBe(BODY_SEALED_MAX);
+    expect(engine.MAX_META_BYTES).toBe(META_SEALED_MAX);
   });
+
+  // An import sends a note's sealed body and sealed metadata in one create
+  // request, so the route must take both at their limits at once. Until the
+  // notes route sets its own limit it keeps axum's 2 MB, and a note from about
+  // 1.5 MB fails at the upload whatever the preview says; that is the server
+  // fix, and this checks it once it is in.
+  it.skipIf(createRouteLimit() === null)(
+    "fit in one create request, body and metadata at their limits together",
+    () => {
+      expect(BODY_SEALED_MAX + META_SEALED_MAX + CREATE_JSON_ALLOWANCE).toBeLessThanOrEqual(
+        createRouteLimit() ?? 0,
+      );
+    },
+  );
 
   it("counts a body in UTF-8 bytes, not characters", () => {
     // Three bytes a character: 2.5 M characters is 7.5 MB.

@@ -170,6 +170,7 @@ describe("notes too large for the engine", () => {
     const warning = plan.warnings.find((w) => w.kind === "too_large");
     expect(warning?.path).toBe("big.md");
     expect(warning?.message).toMatch(/7\.0 MB/);
+    expect(plan.stats.notImported).toBe(1);
   });
 
   it("takes a body just under the limit", () => {

@@ -556,4 +556,22 @@ describe("ImportCard preview checks", () => {
     });
     expect(screen.queryByText(/failed/)).not.toBeInTheDocument();
   }, 15000);
+
+  it("still says what was not imported once the import is done", async () => {
+    const { container } = render(() => <ImportCard />);
+    pickTroubles(container);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Import 2 notes$/ })).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Import 2 notes$/ }));
+    await waitFor(() => expect(screen.getByText("Import complete")).toBeInTheDocument(), {
+      timeout: 8000,
+    });
+    // The kept-aside note shows the advisory, which must not claim nothing was.
+    expect(screen.getByText(/unmodeled frontmatter/)).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing is rejected/)).not.toBeInTheDocument();
+    expect(screen.getByTestId("import-result-summary")).toHaveTextContent(
+      "2 notes imported, 1 not imported",
+    );
+  }, 15000);
 });

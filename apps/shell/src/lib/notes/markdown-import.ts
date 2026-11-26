@@ -103,6 +103,9 @@ export type ImportPlan = {
     /** Notes carrying unmodeled frontmatter (a note with several nested
      *  values counts once). */
     readonly complexNotes: number;
+    /** Files left out of the plan (see `SKIPPING_WARNINGS`), so the result
+     *  can still say so once the preview is gone. */
+    readonly notImported: number;
   };
 };
 
@@ -374,6 +377,7 @@ export function buildImportPlan(files: ReadonlyArray<ImportFile>): ImportPlan {
       refsDetected,
       refsResolvable,
       complexNotes: notes.filter(hasUnmodeledFrontmatter).length,
+      notImported: warnings.filter((w) => SKIPPING_WARNINGS.has(w.kind)).length,
     },
   };
 }

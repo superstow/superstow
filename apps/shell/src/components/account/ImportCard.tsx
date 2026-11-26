@@ -32,7 +32,8 @@ type AdvisoryCounts = {
   readonly complexNotes: number;
   /** Post-run only: links that name a note but were not set, by reason. */
   readonly unset?: Readonly<Record<UnsetReason, number>>;
-  /** Preview only: files the plan leaves out, listed apart. */
+  /** Files the plan leaves out; listed apart, but the header must not say
+   *  nothing is rejected. */
   readonly notImported?: number;
 };
 
@@ -480,7 +481,7 @@ function PreviewState(props: {
 
       <NoticeList
         title="Not imported"
-        note="The server would refuse these, so nothing is sent for them."
+        note="These can't be stored, so nothing is sent for them."
         testid="import-not-imported"
         items={notImported().map(warningItem)}
       />
@@ -582,7 +583,10 @@ function NoticeList(props: {
           <For each={props.items}>
             {(item) => (
               <li class="flex gap-2.5 px-3 py-1.5 border-b border-hairline-3 last:border-b-0 min-w-0">
-                <span class="font-mono text-caption text-fg shrink-0 max-w-[40%] truncate">
+                <span
+                  class="font-mono text-caption text-fg shrink-0 max-w-[40%] truncate"
+                  title={item.path}
+                >
                   {item.path}
                 </span>
                 <span class="font-sans text-caption text-fg-secondary min-w-0 break-words">
@@ -614,8 +618,9 @@ function ResultState(props: { result: ImportResult; hidden: number; onDone: () =
         <p class="m-0 mb-1 font-sans text-body font-medium text-fg">
           {props.result.stopped ? "Import stopped" : "Import complete"}
         </p>
-        <p class="m-0 font-sans text-caption text-fg-secondary">
+        <p class="m-0 font-sans text-caption text-fg-secondary" data-testid="import-result-summary">
           {props.result.created} note{props.result.created === 1 ? "" : "s"} imported
+          <Show when={props.result.notImported > 0}>, {props.result.notImported} not imported</Show>
           <Show when={props.result.skipped > 0}>, {props.result.skipped} already present</Show>
           <Show when={props.result.failed > 0}>
             . <span class="text-warning">{props.result.failed} failed.</span>
@@ -640,6 +645,7 @@ function ResultState(props: { result: ImportResult; hidden: number; onDone: () =
         unresolvedRefs={unresolvedRefs()}
         complexNotes={props.result.notesWithRaw}
         unset={unset()}
+        notImported={props.result.notImported}
       />
       <Show when={flagged() > 0}>
         <ul class="flex flex-col gap-1 list-none pl-0 m-0">

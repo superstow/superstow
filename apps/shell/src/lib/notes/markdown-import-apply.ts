@@ -104,6 +104,9 @@ export type ImportResult = {
   readonly unsetRefs: ReadonlyArray<UnsetRef>;
   /** Notes this run created that carry unmodeled frontmatter. */
   readonly notesWithRaw: number;
+  /** Files the plan left out before the run (a size or name that can't be
+   *  stored), carried over so the result does not forget them. */
+  readonly notImported: number;
 };
 
 /** The ref targets of one frontmatter field on one note. */
@@ -305,6 +308,7 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
     unresolvedRefs,
     unsetRefs,
     notesWithRaw,
+    notImported: plan.stats.notImported,
   };
 }
 
