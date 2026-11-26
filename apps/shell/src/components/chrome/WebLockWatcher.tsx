@@ -11,6 +11,7 @@
 
 import { onCleanup, onMount } from "solid-js";
 import { startIdleLock } from "@/lib/idle-lock";
+import { importHoldsIdleLock } from "@/lib/notes/import-run";
 import { useSessionNav } from "@/lib/session-nav";
 import { getIdleLockMinutes } from "@/lib/theme";
 import { transport } from "@/lib/transport";
@@ -25,6 +26,10 @@ export function WebLockWatcher() {
         return minutes === null ? null : minutes * 60_000;
       },
       onIdle: lockVault,
+      // An import is work the person is waiting on, however long it goes
+      // without a click; not while it only waits for the network, though.
+      // Lock vault still locks at once.
+      held: importHoldsIdleLock,
     });
 
     const markActive = () => lock.markActive();

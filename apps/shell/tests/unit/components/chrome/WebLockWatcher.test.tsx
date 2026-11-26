@@ -8,7 +8,16 @@ import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
 import { fireEvent, render } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebLockWatcher } from "@/components/chrome/WebLockWatcher";
+import { NetworkError } from "@/lib/api/client";
+import {
+  finishedImport,
+  importRunning,
+  resetImportRunForTest,
+  startImport,
+} from "@/lib/notes/import-run";
+import { buildImportPlan } from "@/lib/notes/markdown-import";
 import { sessionStore } from "@/lib/session";
+import { useSessionNav } from "@/lib/session-nav";
 import { applyIdleLockMinutes } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 import { seed } from "../../../support/fake-transport";
@@ -36,6 +45,8 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  resetImportRunForTest();
+  vi.restoreAllMocks();
   vi.useRealTimers();
   localStorage.clear();
   sessionStore.signOut();
@@ -87,6 +98,89 @@ describe("WebLockWatcher", () => {
       fireEvent.keyDown(document, { key: "a" });
     }
     expect(transport.isUnlocked()).toBe(true);
+  });
+
+  /** An import can run longer than the period without a click. Locking under it
+   *  stopped 823 of 2000 notes in and lost the result. */
+  it("stays open while an import runs, and counts again once it ends", async () => {
+    applyIdleLockMinutes(5);
+    // A create that answers only when told to: the import runs until then.
+    let answer!: () => void;
+    vi.spyOn(transport.notes, "createNote").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ note_id: "n-imported" } as never);
+        }),
+    );
+    const run = startImport({
+      plan: buildImportPlan([{ path: "a.md", text: "A" }]),
+      sourceName: "vault",
+      manifest: null,
+      hidden: 0,
+    });
+    mountAt("/settings");
+
+    await vi.advanceTimersByTimeAsync(30 * MINUTE);
+    expect(transport.isUnlocked()).toBe(true);
+
+    answer();
+    await run;
+    await vi.advanceTimersByTimeAsync(4 * MINUTE);
+    expect(transport.isUnlocked()).toBe(true);
+    await vi.advanceTimersByTimeAsync(MINUTE + 15_000);
+    expect(transport.isUnlocked()).toBe(false);
+  });
+
+  /** Held off for ever by an import stuck offline, an unattended device would
+   *  stay open. It locks after the period, and the import keeps its result. */
+  it("locks after the period while an import only waits for the network", async () => {
+    applyIdleLockMinutes(5);
+    vi.spyOn(transport.notes, "createNote").mockRejectedValue(
+      new NetworkError("/notes", new TypeError("Failed to fetch")),
+    );
+    const run = startImport({
+      plan: buildImportPlan([{ path: "a.md", text: "A" }]),
+      sourceName: "vault",
+      manifest: null,
+      hidden: 0,
+    });
+    mountAt("/settings");
+
+    await vi.advanceTimersByTimeAsync(4 * MINUTE);
+    expect(transport.isUnlocked()).toBe(true);
+    await vi.advanceTimersByTimeAsync(MINUTE + 15_000);
+    expect(transport.isUnlocked()).toBe(false);
+    await run;
+    expect(importRunning()).toBe(false);
+    expect(finishedImport()?.locked).toBe(true);
+  });
+
+  it("still locks at once on Lock vault while an import runs", async () => {
+    vi.spyOn(transport.notes, "createNote").mockImplementation(() => new Promise(() => {}));
+    void startImport({
+      plan: buildImportPlan([{ path: "a.md", text: "A" }]),
+      sourceName: "vault",
+      manifest: null,
+      hidden: 0,
+    });
+    let lock!: () => void;
+    const history = createMemoryHistory();
+    history.set({ value: "/settings" });
+    render(() => (
+      <MemoryRouter history={history}>
+        <Route
+          path="*"
+          component={() => {
+            lock = useSessionNav().lockVault;
+            return <WebLockWatcher />;
+          }}
+        />
+      </MemoryRouter>
+    ));
+    lock();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(transport.isUnlocked()).toBe(false);
+    expect(importRunning()).toBe(false);
   });
 
   it("never locks when the period is never", () => {

@@ -18,7 +18,9 @@ import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { zipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ImportCard } from "@/components/account/ImportCard";
-import { sessionStore } from "@/lib/session";
+import { NetworkError } from "@/lib/api/client";
+import { importRunning, resetImportRunForTest } from "@/lib/notes/import-run";
+import { endSession, sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { seed } from "../../../../tests/support/fake-transport";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
@@ -26,6 +28,8 @@ import { lockForTest, unlockForTest } from "../../../support/unlock";
 const originalFetch = globalThis.fetch;
 
 beforeEach(async () => {
+  // The run outlives a card, so one test's result would greet the next.
+  resetImportRunForTest();
   sessionStore.signOut();
   seed();
   // The card refuses to import into a locked vault, and says so instead of
@@ -35,6 +39,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  resetImportRunForTest();
   globalThis.fetch = originalFetch;
   lockForTest();
   sessionStore.signOut();
@@ -685,5 +690,74 @@ describe("ImportCard failure list", () => {
     expect(lines[0]).toBe("vault/note-0.md: Failed to fetch");
     expect(lines[24]).toBe("vault/note-24.md: Failed to fetch");
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Copied"));
+  }, 15000);
+});
+
+/**
+ * A network drop pauses the run and it carries on by itself; the vault
+ * locking under it keeps what it made. Both used to cost the import: the drop
+ * failed every note left, and the lock threw the result away.
+ */
+describe("ImportCard through a drop and a lock", () => {
+  it("says it is waiting for the network, and carries on when it is back", async () => {
+    const realCreate = transport.notes.createNote.bind(transport.notes);
+    let drop = true;
+    const create = vi.spyOn(transport.notes, "createNote").mockImplementation(async (input) => {
+      if (drop) throw new NetworkError("/notes", new TypeError("Failed to fetch"));
+      return realCreate(input);
+    });
+
+    const { container } = render(() => <ImportCard />);
+    await toPreview(container, 3);
+    fireEvent.click(screen.getByRole("button", { name: /^Import 3 notes$/ }));
+
+    expect(await screen.findByTestId("import-waiting")).toHaveTextContent(
+      "Waiting for the network…",
+    );
+    expect(screen.getByTestId("import-keep-open")).toHaveTextContent(
+      "Keep this tab open until the import finishes.",
+    );
+    // Stop is there while it waits.
+    expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
+
+    // The browser says it is back: the run does not sit out the rest of its wait.
+    drop = false;
+    window.dispatchEvent(new Event("online"));
+
+    await waitFor(() => expect(screen.getByText("Import complete")).toBeInTheDocument());
+    expect(screen.getByText(/3 notes imported/)).toBeInTheDocument();
+    expect(screen.queryByText(/failed/)).not.toBeInTheDocument();
+    // One create each that answered, and no note made twice.
+    const made = (await transport.notes.list()).filter((n) => n.path?.startsWith("vault/"));
+    expect(made).toHaveLength(3);
+    expect(create.mock.calls.length).toBeGreaterThan(3);
+  }, 15000);
+
+  it("shows what it imported after the vault locked under it and was unlocked", async () => {
+    const realCreate = transport.notes.createNote.bind(transport.notes);
+    const create = vi.spyOn(transport.notes, "createNote").mockImplementation(async (input) => {
+      await new Promise((r) => setTimeout(r, 20));
+      return realCreate(input);
+    });
+
+    const first = render(() => <ImportCard />);
+    await toPreview(first.container, 20);
+    fireEvent.click(screen.getByRole("button", { name: /^Import 20 notes$/ }));
+    await waitFor(() => expect(create.mock.calls.length).toBeGreaterThanOrEqual(3));
+
+    // Lock vault: the key goes and the page with it.
+    endSession();
+    first.unmount();
+    await waitFor(() => expect(importRunning()).toBe(false));
+
+    await unlockForTest();
+    render(() => <ImportCard />);
+    expect(screen.getByText("Import stopped")).toBeInTheDocument();
+    expect(screen.getByTestId("import-stopped")).toHaveTextContent(/Your vault locked/);
+    expect(screen.getByText(/\d+ notes? imported/)).toBeInTheDocument();
+
+    // Done puts it away for good.
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.getByRole("button", { name: "Choose folder" })).toBeInTheDocument();
   }, 15000);
 });

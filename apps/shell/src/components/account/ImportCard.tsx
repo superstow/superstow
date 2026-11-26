@@ -1,19 +1,22 @@
-import { createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, createUniqueId, For, on, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
-import { type ExportManifest, manifestToImportMap } from "@/lib/notes/markdown-export";
+import {
+  activeImport,
+  clearFinishedImport,
+  finishedImport,
+  type ImportSource,
+  importRunning,
+  startImport,
+  stopImport,
+} from "@/lib/notes/import-run";
+import type { ExportManifest } from "@/lib/notes/markdown-export";
 import {
   buildImportPlan,
   type ImportPlan,
   type ImportWarning,
   SKIPPING_WARNINGS,
 } from "@/lib/notes/markdown-import";
-import {
-  applyImport,
-  type ImportApplyDeps,
-  type ImportProgress,
-  type ImportResult,
-  type UnsetReason,
-} from "@/lib/notes/markdown-import-apply";
+import type { ImportProgress, ImportResult, UnsetReason } from "@/lib/notes/markdown-import-apply";
 import {
   failureListText,
   formatCount,
@@ -25,7 +28,6 @@ import {
   readImportArchive,
   readPickedFolder,
 } from "@/lib/notes/markdown-import-files";
-import { refetchNotes } from "@/lib/notes/store";
 import { transport } from "@/lib/transport";
 import { createCopy } from "@/lib/ui/copy";
 import { SettingMessage, SettingsCard } from "./SettingsCard";
@@ -137,7 +139,13 @@ type Stage =
       /** Markdown files left out for being in a hidden folder. */
       hidden: number;
     }
-  | { kind: "result"; result: ImportResult; hidden: number }
+  | {
+      kind: "result";
+      result: ImportResult;
+      hidden: number;
+      /** The vault locked under it, which is what stopped it. */
+      locked: boolean;
+    }
   | { kind: "error"; message: string };
 
 /**
@@ -147,15 +155,36 @@ type Stage =
  * importer first; rich-markdown vaults are the best-supported case, not the boundary.
  */
 export function ImportCard() {
-  const [stage, setStage] = createSignal<Stage>({ kind: "resting" });
-  const [busy, setBusy] = createSignal(false);
+  // The run itself lives in `import-run`, so it outlasts this card: locking
+  // the vault leaves the page, and its result is still here after unlocking.
+  // A card mounted mid-run shows that run.
+  const running = activeImport();
+  const [stage, setStage] = createSignal<Stage>(
+    running
+      ? {
+          kind: "preview",
+          plan: running.plan,
+          sourceName: running.sourceName,
+          manifest: running.manifest,
+          hidden: running.hidden,
+        }
+      : { kind: "resting" },
+  );
+  const busy = importRunning;
   // How far the serial apply has got. A real vault is around a thousand notes
   // and a minute of wall clock, and an import is the one operation where a user
   // is already uneasy about what is happening to their notes -- silence there
   // reads as a hang rather than as work.
-  const [progress, setProgress] = createSignal<ImportProgress | null>(null);
-  // Set while an import runs; Stop aborts it.
-  let running: AbortController | null = null;
+  const progress = (): ImportProgress | null => activeImport()?.progress ?? null;
+  const waiting = () => activeImport()?.waiting === true;
+  // A run that ended, here or before this card mounted, shows its result.
+  createEffect(
+    on(finishedImport, (done) => {
+      if (done) {
+        setStage({ kind: "result", result: done.result, hidden: done.hidden, locked: done.locked });
+      }
+    }),
+  );
   let folderInput: HTMLInputElement | undefined;
   let zipInput: HTMLInputElement | undefined;
 
@@ -210,7 +239,7 @@ export function ImportCard() {
     }
   }
 
-  async function runImport(plan: ImportPlan, manifest: ExportManifest | null, hidden: number) {
+  async function runImport(source: ImportSource) {
     if (!transport.isUnlocked()) {
       setStage({
         kind: "error",
@@ -218,38 +247,12 @@ export function ImportCard() {
       });
       return;
     }
-    setBusy(true);
-    const deps: ImportApplyDeps = {
-      manifest: manifest ? manifestToImportMap(manifest) : undefined,
-      // Path and frontmatter go in with the create, so a note is filed the
-      // moment it exists rather than by a follow-up patch that can not happen.
-      createNote: async ({ body, path, frontmatter }) => {
-        const meta = await transport.notes.createNote({ body, path, frontmatter, imported: true });
-        return meta.note_id;
-      },
-      updateMetadata: (noteId, patch) =>
-        transport.notes.updateMetadata(noteId, patch).then(() => {}),
-    };
-    setProgress({ done: 0, total: plan.notes.length, phase: "writing", path: "" });
-    running = new AbortController();
-    try {
-      const result = await applyImport(plan, {
-        ...deps,
-        onProgress: setProgress,
-        signal: running.signal,
-      });
-      refetchNotes();
-      setStage({ kind: "result", result, hidden });
-    } finally {
-      running = null;
-      setBusy(false);
-      setProgress(null);
-    }
+    await startImport(source);
   }
 
   /** Cancel before it starts; stop it while it runs. */
   function cancel() {
-    if (running) running.abort();
+    if (importRunning()) stopImport();
     else setStage({ kind: "resting" });
   }
 
@@ -282,8 +285,12 @@ export function ImportCard() {
             hiddenSkipped={s().hidden}
             busy={busy()}
             progress={progress()}
+            waiting={waiting()}
             onCancel={cancel}
-            onImport={() => void runImport(s().plan, s().manifest, s().hidden)}
+            onImport={() => {
+              const { plan, sourceName, manifest, hidden } = s();
+              void runImport({ plan, sourceName, manifest, hidden });
+            }}
           />
         )}
       </Show>
@@ -295,7 +302,11 @@ export function ImportCard() {
           <ResultState
             result={s().result}
             hidden={s().hidden}
-            onDone={() => setStage({ kind: "resting" })}
+            locked={s().locked}
+            onDone={() => {
+              clearFinishedImport();
+              setStage({ kind: "resting" });
+            }}
           />
         )}
       </Show>
@@ -411,6 +422,8 @@ function PreviewState(props: {
   busy: boolean;
   /** How far the serial apply has got, or null when it is not running. */
   progress: ImportProgress | null;
+  /** Paused until the network answers again. */
+  waiting: boolean;
   onCancel: () => void;
   onImport: () => void;
 }) {
@@ -542,6 +555,20 @@ function PreviewState(props: {
                 {p().path}
               </span>
             </Show>
+            {/* A drop pauses the run rather than failing what is left; it
+                carries on by itself, and Stop still stops it. */}
+            <Show when={props.waiting}>
+              <p
+                class="m-0 font-sans text-caption text-warning"
+                role="status"
+                data-testid="import-waiting"
+              >
+                Waiting for the network…
+              </p>
+            </Show>
+            <p class="m-0 font-sans text-caption text-fg-tertiary" data-testid="import-keep-open">
+              Keep this tab open until the import finishes.
+            </p>
           </div>
         )}
       </Show>
@@ -605,7 +632,12 @@ function NoticeList(props: {
   );
 }
 
-function ResultState(props: { result: ImportResult; hidden: number; onDone: () => void }) {
+function ResultState(props: {
+  result: ImportResult;
+  hidden: number;
+  locked: boolean;
+  onDone: () => void;
+}) {
   // Post-run actuals, not the plan's estimate.
   const unresolvedRefs = createMemo(() =>
     props.result.unresolvedRefs.reduce((sum, r) => sum + r.targets.length, 0),
@@ -631,7 +663,9 @@ function ResultState(props: { result: ImportResult; hidden: number; onDone: () =
         </p>
         <Show when={props.result.stopped}>
           <p class="m-0 mt-1 font-sans text-caption text-fg-tertiary" data-testid="import-stopped">
-            The notes imported before you stopped stay in your vault
+            {props.locked
+              ? "Your vault locked, so the import stopped. The notes imported before then stay in your vault"
+              : "The notes imported before you stopped stay in your vault"}
             <Show when={unset().stopped > 0}>, with the links not yet set kept as written</Show>.
             Importing the same folder again would add them a second time.
           </p>
