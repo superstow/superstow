@@ -276,20 +276,13 @@ describe("NoteRightPane (referenced by)", () => {
   });
 
   it("says Superstow for a note with no record of where it came from", () => {
-    renderPane(() => (
-      <NoteRightPane frontmatter={{}} noteId="note-y" onChange={() => {}} />
-    ));
+    renderPane(() => <NoteRightPane frontmatter={{}} noteId="note-y" onChange={() => {}} />);
     expect(screen.getByTestId("note-origin").textContent).toBe("originSuperstow");
   });
 
   it("says Imported for a note the import wrote", () => {
     renderPane(() => (
-      <NoteRightPane
-        frontmatter={{}}
-        noteId="note-y"
-        imported
-        onChange={() => {}}
-      />
+      <NoteRightPane frontmatter={{}} noteId="note-y" imported onChange={() => {}} />
     ));
     expect(screen.getByTestId("note-origin").textContent).toBe("originImported");
   });
