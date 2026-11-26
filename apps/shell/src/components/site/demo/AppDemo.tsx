@@ -241,7 +241,7 @@ export function AppDemo(props: { readonly vault?: DemoVault; readonly class?: st
         >
           <Show when={vault.activeNote()}>
             {(note) => (
-              <RightPane label="Frontmatter" onCollapse={() => vault.toggleFrontmatter()}>
+              <RightPane label="Frontmatter">
                 <Show
                   when={note().yaml}
                   fallback={

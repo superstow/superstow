@@ -828,10 +828,10 @@ function DesignPage() {
 
       <Spec
         name="RightPane"
-        desc="Collapsible container — eyebrow label + collapse button + scrollable body."
+        desc="Right drawer frame: eyebrow label, an optional info toggletip, then the body. The top bar toggle opens and closes it."
       >
         <div class="max-w-[320px] border border-hairline-3 rounded-md overflow-hidden">
-          <RightPane label="Frontmatter">
+          <RightPane label="Frontmatter" info={<p class="m-0">A short explanation.</p>}>
             <p class="text-[12px] text-fg-tertiary m-0 my-[6px]">→ form rows go here</p>
           </RightPane>
         </div>

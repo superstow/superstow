@@ -552,7 +552,6 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
                   setNotePath(next);
                   scheduleSave();
                 }}
-                onClose={() => ui?.setInfoOpen(false)}
               />
             </Show>
           </Portal>
