@@ -1,9 +1,15 @@
 import { unzipSync, zipSync } from "fflate";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { type ExportNote, manifestToImportMap, zipExport } from "@/lib/notes/markdown-export";
 import { buildImportPlan } from "@/lib/notes/markdown-import";
 import { applyImport } from "@/lib/notes/markdown-import-apply";
-import { filesFromEntries, readImportArchive } from "@/lib/notes/markdown-import-files";
+import { readImportArchive, readPickedFolder } from "@/lib/notes/markdown-import-files";
+
+/** A picked folder's entries, each read from the text given. */
+const picked = (entries: ReadonlyArray<{ relativePath: string; text: string }>) =>
+  readPickedFolder(
+    entries.map(({ relativePath, text }) => ({ relativePath, read: async () => text })),
+  );
 
 const enc = new TextEncoder();
 
@@ -185,9 +191,9 @@ describe("re-importing an export", () => {
   });
 });
 
-describe("filesFromEntries", () => {
-  it("keeps markdown files under the picked folder", () => {
-    const { files } = filesFromEntries([
+describe("readPickedFolder", () => {
+  it("keeps markdown files under the picked folder", async () => {
+    const { files } = await picked([
       { relativePath: "vault/a.md", text: "A" },
       { relativePath: "vault/sub/b.markdown", text: "B" },
       { relativePath: "vault/c.png", text: "x" },
@@ -198,8 +204,8 @@ describe("filesFromEntries", () => {
     ]);
   });
 
-  it("keeps the picked folder with its subfolders nested inside it", () => {
-    const { files } = filesFromEntries([
+  it("keeps the picked folder with its subfolders nested inside it", async () => {
+    const { files } = await picked([
       { relativePath: "trading/setups/breakout.md", text: "a" },
       { relativePath: "trading/journal/monday.md", text: "b" },
     ]);
@@ -209,13 +215,36 @@ describe("filesFromEntries", () => {
     ]);
   });
 
-  it("imports a picked folder whose own name starts with a dot", () => {
-    const { files, hidden } = filesFromEntries([
+  it("imports a picked folder whose own name starts with a dot", async () => {
+    const { files, hidden } = await picked([
       { relativePath: ".notes/plan.md", text: "kept" },
       { relativePath: ".notes/.git/x.md", text: "hidden" },
     ]);
     expect(files.map((f) => f.path)).toEqual([".notes/plan.md"]);
     expect(hidden).toBe(1);
+  });
+
+  /**
+   * A vault's attachments can be most of its size. Picking by name and path
+   * first means a png, a pdf or another tool's hidden folder is never read.
+   */
+  it("reads only the markdown it keeps, by name and path alone", async () => {
+    const entry = (relativePath: string) => ({
+      relativePath,
+      read: vi.fn(async () => `text of ${relativePath}`),
+    });
+    const kept = entry("vault/plan.md");
+    const skipped = [
+      entry("vault/photo.png"),
+      entry("vault/attachments/scan.pdf"),
+      entry("vault/.git/notes.md"),
+      entry("vault/.trash/old.md"),
+    ];
+    const { files, hidden } = await readPickedFolder([...skipped, kept]);
+    expect(files).toEqual([{ path: "vault/plan.md", text: "text of vault/plan.md" }]);
+    expect(hidden).toBe(2);
+    expect(kept.read).toHaveBeenCalledTimes(1);
+    for (const e of skipped) expect(e.read).not.toHaveBeenCalled();
   });
 });
 
@@ -227,8 +256,8 @@ describe("hidden folders", () => {
     "vault/notes/.draft.md",
   ];
 
-  it("skips any file with a dot segment in a picked folder, and counts it", () => {
-    const { files, hidden } = filesFromEntries([
+  it("skips any file with a dot segment in a picked folder, and counts it", async () => {
+    const { files, hidden } = await picked([
       ...HIDDEN.map((relativePath) => ({ relativePath, text: "x" })),
       { relativePath: "vault/notes/plan.md", text: "kept" },
     ]);
@@ -257,10 +286,8 @@ describe("hidden folders", () => {
     expect(hidden).toBe(1);
   });
 
-  it("keeps a dot inside a name, which is not a hidden segment", () => {
-    const { files, hidden } = filesFromEntries([
-      { relativePath: "vault/v1.2 notes.md", text: "x" },
-    ]);
+  it("keeps a dot inside a name, which is not a hidden segment", async () => {
+    const { files, hidden } = await picked([{ relativePath: "vault/v1.2 notes.md", text: "x" }]);
     expect(files).toHaveLength(1);
     expect(hidden).toBe(0);
   });

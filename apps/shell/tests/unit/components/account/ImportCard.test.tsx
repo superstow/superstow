@@ -337,7 +337,12 @@ describe("ImportCard result advisory", () => {
     expect(screen.getByTestId("import-links-failed")).toHaveTextContent(
       "1 frontmatter link was not set because an import step failed, kept as written. The failures are listed below.",
     );
-    expect(screen.getByText(/one\.md: links not set: offline/)).toBeInTheDocument();
+    expect(screen.getByTestId("import-failure-summary")).toHaveTextContent(
+      "1 failed: 1 links not set (could not reach the server)",
+    );
+    expect(screen.getByTestId("import-failure-row")).toHaveTextContent(
+      "vault/one.mdlinks not set: offline",
+    );
     expect(screen.queryByText(/did not resolve/)).not.toBeInTheDocument();
   }, 15000);
 
@@ -573,5 +578,110 @@ describe("ImportCard preview checks", () => {
     expect(screen.getByTestId("import-result-summary")).toHaveTextContent(
       "2 notes imported, 1 not imported",
     );
+  }, 15000);
+});
+
+describe("ImportCard folder pick", () => {
+  /**
+   * A vault's attachments can be most of its size, so a picked png, pdf or
+   * file in a hidden folder is never read: the pick is by name and path.
+   */
+  it("never reads a file it would not import", async () => {
+    const { container } = render(() => <ImportCard />);
+    const input = container.querySelector("input[type=file]") as HTMLInputElement;
+    // A picked file whose read is watched (mdFile's is fixed).
+    const watched = (relativePath: string) => {
+      const file = new File(["x"], relativePath.split("/").pop() ?? relativePath);
+      const read = vi.fn(async () => "x");
+      Object.defineProperty(file, "webkitRelativePath", { value: relativePath });
+      Object.defineProperty(file, "text", { value: read });
+      return { file, read };
+    };
+    const picked = [
+      watched("vault/plan.md"),
+      watched("vault/photo.png"),
+      watched("vault/scan.pdf"),
+      watched("vault/.trash/old.md"),
+    ];
+    const reads = picked.map((p) => p.read);
+    Object.defineProperty(input, "files", {
+      value: picked.map((p) => p.file),
+      configurable: true,
+    });
+    fireEvent.change(input);
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Import 1 notes?$/ })).toBeInTheDocument(),
+    );
+    expect(screen.getByTestId("import-hidden-skipped")).toHaveTextContent(
+      "1 file in hidden folders skipped",
+    );
+    expect(reads[0]).toHaveBeenCalledTimes(1);
+    for (const read of reads.slice(1)) expect(read).not.toHaveBeenCalled();
+  });
+});
+
+describe("ImportCard failure list", () => {
+  /** Import `count` notes with every create failing the way an unreachable server does. */
+  async function failAll(count: number) {
+    vi.spyOn(transport.notes, "createNote").mockRejectedValue(new TypeError("Failed to fetch"));
+    const { container } = render(() => <ImportCard />);
+    await toPreview(container, count);
+    fireEvent.click(screen.getByRole("button", { name: `Import ${count} notes` }));
+    await waitFor(() => expect(screen.getByText("Import complete")).toBeInTheDocument(), {
+      timeout: 8000,
+    });
+  }
+
+  const rows = () => screen.getAllByTestId("import-failure-row");
+
+  it("leads with one line per cause, with counts", async () => {
+    await failAll(25);
+    expect(screen.getByTestId("import-failure-summary")).toHaveTextContent(
+      "25 failed: 25 could not reach the server",
+    );
+  }, 15000);
+
+  it("shows the first 20 rows, and the rest only when asked", async () => {
+    await failAll(25);
+    expect(rows()).toHaveLength(20);
+    expect(rows()[0]).toHaveTextContent("vault/note-0.md");
+    expect(rows()[0]).toHaveTextContent("Failed to fetch");
+
+    const toggle = screen.getByRole("button", { name: "Show all (25)" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    const list = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
+    expect(list).not.toBeNull();
+    expect(list?.contains(rows()[0] as Node)).toBe(true);
+
+    fireEvent.click(toggle);
+    expect(rows()).toHaveLength(25);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("vault/note-24.md")).toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    expect(rows()).toHaveLength(20);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+  }, 15000);
+
+  it("has no toggle when every row already shows", async () => {
+    await failAll(3);
+    expect(rows()).toHaveLength(3);
+    expect(screen.queryByRole("button", { name: /^Show all/ })).not.toBeInTheDocument();
+  }, 15000);
+
+  it("copies the full list as plain text and says so", async () => {
+    const writeText = vi.fn(async (_text: string) => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    await failAll(25);
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy list" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    const text = writeText.mock.calls[0]?.[0] ?? "";
+    const lines = text.split("\n");
+    expect(lines).toHaveLength(25);
+    expect(lines[0]).toBe("vault/note-0.md: Failed to fetch");
+    expect(lines[24]).toBe("vault/note-24.md: Failed to fetch");
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Copied"));
   }, 15000);
 });
