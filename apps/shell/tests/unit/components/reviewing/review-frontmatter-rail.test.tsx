@@ -14,7 +14,7 @@ import { transport } from "@/lib/transport";
 import { seed } from "../../../support/fake-transport";
 import { store } from "../../../support/fake-transport/store";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
-import { createWorkspaceUi, renderWithUi } from "../../../support/workspace-ui";
+import { createWorkspaceUi, layoutParent, renderWithUi } from "../../../support/workspace-ui";
 
 function PanelAtParam(): JSX.Element {
   const params = useParams<{ id: string }>();
@@ -87,6 +87,19 @@ describe("ReviewEditorPanel frontmatter rail", () => {
     fireEvent.click(screen.getByTestId("edit-frontmatter"));
     await waitFor(() => expect(ui.infoOpen()).toBe(false));
     expect(screen.queryByTestId("review-frontmatter-yaml")).not.toBeInTheDocument();
+  });
+
+  it("lays the rail out in the column itself, so the rail fills it", async () => {
+    await unlockForTest();
+    seedProposal();
+    const { drawerMount } = renderAtInShell("prop-fm");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByTestId("edit-frontmatter"));
+    const pane = await screen.findByTestId("right-pane");
+    expect(drawerMount.contains(pane)).toBe(true);
+    expect(layoutParent(pane)).toBe(drawerMount);
   });
 
   it("accepts the reviewer's edited frontmatter", async () => {

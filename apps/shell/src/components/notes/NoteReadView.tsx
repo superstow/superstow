@@ -11,7 +11,7 @@ import {
   Show,
   Switch,
 } from "solid-js";
-import { Portal } from "solid-js/web";
+import { RightDrawerPortal } from "@/components/chrome/RightDrawerPortal";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { NoteAccessLine } from "@/components/notes/NoteAccessLine";
 import { NoteProposals } from "@/components/notes/NoteProposals";
@@ -373,26 +373,20 @@ export function NoteReadView(props: Props) {
         </Switch>
       </div>
 
-      {/* The frontmatter is the shell's right column. We portal our pane into
-          the column's node so it stays in this surface's reactive scope (note
-          metadata, save handlers); the shell owns showing and hiding it. */}
-      <Show when={ui?.rightDrawerMount()}>
-        {(mount) => (
-          <Portal mount={mount()}>
-            {/* Not until the list has loaded: an empty mapping saved from here would
-                replace the note's real frontmatter. */}
-            <Show when={resource.state === "ready" && metadata() && !trashed()}>
-              <NoteRightPane
-                frontmatter={metadata()?.frontmatter ?? {}}
-                noteId={metadata()?.note_id}
-                origin={metadata()?.origin}
-                imported={metadata()?.imported}
-                onChange={saveMetadata}
-              />
-            </Show>
-          </Portal>
-        )}
-      </Show>
+      {/* The frontmatter is the shell's right column. */}
+      <RightDrawerPortal>
+        {/* Not until the list has loaded: an empty mapping saved from here would
+            replace the note's real frontmatter. */}
+        <Show when={resource.state === "ready" && metadata() && !trashed()}>
+          <NoteRightPane
+            frontmatter={metadata()?.frontmatter ?? {}}
+            noteId={metadata()?.note_id}
+            origin={metadata()?.origin}
+            imported={metadata()?.imported}
+            onChange={saveMetadata}
+          />
+        </Show>
+      </RightDrawerPortal>
     </div>
   );
 }

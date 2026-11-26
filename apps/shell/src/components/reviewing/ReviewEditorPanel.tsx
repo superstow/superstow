@@ -9,7 +9,7 @@ import {
   Show,
   Switch,
 } from "solid-js";
-import { Portal } from "solid-js/web";
+import { RightDrawerPortal } from "@/components/chrome/RightDrawerPortal";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
@@ -537,26 +537,20 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
         </p>
       </Show>
 
-      {/* The frontmatter rail lives in the shell's right column (the shell
-          owns showing and hiding it), portal'd in like the note panes so it
-          stays in this surface's reactive scope. */}
-      <Show when={ui?.rightDrawerMount()}>
-        {(mount) => (
-          <Portal mount={mount()}>
-            <Show when={ui?.infoOpen() && isNewNote}>
-              <ReviewFrontmatterRail
-                frontmatter={frontmatter()}
-                path={notePath() === "" ? null : notePath()}
-                onChange={onFrontmatterChange}
-                onPathChange={(next) => {
-                  setNotePath(next);
-                  scheduleSave();
-                }}
-              />
-            </Show>
-          </Portal>
-        )}
-      </Show>
+      {/* The frontmatter rail lives in the shell's right column, like the note pane. */}
+      <RightDrawerPortal>
+        <Show when={ui?.infoOpen() && isNewNote}>
+          <ReviewFrontmatterRail
+            frontmatter={frontmatter()}
+            path={notePath() === "" ? null : notePath()}
+            onChange={onFrontmatterChange}
+            onPathChange={(next) => {
+              setNotePath(next);
+              scheduleSave();
+            }}
+          />
+        </Show>
+      </RightDrawerPortal>
 
       {/* The editor stays mounted across the toggle (hidden, not unmounted) so
           switching to Changes and back never loses in-progress edits or editor

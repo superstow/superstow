@@ -16,7 +16,7 @@ import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { seed } from "../../../support/fake-transport";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
-import { createWorkspaceUi, renderWithUi } from "../../../support/workspace-ui";
+import { createWorkspaceUi, layoutParent, renderWithUi } from "../../../support/workspace-ui";
 
 // NoteReadView embeds NoteRightPane, which uses useNavigate — renders need a
 // Router context.
@@ -225,6 +225,18 @@ describe("NoteReadView", () => {
     list.mockRestore();
     refetchNotes();
     await waitFor(() => expect(document.querySelector("textarea")).not.toBeNull());
+  });
+
+  it("lays its frontmatter pane out in the column itself, so the pane fills it", async () => {
+    await unlockForTest();
+    const { drawerMount } = renderWithUi(createWorkspaceUi(), () => (
+      <MemoryRouter>
+        <Route path="*" component={() => <NoteReadView noteId="note-001" />} />
+      </MemoryRouter>
+    ));
+    const pane = await screen.findByTestId("right-pane", {}, { timeout: 3000 });
+    expect(drawerMount.contains(pane)).toBe(true);
+    expect(layoutParent(pane)).toBe(drawerMount);
   });
 
   it("shows the network-error state and Try again button on a server error", async () => {
