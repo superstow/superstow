@@ -217,7 +217,6 @@ describe("NoteReadView", () => {
       timeout: 3000,
     });
     await saved.mock.results.at(-1)?.value;
-    await new Promise((resolve) => setTimeout(resolve, 20));
   }
 
   it("does not send a structure too large to store, and says so calmly", async () => {
@@ -238,15 +237,44 @@ describe("NoteReadView", () => {
 
     await editAndSave(saved);
 
+    // The decision not to send is taken when the notice appears.
+    const notice = await waitFor(() => screen.getByTestId("note-structure-unsaved"));
     // Never sent: the server would refuse it, and nothing would say so.
     expect(update).not.toHaveBeenCalled();
-    const notice = screen.getByTestId("note-structure-unsaved");
     expect(notice).toHaveTextContent(/too large/);
     expect(notice).toHaveTextContent(/text is saved/);
 
     // Said once, not once a save.
     await editAndSave(saved);
     expect(screen.getAllByTestId("note-structure-unsaved")).toHaveLength(1);
+  });
+
+  it("says it where it cannot push the text being typed, in a live region already there", async () => {
+    await unlockForTest();
+    const update = vi
+      .spyOn(transport.notes, "updateMetadata")
+      .mockRejectedValue(new ApiErrorResponse(502, { code: "server_error", message: "deploying" }));
+    onTestFinished(() => update.mockRestore());
+    const saved = vi.spyOn(transport.notes, "patchBody");
+    onTestFinished(() => saved.mockRestore());
+    renderView(() => <NoteReadView noteId="note-001" />);
+    await waitFor(() => expect(screen.getByText(/First capture body/)).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    await waitFor(() => expect(screen.getByTestId("note-breadcrumb").textContent).not.toBe(""));
+
+    // Mounted empty before there is anything to say, so a screen reader
+    // announces the line when it arrives.
+    const region = screen.getByTestId("note-structure-status");
+    expect(region).toHaveAttribute("role", "status");
+    expect(region).toBeEmptyDOMElement();
+
+    await editAndSave(saved);
+    const notice = await waitFor(() => screen.getByTestId("note-structure-unsaved"));
+    expect(region).toContainElement(notice);
+    // Below the text, so its arrival does not move what is being typed.
+    const surface = screen.getByTestId("note-editor-surface");
+    expect(surface.compareDocumentPosition(region) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("says when a note's structure failed to save, until one saves", async () => {

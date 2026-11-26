@@ -55,6 +55,8 @@ type Props = {
   meta?: JSX.Element;
   /** Shown between the meta line and the text (e.g. an agent's proposals). */
   beforeBody?: JSX.Element;
+  /** Shown below the text, where its arrival cannot move what is being typed. */
+  afterBody?: JSX.Element;
   /** When the note was last written, until this editor saves it. */
   lastSavedAt?: Date | null;
   /** Told whether everything typed has been saved, as that changes. */
@@ -755,6 +757,8 @@ export function NoteEditor(props: Props) {
               data-testid="note-editor-surface"
             />
           </DocumentSurface>
+
+          {props.afterBody}
         </PaperSheet>
       </DocumentScroll>
     </div>
