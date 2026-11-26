@@ -143,8 +143,6 @@ type Stage =
       kind: "result";
       result: ImportResult;
       hidden: number;
-      /** It came with an export manifest. */
-      hadManifest: boolean;
       /** The vault locked under it, which is what stopped it. */
       locked: boolean;
     }
@@ -183,13 +181,7 @@ export function ImportCard() {
   createEffect(
     on(finishedImport, (done) => {
       if (done) {
-        setStage({
-          kind: "result",
-          result: done.result,
-          hidden: done.hidden,
-          hadManifest: done.hadManifest,
-          locked: done.locked,
-        });
+        setStage({ kind: "result", result: done.result, hidden: done.hidden, locked: done.locked });
       }
     }),
   );
@@ -311,7 +303,6 @@ export function ImportCard() {
           <ResultState
             result={s().result}
             hidden={s().hidden}
-            hadManifest={s().hadManifest}
             locked={s().locked}
             onDone={() => {
               clearFinishedImport();
@@ -459,14 +450,15 @@ function PreviewState(props: {
   );
   // Hidden-folder files plus any the plan leaves out.
   const skipped = createMemo(() => props.hiddenSkipped + notImported().length);
-  // Notes the manifest names: the run matches them by id and creates none of
-  // them, so they are not counted as to import. Matched exactly as the run does.
-  const present = createMemo(() => {
-    if (props.manifest === null) return 0;
+  // Notes the manifest names, by source path: the run matches them by id and
+  // creates none of them, so they are not counted as to import. Matched
+  // exactly as the run does.
+  const present = createMemo((): ReadonlySet<string> => {
+    if (props.manifest === null) return new Set();
     const ids = manifestToImportMap(props.manifest);
-    return props.plan.notes.filter((n) => ids.has(n.sourcePath)).length;
+    return new Set(props.plan.notes.filter((n) => ids.has(n.sourcePath)).map((n) => n.sourcePath));
   });
-  const toCreate = () => props.plan.notes.length - present();
+  const toCreate = () => props.plan.notes.length - present().size;
   const refTargets = (note: ImportPlan["notes"][number]) =>
     note.pendingRefs.flatMap((r) => r.targets);
 
@@ -487,7 +479,7 @@ function PreviewState(props: {
 
       <div>
         <div class="flex items-baseline gap-2 mb-2">
-          <p class="eyebrow-label m-0">Notes to create</p>
+          <p class="eyebrow-label m-0">Notes</p>
           <span class="flex-1" />
           <span
             class="font-mono text-[11px] text-fg-tertiary tabular-nums"
@@ -495,7 +487,7 @@ function PreviewState(props: {
           >
             {formatCount(props.plan.notes.length + skipped())} found, {formatCount(skipped())}{" "}
             skipped
-            <Show when={present() > 0}>, {formatCount(present())} already present</Show>,{" "}
+            <Show when={present().size > 0}>, {formatCount(present().size)} already present</Show>,{" "}
             {formatCount(toCreate())} to import
           </span>
         </div>
@@ -503,10 +495,18 @@ function PreviewState(props: {
         <div class="border border-hairline-3 rounded-md max-h-[280px] overflow-y-auto">
           <For each={props.plan.notes}>
             {(note) => (
-              <div class="flex items-center gap-2.5 px-3 py-2 border-b border-hairline-3 last:border-b-0">
+              <div
+                class="flex items-center gap-2.5 px-3 py-2 border-b border-hairline-3 last:border-b-0"
+                data-testid="import-note-row"
+              >
                 <span class="font-mono text-caption text-fg flex-1 min-w-0 truncate">
                   {note.path}
                 </span>
+                <Show when={present().has(note.sourcePath)}>
+                  <span class="font-mono text-[11px] text-fg-tertiary shrink-0">
+                    already present
+                  </span>
+                </Show>
                 <Show when={refTargets(note).length > 0}>
                   <span class="font-mono text-[11px] text-fg-tertiary shrink-0">
                     {refTargets(note).length} ref{refTargets(note).length === 1 ? "" : "s"}
@@ -608,7 +608,9 @@ function PreviewState(props: {
         </Button>
         <span class="flex-1" />
         <Button variant="primary" size="sm" disabled={props.busy} onClick={props.onImport}>
-          {props.busy ? "Importing…" : `Import ${formatCount(toCreate())} notes`}
+          {props.busy
+            ? "Importing…"
+            : `Import ${formatCount(toCreate())} note${toCreate() === 1 ? "" : "s"}`}
         </Button>
       </div>
     </div>
@@ -663,7 +665,6 @@ function NoticeList(props: {
 function ResultState(props: {
   result: ImportResult;
   hidden: number;
-  hadManifest: boolean;
   locked: boolean;
   onDone: () => void;
 }) {
@@ -720,9 +721,9 @@ function ResultState(props: {
       <Show when={props.result.failures.length > 0}>
         <FailureList failures={props.result.failures} />
       </Show>
-      {/* Only an export's own manifest matches notes; a folder or another
-          tool's .zip has none, and importing it again creates its notes again. */}
-      <Show when={props.hadManifest}>
+      {/* Only an export's own manifest matches notes, and only the notes it
+          matched are counted here; a folder or another tool's .zip has none. */}
+      <Show when={props.result.skipped > 0}>
         <p
           class="m-0 font-sans text-caption text-fg-tertiary"
           data-testid="import-manifest-matched"

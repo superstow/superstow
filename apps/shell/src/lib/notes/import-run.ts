@@ -45,8 +45,6 @@ export type ActiveImport = ImportSource & {
 export type FinishedImport = {
   readonly result: ImportResult;
   readonly hidden: number;
-  /** It came with an export manifest, whose notes were matched, not created. */
-  readonly hadManifest: boolean;
   /** The vault locked under it, which is what stopped it. */
   readonly locked: boolean;
   /** Whose vault it wrote to: another account signing in here sees nothing. */
@@ -179,13 +177,7 @@ export async function startImport(
     const locked = cancel.signal.aborted;
     // A locked vault has no notes to list; unlocking lists them afresh.
     if (!locked) refetchNotes();
-    setFinished({
-      result,
-      hidden: source.hidden,
-      hadManifest: source.manifest !== null,
-      locked,
-      accountId,
-    });
+    setFinished({ result, hidden: source.hidden, locked, accountId });
   } finally {
     letGo();
     if (current === run) {

@@ -75,7 +75,7 @@ async function toPreview(container: HTMLElement, count: number) {
   Object.defineProperty(input, "files", { value: files, configurable: true });
   fireEvent.change(input);
   await waitFor(() =>
-    expect(screen.getByRole("button", { name: /^Import [\d,]+ notes$/ })).toBeInTheDocument(),
+    expect(screen.getByRole("button", { name: /^Import [\d,]+ notes?$/ })).toBeInTheDocument(),
   );
 }
 
@@ -198,7 +198,7 @@ describe("ImportCard hidden folders", () => {
     fireEvent.change(input);
 
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /^Import 1 notes?$/ })).toBeInTheDocument(),
+      expect(screen.getByRole("button", { name: /^Import 1 note$/ })).toBeInTheDocument(),
     );
     expect(screen.getByTestId("import-hidden-skipped")).toHaveTextContent(
       "2 files in hidden folders skipped",
@@ -237,9 +237,9 @@ describe("ImportCard result advisory", () => {
     fireEvent.change(input);
 
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /^Import 2 notes?$/ })).toBeInTheDocument(),
+      expect(screen.getByRole("button", { name: /^Import 2 notes$/ })).toBeInTheDocument(),
     );
-    fireEvent.click(screen.getByRole("button", { name: /^Import 2 notes?$/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Import 2 notes$/ }));
 
     await waitFor(() => expect(screen.getByText("Import complete")).toBeInTheDocument(), {
       timeout: 8000,
@@ -270,13 +270,13 @@ describe("ImportCard result advisory", () => {
     fireEvent.change(input);
 
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /^Import 1 notes?$/ })).toBeInTheDocument(),
+      expect(screen.getByRole("button", { name: /^Import 1 note$/ })).toBeInTheDocument(),
     );
     expect(screen.getByText(/unmodeled frontmatter/)).toHaveTextContent(
       "1 note carries unmodeled frontmatter",
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /^Import 1 notes?$/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Import 1 note$/ }));
     await waitFor(() => expect(screen.getByText("Import complete")).toBeInTheDocument(), {
       timeout: 8000,
     });
@@ -639,7 +639,7 @@ describe("ImportCard folder pick", () => {
     fireEvent.change(input);
 
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /^Import 1 notes?$/ })).toBeInTheDocument(),
+      expect(screen.getByRole("button", { name: /^Import 1 note$/ })).toBeInTheDocument(),
     );
     expect(screen.getByTestId("import-hidden-skipped")).toHaveTextContent(
       "1 file in hidden folders skipped",
@@ -851,7 +851,42 @@ describe("ImportCard wording", () => {
   it("says nothing about the manifest after a .zip without one", async () => {
     const { container } = render(() => <ImportCard />);
     await pickZip(container, { "vault/a.md": "a" });
-    fireEvent.click(screen.getByRole("button", { name: /^Import 1 notes?$/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Import 1 note$/ }));
+    await waitFor(() => expect(screen.getByText("Import complete")).toBeInTheDocument(), {
+      timeout: 8000,
+    });
+    expect(screen.queryByText(/manifest/)).not.toBeInTheDocument();
+  }, 15000);
+
+  it("tags the notes the manifest names in the list instead of calling them all to create", async () => {
+    const { container } = render(() => <ImportCard />);
+    await pickZip(container, {
+      "vault/a.md": "a",
+      "vault/b.md": "b",
+      "vault/c.md": "c",
+      "vault/manifest.json": manifestOf("a"),
+    });
+    expect(screen.queryByText("Notes to create")).not.toBeInTheDocument();
+    const rows = screen.getAllByTestId("import-note-row");
+    expect(rows).toHaveLength(3);
+    const tagged = rows.filter((r) => /already present/.test(r.textContent ?? ""));
+    expect(tagged).toHaveLength(1);
+    expect(tagged[0]).toHaveTextContent("a");
+  });
+
+  it("says note, not notes, when it will import one", async () => {
+    const { container } = render(() => <ImportCard />);
+    await toPreview(container, 1);
+    expect(screen.getByRole("button", { name: "Import 1 note" })).toBeInTheDocument();
+  });
+
+  it("says nothing about the manifest when it matched no notes", async () => {
+    const { container } = render(() => <ImportCard />);
+    await pickZip(container, {
+      "vault/a.md": "a",
+      "vault/manifest.json": manifestOf("gone"),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Import 1 note" }));
     await waitFor(() => expect(screen.getByText("Import complete")).toBeInTheDocument(), {
       timeout: 8000,
     });
@@ -866,7 +901,7 @@ describe("ImportCard wording", () => {
       "vault/b.md": "b",
       "vault/manifest.json": manifestOf("a"),
     });
-    fireEvent.click(screen.getByRole("button", { name: /^Import 1 notes?$/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Import 1 note$/ }));
     await waitFor(() => expect(screen.getByText("Import complete")).toBeInTheDocument(), {
       timeout: 8000,
     });
