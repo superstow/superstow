@@ -1,9 +1,10 @@
 import { A } from "@solidjs/router";
-import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
+import { batch, createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { ProposalPanelView } from "@/components/notes/ProposalPanelView";
 import { KeptBehindNotice } from "@/components/reviewing/KeptBehindNotice";
 import { type DecryptedProposal, projectProposals } from "@/components/reviewing/proposal-data";
 import { ApiErrorResponse } from "@/lib/api/errors";
+import type { Proposal } from "@/lib/api/types";
 import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
 import { relativeTime } from "@/lib/format/datetime";
 import { realtime } from "@/lib/realtime";
@@ -24,6 +25,27 @@ type Props = {
 
 type Outcome = { readonly id: string; readonly kind: "accepted" | "discarded" };
 
+/**
+ * Whether a proposal was written against other text than the page shows.
+ * Snapshot ids alone cannot say: a share, an un-share or a rotation re-seals
+ * the head under another key, a new id with the same text, so the agent and
+ * this page can name different heads of one text. The server knows which
+ * heads are re-seals and says, in a stale_read hint, whether the note's text
+ * moved since the agent read it; a save here since the list was read moved it
+ * too. With no verdict from the server (`hints` absent), the ids are all
+ * there is.
+ */
+function writtenAgainstOtherText(
+  proposal: Proposal,
+  shown: string,
+  shownWhenListed: string,
+): boolean {
+  const base = proposal.base_snapshot_id;
+  if (base === undefined || base === shown) return false;
+  if (proposal.hints === undefined) return true;
+  return shown !== shownWhenListed || proposal.hints.some((h) => h.kind === "stale_read");
+}
+
 /** The server refuses an undo this long after the accept. */
 const UNDO_WINDOW_MS = 10_000;
 
@@ -36,6 +58,9 @@ const UNDO_WINDOW_MS = 10_000;
  */
 export function NoteProposals(props: Props) {
   const [items, setItems] = createSignal<ReadonlyArray<DecryptedProposal>>([]);
+  // The head the page showed when the list was asked for: the server's
+  // verdict on each proposal is as of then.
+  const [shownWhenListed, setShownWhenListed] = createSignal(props.snapshotId);
   const [busy, setBusy] = createSignal<string | null>(null);
   const [error, setError] = createSignal<{ id: string; message: string } | null>(null);
   const [outcome, setOutcome] = createSignal<Outcome | null>(null);
@@ -45,6 +70,7 @@ export function NoteProposals(props: Props) {
   let loadSeq = 0;
   async function load() {
     const seq = ++loadSeq;
+    const shown = props.snapshotId;
     try {
       const [pending, pairings] = await Promise.all([
         transport.proposals.list("pending"),
@@ -52,7 +78,12 @@ export function NoteProposals(props: Props) {
       ]);
       const mine = pending.filter((p) => p.target_note_id === props.noteId);
       const next = mine.length === 0 ? [] : await projectProposals(mine, pairings);
-      if (seq === loadSeq) setItems(next);
+      if (seq === loadSeq) {
+        batch(() => {
+          setShownWhenListed(shown);
+          setItems(next);
+        });
+      }
     } catch (err) {
       // The panel is a shortcut; the queue still has them.
       console.warn("[superstow] note proposals failed to load", err);
@@ -165,10 +196,7 @@ export function NoteProposals(props: Props) {
           <ProposalBlock
             item={item}
             body={props.body}
-            stale={
-              item.proposal.base_snapshot_id !== undefined &&
-              item.proposal.base_snapshot_id !== props.snapshotId
-            }
+            stale={writtenAgainstOtherText(item.proposal, props.snapshotId, shownWhenListed())}
             canAccept={props.canAccept}
             busy={busy() === item.proposal.proposal_id}
             error={error()?.id === item.proposal.proposal_id ? (error()?.message ?? null) : null}
