@@ -92,6 +92,7 @@ updated yet, you will not see the notice.
 
 | Tool | Does |
 |---|---|
+| `list_folders` | The folders you shared, one level at a time, optionally below a folder: each one's level (trusted or shared), how many shared notes it holds and how many shared folders sit below it. Private folders are never listed. Paged with a `next_cursor` like `list_notes` |
 | `list_notes` | Paths and ids of the notes you shared, optionally under a folder, a page at a time: a reply that was cut off says so and ends with a `next_cursor` for the next page |
 | `read_note` | One note's body and frontmatter, by id or path |
 | `search_notes` | Searches the shared notes, on your machine; a search that stopped at its limit says so and ends with a `next_cursor` to search on from |

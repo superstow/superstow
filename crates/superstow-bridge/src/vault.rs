@@ -539,6 +539,18 @@ impl Vault {
         Ok(&self.rules)
     }
 
+    /// The rules' folder levels, for an overview of the shared folders. Read
+    /// on the listing's schedule: it decides nothing about where a write lands.
+    pub fn folder_levels(&mut self) -> Result<FolderLevels, VaultError> {
+        Ok(FolderLevels(
+            self.rules()?
+                .iter()
+                .filter(|r| r.kind != "file")
+                .cloned()
+                .collect(),
+        ))
+    }
+
     /// The level the browser's rules give `path`, read fresh: it decides
     /// whether a new note lands unreviewed, and a cached copy could still
     /// trust a folder the person has just taken off trusted. With no covering
@@ -776,6 +788,42 @@ fn resolve(path: &str, rules: &[Rule]) -> String {
         })
         .max_by_key(|r| r.folder_path.len())
         .map_or_else(|| "private".to_string(), |r| r.access.clone())
+}
+
+/// The folder rules a bridge holds (note rules left out: they cover one note,
+/// not a folder), which give each folder its level as the browser does.
+pub struct FolderLevels(Vec<Rule>);
+
+impl FolderLevels {
+    /// The level the rules give the folder at `path`: the nearest covering
+    /// folder rule's, or private with none.
+    pub fn level(&self, path: &str) -> String {
+        resolve(path, &self.0)
+    }
+
+    /// The folders a rule shares or trusts. Private rules are left out: they
+    /// name folders an agent is not to know of.
+    pub fn open(&self) -> impl Iterator<Item = &str> {
+        self.0
+            .iter()
+            .filter(|r| r.access == "shared" || r.access == "trusted")
+            .map(|r| r.folder_path.as_str())
+    }
+
+    /// Folder rules from `(path, level)` pairs.
+    #[cfg(test)]
+    pub(crate) fn of(rules: &[(&str, &str)]) -> Self {
+        Self(
+            rules
+                .iter()
+                .map(|(path, access)| Rule {
+                    folder_path: (*path).into(),
+                    access: (*access).into(),
+                    kind: "folder".into(),
+                })
+                .collect(),
+        )
+    }
 }
 
 /// Whether an agent's edit may land without review: only when the server's
@@ -1225,6 +1273,8 @@ pub(crate) mod tests {
         /// Answer the batch read as a server from before it did: 405, since
         /// the per-note read's GET route matches the path.
         no_batch: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// The sealed rules it serves, if any.
+        rules: std::sync::Arc<std::sync::Mutex<Value>>,
         pub(crate) pair: BridgeKeyPair,
     }
 
@@ -1253,6 +1303,8 @@ pub(crate) mod tests {
             let held = std::sync::Arc::clone(&notes);
             let no_batch = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let batch_gone = std::sync::Arc::clone(&no_batch);
+            let rules = std::sync::Arc::new(std::sync::Mutex::new(Value::Null));
+            let rules_served = std::sync::Arc::clone(&rules);
             let session = json!({ "bridge_id": "pair_1", "account_id": "acct_mine",
                 "shared_key_version": 1, "wrapped_shared_key": wrap_for(&pair, "acct_mine", 1) })
             .to_string();
@@ -1279,7 +1331,9 @@ pub(crate) mod tests {
                 let ok = |v: Value| ("200 OK", String::new(), v.to_string());
                 match (method, path) {
                     ("GET", "/api/v1/bridge/session") => ("200 OK", String::new(), session.clone()),
-                    ("GET", "/api/v1/bridge/rules") => ok(Value::Null),
+                    ("GET", "/api/v1/bridge/rules") => {
+                        ok(rules_served.lock().expect("not poisoned").clone())
+                    }
                     ("GET", "/api/v1/bridge/notes") => ok(Value::Array(
                         notes
                             .iter()
@@ -1335,8 +1389,27 @@ pub(crate) mod tests {
                 seen,
                 notes,
                 no_batch,
+                rules,
                 pair,
             }
+        }
+
+        /// Serve folder rules `(path, level)`, sealed as the browser seals them.
+        pub(crate) fn share(&self, folders: &[(&str, &str)]) {
+            let rules: Vec<Value> = folders
+                .iter()
+                .map(|(path, access)| {
+                    json!({ "folder_path": path, "kind": "folder", "access": access })
+                })
+                .collect();
+            let plain = json!({ "v": 1, "rules": rules }).to_string();
+            let payload = encrypt_envelope(
+                plain.as_bytes(),
+                &[7; 32],
+                &ad_for_vault_doc("shared_rules", 1),
+            )
+            .expect("seals");
+            *self.rules.lock().expect("not poisoned") = json!({ "payload": payload, "version": 1 });
         }
 
         /// From now on, answer as a server older than the batch read.

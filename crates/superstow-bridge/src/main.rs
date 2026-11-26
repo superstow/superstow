@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 mod api;
+mod folders;
 mod frontmatter;
 mod mcp;
 #[cfg(test)]
