@@ -6,11 +6,13 @@
 import { createMemoryHistory, MemoryRouter, Route, useParams } from "@solidjs/router";
 import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
+import { createGenerator } from "unocss";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReviewEditorPanel } from "@/components/reviewing/ReviewEditorPanel";
 import { _resetMockBusForTests } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
+import unoConfig from "../../../../uno.config";
 import { seed } from "../../../support/fake-transport";
 import { store } from "../../../support/fake-transport/store";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
@@ -144,6 +146,38 @@ describe("ReviewEditorPanel frontmatter rail", () => {
     expect(word).toHaveTextContent("Frontmatter");
     if (word) word.style.display = "none";
     expect(toggle).toHaveAccessibleName("Frontmatter");
+  });
+
+  it("looks pressed while the pane is open, like the toolbar's other toggles", async () => {
+    await unlockForTest();
+    seedProposal();
+    renderAtInShell("prop-fm");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+
+    const toggle = screen.getByTestId("edit-frontmatter");
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(toggle);
+    await screen.findByTestId("review-frontmatter-yaml");
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+
+    // jsdom computes no UnoCSS, so ask the real generator what the toggle's
+    // classes do once it is pressed: the same fill and ink the Changes and
+    // Result toggles take, from theme tokens, so both themes get it.
+    const { css } = await createGenerator(unoConfig).then((uno) =>
+      uno.generate(toggle.className, { preflights: false }),
+    );
+    const pressedRules = css
+      .split("\n")
+      .filter((line) => /\[aria-pressed=["']?true["']?\]\s*\{/.test(line));
+    expect(pressedRules.join("\n")).toContain("var(--color-accent-soft)");
+    expect(pressedRules.join("\n")).toContain("var(--accent-ink)");
+    // A phone keeps :hover on a tapped button, so the ghost button's hover
+    // look must not cover the pressed one.
+    const pressedHover = pressedRules.filter((line) => line.includes(":hover["));
+    expect(pressedHover.join("\n")).toContain("var(--color-accent-soft)");
+    expect(pressedHover.join("\n")).toContain("var(--accent-ink)");
   });
 
   it("an edit proposal has no rail of its own", async () => {
