@@ -11,6 +11,7 @@
  * passphrase alone; `signOutOfServer` is how that cookie stops working.
  */
 
+import { resetBillingSummary } from "./billing/use-billing-summary";
 import { clientIdStore } from "./client-id";
 import { resetFolderSettingsStore } from "./folders/settings-store";
 import { discardImport, stopImportForLock } from "./notes/import-run";
@@ -50,6 +51,7 @@ export function endSession(opts: { readonly keepImport?: boolean } = {}): void {
   transport.lock();
   resetNotesStore();
   resetFolderSettingsStore();
+  resetBillingSummary();
   forgetUnsavedEdits();
   clientIdStore.reset();
 }

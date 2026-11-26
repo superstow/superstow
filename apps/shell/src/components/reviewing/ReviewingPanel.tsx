@@ -15,6 +15,7 @@ import { Card } from "@/components/primitives/Card";
 import { PageHeader } from "@/components/primitives/PageHeader";
 import { createToastStack, ToastStack } from "@/components/primitives/Toast";
 import type { ConflictDetails, NoteMetadata, ProposalStatus } from "@/lib/api/types";
+import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { refetchNotes } from "@/lib/notes/store";
 import { realtime } from "@/lib/realtime";
@@ -336,6 +337,9 @@ export function ReviewingPanel(props: Props) {
       // An undone new note loses the origin its accept recorded. Refetch now
       // so the drawer shows it at once, without waiting for the event.
       refetchNotes();
+      // An undone accept takes back what it stored. (An undone discard
+      // stored nothing; it costs one spare request.)
+      refreshBillingSummary();
       await refetch();
       setHidden(proposalId, false);
     } catch (err) {
@@ -365,7 +369,10 @@ export function ReviewingPanel(props: Props) {
         // leave the file's frontmatter alone.
         await transport.proposals.accept(item);
       },
-      refetchNotes,
+      () => {
+        refetchNotes();
+        refreshBillingSummary();
+      },
     );
   }
 
