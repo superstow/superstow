@@ -9,7 +9,7 @@ import {
   startImport,
   stopImport,
 } from "@/lib/notes/import-run";
-import type { ExportManifest } from "@/lib/notes/markdown-export";
+import { type ExportManifest, manifestToImportMap } from "@/lib/notes/markdown-export";
 import {
   buildImportPlan,
   type ImportPlan,
@@ -88,7 +88,7 @@ type AdvisoryLine = { readonly count: number; readonly testid?: string; readonly
 /** Every advisory line with its count, whether or not it applies. A new line
  *  is added here and nowhere else. */
 function advisoryLines(counts: AdvisoryCounts): AdvisoryLine[] {
-  const links = (n: number) => `${n} frontmatter link${n === 1 ? "" : "s"}`;
+  const links = (n: number) => `${formatCount(n)} frontmatter link${n === 1 ? "" : "s"}`;
   const wasNotSet = (n: number) => `${links(n)} ${n === 1 ? "was" : "were"} not set`;
   const stopped = counts.unset?.stopped ?? 0;
   const failed = counts.unset?.failed ?? 0;
@@ -115,7 +115,7 @@ function advisoryLines(counts: AdvisoryCounts): AdvisoryLine[] {
     },
     {
       count: complex,
-      text: `${complex} note${complex === 1 ? "" : "s"} ${complex === 1 ? "carries" : "carry"} unmodeled frontmatter, preserved verbatim and round-tripped on export.`,
+      text: `${formatCount(complex)} note${complex === 1 ? "" : "s"} ${complex === 1 ? "carries" : "carry"} unmodeled frontmatter, preserved verbatim and round-tripped on export.`,
     },
   ];
 }
@@ -126,7 +126,7 @@ type Step = 1 | 2 | 3;
 
 /** "11 files in hidden folders skipped", for the preview and the error. */
 function skippedHidden(count: number): string {
-  return `${count} file${count === 1 ? "" : "s"} in hidden folders skipped`;
+  return `${formatCount(count)} file${count === 1 ? "" : "s"} in hidden folders skipped`;
 }
 
 type Stage =
@@ -143,6 +143,8 @@ type Stage =
       kind: "result";
       result: ImportResult;
       hidden: number;
+      /** It came with an export manifest. */
+      hadManifest: boolean;
       /** The vault locked under it, which is what stopped it. */
       locked: boolean;
     }
@@ -181,7 +183,13 @@ export function ImportCard() {
   createEffect(
     on(finishedImport, (done) => {
       if (done) {
-        setStage({ kind: "result", result: done.result, hidden: done.hidden, locked: done.locked });
+        setStage({
+          kind: "result",
+          result: done.result,
+          hidden: done.hidden,
+          hadManifest: done.hadManifest,
+          locked: done.locked,
+        });
       }
     }),
   );
@@ -282,6 +290,7 @@ export function ImportCard() {
           <PreviewState
             plan={s().plan}
             sourceName={s().sourceName}
+            manifest={s().manifest}
             hiddenSkipped={s().hidden}
             busy={busy()}
             progress={progress()}
@@ -302,6 +311,7 @@ export function ImportCard() {
           <ResultState
             result={s().result}
             hidden={s().hidden}
+            hadManifest={s().hadManifest}
             locked={s().locked}
             onDone={() => {
               clearFinishedImport();
@@ -408,7 +418,7 @@ function Metric(props: { label: string; value: number; warn?: boolean }) {
         class="font-sans text-h3 font-medium mt-0.5 tabular-nums"
         classList={{ "text-warning": props.warn }}
       >
-        {props.value}
+        {formatCount(props.value)}
       </div>
     </div>
   );
@@ -417,6 +427,8 @@ function Metric(props: { label: string; value: number; warn?: boolean }) {
 function PreviewState(props: {
   plan: ImportPlan;
   sourceName: string;
+  /** The export manifest that came with it, if any. */
+  manifest: ExportManifest | null;
   /** Markdown files left out for being in a hidden folder. */
   hiddenSkipped: number;
   busy: boolean;
@@ -447,6 +459,14 @@ function PreviewState(props: {
   );
   // Hidden-folder files plus any the plan leaves out.
   const skipped = createMemo(() => props.hiddenSkipped + notImported().length);
+  // Notes the manifest names: the run matches them by id and creates none of
+  // them, so they are not counted as to import. Matched exactly as the run does.
+  const present = createMemo(() => {
+    if (props.manifest === null) return 0;
+    const ids = manifestToImportMap(props.manifest);
+    return props.plan.notes.filter((n) => ids.has(n.sourcePath)).length;
+  });
+  const toCreate = () => props.plan.notes.length - present();
   const refTargets = (note: ImportPlan["notes"][number]) =>
     note.pendingRefs.flatMap((r) => r.targets);
 
@@ -473,8 +493,10 @@ function PreviewState(props: {
             class="font-mono text-[11px] text-fg-tertiary tabular-nums"
             data-testid="import-counts"
           >
-            {props.plan.notes.length + skipped()} found, {skipped()} skipped,{" "}
-            {props.plan.notes.length} to import
+            {formatCount(props.plan.notes.length + skipped())} found, {formatCount(skipped())}{" "}
+            skipped
+            <Show when={present() > 0}>, {formatCount(present())} already present</Show>,{" "}
+            {formatCount(toCreate())} to import
           </span>
         </div>
         {/* Every note, in a box that scrolls rather than growing the page. */}
@@ -544,7 +566,9 @@ function PreviewState(props: {
                   moving" and "how long is left" where a bar only answers the
                   first. */}
               <span class="font-mono text-[11px] text-fg-tertiary shrink-0 tabular-nums">
-                {p().phase === "linking" ? "linking refs" : `${p().done} of ${p().total}`}
+                {p().phase === "linking"
+                  ? "linking refs"
+                  : `${formatCount(p().done)} of ${formatCount(p().total)}`}
               </span>
             </div>
             <Show when={p().path}>
@@ -584,7 +608,7 @@ function PreviewState(props: {
         </Button>
         <span class="flex-1" />
         <Button variant="primary" size="sm" disabled={props.busy} onClick={props.onImport}>
-          {props.busy ? "Importing…" : `Import ${props.plan.stats.total} notes`}
+          {props.busy ? "Importing…" : `Import ${formatCount(toCreate())} notes`}
         </Button>
       </div>
     </div>
@@ -610,7 +634,7 @@ function NoticeList(props: {
         <div class="flex items-baseline gap-2 mb-1">
           <p class="eyebrow-label m-0">{props.title}</p>
           <span class="font-mono text-[11px] text-fg-tertiary tabular-nums">
-            {props.items.length}
+            {formatCount(props.items.length)}
           </span>
         </div>
         <p class="m-0 mb-2 font-sans text-caption text-fg-tertiary">{props.note}</p>
@@ -639,6 +663,7 @@ function NoticeList(props: {
 function ResultState(props: {
   result: ImportResult;
   hidden: number;
+  hadManifest: boolean;
   locked: boolean;
   onDone: () => void;
 }) {
@@ -658,11 +683,15 @@ function ResultState(props: {
           {props.result.stopped ? "Import stopped" : "Import complete"}
         </p>
         <p class="m-0 font-sans text-caption text-fg-secondary" data-testid="import-result-summary">
-          {props.result.created} note{props.result.created === 1 ? "" : "s"} imported
-          <Show when={props.result.notImported > 0}>, {props.result.notImported} not imported</Show>
-          <Show when={props.result.skipped > 0}>, {props.result.skipped} already present</Show>
+          {formatCount(props.result.created)} note{props.result.created === 1 ? "" : "s"} imported
+          <Show when={props.result.notImported > 0}>
+            , {formatCount(props.result.notImported)} not imported
+          </Show>
+          <Show when={props.result.skipped > 0}>
+            , {formatCount(props.result.skipped)} already present
+          </Show>
           <Show when={props.result.failed > 0}>
-            . <span class="text-warning">{props.result.failed} failed.</span>
+            . <span class="text-warning">{formatCount(props.result.failed)} failed.</span>
           </Show>
         </p>
         <Show when={props.result.stopped}>
@@ -679,7 +708,7 @@ function ResultState(props: {
         <Metric label="Created" value={props.result.created} />
         <Metric label="Failed" value={props.result.failed} warn={props.result.failed > 0} />
         <Metric label="Refs resolved" value={props.result.refsResolved} />
-        <Metric label="Skipped" value={props.result.skipped} />
+        <Metric label="Already present" value={props.result.skipped} />
       </div>
       <AdvisoryPanel
         hiddenSkipped={props.hidden}
@@ -691,10 +720,17 @@ function ResultState(props: {
       <Show when={props.result.failures.length > 0}>
         <FailureList failures={props.result.failures} />
       </Show>
-      <p class="m-0 font-sans text-caption text-fg-tertiary">
-        Re-importing the same export will not create duplicates: note ids are matched from the
-        manifest.
-      </p>
+      {/* Only an export's own manifest matches notes; a folder or another
+          tool's .zip has none, and importing it again creates its notes again. */}
+      <Show when={props.hadManifest}>
+        <p
+          class="m-0 font-sans text-caption text-fg-tertiary"
+          data-testid="import-manifest-matched"
+        >
+          Notes listed in the export's manifest are matched by their note ids, so they are not
+          created again.
+        </p>
+      </Show>
       <div class="flex">
         <span class="flex-1" />
         <Button variant="primary" size="sm" onClick={props.onDone}>
