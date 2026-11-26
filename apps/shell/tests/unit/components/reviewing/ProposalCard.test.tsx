@@ -62,8 +62,27 @@ describe("ProposalCard", () => {
     });
     render(() => <ProposalCard item={item} />);
     const [status, stale] = screen.getAllByTestId("frontmatter-change");
-    expect(status).toHaveTextContent("status:draft→todone");
-    expect(stale).toHaveTextContent("stale:true→toremoved");
+    // Plain text only: the arrow is an icon, read out as "to".
+    expect(status).toHaveTextContent("status:drafttodone");
+    expect(stale).toHaveTextContent("stale:truetoremoved");
+    expect(status?.querySelector(".i-iconoir-arrow-right")).toHaveAttribute("aria-hidden", "true");
+  });
+
+  it("wraps a long unbroken frontmatter value instead of clipping it", () => {
+    const url = `https://example.com/${"a".repeat(400)}`;
+    const item = makeItem({
+      badge: "edit",
+      proposal: makeProposal({
+        target_note_id: "note-002",
+        frontmatter_changes: [{ key: "source", from: url, to: `${url}b` }],
+      }),
+    });
+    render(() => <ProposalCard item={item} />);
+    const change = screen.getByTestId("frontmatter-change");
+    for (const value of [screen.getByText(url), screen.getByText(`${url}b`)]) {
+      expect(change).toContainElement(value);
+      expect(value).toHaveClass("min-w-0", "[overflow-wrap:anywhere]");
+    }
   });
 
   it("renders the model and a shortened session id in the meta row", () => {

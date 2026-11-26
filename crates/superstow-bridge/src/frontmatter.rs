@@ -120,7 +120,8 @@ pub fn apply(current: &Frontmatter, changes: &[Change]) -> Result<Frontmatter, V
     for c in changes {
         match &c.to {
             Some(v) => out.insert(c.key.clone(), v.clone()),
-            None => out.remove(&c.key),
+            // Shift, not swap: the keys after it keep their order.
+            None => out.shift_remove(&c.key),
         };
     }
     Ok(out)

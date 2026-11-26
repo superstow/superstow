@@ -21,8 +21,12 @@ const KEY: [u8; 32] = [7; 32];
 struct Held {
     access: &'static str,
     path: &'static str,
-    frontmatter: Value,
+    /// As JSON text, so a test can hold keys in an order of its own.
+    frontmatter: String,
     meta_version: i64,
+    head: String,
+    /// The head's body, sealed.
+    body: String,
     proposals: Vec<Value>,
 }
 
@@ -44,8 +48,10 @@ impl EditServer {
         let held = Arc::new(Mutex::new(Held {
             access,
             path,
-            frontmatter,
+            frontmatter: frontmatter.to_string(),
             meta_version: 4,
+            head: "s1".into(),
+            body: encrypt_envelope(b"the body", &KEY, &ad_for_snapshot("n_1", "s1")).unwrap(),
             proposals: Vec::new(),
         }));
         let state = Arc::clone(&held);
@@ -58,25 +64,41 @@ impl EditServer {
                 ("GET", "/api/v1/bridge/notes") => {
                     // A field the bridge does not read rides along: a rewrite
                     // of the record must keep it.
-                    let meta = json!({ "v": 1, "path": held.path,
-                        "frontmatter": held.frontmatter, "structure": null, "imported": true });
+                    let meta = format!(
+                        r#"{{"v":1,"path":"{}","frontmatter":{},"structure":null,"imported":true}}"#,
+                        held.path, held.frontmatter
+                    );
                     ok(
                         json!([{ "note_id": "n_1", "access": held.access, "seal_key": 1,
-                        "head_snapshot_id": "s1", "meta_version": held.meta_version,
-                        "meta": encrypt_envelope(&serde_json::to_vec(&meta).unwrap(), &KEY,
+                        "head_snapshot_id": held.head, "meta_version": held.meta_version,
+                        "meta": encrypt_envelope(meta.as_bytes(), &KEY,
                             &ad_for_note_meta("n_1")).unwrap() }]),
                     )
                 }
                 ("GET", "/api/v1/bridge/notes/n_1") => ok(json!({
-                    "note_id": "n_1", "snapshot_id": "s1", "seal_key": 1,
-                    "ciphertext": encrypt_envelope(b"the body", &KEY,
-                        &ad_for_snapshot("n_1", "s1")).unwrap() })),
+                    "note_id": "n_1", "snapshot_id": held.head, "seal_key": 1,
+                    "ciphertext": held.body })),
                 ("POST", "/api/v1/bridge/proposals") => {
                     let body: Value =
                         serde_json::from_str(&whole[whole.find('{').unwrap_or(0)..]).unwrap();
-                    let applied = body.get("apply").is_some();
+                    let apply = body.get("apply").cloned();
                     held.proposals.push(body);
-                    ok(json!({ "status": if applied { "applied" } else { "pending" } }))
+                    // A direct edit lands as the server lands it: the body
+                    // becomes the head, and a record sent with it replaces the
+                    // note's, over the version it names.
+                    if let Some(apply) = &apply {
+                        if let Some(sealed) = apply["note_meta"].as_str() {
+                            assert_eq!(apply["meta_version"], json!(held.meta_version));
+                            let plain =
+                                decrypt_envelope(sealed, &KEY, &ad_for_note_meta("n_1")).unwrap();
+                            let record: Value = serde_json::from_slice(&plain).unwrap();
+                            held.frontmatter = record["frontmatter"].to_string();
+                            held.meta_version += 1;
+                        }
+                        held.head = apply["snapshot_id"].as_str().unwrap().to_string();
+                        held.body = apply["payload"].as_str().unwrap().to_string();
+                    }
+                    ok(json!({ "status": if apply.is_some() { "applied" } else { "pending" } }))
                 }
                 _ => ("404 Not Found", "{}".into()),
             }
@@ -91,7 +113,7 @@ impl EditServer {
     /// The person changes the note's frontmatter in the browser.
     fn set_frontmatter(&self, frontmatter: Value) {
         let mut held = self.held.lock().expect("not poisoned");
-        held.frontmatter = frontmatter;
+        held.frontmatter = frontmatter.to_string();
         held.meta_version += 1;
     }
 
@@ -121,6 +143,11 @@ fn sealed_meta(proposal: &Value) -> Value {
 
 /// The note's record as the bridge sealed it to land with the edit.
 fn sealed_note_meta(proposal: &Value) -> Value {
+    serde_json::from_str(&sealed_note_meta_text(proposal)).unwrap()
+}
+
+/// The same record as the text the bridge sealed, key order and all.
+fn sealed_note_meta_text(proposal: &Value) -> String {
     let plain = decrypt_envelope(
         proposal["apply"]["note_meta"]
             .as_str()
@@ -129,7 +156,7 @@ fn sealed_note_meta(proposal: &Value) -> Value {
         &ad_for_note_meta("n_1"),
     )
     .expect("opens");
-    serde_json::from_slice(&plain).unwrap()
+    String::from_utf8(plain).unwrap()
 }
 
 struct Bridge<'a> {
@@ -177,7 +204,11 @@ impl Bridge<'_> {
     }
 
     fn edit(&mut self, frontmatter: Option<Value>) -> (String, bool) {
-        let mut args = json!({ "note": "n_1", "base_snapshot_id": "s1", "body": "new body" });
+        self.edit_at("s1", frontmatter)
+    }
+
+    fn edit_at(&mut self, base: &str, frontmatter: Option<Value>) -> (String, bool) {
+        let mut args = json!({ "note": "n_1", "base_snapshot_id": base, "body": "new body" });
         if let Some(fm) = frontmatter {
             args["frontmatter"] = fm;
         }
@@ -234,6 +265,50 @@ fn a_frontmatter_change_on_a_trusted_note_lands_with_the_body() {
             { "key": "updated", "from": "2026-11-23", "to": "2026-11-25" },
         ])
     );
+}
+
+/// The person's keys keep the order they put them in: a change rewrites a
+/// value in its place, a new key goes at the end, and a removed key closes
+/// up without moving the rest.
+#[test]
+fn a_trusted_frontmatter_change_keeps_the_keys_in_their_order() {
+    let server = EditServer::trusted(json!({}));
+    server.held.lock().unwrap().frontmatter =
+        r#"{"title":"Plan","status":"draft","area":"work","due":"2026-12-01"}"#.into();
+    let mut b = on(&server);
+    b.read();
+    let (text, is_error) = b.edit(Some(
+        json!({ "status": "done", "area": "work", "due": "2026-12-01", "owner": "agent" }),
+    ));
+    assert!(!is_error && text.contains("landed at once"), "{text}");
+    let record = sealed_note_meta_text(&server.last_proposal());
+    assert!(
+        record.contains(
+            r#""frontmatter":{"status":"done","area":"work","due":"2026-12-01","owner":"agent"}"#
+        ),
+        "{record}"
+    );
+}
+
+/// After an edit lands, reading the note again shows the agent the note as it
+/// now is, frontmatter and body together, so its next change starts from
+/// there and is not mistaken for one the person made.
+#[test]
+fn a_read_after_a_landed_edit_shows_its_frontmatter() {
+    let server = EditServer::trusted(json!({ "status": "draft", "owner": "me" }));
+    let mut b = on(&server);
+    b.read();
+    let (text, is_error) = b.edit(Some(json!({ "status": "done", "owner": "me" })));
+    assert!(!is_error && text.contains("landed at once"), "{text}");
+    let head = server.held.lock().unwrap().head.clone();
+    let (text, is_error) = b.call("read_note", json!({ "note": "n_1" }));
+    assert!(!is_error, "{text}");
+    assert!(
+        text.contains(&format!("snapshot_id: {head}")) && text.contains(r#""status":"done""#),
+        "{text}"
+    );
+    let (text, is_error) = b.edit_at(&head, Some(json!({ "status": "done", "owner": "agent" })));
+    assert!(!is_error && text.contains("landed at once"), "{text}");
 }
 
 /// The agent's whole map stands for the keys it changed. A key the person

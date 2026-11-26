@@ -689,7 +689,11 @@ impl Vault {
                 request["apply"]["meta_version"] = json!(version);
             }
         }
+        // A landed edit moves the head and may move the record, so the next
+        // read lists afresh rather than pairing the new body with the old
+        // frontmatter.
         self.bodies.remove(&note.note_id);
+        self.listed_at = None;
         let mut res = self.client.propose(&request)?;
         if !moved.is_empty() {
             res["frontmatter_moved"] = json!(moved);

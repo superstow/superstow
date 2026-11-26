@@ -30,7 +30,8 @@ pub enum ApiError {
         status: u16,
         code: String,
         message: String,
-        details: Value,
+        /// Boxed: an order-keeping `Value` would make every error large.
+        details: Box<Value>,
     },
     #[error("the server sent something the bridge does not understand")]
     BadResponse,
@@ -226,7 +227,7 @@ impl Client {
                         .as_str()
                         .unwrap_or("the server refused the request")
                         .to_string(),
-                    details: v["details"].clone(),
+                    details: Box::new(v["details"].clone()),
                 })
             }
             Err(e) => Err(ApiError::Unreachable(e.to_string())),

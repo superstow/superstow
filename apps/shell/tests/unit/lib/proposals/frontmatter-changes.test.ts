@@ -58,6 +58,16 @@ describe("an agent's frontmatter changes", () => {
     });
   });
 
+  it("add and put back a key named __proto__ as a key like any other", () => {
+    const added = applyFrontmatterChanges({}, [{ key: "__proto__", to: ["a", "b"] }]);
+    expect(Object.hasOwn(added.frontmatter, "__proto__")).toBe(true);
+    expect(JSON.stringify(added.frontmatter)).toBe('{"__proto__":["a","b"]}');
+    expect(added.written).toHaveLength(1);
+    const current = JSON.parse('{"__proto__":"x"}');
+    const undone = revertFrontmatterChanges(current, [{ key: "__proto__", from: "y", to: "x" }]);
+    expect(JSON.stringify(undone)).toBe('{"__proto__":"y"}');
+  });
+
   it("are read only in the shape the bridge seals them", () => {
     expect(parseFrontmatterChanges(undefined)).toEqual([]);
     expect(

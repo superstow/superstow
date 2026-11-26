@@ -372,10 +372,10 @@ describe("ReviewEditorPanel — accepting an edit", () => {
       timeout: 5000,
     });
     const [status, updated] = screen.getAllByTestId("frontmatter-change");
-    expect(status).toHaveTextContent("status:blocked→todone");
+    expect(status).toHaveTextContent("status:blockedtodone");
     expect(status).toHaveTextContent(/your value is kept/);
     expect(status?.dataset.kept).toBe("true");
-    expect(updated).toHaveTextContent("updated:2026-11-23→to2026-11-25");
+    expect(updated).toHaveTextContent("updated:2026-11-23to2026-11-25");
     expect(updated?.dataset.kept).toBeUndefined();
   });
 

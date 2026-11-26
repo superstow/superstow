@@ -31,6 +31,14 @@ function holds(fm: Frontmatter, key: string, side: { present: boolean; value?: F
   return has(fm, key) === side.present && (!side.present || same(fm[key], side.value));
 }
 
+/**
+ * Set `key` on `fm` as its own key. A plain assignment would call the
+ * prototype's setter for `__proto__`, a usable key, and drop the change.
+ */
+function put(fm: Record<string, FrontmatterValue>, key: string, value: FrontmatterValue) {
+  Object.defineProperty(fm, key, { value, writable: true, enumerable: true, configurable: true });
+}
+
 const fromSide = (c: FrontmatterChange) => ({ present: has(c, "from"), value: c.from });
 const toSide = (c: FrontmatterChange) => ({ present: has(c, "to"), value: c.to });
 
@@ -93,7 +101,7 @@ export function applyFrontmatterChanges(
       kept.push(c);
       continue;
     }
-    if (has(c, "to")) next[c.key] = c.to as FrontmatterValue;
+    if (has(c, "to")) put(next, c.key, c.to as FrontmatterValue);
     else delete next[c.key];
     applied.push(c);
     written.push(c);
@@ -113,7 +121,7 @@ export function revertFrontmatterChanges(
   const next: Record<string, FrontmatterValue> = { ...current };
   for (const c of changes) {
     if (!holds(current, c.key, toSide(c))) continue;
-    if (has(c, "from")) next[c.key] = c.from as FrontmatterValue;
+    if (has(c, "from")) put(next, c.key, c.from as FrontmatterValue);
     else delete next[c.key];
   }
   return next;

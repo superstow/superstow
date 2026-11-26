@@ -98,7 +98,7 @@ fn tools() -> Value {
                     "note": { "type": "string", "description": "A note id or exact path." },
                     "base_snapshot_id": { "type": "string", "description": "The snapshot_id read_note returned." },
                     "body": { "type": "string", "description": "The whole new body, markdown." },
-                    "frontmatter": { "type": "object", "description": "Optional. The whole new frontmatter, flat key/value metadata, as read_note showed it with your changes made: a key you leave out is removed. Only the keys you changed are applied. Leave it out to keep the frontmatter as it is." },
+                    "frontmatter": { "type": "object", "description": "Optional. The whole new frontmatter, flat key/value metadata: send every key read_note showed you, with your changes made, not only the keys you change. A key you leave out is removed. Only the keys that differ from your read are applied. Leave it out to keep the frontmatter as it is." },
                     "summary": { "type": "string" },
                     "model": { "type": "string" }
                 },

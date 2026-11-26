@@ -39,15 +39,22 @@ export function FrontmatterChanges(props: {
               data-testid="frontmatter-change"
               data-kept={moved(c) ? "true" : undefined}
             >
-              <span class="text-fg">{c.key}:</span>
-              <span class="text-fg-tertiary" classList={{ "line-through": !moved(c) }}>
+              <span class="min-w-0 [overflow-wrap:anywhere] text-fg">{c.key}:</span>
+              <span
+                class="min-w-0 [overflow-wrap:anywhere] text-fg-tertiary"
+                classList={{ "line-through": !moved(c) }}
+              >
                 {before(c)}
               </span>
-              <span class="text-fg-tertiary" aria-hidden="true">
-                →
-              </span>
+              <span
+                class="i-iconoir-arrow-right icon-sm self-center text-fg-tertiary"
+                aria-hidden="true"
+              />
               <span class="sr-only">to</span>
-              <span class="text-accent-ink" classList={{ "line-through": moved(c) }}>
+              <span
+                class="min-w-0 [overflow-wrap:anywhere] text-accent-ink"
+                classList={{ "line-through": moved(c) }}
+              >
                 {Object.hasOwn(c, "to") ? shown(true, c.to) : "removed"}
               </span>
               <Show when={moved(c)}>
