@@ -25,25 +25,57 @@ type Props = {
 
 type Outcome = { readonly id: string; readonly kind: "accepted" | "discarded" };
 
+/** What the page showed when the proposal list was read. */
+type Listed = {
+  /** The head the page showed: the server's verdicts are as of then. */
+  readonly shown: string;
+  /** The server's head held other text than the page showed, or this page
+   *  could not find out. Asked only when a verdict turns on it. */
+  readonly behind: boolean;
+};
+
+/** A verdict the server cannot give: the agent read another snapshot than
+ *  the page shows, and the server says that text is still its head's. Whether
+ *  the page shows that text too is then the page's question. */
+function turnsOnThePage(proposal: Proposal, shown: string): boolean {
+  const base = proposal.base_snapshot_id;
+  return (
+    base !== undefined &&
+    base !== shown &&
+    proposal.hints !== undefined &&
+    !proposal.hints.some((h) => h.kind === "stale_read")
+  );
+}
+
 /**
  * Whether a proposal was written against other text than the page shows.
  * Snapshot ids alone cannot say: a share, an un-share or a rotation re-seals
  * the head under another key, a new id with the same text, so the agent and
  * this page can name different heads of one text. The server knows which
- * heads are re-seals and says, in a stale_read hint, whether the note's text
- * moved since the agent read it; a save here since the list was read moved it
- * too. With no verdict from the server (`hints` absent), the ids are all
- * there is.
+ * heads are re-seals and says, in a stale_read hint, whether its head's text
+ * moved since the agent read it. The page adds what the server cannot see:
+ * a save here since the list was read, and a page left behind the server's
+ * head by a save elsewhere. With no verdict from the server (`hints`
+ * absent), the ids are all there is.
  */
-function writtenAgainstOtherText(
-  proposal: Proposal,
-  shown: string,
-  shownWhenListed: string,
-): boolean {
+function writtenAgainstOtherText(proposal: Proposal, shown: string, listed: Listed): boolean {
   const base = proposal.base_snapshot_id;
   if (base === undefined || base === shown) return false;
   if (proposal.hints === undefined) return true;
-  return shown !== shownWhenListed || proposal.hints.some((h) => h.kind === "stale_read");
+  if (shown !== listed.shown) return true;
+  return listed.behind || proposal.hints.some((h) => h.kind === "stale_read");
+}
+
+/** Whether the server's head of `noteId` holds other text than the page
+ *  shows. A read that fails counts as other text: the warning is the safe
+ *  side. */
+async function serverHeadDiffers(noteId: string, shown: string, body: string): Promise<boolean> {
+  try {
+    const head = await transport.notes.readBody(noteId, { fresh: true });
+    return head.snapshotId !== shown && head.body !== body;
+  } catch {
+    return true;
+  }
 }
 
 /** The server refuses an undo this long after the accept. */
@@ -58,9 +90,7 @@ const UNDO_WINDOW_MS = 10_000;
  */
 export function NoteProposals(props: Props) {
   const [items, setItems] = createSignal<ReadonlyArray<DecryptedProposal>>([]);
-  // The head the page showed when the list was asked for: the server's
-  // verdict on each proposal is as of then.
-  const [shownWhenListed, setShownWhenListed] = createSignal(props.snapshotId);
+  const [listed, setListed] = createSignal<Listed>({ shown: props.snapshotId, behind: false });
   const [busy, setBusy] = createSignal<string | null>(null);
   const [error, setError] = createSignal<{ id: string; message: string } | null>(null);
   const [outcome, setOutcome] = createSignal<Outcome | null>(null);
@@ -71,16 +101,22 @@ export function NoteProposals(props: Props) {
   async function load() {
     const seq = ++loadSeq;
     const shown = props.snapshotId;
+    const body = props.body;
     try {
       const [pending, pairings] = await Promise.all([
         transport.proposals.list("pending"),
         transport.pairings.list(),
       ]);
       const mine = pending.filter((p) => p.target_note_id === props.noteId);
-      const next = mine.length === 0 ? [] : await projectProposals(mine, pairings);
+      const [next, behind] = await Promise.all([
+        mine.length === 0 ? [] : projectProposals(mine, pairings),
+        mine.some((p) => turnsOnThePage(p, shown))
+          ? serverHeadDiffers(props.noteId, shown, body)
+          : false,
+      ]);
       if (seq === loadSeq) {
         batch(() => {
-          setShownWhenListed(shown);
+          setListed({ shown, behind });
           setItems(next);
         });
       }
@@ -196,7 +232,7 @@ export function NoteProposals(props: Props) {
           <ProposalBlock
             item={item}
             body={props.body}
-            stale={writtenAgainstOtherText(item.proposal, props.snapshotId, shownWhenListed())}
+            stale={writtenAgainstOtherText(item.proposal, props.snapshotId, listed())}
             canAccept={props.canAccept}
             busy={busy() === item.proposal.proposal_id}
             error={error()?.id === item.proposal.proposal_id ? (error()?.message ?? null) : null}
