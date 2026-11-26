@@ -473,6 +473,14 @@
     padding: 0;
     background: rgba(0, 0, 0, 0.4);
   }
+  /* A toast spans nearly the whole width here, so whatever sat under it took
+     no taps. The frame gives up the room the toasts claim (--toast-room, set
+     by the toast stack while one shows) and they sit in that strip, clear of
+     every column and drawer. A wide screen keeps the toast in its corner.
+     Not the landing page's demo frame, which is not where the toast sits. */
+  .app-frame:not(.app-demo) {
+    padding-bottom: var(--toast-room, 0px);
+  }
 }
 /* Below 360px even the icon pushes a note page's bar past the screen's edge,
    so the empty entry goes, as it did before it was always shown. A queue

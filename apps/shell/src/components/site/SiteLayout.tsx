@@ -68,7 +68,7 @@ export function SiteLayout(props: { readonly children: JSX.Element }) {
   );
 
   return (
-    <div class="min-h-screen flex flex-col bg-frame text-fg">
+    <div class="room-for-toasts min-h-screen flex flex-col bg-frame text-fg">
       <a
         href="#main"
         class="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-modal bg-frame px-3 py-2"

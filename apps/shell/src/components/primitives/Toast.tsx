@@ -1,5 +1,6 @@
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { Portal } from "solid-js/web";
+import { claimToastRoom } from "@/lib/ui/toast-room";
 
 /**
  * Single toast descriptor. The id is opaque to the renderer — callers
@@ -47,7 +48,8 @@ type Props = {
  * Stack of transient notifications. Portalled to <body> so it sits
  * above any chrome and isn't clipped by ancestor overflow. Stacks
  * bottom-up; visually consistent across surfaces (account, reviewing,
- * etc.) because the same component owns the layout.
+ * etc.) because the same component owns the layout. While it shows it
+ * claims the room it covers, so the page can leave that room free.
  *
  * The container holds zero or more `ToastItem`s; callers control the
  * lifecycle via the toasts prop + onDismiss callback. The hook below
@@ -58,6 +60,7 @@ export function ToastStack(props: Props) {
     <Show when={props.toasts.length > 0}>
       <Portal>
         <section
+          ref={(el) => onMount(() => leaveRoomFor(el))}
           class="fixed bottom-6 right-6 z-toast flex flex-col gap-2 max-w-sm"
           aria-label="Notifications"
           data-testid="toast-stack"
@@ -69,6 +72,29 @@ export function ToastStack(props: Props) {
       </Portal>
     </Show>
   );
+}
+
+/** Space between a toast and whatever the page puts above it. */
+const TOAST_ROOM_GAP_PX = 8;
+
+/**
+ * Claim the room the stack takes, from its top edge to the screen's bottom,
+ * for as long as it shows, so the page can keep its own controls out from
+ * under it (see `lib/ui/toast-room`). Tracks the stack as toasts come and go.
+ */
+function leaveRoomFor(stack: HTMLElement) {
+  const claim = claimToastRoom();
+  const measure = () => {
+    const offset = Number.parseFloat(getComputedStyle(stack).bottom) || 0;
+    claim.set(stack.getBoundingClientRect().height + offset + TOAST_ROOM_GAP_PX);
+  };
+  measure();
+  const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+  observer?.observe(stack);
+  onCleanup(() => {
+    observer?.disconnect();
+    claim.release();
+  });
 }
 
 type ViewProps = {
