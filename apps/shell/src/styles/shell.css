@@ -388,6 +388,14 @@
   .app-frame[data-motion="on"][data-frontmatter="open"] .app-frontmatter {
     transition: margin var(--drawer-duration) var(--drawer-easing);
   }
+  /* The toast keeps its corner here, over the end of the page column. The
+     column leaves the room the toasts claim (--toast-room, set by the toast
+     stack while one shows) at the end of its scroll, so its last buttons can
+     always be scrolled clear. Nothing at the top moves. A narrow screen gives
+     up the room on the whole frame instead (below). */
+  .app-frame:not(.app-demo) .app-main {
+    padding-bottom: var(--toast-room, 0px);
+  }
 }
 .app-scrim {
   display: none;
