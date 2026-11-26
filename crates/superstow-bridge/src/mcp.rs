@@ -42,12 +42,12 @@ fn tools() -> Value {
     json!([
         {
             "name": "list_notes",
-            "description": "List the notes shared with you: path, id, and level: trusted (your edits can land at once) or shared (they are reviewed). Returns a page of at most limit notes. When there are more, the reply says the list was cut off and ends with a next_cursor line: call again with that cursor and the same folder for the next page, until a reply says it is the end of the list.",
+            "description": format!("List the notes shared with you: path, id, and level: trusted (your edits can land at once) or shared (they are reviewed). Returns a page of at most limit notes (1 to {MAX_LIMIT}, {DEFAULT_LIMIT} unless set). When there are more, the reply says the list was cut off and ends with a next_cursor line: call again with that cursor and the same folder for the next page, until a reply says it is the end of the list."),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "folder": { "type": "string", "description": "Only notes at or under this folder path." },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "description": "Most notes to return: 50 unless set." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "description": format!("Most notes to return, from 1 to {MAX_LIMIT}: {DEFAULT_LIMIT} unless set.") },
                     "cursor": { "type": "string", "description": "The next_cursor from the previous page. Leave out for the first page." }
                 }
             }
@@ -63,12 +63,12 @@ fn tools() -> Value {
         },
         {
             "name": "search_notes",
-            "description": "Search the shared notes' titles, frontmatter and text. Every word must appear. Returns at most limit matches. When it stops at the limit before searching every note, the reply says more may match and ends with a next_cursor line: call again with that cursor and the same query to search on from there. A reply with no next_cursor searched every note.",
+            "description": format!("Search the shared notes' titles, frontmatter and text. Every word must appear. Returns at most limit matches (1 to {MAX_LIMIT}, {DEFAULT_LIMIT} unless set). When it stops at the limit before searching every note, the reply says more may match and ends with a next_cursor line: call again with that cursor and the same query to search on from there. A reply with no next_cursor searched every note."),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string" },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "description": "Most matches to return: 50 unless set." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "description": format!("Most matches to return, from 1 to {MAX_LIMIT}: {DEFAULT_LIMIT} unless set.") },
                     "cursor": { "type": "string", "description": "The next_cursor from the previous search. Leave out to search from the start." }
                 },
                 "required": ["query"]
@@ -115,10 +115,32 @@ fn arg_str<'a>(args: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str)
 }
 
-fn limit(args: &Map<String, Value>) -> usize {
-    args.get("limit")
-        .and_then(Value::as_u64)
-        .map_or(DEFAULT_LIMIT, |n| (n as usize).clamp(1, MAX_LIMIT))
+/// The limit the agent asked for: the default when left out (or null), else a
+/// whole number from 1 to [`MAX_LIMIT`]. Anything else is refused with the
+/// range, rather than quietly read as the nearest allowed value, so an agent
+/// that asked for 0 or 1000 learns it did not get what it asked for. A whole
+/// number written as 2.0 is that number.
+fn limit(args: &Map<String, Value>) -> Result<usize, VaultError> {
+    let given = match args.get("limit") {
+        None | Some(Value::Null) => return Ok(DEFAULT_LIMIT),
+        Some(given) => given,
+    };
+    given
+        .as_u64()
+        .or_else(|| {
+            given
+                .as_f64()
+                .filter(|f| f.fract() == 0.0 && *f >= 0.0 && *f <= MAX_LIMIT as f64)
+                .map(|f| f as u64)
+        })
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| (1..=MAX_LIMIT).contains(n))
+        .ok_or_else(|| {
+            VaultError::Invalid(format!(
+                "limit must be a whole number from 1 to {MAX_LIMIT}. Leave it out for \
+                 {DEFAULT_LIMIT}."
+            ))
+        })
 }
 
 /// Where a page of a list or search ended: the path and id of the last note
@@ -210,7 +232,7 @@ fn run_tool(
     match name {
         "list_notes" => {
             let folder = arg_str(args, "folder").map(|f| f.trim_matches('/').to_string());
-            let n = limit(args);
+            let n = limit(args)?;
             let after = cursor(args)?;
             let notes = vault.notes()?;
             let inside: Vec<&Note> = notes
@@ -275,7 +297,7 @@ fn run_tool(
             if terms.is_empty() {
                 return Err(VaultError::Invalid("query is required".into()));
             }
-            let n = limit(args);
+            let n = limit(args)?;
             let after = cursor(args)?;
             let notes = vault.notes()?.to_vec();
             let start = skipped(&notes, after.as_ref());
@@ -744,6 +766,65 @@ mod tests {
         );
         let all: Vec<String> = pages.iter().flat_map(|p| listed(p)).collect();
         assert_eq!(all, ["n0000", "n0001", "n0002", "n0003", "n0004"]);
+    }
+
+    /// A limit outside 1 to 500, or not a whole number, is refused with the
+    /// range rather than quietly read as 1, 500 or the default; a whole
+    /// number sent as 2.0 is that number, and null is the default.
+    #[test]
+    fn a_limit_outside_its_range_is_refused_with_the_range() {
+        let server = NoteServer::new(3, usize::MAX);
+        let mut b = on(&server);
+        for tool in ["list_notes", "search_notes"] {
+            for bad in [
+                json!(0),
+                json!(-1),
+                json!(501),
+                json!(2.5),
+                json!("10"),
+                json!(true),
+            ] {
+                let (text, is_error, asked) =
+                    run(&mut b, tool, json!({ "query": "body", "limit": bad }));
+                assert!(is_error, "{tool} {bad}: {text}");
+                assert_eq!(
+                    text, "limit must be a whole number from 1 to 500. Leave it out for 50.",
+                    "{tool} {bad}"
+                );
+                assert!(
+                    !tally(&asked).contains_key("listing"),
+                    "{tool} {bad}: {asked:?}"
+                );
+            }
+            for (good, shown) in [(json!(500), 3), (json!(2.0), 2), (Value::Null, 3)] {
+                let (text, is_error, _) =
+                    run(&mut b, tool, json!({ "query": "body", "limit": good }));
+                assert!(!is_error, "{tool} {good}: {text}");
+                assert_eq!(listed(&text).len(), shown, "{tool} {good}: {text}");
+            }
+        }
+    }
+
+    /// The limit's range is in the schema and in words, for a client that
+    /// does not check the schema.
+    #[test]
+    fn the_paged_tools_state_their_limit_range() {
+        for tool in tools().as_array().expect("a list") {
+            let name = tool["name"].as_str().expect("named");
+            if name == "list_notes" || name == "search_notes" {
+                let limit = &tool["inputSchema"]["properties"]["limit"];
+                assert_eq!(
+                    (&limit["minimum"], &limit["maximum"]),
+                    (&json!(1), &json!(500))
+                );
+                assert!(
+                    limit["description"]
+                        .as_str()
+                        .is_some_and(|d| d.contains("1 to 500")),
+                    "{tool}"
+                );
+            }
+        }
     }
 
     /// A list that fits says it is the whole list, with no cursor.
