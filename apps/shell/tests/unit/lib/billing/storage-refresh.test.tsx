@@ -16,7 +16,7 @@ import type { BillingSummary } from "@/lib/api/types";
 import { _resetFolderSettingsStoreForTests } from "@/lib/folders/settings-store";
 import { _resetNotesStoreForTests, refetchNotes } from "@/lib/notes/store";
 import { _resetMockBusForTests } from "@/lib/realtime/bus";
-import { sessionStore } from "@/lib/session";
+import { endSession, sessionStore } from "@/lib/session";
 import { applyExpandedFolders } from "@/lib/theme";
 import { seed } from "../../../support/fake-transport";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
@@ -26,6 +26,10 @@ const MB = 1024 * 1024;
 let used = 0;
 /** How many times the summary was asked for. */
 let calls = 0;
+/** When set, the next summary asked for waits on it before answering. */
+let holdNext: Promise<void> | null = null;
+/** Lets a held summary answer; afterEach calls it so no test leaves one hanging. */
+let releaseHeld = () => {};
 
 vi.mock("@/lib/transport", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/transport")>();
@@ -36,11 +40,16 @@ vi.mock("@/lib/transport", async (importOriginal) => {
       billing: {
         summary: async (): Promise<BillingSummary> => {
           calls++;
+          // What the server holds when the request arrives, not when it answers.
+          const storageUsed = used;
+          const hold = holdNext;
+          holdNext = null;
+          if (hold) await hold;
           return {
             enabled: true,
             plan: "free",
             paid_through_at: null,
-            storage_used: used,
+            storage_used: storageUsed,
             storage_limit: 100 * MB,
             bridges_used: 0,
             bridge_limit: 1,
@@ -53,7 +62,7 @@ vi.mock("@/lib/transport", async (importOriginal) => {
 });
 
 const { transport } = await import("@/lib/transport");
-const { refreshBillingSummary, useBillingSummary } = await import(
+const { refreshBillingSummary, resetBillingSummary, useBillingSummary } = await import(
   "@/lib/billing/use-billing-summary"
 );
 const { finishedImport, resetImportRunForTest, startImport } = await import(
@@ -82,6 +91,8 @@ function setVisibility(state: "visible" | "hidden") {
 beforeEach(async () => {
   used = 0;
   calls = 0;
+  holdNext = null;
+  resetBillingSummary();
   sessionStore.signOut();
   lockForTest();
   _resetMockBusForTests();
@@ -93,6 +104,9 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  releaseHeld();
+  releaseHeld = () => {};
+  resetBillingSummary();
   resetImportRunForTest();
   sessionStore.signOut();
   lockForTest();
@@ -130,6 +144,23 @@ describe("the account summary", () => {
     expect(calls).toBe(1);
   });
 
+  it("does not hand the next account a request the last one left in flight", async () => {
+    holdNext = new Promise<void>((r) => {
+      releaseHeld = r;
+    });
+    used = 7 * MB;
+    const first = render(() => <Meter />);
+    await waitFor(() => expect(calls).toBe(1));
+    // Signed out while that request is still out; the next account starts at 0.
+    first.unmount();
+    endSession();
+    used = 0;
+    render(() => <Meter />);
+    await waitFor(() => expect(calls).toBe(2));
+    releaseHeld();
+    await meterReads(0);
+  });
+
   it("asks once when the tab comes back into view, however many readers are mounted", async () => {
     render(() => (
       <>
@@ -163,6 +194,33 @@ describe("writes that change usage refresh the meter", () => {
     });
     await waitFor(() => expect(finishedImport()).not.toBeNull());
     await meterReads(4 * MB);
+  });
+
+  it("not an import the vault locked under", async () => {
+    render(() => <Meter />);
+    await meterReads(0);
+    calls = 0;
+    const real = transport.notes.createNote.bind(transport.notes);
+    const create = vi.spyOn(transport.notes, "createNote").mockImplementation(async (input) => {
+      await new Promise((r) => setTimeout(r, 20));
+      return real(input);
+    });
+    const run = startImport({
+      plan: buildImportPlan(
+        Array.from({ length: 20 }, (_, i) => ({ path: `n${i}.md`, text: `Body ${i}` })),
+      ),
+      sourceName: "vault",
+      manifest: null,
+      hidden: 0,
+    });
+    await waitFor(() => expect(create.mock.calls.length).toBeGreaterThanOrEqual(2));
+    endSession({ keepImport: true });
+    await run;
+    expect(finishedImport()?.locked).toBe(true);
+    // Let a queued refresh, if any, reach the meter.
+    await new Promise((r) => setTimeout(r, 20));
+    // Unlocking remounts the meter, which asks then; nothing is asked behind the lock.
+    expect(calls).toBe(0);
   });
 
   it("an accept from the queue, and its undo", async () => {
@@ -277,6 +335,17 @@ describe("writes that change usage refresh the meter", () => {
       await trashOneNote();
       used = 1 * MB;
       fireEvent.click(await screen.findByRole("button", { name: "Empty trash" }));
+      await footerReads("1 MB");
+    });
+
+    it("one folder in it", async () => {
+      used = 5 * MB;
+      await transport.folders.dirs.delete("captures");
+      renderSidebar();
+      await footerReads("5 MB");
+      fireEvent.click(screen.getByRole("button", { name: /^Trash/ }));
+      used = 1 * MB;
+      fireEvent.click(await screen.findByRole("button", { name: "Delete captures permanently" }));
       await footerReads("1 MB");
     });
 
