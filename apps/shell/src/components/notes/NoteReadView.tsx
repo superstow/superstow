@@ -6,6 +6,7 @@ import {
   For,
   type JSX,
   Match,
+  on,
   onCleanup,
   onMount,
   Show,
@@ -18,8 +19,9 @@ import { NoteProposals } from "@/components/notes/NoteProposals";
 import { NoteTitleField } from "@/components/notes/NoteTitleField";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
-import type { Frontmatter } from "@/lib/api/types";
+import type { Frontmatter, NoteStructure } from "@/lib/api/types";
 import { displayNameFromPath, noteDisplayName } from "@/lib/notes/display-name";
+import { structureOverLimit } from "@/lib/notes/note-limits";
 import { withLeaf } from "@/lib/notes/paths";
 import {
   applyNoteMetadata,
@@ -95,6 +97,28 @@ async function fetchAndDecrypt(noteId: string): Promise<ReadResult> {
 /** Centres loading/error content in the same column the paper occupies. */
 function PaperGutter(props: { children: JSX.Element }) {
   return <div class="mx-auto w-full max-w-[var(--paper-width)] px-6 py-12">{props.children}</div>;
+}
+
+/** Why a note's section structure is not saved: too large for its metadata,
+ *  or the last write of it failed. */
+type StructureUnsaved = "too_large" | "failed";
+
+/**
+ * Said once, quietly, while a note's section structure is not saved. Nothing
+ * the person wrote is at risk, so it is a line of text, not a warning.
+ */
+function StructureUnsavedNote(props: { why: StructureUnsaved }) {
+  return (
+    <p
+      role="status"
+      class="font-sans text-caption text-fg-tertiary m-0 mb-4"
+      data-testid="note-structure-unsaved"
+    >
+      {props.why === "too_large"
+        ? "This note is too large to also save the outline of its sections. Your text is saved as normal."
+        : "The outline of this note's sections was not saved this time. Your text is saved, and the outline is saved again with your next change."}
+    </p>
+  );
 }
 
 /**
@@ -220,6 +244,49 @@ export function NoteReadView(props: Props) {
     });
   }
 
+  // Why the note's section structure is not saved, while it is not. The text
+  // is saved either way.
+  const [structureUnsaved, setStructureUnsaved] = createSignal<StructureUnsaved | null>(null);
+  createEffect(
+    on(
+      () => props.noteId,
+      () => setStructureUnsaved(null),
+      { defer: true },
+    ),
+  );
+  // Only the newest structure write's answer counts: an older one settling late
+  // says nothing about what is stored now.
+  let structureWrite = 0;
+
+  // Persist the structure a body save recomputed. Optimistic and in the
+  // background: it must not refetch the list or re-render the tree on each save.
+  function saveStructure(next: NoteStructure) {
+    // Merged against nothing until the list has loaded: every id would be new.
+    // The next save merges against the real one.
+    const current = metadata();
+    if (!current) return;
+    const noteId = props.noteId;
+    const attempt = ++structureWrite;
+    const settle = (state: StructureUnsaved | null) => {
+      if (attempt === structureWrite && noteId === props.noteId) setStructureUnsaved(state);
+    };
+    // The server refuses metadata past its limit, so a long note's structure
+    // is not sent at all. The note works without it: the ids only carry over
+    // from one save to the next.
+    if (structureOverLimit(current, next)) {
+      setStructureUnsaved("too_large");
+      return;
+    }
+    applyNoteMetadata(noteId, { structure: next });
+    void transport.notes.updateMetadata(noteId, { structure: next }).then(
+      () => settle(null),
+      () => {
+        clearNoteOverlay(noteId);
+        settle("failed");
+      },
+    );
+  }
+
   // Rename from the in-paper title. The title edits the leaf name; reattach the
   // current parent folder to form the full path so the note stays put (folder
   // moves happen via the sidebar's full-path rename). Validate, then persist
@@ -336,27 +403,21 @@ export function NoteReadView(props: Props) {
                     </>
                   }
                   beforeBody={
-                    <NoteProposals
-                      noteId={props.noteId}
-                      body={(liveSnapshot() ?? data()).body}
-                      snapshotId={(liveSnapshot() ?? data()).snapshotId}
-                      canAccept={allSaved()}
-                      onNoteChanged={() => void reloadInPlace()}
-                    />
+                    <>
+                      <Show when={structureUnsaved()}>
+                        {(why) => <StructureUnsavedNote why={why()} />}
+                      </Show>
+                      <NoteProposals
+                        noteId={props.noteId}
+                        body={(liveSnapshot() ?? data()).body}
+                        snapshotId={(liveSnapshot() ?? data()).snapshotId}
+                        canAccept={allSaved()}
+                        onNoteChanged={() => void reloadInPlace()}
+                      />
+                    </>
                   }
                   onSavedStateChange={setAllSaved}
-                  onStructureChange={(next) => {
-                    // Merged against nothing until the list has loaded: every id
-                    // would be new. The next save merges against the real one.
-                    if (!metadata()) return;
-                    // Optimistic + background: a body save recomputes the
-                    // section structure every time; persisting it must not
-                    // refetch the list or re-render the tree on each save.
-                    applyNoteMetadata(props.noteId, { structure: next });
-                    void transport.notes
-                      .updateMetadata(props.noteId, { structure: next })
-                      .catch(() => clearNoteOverlay(props.noteId));
-                  }}
+                  onStructureChange={saveStructure}
                   onSaved={(s) => setLiveSnapshot(s)}
                   onEncryptError={(code) => setEncryptError(code)}
                   onConflictReload={() => {
