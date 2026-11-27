@@ -1124,7 +1124,10 @@ export function createHttpTransport({
   const proposals = {
     async list(status: "pending" | "resolved") {
       // Documents first: a list of them newer than the rows could call a row behind
-      // that was settled and rotated past since. An accept asks again inside the lock.
+      // that was settled and rotated past since. They are current as of the last
+      // change the event stream announced, so for a moment after another device's
+      // rotation a row kept behind can show as not. An accept asks again inside the
+      // lock, on a fresh read.
       if (status === "pending") await vault.sharingBlocked();
       // Whether a proposal is behind is this page's word, and never the server's.
       const rows = (await api.proposals.list(status)).map(({ kept_behind: _, ...row }) =>

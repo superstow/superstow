@@ -980,15 +980,20 @@ export function createSealedVault({
    * is announced as `vault.changed`, except to the tab that wrote it, whose own
    * write leaves nothing to reuse. A write reads them afresh inside the lock
    * whatever this holds.
+   *
+   * The device record is still synced, as a read would: it is local, and not
+   * announced. That retries a record that would not save, and picks up what
+   * another tab wrote to it without a batch, such as a Disconnect.
    */
-  function docsForReading(): Promise<void> {
+  async function docsForReading(): Promise<void> {
     const heard = vaultChanges();
     const reusable =
       docsRead !== null &&
       heard !== null &&
       docsRead.heard === heard &&
       Date.now() - docsRead.at < DOCS_REUSE_MS;
-    return reusable ? Promise.resolve() : readDocs();
+    if (!reusable) return readDocs();
+    await syncRecord();
   }
 
   async function ensureLoaded(fresh: boolean, lenient = false): Promise<void> {

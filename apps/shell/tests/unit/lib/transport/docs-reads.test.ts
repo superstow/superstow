@@ -36,6 +36,8 @@ describe("plain reads of the vault documents", () => {
   const open: Transport[] = [];
   // What the event stream has announced, or null while it is down.
   let heard: number | null = 0;
+  // Set while this browser's storage refuses to keep the device record.
+  let refuseRecord = false;
 
   async function tab(changes?: () => number | null): Promise<Transport> {
     const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
@@ -45,6 +47,7 @@ describe("plain reads of the vault documents", () => {
       deviceBackend: {
         get: (k: string) => Promise.resolve(record.get(k)),
         set: (k: string, v: string) => {
+          if (refuseRecord) return Promise.reject(new Error("storage refused"));
           record.set(k, v);
           return Promise.resolve();
         },
@@ -82,6 +85,7 @@ describe("plain reads of the vault documents", () => {
   beforeEach(() => {
     record.clear();
     heard = 0;
+    refuseRecord = false;
     server = installFakeServer(KDF);
   });
   afterEach(() => {
@@ -172,5 +176,94 @@ describe("plain reads of the vault documents", () => {
     heard = 1;
     await read;
     expect(await fetchesOf(() => t.folders.settings.list())).toEqual([1, 1]);
+  });
+
+  /** Answers to `GET /vault-docs` wait while `hold` is set, until `release`. */
+  function holdDocs() {
+    const answer = vi.mocked(globalThis.fetch).getMockImplementation();
+    if (!answer) throw new Error("no fake server");
+    const held: Array<() => void> = [];
+    const release = () => {
+      for (const go of held.splice(0)) go();
+    };
+    const control = { hold: false, held, release };
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (control.hold && url.endsWith("/vault-docs") && (init?.method ?? "GET") === "GET") {
+        await new Promise<void>((go) => held.push(go));
+      }
+      return answer(input, init);
+    });
+    return control;
+  }
+
+  /** Answers to `GET /vault-docs` fail while `fail` is set. */
+  function failDocs() {
+    const answer = vi.mocked(globalThis.fetch).getMockImplementation();
+    if (!answer) throw new Error("no fake server");
+    const control = { fail: false };
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (control.fail && url.endsWith("/vault-docs") && (init?.method ?? "GET") === "GET") {
+        return new Response(JSON.stringify({ code: "internal", message: "down" }), {
+          status: 500,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return answer(input, init);
+    });
+    return control;
+  }
+
+  it("does not reuse a read that this tab's own write overtook", async () => {
+    const t = await tab(() => heard);
+    const docs = holdDocs();
+    docs.hold = true;
+    const read = t.folders.settings.list();
+    for (let i = 0; i < 1000 && docs.held.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    expect(docs.held).toHaveLength(1);
+    // The write reads inside the lock, unheld, and lands before the read answers.
+    docs.hold = false;
+    await t.folders.dirs.create("work");
+    docs.release();
+    await read;
+    expect(await fetchesOf(() => t.folders.dirs.list())).toEqual([1, 1]);
+  });
+
+  it("does not reuse a read that failed", async () => {
+    const t = await tab(() => heard);
+    const docs = failDocs();
+    docs.fail = true;
+    await expect(t.folders.settings.list()).rejects.toThrow();
+    docs.fail = false;
+    expect(await fetchesOf(() => t.folders.settings.list())).toEqual([1, 1]);
+    expect(await fetchesOf(() => t.folders.settings.list())).toEqual([0, 0]);
+  });
+
+  it("fetches again after a lock and unlock", async () => {
+    const t = await tab(() => heard);
+    await openNote(t);
+    t.lock();
+    await t.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
+    expect(await fetchesOf(() => t.folders.settings.list())).toEqual([1, 1]);
+  });
+
+  it("still retries the device record when it reuses the documents", async () => {
+    const t = await tab(() => heard);
+    await t.folders.settings.set("work", "shared");
+    // Storage refuses the record: a sharing edit cannot keep its mark.
+    refuseRecord = true;
+    await t.folders.settings.set("work", "private").catch(() => undefined);
+    await expect(t.bridges.sharingBlocked()).resolves.toBe("no_record");
+    // Storage answers again. Nothing on the server changed, so nothing is fetched,
+    // but the record is retried as a read would retry it, and sharing opens again.
+    refuseRecord = false;
+    expect(
+      await fetchesOf(async () => {
+        await expect(t.bridges.sharingBlocked()).resolves.toBeNull();
+      }),
+    ).toEqual([0, 0]);
   });
 });
