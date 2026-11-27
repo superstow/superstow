@@ -73,6 +73,23 @@ describe("TopBar", () => {
     expect(chip).not.toHaveAttribute("aria-disabled");
   });
 
+  it("keeps the count's name when a narrow screen shows only the number", async () => {
+    const waiting = (await transport.proposals.list("pending")).length;
+    renderBar();
+    const chip = await screen.findByRole(
+      "link",
+      { name: `${waiting} to review` },
+      { timeout: 3000 },
+    );
+    // On a narrow screen the stylesheet hides the words so the bar fits;
+    // jsdom applies no media queries, so hide them here as it would.
+    const label = chip.querySelector<HTMLElement>(".topbar-chip__label");
+    expect(label).toHaveTextContent("to review");
+    if (label) label.style.display = "none";
+    expect(chip).toHaveTextContent(String(waiting));
+    expect(chip).toHaveAccessibleName(`${waiting} to review`);
+  });
+
   it("keeps the review entry with an empty queue, disabled and saying so", async () => {
     store.proposals.clear();
     renderBar();

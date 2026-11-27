@@ -85,6 +85,25 @@ describe("ReviewEditorPanel — load + ribbon", () => {
     expect(screen.getByRole("button", { name: /^Discard$/ })).toBeInTheDocument();
   });
 
+  it("keeps Discard and Accept together on a toolbar that wraps when narrow", async () => {
+    await unlockForTest();
+    renderAt("prop-001");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    const accept = screen.getByRole("button", { name: /^Accept$/ });
+    const discard = screen.getByRole("button", { name: /^Discard$/ });
+    const ribbon = screen.getByRole("button", { name: /Back to queue/ }).parentElement;
+    // The pair moves to a new line as one, so a phone never strands Accept
+    // past the edge or splits it from Discard. jsdom does no layout, so this
+    // checks the structure and the narrow-screen wrap the layout relies on.
+    const actions = accept.parentElement;
+    expect(actions).not.toBe(ribbon);
+    expect(actions).toContainElement(discard);
+    expect(actions?.parentElement).toBe(ribbon);
+    expect(ribbon?.classList.contains("max-md:flex-wrap")).toBe(true);
+  });
+
   it("rehydrates the editor from an existing working copy", async () => {
     await unlockForTest();
     await transport.drafts.save({

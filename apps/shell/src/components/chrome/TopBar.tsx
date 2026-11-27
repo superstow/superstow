@@ -121,9 +121,19 @@ export function TopBar(props: {
               </button>
             }
           >
-            <A href="/reviewing" class="topbar-chip topbar-chip--accent focus-ring">
+            {/* A narrow screen shows the number alone (shell.css), so the
+                name is set here rather than read from the words. */}
+            <A
+              href="/reviewing"
+              aria-label={`${pending()} to review`}
+              class="topbar-chip topbar-chip--accent focus-ring"
+            >
               <span aria-hidden="true" class="topbar-chip__dot" />
-              {pending()} to review
+              {/* One run of text, so a wide screen spaces it as before. */}
+              <span>
+                {pending()}
+                <span class="topbar-chip__label"> to review</span>
+              </span>
             </A>
           </Show>
         </Show>
