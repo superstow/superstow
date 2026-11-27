@@ -4,6 +4,7 @@ import { ProposalPanelView } from "@/components/notes/ProposalPanelView";
 import { KeptBehindNotice } from "@/components/reviewing/KeptBehindNotice";
 import { type DecryptedProposal, projectProposals } from "@/components/reviewing/proposal-data";
 import { ApiErrorResponse } from "@/lib/api/errors";
+import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
 import { relativeTime } from "@/lib/format/datetime";
 import { realtime } from "@/lib/realtime";
 import { transport } from "@/lib/transport";
@@ -101,7 +102,10 @@ export function NoteProposals(props: Props) {
       else await transport.proposals.dismiss(id);
       setOutcome({ id, kind });
       setItems((list) => list.filter((p) => p.proposal.proposal_id !== id));
-      if (kind === "accepted") props.onNoteChanged();
+      if (kind === "accepted") {
+        props.onNoteChanged();
+        refreshBillingSummary();
+      }
     } catch (err) {
       setError({
         id,
@@ -122,7 +126,10 @@ export function NoteProposals(props: Props) {
     try {
       await transport.proposals.undo(o.id);
       setOutcome(null);
-      if (o.kind === "accepted") props.onNoteChanged();
+      if (o.kind === "accepted") {
+        props.onNoteChanged();
+        refreshBillingSummary();
+      }
       await load();
     } catch (err) {
       setError({ id: o.id, message: err instanceof Error ? err.message : "Undo failed." });

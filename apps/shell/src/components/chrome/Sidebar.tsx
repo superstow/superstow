@@ -22,7 +22,7 @@ import { createToastStack, ToastStack } from "@/components/primitives/Toast";
 import { TreeIndent } from "@/components/primitives/TreeIndent";
 import type { Access, FolderSetting, NoteMetadata, RuleKind } from "@/lib/api/types";
 import { mayMarkTrusted } from "@/lib/billing/plans";
-import { useBillingSummary } from "@/lib/billing/use-billing-summary";
+import { refreshBillingSummary, useBillingSummary } from "@/lib/billing/use-billing-summary";
 import { useStorageReadout } from "@/lib/billing/use-storage-readout";
 import {
   type AccessMarkSpec,
@@ -1007,6 +1007,7 @@ export function Sidebar(props: Props) {
     try {
       await transport.notes.purge(noteId);
       refetchNotes();
+      refreshBillingSummary();
     } catch (err) {
       setMutationError(messageFor(err, "Delete permanently failed."));
     }
@@ -1030,6 +1031,7 @@ export function Sidebar(props: Props) {
     try {
       await transport.folders.dirs.purge(folderPath);
       void refetchFolders();
+      refreshBillingSummary();
     } catch (err) {
       setMutationError(messageFor(err, "Delete permanently failed."));
     }
@@ -1050,6 +1052,9 @@ export function Sidebar(props: Props) {
       void refetchFolders();
     } catch (err) {
       setMutationError(messageFor(err, "Empty trash failed."));
+    } finally {
+      // Whatever went before a failure is gone for good, so usage dropped.
+      refreshBillingSummary();
     }
   }
 

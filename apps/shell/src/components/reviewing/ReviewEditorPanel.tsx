@@ -14,6 +14,7 @@ import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import type { Frontmatter } from "@/lib/api/types";
+import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
 import { diffInline } from "@/lib/diff/inline";
 import { relativeTime } from "@/lib/format/datetime";
 import { displayCombo } from "@/lib/keyboard/registry";
@@ -384,6 +385,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
         // the explorer learns of the new note (or the edit) only from here.
         // Also on a throw: some failures come after the accept committed.
         refetchNotes();
+        refreshBillingSummary();
       }
     };
     void resolveWith(action).catch((err) => {

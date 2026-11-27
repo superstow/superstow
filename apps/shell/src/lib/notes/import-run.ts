@@ -15,6 +15,7 @@
  */
 
 import { createSignal } from "solid-js";
+import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
 import { type ExportManifest, manifestToImportMap } from "@/lib/notes/markdown-export";
 import type { ImportPlan } from "@/lib/notes/markdown-import";
 import {
@@ -176,7 +177,10 @@ export async function startImport(
     if (current !== run) return;
     const locked = cancel.signal.aborted;
     // A locked vault has no notes to list; unlocking lists them afresh.
-    if (!locked) refetchNotes();
+    if (!locked) {
+      refetchNotes();
+      refreshBillingSummary();
+    }
     setFinished({ result, hidden: source.hidden, locked, accountId });
   } finally {
     letGo();
