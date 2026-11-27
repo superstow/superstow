@@ -204,7 +204,7 @@ describe("ApproveBridge", () => {
 
     // Which of the two codes the bridge printed to take the last five of, and why.
     const confirm = screen.getByLabelText(
-      "Last 5 characters of the short code your bridge printed",
+      "Last five characters of the short code your bridge printed",
     );
     expect(confirm).toHaveAttribute("data-testid", "bridge-code-confirm");
     expect(confirm).toHaveAccessibleDescription(/your own bridge/);

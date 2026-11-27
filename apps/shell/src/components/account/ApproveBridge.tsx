@@ -161,7 +161,7 @@ export function ApproveBridge() {
           <Show when={fromLink()}>
             <div class="flex flex-col gap-2">
               <label for="bridge-code-confirm" class="font-sans text-caption text-fg-tertiary">
-                Last 5 characters of the short code your bridge printed
+                Last five characters of the short code your bridge printed
               </label>
               <Input
                 value={confirmation()}
