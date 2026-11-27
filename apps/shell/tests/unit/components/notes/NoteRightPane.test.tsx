@@ -3,7 +3,7 @@
  * one, and the agent origin line.
  */
 
-import { MemoryRouter, Route } from "@solidjs/router";
+import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
 import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -116,7 +116,7 @@ describe("NoteRightPane (frontmatter as YAML)", () => {
   });
 });
 
-/** A note with one inbound ref, through `supersedes`. */
+/** A note with one inbound link, through `supersedes`. */
 async function seedNoteWithReferrer(): Promise<string> {
   const target = await transport.notes.createNote({ body: null });
   await transport.notes.updateMetadata(target.note_id, {
@@ -129,13 +129,88 @@ async function seedNoteWithReferrer(): Promise<string> {
     frontmatter: {
       status: "accepted",
       date: "2026-06-13",
-      supersedes: target.note_id,
+      supersedes: "[\u005bApollo]]",
     },
   });
   enableNotesOnClient();
   refetchNotes();
   return target.note_id;
 }
+
+describe("NoteRightPane (links from this note)", () => {
+  async function seedPricing(frontmatter: Frontmatter) {
+    const plan = await transport.notes.createNote({ body: null, path: "Launch plan" });
+    const pricing = await transport.notes.createNote({
+      body: null,
+      path: "work/Pricing",
+      frontmatter,
+    });
+    enableNotesOnClient();
+    refetchNotes();
+    const history = createMemoryHistory();
+    history.set({ value: `/notes/${pricing.note_id}` });
+    render(() => (
+      <MemoryRouter history={history}>
+        <Route
+          path="*"
+          component={() => (
+            <NoteRightPane noteId={pricing.note_id} frontmatter={frontmatter} onChange={() => {}} />
+          )}
+        />
+      </MemoryRouter>
+    ));
+    await waitFor(() => expect(screen.getByTestId("links-from")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    return { history, planId: plan.note_id };
+  }
+
+  it("lists each link under its key, and opens the note it resolves to", async () => {
+    const { history, planId } = await seedPricing({
+      project: "[\u005bLaunch plan#Goals|the plan]]",
+      status: "draft",
+    });
+    const row = screen.getByTestId("links-from-row");
+    expect(row).toHaveTextContent("project");
+    const link = within(row).getByRole("button", { name: "Launch plan" });
+    expect(link).not.toHaveAttribute("data-unresolved");
+    fireEvent.click(link);
+    await waitFor(() => expect(history.get()).toBe(`/notes/${planId}`));
+  });
+
+  it("dims an unresolved link, and clicking it makes the note where the link says", async () => {
+    const { history } = await seedPricing({
+      client: "[\u005bAcme]]",
+      related: ["[\u005bclients/Big Co]]"],
+    });
+    const links = screen.getAllByTestId("links-from-row").map((r) => within(r).getByRole("button"));
+    expect(links.map((l) => l.textContent)).toEqual(["Acme", "clients/Big Co"]);
+    for (const l of links) {
+      expect(l).toHaveAttribute("data-unresolved");
+      expect(l).toHaveAccessibleDescription(/no note yet/i);
+    }
+
+    fireEvent.click(links[1] as HTMLElement);
+    await waitFor(async () => {
+      const made = (await transport.notes.list()).find((n) => n.path === "clients/Big Co");
+      expect(made).toBeDefined();
+      expect(history.get()).toBe(`/notes/${made?.note_id}`);
+    });
+
+    // The list follows the notes, so the row is looked up again.
+    fireEvent.click(screen.getByRole("button", { name: "Acme" }));
+    await waitFor(async () => {
+      const made = (await transport.notes.list()).find((n) => n.path === "Acme");
+      expect(made).toBeDefined();
+      expect(history.get()).toBe(`/notes/${made?.note_id}`);
+    });
+  });
+
+  it("shows no list for a note with no links", async () => {
+    renderPane(() => <NoteRightPane noteId="x" frontmatter={{ a: "b" }} onChange={() => {}} />);
+    expect(screen.queryByTestId("links-from")).not.toBeInTheDocument();
+  });
+});
 
 describe("NoteRightPane (referenced by)", () => {
   it("lists notes whose refs point at this note, and hides the panel otherwise", async () => {
@@ -361,6 +436,7 @@ describe("NoteRightPane (header)", () => {
     expect(tip.textContent).toContain(
       "Once a note is saved, Superstow shows its status and date on the line above the title",
     );
+    expect(tip.textContent).toContain('A value written as "[\u005bNote name]]" links to that note');
     // The section's name is set apart from the sentence, as the drawer shows it.
     const label = within(tip).getByText("referenced by");
     expect(label.tagName).toBe("SPAN");

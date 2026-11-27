@@ -15,11 +15,13 @@ export function FrontmatterHelp() {
         markdown files.
       </p>
       <p class="m-0">
-        <code class={key}>project</code>, <code class={key}>parent</code>,{" "}
-        <code class={key}>supersedes</code> and <code class={key}>related</code> link to another
-        note by its id. Once a note is saved, Superstow shows its <code class={key}>status</code>{" "}
-        and <code class={key}>date</code> on the line above the title, and lists the notes that link
-        to it under <span class={label}>referenced by</span>.
+        A value written as <code class={key}>"[[Note name]]"</code> links to that note, under any
+        key, and so does a list of them. A name with a folder, like{" "}
+        <code class={key}>"[[work/Plan]]"</code>, picks one of several notes with the same name.
+        Renaming or moving a note keeps the links to it working. Once a note is saved, Superstow
+        shows its <code class={key}>status</code> and <code class={key}>date</code> on the line
+        above the title, and lists the notes that link to it under{" "}
+        <span class={label}>referenced by</span>.
       </p>
       <p class="m-0">
         Tip: reuse the same short keys across your notes. Agents search frontmatter along with the

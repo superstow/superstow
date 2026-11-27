@@ -2,7 +2,7 @@
  * Settings → Import, specifically that it says something while it works.
  *
  * A real vault is around a thousand notes and the apply is serial -- a create
- * and a patch per note, awaited -- so it takes about a minute of wall clock.
+ * per note, awaited -- so it takes about a minute of wall clock.
  * Measured on this machine at roughly 63ms a note. For that minute the card
  * previously showed a disabled button and nothing else, which reads as a hang
  * during the one operation where a user is already uneasy about what is

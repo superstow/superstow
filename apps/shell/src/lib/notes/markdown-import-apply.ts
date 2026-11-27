@@ -13,9 +13,10 @@ import type { CreateAttempt } from "@/lib/transport/types";
  * Apply an import plan: create each planned note, filed, with its frontmatter
  * as written. Links in frontmatter are stored as written and resolve by name
  * wherever they are read, so there is nothing to convert and no second pass:
- * a run that stops leaves every note it wrote whole. Pure orchestration — crypto and the API are
- * injected (so this is unit-testable and the UI owns the encrypt/create
- * wiring). Best-effort per note: a failure is counted, never aborts the run.
+ * a run that stops leaves every note it wrote whole. Pure orchestration:
+ * crypto and the API are injected (so this is unit-testable and the UI owns
+ * the encrypt/create wiring). Best-effort per note: a failure is counted,
+ * never aborts the run.
  *
  * Identity comes from the store, not from here. `createNote` returns the id it
  * assigned and that id is what every later call uses.
