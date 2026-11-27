@@ -149,3 +149,24 @@ describe("NoteEditor blank-space clicks", () => {
     expect(document.activeElement).not.toBe(editable);
   });
 });
+
+describe("NoteEditor link clicks", () => {
+  it("leaves a click on a link to the link, which opens it", () => {
+    render(() => (
+      <NoteEditor
+        initialSnapshot={makeSnapshot("See [[Launch plan|the plan]] here")}
+        structure={null}
+        links={{ resolves: () => () => true, open: () => {} }}
+      />
+    ));
+    const surface = screen.getByTestId("note-editor-surface");
+    const link = surface.querySelector<HTMLElement>(".mv-wikilink");
+    if (!link) throw new Error("link not rendered");
+    expect(link.textContent).toBe("the plan");
+    const focusAt = vi.spyOn(EditorView.prototype, "posAtCoords");
+    fireEvent.click(link, { clientX: 150, clientY: 310 });
+    // The page's blank-click handler leaves it alone: it is part of the text,
+    // so the editor's own click handling (wikilinks.test.ts) opens it.
+    expect(focusAt).not.toHaveBeenCalled();
+  });
+});

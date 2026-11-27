@@ -11,11 +11,14 @@ import {
   nameRefusal,
   noteAlreadyThere,
   outgoingLinks,
+  parseInner,
   parseLink,
   planIdLinkMigration,
   planLinkRewrites,
   resolveLink,
+  sameNoteHeading,
   takenPath,
+  textRelinker,
 } from "@/lib/notes/links";
 
 function note(
@@ -481,6 +484,42 @@ describe("planLinkRewrites - private notes stay private", () => {
       before[2] as LinkSource,
     ];
     expect(planLinkRewrites(before, after, trusted).size).toBe(0);
+  });
+});
+
+describe("links in note text", () => {
+  it("reads the text between the brackets as a link", () => {
+    expect(parseInner("work/Plan#Goals|the plan")).toEqual({
+      target: "work/Plan",
+      heading: "Goals",
+      shown: "the plan",
+    });
+    expect(parseInner("#Goals")).toBeNull();
+  });
+
+  it("reads a heading in the same note", () => {
+    expect(sameNoteHeading("#Goals")).toBe("Goals");
+    expect(sameNoteHeading("# Goals |see goals")).toBe("Goals");
+    expect(sameNoteHeading("Plan#Goals")).toBeNull();
+    expect(sameNoteHeading("#")).toBeNull();
+  });
+
+  it("rewrites a text link the way a frontmatter link is rewritten", () => {
+    const before = [note("p", "Launch plan"), note("r", "Pricing"), note("x", "work/Plan")];
+    const after = [note("p", "Go-live"), note("r", "Pricing"), note("x", "work/Plan")];
+    const relink = textRelinker({ before, after })(note("r", "Pricing"));
+    expect(relink?.("Launch plan#Goals|the plan")).toBe("Go-live#Goals|the plan");
+    expect(relink?.("work/Plan")).toBeNull();
+    expect(relink?.("Nowhere")).toBeNull();
+    expect(relink?.("#Goals")).toBeNull();
+  });
+
+  it("has nothing for a trashed note or one new since", () => {
+    const before = [note("p", "Plan")];
+    const after = [note("p", "Go"), note("n", "New"), note("t", "T", {}, { deleted_at: "x" })];
+    const relinker = textRelinker({ before, after });
+    expect(relinker(note("n", "New"))).toBeNull();
+    expect(relinker(note("t", "T", {}, { deleted_at: "x" }))).toBeNull();
   });
 });
 

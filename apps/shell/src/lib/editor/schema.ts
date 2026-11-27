@@ -252,9 +252,10 @@ const nodes = baseNodes
     parseDOM: [{ tag: "div.mv-footnote-def" }],
   })
   // Wikilinks `[[target|alias]]` and embeds `![[target]]` (Class B passthrough).
-  // Inert inline atoms holding the raw inner text, serialised back byte-identical
-  // — deliberately NOT a clickable note-link/graph (that is a parked decision).
-  // The display shows the alias (after `|`) when present, else the target.
+  // Inline atoms holding the raw inner text, serialised back byte-identical.
+  // A wikilink is a link to a note: the editor opens it on click and marks one
+  // that names no note (see wikilinks.ts); an embed stays inert. The display
+  // shows the alias (after `|`) when present, else the target.
   .addToEnd("wikilink", {
     group: "inline",
     inline: true,

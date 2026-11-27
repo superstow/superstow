@@ -248,6 +248,38 @@ describe("NoteRightPane (referenced by)", () => {
     expect(rows[0]).toHaveTextContent("A thought");
   });
 
+  it("lists links in other notes' text with their line, saying so while it reads", async () => {
+    const plan = await transport.notes.createNote({ body: null, path: "Launch plan" });
+    await transport.notes.createNote({
+      body: "intro\n\nSee [\u005bLaunch plan]] for dates\n\n`[\u005bLaunch plan]]`",
+      path: "Pricing",
+    });
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const texts = transport.notes.textsForLinks.bind(transport.notes);
+    const spy = vi.spyOn(transport.notes, "textsForLinks").mockImplementation(async (ids) => {
+      await gate;
+      return texts(ids);
+    });
+    onTestFinished(() => spy.mockRestore());
+    enableNotesOnClient();
+    refetchNotes();
+    renderPane(() => <NoteRightPane noteId={plan.note_id} frontmatter={{}} onChange={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId("mentioned-in-loading")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    release();
+    await waitFor(() => expect(screen.getAllByTestId("mentioned-in-row")).toHaveLength(1), {
+      timeout: 3000,
+    });
+    expect(screen.queryByTestId("mentioned-in-loading")).not.toBeInTheDocument();
+    const row = screen.getByTestId("mentioned-in-row");
+    expect(row).toHaveTextContent("Pricing");
+    expect(row).toHaveTextContent("See [\u005bLaunch plan]] for dates");
+  });
+
   it("omits the panel when no note refs this one", async () => {
     await seedNoteWithReferrer();
     renderPane(() => (

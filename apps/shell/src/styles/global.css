@@ -286,11 +286,22 @@ a:hover {
 .superstow-editor .ProseMirror .mv-comment {
   color: var(--color-text-tertiary);
 }
-/* Wikilinks render link-like; embeds stay raw (not resolved/previewed). */
+/* Links to notes render link-like and open on click; embeds stay raw (not
+   resolved/previewed). One that names no note yet is dimmed with a dashed
+   underline, from theme tokens, so it reads as different in both themes. */
 .superstow-editor .ProseMirror .mv-wikilink {
   color: var(--accent-ink);
   border-bottom: 1px solid var(--color-accent-line);
-  cursor: default;
+  cursor: pointer;
+}
+.superstow-editor .ProseMirror .mv-wikilink--unresolved {
+  color: var(--color-text-tertiary);
+  border-bottom-style: dashed;
+  border-bottom-color: var(--hairline-1);
+}
+.superstow-editor .ProseMirror .mv-wikilink.ProseMirror-selectednode {
+  outline: 1px solid var(--color-accent-line);
+  outline-offset: 1px;
 }
 .superstow-editor .ProseMirror .mv-embed {
   font-family: var(--font-mono);

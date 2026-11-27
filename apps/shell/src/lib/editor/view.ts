@@ -43,6 +43,14 @@ import {
 import { EditorView } from "prosemirror-view";
 import { safeUrl } from "./safe-url";
 import { schema } from "./schema";
+import {
+  refreshLinks,
+  relinkDoc,
+  scrollToHeading,
+  type WikilinkHandlers,
+  wikilinkPlugin,
+  wikilinkRule,
+} from "./wikilinks";
 
 /**
  * Toggle a task-list checkbox when its box is clicked. The checkbox span is
@@ -216,6 +224,9 @@ type CreateEditorOptions = {
    *  toolbar's pressed and disabled states. */
   onStateChange?: (state: EditorStateSnapshot) => void;
   readOnly?: boolean;
+  /** What links name and what opening one does. Without it links are made
+   *  and edited, but neither opened nor marked unresolved. */
+  links?: WikilinkHandlers;
 };
 
 export type EditorHandle = {
@@ -231,6 +242,13 @@ export type EditorHandle = {
   /** Focus with the caret where a click at this point on screen, outside the
    *  text, belongs (see `selectionAtPoint`). */
   focusAt(x: number, y: number): void;
+  /** Mark links again, after what they name has changed. */
+  refreshLinks(): void;
+  /** Rewrite links by their inner text (null leaves one), as a change to the
+   *  doc that undo leaves alone. False when none changed. */
+  relink(relink: (inner: string) => string | null): boolean;
+  /** Move to the heading with this text; false when there is none. */
+  scrollToHeading(heading: string): boolean;
 };
 
 /**
@@ -348,6 +366,7 @@ function buildInputRules() {
       textblockTypeInputRule(/^(#{1,6})\s$/, schema.nodes.heading, (match) => ({
         level: match[1]?.length ?? 1,
       })),
+      wikilinkRule,
     ],
   });
 }
@@ -483,7 +502,7 @@ export function linkHref(state: EditorState): string {
  * Every plugin the note editor runs, in precedence order. Exported so tests can
  * drive a view with exactly the editor's behaviour.
  */
-export function editorPlugins(onSaveShortcut: () => boolean): Plugin[] {
+export function editorPlugins(onSaveShortcut: () => boolean, links?: WikilinkHandlers): Plugin[] {
   const saveKey = keymap({
     "Mod-s": () => onSaveShortcut(),
   });
@@ -521,6 +540,8 @@ export function editorPlugins(onSaveShortcut: () => boolean): Plugin[] {
     history(),
     keymap({ "Mod-z": undo, "Mod-y": redo, "Mod-Shift-z": redo }),
     saveKey,
+    // Ahead of every Enter binding: Enter on a selected link edits it.
+    wikilinkPlugin(links),
     tableKeymap,
     editKeymap,
     taskToggle,
@@ -562,7 +583,7 @@ export function createEditor(opts: CreateEditorOptions): EditorHandle {
   const state = EditorState.create({
     doc: opts.initialDoc,
     schema,
-    plugins: editorPlugins(opts.onSaveShortcut),
+    plugins: editorPlugins(opts.onSaveShortcut, opts.links),
   });
 
   const view = new EditorView(opts.container, {
@@ -613,6 +634,17 @@ export function createEditor(opts: CreateEditorOptions): EditorHandle {
     focusAt(x, y) {
       view.dispatch(view.state.tr.setSelection(selectionAtPoint(view, x, y)));
       view.focus();
+    },
+    refreshLinks() {
+      refreshLinks(view);
+    },
+    relink(relink) {
+      const tr = relinkDoc(view.state, relink);
+      if (tr) view.dispatch(tr);
+      return tr !== null;
+    },
+    scrollToHeading(heading) {
+      return scrollToHeading(view, heading);
     },
   };
 }

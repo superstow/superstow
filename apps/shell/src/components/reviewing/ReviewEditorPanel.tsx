@@ -11,6 +11,7 @@ import {
 } from "solid-js";
 import { RightDrawerPortal } from "@/components/chrome/RightDrawerPortal";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
+import { createNoteLinks } from "@/components/notes/note-links";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import type { Frontmatter } from "@/lib/api/types";
@@ -18,7 +19,7 @@ import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
 import { diffInline } from "@/lib/diff/inline";
 import { relativeTime } from "@/lib/format/datetime";
 import { displayCombo } from "@/lib/keyboard/registry";
-import { refetchNotes } from "@/lib/notes/store";
+import { createNotesStore, refetchNotes } from "@/lib/notes/store";
 import { ApiErrorResponse, transport } from "@/lib/transport";
 import { FrontmatterChanges } from "./FrontmatterChanges";
 import { KeptBehindNotice } from "./KeptBehindNotice";
@@ -243,6 +244,17 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   // frontmatter toggle and enables the Mod+Shift+\ shortcut, exactly like the
   // note surface.
   const isNewNote = props.loaded.item.proposal.target_note_id === null;
+
+  // Links in the text open their note, resolved from where this note would
+  // land; leaving keeps the working copy (see the cleanup below). One naming
+  // no note is marked but makes nothing: reviewing should not add notes.
+  const notesStore = createNotesStore();
+  const links = createNoteLinks({
+    noteId: () => props.loaded.item.proposal.target_note_id,
+    path: () => notePath().trim() || null,
+    notes: notesStore.liveNotes,
+    create: false,
+  });
   onMount(() => {
     if (isNewNote) ui?.setHasFrontmatter(true);
   });
@@ -600,6 +612,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
             initialBody={props.loaded.initialBody}
             onChange={onBodyChange}
             meta={meta()}
+            links={links}
           />
         </div>
         <Show when={view() === "changes"}>

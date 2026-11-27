@@ -12,6 +12,7 @@ import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Access, KdfParams } from "@/lib/api/types";
 import { clientIdStore } from "@/lib/client-id";
 import { fingerprintOf } from "@/lib/crypto";
+import { registerOpenEditor } from "@/lib/notes/open-editors";
 import { createTestSessionStore } from "@/lib/session/store";
 import { createHttpTransport } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
@@ -163,6 +164,81 @@ describe("sealed metadata", () => {
       status: "draft",
     });
     expect(byId.get(still.note_id)?.frontmatter).toEqual({ project: "[\u005bNowhere]]" });
+  });
+
+  it("rewrites the links a rename breaks in notes' text, never in code", async () => {
+    const plan = await transport.notes.createNote({ body: "a", path: "Launch plan" });
+    const body =
+      "See [\u005bLaunch plan#Goals|the plan]] and `[\u005bLaunch plan]]`.\n\n- [\u005bOther]]\n";
+    const pricing = await transport.notes.createNote({ body, path: "Pricing" });
+    const untouched = await transport.notes.createNote({ body: "no links", path: "Other" });
+
+    await transport.notes.updateMetadata(plan.note_id, { path: "Go-live" });
+
+    expect((await transport.notes.readBody(pricing.note_id, { fresh: true })).body).toBe(
+      "See [\u005bGo-live#Goals|the plan]] and `[\u005bLaunch plan]]`.\n\n- [\u005bOther]]\n",
+    );
+    expect((await transport.notes.readBody(untouched.note_id, { fresh: true })).body).toBe(
+      "no links",
+    );
+    expect(server.stored()).not.toContain("Go-live");
+  });
+
+  it("reads the text of the notes asked for, for their links, and keeps it", async () => {
+    const a = await transport.notes.createNote({ body: "see [\u005bB]]", path: "A" });
+    const b = await transport.notes.createNote({ body: "plain", path: "B" });
+    const texts = await transport.notes.textsForLinks([a.note_id]);
+    expect([...texts.bodies]).toEqual([[a.note_id, "see [\u005bB]]"]]);
+    expect(texts.complete).toBe(true);
+    const reads = server.calls.length;
+    const again = await transport.notes.textsForLinks([a.note_id, b.note_id]);
+    expect(again.bodies.get(b.note_id)).toBe("plain");
+    // Only the note not read yet is fetched, and the notes are not listed again.
+    expect(server.calls.slice(reads).map((c) => c.method)).toEqual(["POST"]);
+  });
+
+  it("hands a text rewrite to a note open in an editor rather than saving under it", async () => {
+    const plan = await transport.notes.createNote({ body: "a", path: "Plan" });
+    const open = await transport.notes.createNote({ body: "[\u005bPlan]]", path: "Open" });
+    const taken: string[] = [];
+    const release = registerOpenEditor(open.note_id, (relink) => {
+      taken.push(relink("Plan") ?? "kept");
+    });
+    try {
+      const before = (await transport.notes.readBody(open.note_id, { fresh: true })).snapshotId;
+      await transport.notes.updateMetadata(plan.note_id, { path: "work/Plan B" });
+      expect(taken).toEqual(["Plan B"]);
+      const after = await transport.notes.readBody(open.note_id, { fresh: true });
+      expect(after.snapshotId).toBe(before);
+      expect(after.body).toBe("[\u005bPlan]]");
+    } finally {
+      release();
+    }
+  });
+
+  it("tries a text rewrite again over a note that changed under it", async () => {
+    const plan = await transport.notes.createNote({ body: "a", path: "Plan" });
+    const other = await transport.notes.createNote({ body: "[\u005bPlan]] one", path: "Other" });
+    const first = await transport.notes.readBody(other.note_id, { fresh: true });
+    // Another device writes the note after this tab read it.
+    const patch = transport.notes.patchBody.bind(transport.notes);
+    let raced = false;
+    const spy = vi.spyOn(transport.notes, "patchBody").mockImplementation(async (id, input) => {
+      if (!raced && id === other.note_id) {
+        raced = true;
+        await patch(id, {
+          body: "[\u005bPlan]] two",
+          previousSnapshotId: first.snapshotId,
+          opCount: first.opCount + 1,
+        });
+      }
+      return patch(id, input);
+    });
+    await transport.notes.updateMetadata(plan.note_id, { path: "Plan B" });
+    spy.mockRestore();
+    expect((await transport.notes.readBody(other.note_id, { fresh: true })).body).toBe(
+      "[\u005bPlan B]] two",
+    );
   });
 
   it("rewrites links into a folder that moves, and leaves ones that still resolve", async () => {

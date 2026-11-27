@@ -122,11 +122,19 @@ export type SearchResult = {
   readonly complete: boolean;
 };
 
+/** The text of the live notes this session could read, by note id. */
+export type NoteTexts = {
+  readonly bodies: ReadonlyMap<string, string>;
+  /** False when some could not be fetched: links in them are missing. */
+  readonly complete: boolean;
+};
+
 export interface NotesGateway {
   list(opts?: { include_deleted?: boolean }): Promise<ReadonlyArray<NoteMetadata>>;
   search(query: string, limit?: number): Promise<SearchResult>;
   /** Change a note's metadata. A path change also rewrites, in the same
-   *  write, the frontmatter links it would otherwise break. */
+   *  write, the frontmatter links it would otherwise break, and then the
+   *  links in notes' text (see the web transport's `relinkTexts`). */
   updateMetadata(noteId: string, patch: Record<string, unknown>): Promise<NoteMetadata>;
   /**
    * Turn every frontmatter value that is a live note's id into a link to it
@@ -162,6 +170,13 @@ export interface NotesGateway {
   /** Start fetching what a search reads, without waiting for it: called when
    *  search opens, so the first query does not pay for it. */
   prepareSearch(): void;
+  /**
+   * The text of these notes (the live ones the caller lists), for the links
+   * written in them: the bodies search reads, fetched once and kept in memory
+   * for the session, never stored. Only what changed since is fetched again,
+   * and the notes are not listed again for it.
+   */
+  textsForLinks(noteIds: ReadonlyArray<string>): Promise<NoteTexts>;
   createNote(input: CreateNoteInput): Promise<NoteMetadata>;
   /** Write `body` as the new head. Refuses, as a conflict, a base that is no
    *  longer the head. */

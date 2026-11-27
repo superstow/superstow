@@ -1,3 +1,4 @@
+import { useLocation } from "@solidjs/router";
 import {
   createEffect,
   createMemo,
@@ -50,6 +51,7 @@ import { EnvelopeError, type EnvelopeErrorCode } from "@/lib/transport/errors";
 import { loadedLatest } from "@/lib/ui/held-latest";
 import { NoteEditor } from "./NoteEditor";
 import { NoteRightPane } from "./NoteRightPane";
+import { createNoteLinks, linkedHeading } from "./note-links";
 import { UnreadableNote } from "./UnreadableNote";
 
 type ReadErrorKind = "not_found" | "unauthorized" | "decrypt_failed" | "network";
@@ -200,6 +202,19 @@ export function NoteReadView(props: Props) {
   const metadata = createMemo(
     () => notesStore.allNotes().find((n) => n.note_id === props.noteId) ?? null,
   );
+
+  // Links in the text open their note (at its heading, if the link names
+  // one), and an unresolved one makes its note. Arriving by such a link, the
+  // note opens at that heading.
+  const [linkError, setLinkError] = createSignal<string | null>(null);
+  const links = createNoteLinks({
+    noteId: () => props.noteId,
+    path: () => metadata()?.path ?? null,
+    notes: notesStore.liveNotes,
+    create: true,
+    onError: setLinkError,
+  });
+  const openAtHeading = linkedHeading(useLocation().state);
 
   // A trashed note can still be read (the server keeps it for restore) but
   // never written, so an editor over one would fail every save. It is reached
@@ -455,14 +470,29 @@ export function NoteReadView(props: Props) {
                       </span>
                     </>
                   }
+                  links={links}
+                  openAtHeading={openAtHeading}
                   beforeBody={
-                    <NoteProposals
-                      noteId={props.noteId}
-                      body={(liveSnapshot() ?? data()).body}
-                      snapshotId={(liveSnapshot() ?? data()).snapshotId}
-                      canAccept={allSaved()}
-                      onNoteChanged={() => void reloadInPlace()}
-                    />
+                    <>
+                      <Show when={linkError()}>
+                        {(message) => (
+                          <p
+                            class="m-0 mb-4 font-sans text-caption text-warning"
+                            role="alert"
+                            data-testid="note-link-error"
+                          >
+                            {message()}
+                          </p>
+                        )}
+                      </Show>
+                      <NoteProposals
+                        noteId={props.noteId}
+                        body={(liveSnapshot() ?? data()).body}
+                        snapshotId={(liveSnapshot() ?? data()).snapshotId}
+                        canAccept={allSaved()}
+                        onNoteChanged={() => void reloadInPlace()}
+                      />
+                    </>
                   }
                   afterBody={<StructureUnsavedNote why={structureUnsaved()} />}
                   onSavedStateChange={setAllSaved}
