@@ -275,12 +275,16 @@ interface HttpTransportConfig {
   /** Where the device record is kept. Null: nowhere, and shared writes are refused.
    *  Absent: IndexedDB, or null where the browser has none. */
   readonly deviceBackend?: DeviceBackend | null;
+  /** Vault changes heard on the event stream (`Realtime.vaultChangesHeard`), so a
+   *  plain read can reuse the documents until one is. Absent: it never does. */
+  readonly vaultChanges?: () => number | null;
 }
 
 export function createHttpTransport({
   api,
   draftBackend,
   deviceBackend,
+  vaultChanges,
 }: HttpTransportConfig): Transport {
   // The unlocked content key. Private to this closure — never exported, never
   // handed to a caller, and the only copy in the app. Zeroed on lock/replace.
@@ -381,6 +385,7 @@ export function createHttpTransport({
   const vault = createSealedVault({
     api,
     getKey: requireKey,
+    ...(vaultChanges ? { vaultChanges } : {}),
     getAccountId: () => keyAccountId,
     deviceBackend,
     onRecordGone: () => {

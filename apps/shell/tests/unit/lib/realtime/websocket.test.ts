@@ -8,7 +8,8 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WsEvent } from "@/lib/api/types";
-import { wsBackend } from "@/lib/realtime/websocket";
+import { clientIdStore } from "@/lib/client-id";
+import { vaultChangesHeard, wsBackend } from "@/lib/realtime/websocket";
 
 class FakeSocket {
   static all: FakeSocket[] = [];
@@ -125,5 +126,62 @@ describe("websocket replay cursor", () => {
     unsubscribe?.();
     subscribe();
     expect(latest().hello().since_event_id).toBe(0);
+  });
+});
+
+describe("vault changes heard", () => {
+  it("knows nothing before a connection is open", () => {
+    expect(vaultChangesHeard()).toBeNull();
+    unsubscribe = wsBackend(() => undefined);
+    expect(vaultChangesHeard()).toBeNull();
+    latest().fire("open");
+    expect(vaultChangesHeard()).not.toBeNull();
+  });
+
+  it("moves on a vault change or a resync, and on nothing else", () => {
+    subscribe();
+    const start = vaultChangesHeard() as number;
+    latest().frame({ type: "note.updated", note_id: "n1", event_id: 1 });
+    latest().frame({ type: "cursor", event_id: 2 });
+    latest().frame({ type: "proposal.created", proposal: {}, event_id: 3 });
+    expect(vaultChangesHeard()).toBe(start);
+    latest().frame({ type: "vault.changed", event_id: 4 });
+    expect(vaultChangesHeard()).toBe(start + 1);
+    latest().frame({ type: "resync", event_id: 5 });
+    expect(vaultChangesHeard()).toBe(start + 2);
+  });
+
+  it("has moved before any subscriber hears the change", () => {
+    const counts: Array<number | null> = [];
+    unsubscribe = wsBackend(() => counts.push(vaultChangesHeard()));
+    latest().fire("open");
+    const start = vaultChangesHeard() as number;
+    latest().frame({ type: "vault.changed", event_id: 1 });
+    expect(counts).toEqual([start + 1]);
+  });
+
+  it("knows nothing while the connection is down, and moves on a reconnect", () => {
+    subscribe();
+    const before = vaultChangesHeard() as number;
+    latest().fire("close", { code: 1006 });
+    expect(vaultChangesHeard()).toBeNull();
+    vi.advanceTimersByTime(60_000);
+    latest().fire("open");
+    // Whatever was missed meanwhile, the replay may not have arrived yet.
+    expect(vaultChangesHeard()).not.toBeNull();
+    expect(vaultChangesHeard()).not.toBe(before);
+  });
+
+  it("knows nothing once every subscriber has left", () => {
+    subscribe();
+    unsubscribe?.();
+    unsubscribe = null;
+    expect(vaultChangesHeard()).toBeNull();
+  });
+
+  it("knows nothing while the connection speaks for an earlier identity of the tab", () => {
+    subscribe();
+    clientIdStore.reset();
+    expect(vaultChangesHeard()).toBeNull();
   });
 });

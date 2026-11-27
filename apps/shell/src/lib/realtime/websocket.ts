@@ -66,6 +66,26 @@ let reannouncing = false;
  *  resumes. 0 means "replay from the start". Reset whenever the subscribers'
  *  state is: when the last one leaves, and when the tab's identity changes. */
 let lastEventId = 0;
+/** Whether `ws` is open and has said hello: what it is sent from then on
+ *  reaches the subscribers. */
+let live = false;
+/** How many changes to the vault as a whole this tab has been told of: each
+ *  `vault.changed`, each `resync`, and each connection opened, since a
+ *  reconnect may have missed some that its replay has not delivered yet. Only
+ *  ever goes up. */
+let changes = 0;
+
+/**
+ * A count that moves whenever the server may have changed the vault's sealed
+ * documents (folders, rules, bridges, the shared key), or null while this tab
+ * cannot hear it: no connection open, or one still speaking for the tab's
+ * earlier identity. A reader that saw the same number before can reuse what it
+ * read then; on null it has to read again. Moves before any subscriber is told,
+ * so a subscriber that re-reads on the event never gets the earlier read back.
+ */
+export function vaultChangesHeard(): number | null {
+  return live && helloClientId === clientIdStore.get() ? changes : null;
+}
 
 function scheduleReconnect(): void {
   const base = Math.min(BASE_DELAY * 2 ** retryCount, MAX_DELAY);
@@ -80,6 +100,7 @@ function connect(): void {
 
   const socket = new WebSocket(wsUrl());
   ws = socket;
+  live = false;
 
   socket.addEventListener("open", () => {
     retryCount = 0;
@@ -88,6 +109,8 @@ function connect(): void {
     socket.send(
       JSON.stringify({ type: "hello", since_event_id: lastEventId, client_id: helloClientId }),
     );
+    changes++;
+    live = true;
   });
 
   socket.addEventListener("message", (ev) => {
@@ -116,6 +139,8 @@ function connect(): void {
         "type" in raw &&
         KNOWN_TYPES.has((raw as { type: string }).type)
       ) {
+        const type = (raw as { type: string }).type;
+        if (type === "vault.changed" || type === "resync") changes++;
         for (const handler of handlers) handler(raw as WsEvent);
       }
     } catch {
@@ -126,6 +151,7 @@ function connect(): void {
   socket.addEventListener("close", (ev) => {
     if (ws !== socket) return; // superseded
     ws = null;
+    live = false;
     helloClientId = null;
     if (handlers.size === 0) return;
     // 4401/4403: auth failure — reconnecting won't help.
@@ -155,6 +181,7 @@ export const wsBackend: RealtimeBackend = (handler) => {
     }
     const socket = ws;
     ws = null;
+    live = false;
     helloClientId = null;
     reannouncing = false;
     lastEventId = 0;
