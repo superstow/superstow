@@ -29,6 +29,13 @@ body {
   font-size: var(--type-body);
 }
 
+/* A page that scrolls as a whole leaves the room a toast claims (see
+   lib/ui/toast-room) at its end, so its last links and buttons can always be
+   scrolled clear of the toast. Unset, and so nothing, when no toast shows. */
+.room-for-toasts {
+  padding-bottom: var(--toast-room, 0px);
+}
+
 /* Sustained reading: editor body, /privacy paragraphs. */
 .prose {
   font-family: var(--body-font);

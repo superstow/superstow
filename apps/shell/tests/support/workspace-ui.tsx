@@ -37,16 +37,32 @@ export function createWorkspaceUi(): WorkspaceUi {
   };
 }
 
-/** Render inside a WorkspaceUiProvider whose frontmatter and status mounts are real divs. */
+/**
+ * Render inside a WorkspaceUiProvider whose frontmatter and status mounts are
+ * real divs. `drawerMount` is the frontmatter column's stand-in.
+ */
 export function renderWithUi(ui: WorkspaceUi, factory: () => JSX.Element) {
   const mount = document.createElement("div");
   const status = document.createElement("div");
   document.body.append(mount, status);
-  return render(() => (
+  const utils = render(() => (
     <WorkspaceUiProvider
       value={{ ...ui, rightDrawerMount: () => mount, statusMount: () => status }}
     >
       {factory()}
     </WorkspaceUiProvider>
   ));
+  return { ...utils, drawerMount: mount };
+}
+
+/**
+ * The box `el` is laid out in: its nearest ancestor that makes a box of its
+ * own, skipping `display: contents` wrappers. The drawer's pane fills the
+ * frontmatter column only when this is the column itself; any box between
+ * them sizes to the pane's content, and the pane's background stops there.
+ */
+export function layoutParent(el: Element): Element | null {
+  let parent = el.parentElement;
+  while (parent && getComputedStyle(parent).display === "contents") parent = parent.parentElement;
+  return parent;
 }

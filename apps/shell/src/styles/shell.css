@@ -388,6 +388,14 @@
   .app-frame[data-motion="on"][data-frontmatter="open"] .app-frontmatter {
     transition: margin var(--drawer-duration) var(--drawer-easing);
   }
+  /* The toast keeps its corner here, over the end of the page column. The
+     column leaves the room the toasts claim (--toast-room, set by the toast
+     stack while one shows) at the end of its scroll, so its last buttons can
+     always be scrolled clear. Nothing at the top moves. A narrow screen gives
+     up the room on the whole frame instead (below). */
+  .app-frame:not(.app-demo) .app-main {
+    padding-bottom: var(--toast-room, 0px);
+  }
 }
 .app-scrim {
   display: none;
@@ -506,6 +514,14 @@
     border: none;
     padding: 0;
     background: rgba(0, 0, 0, 0.4);
+  }
+  /* A toast spans nearly the whole width here, so whatever sat under it took
+     no taps. The frame gives up the room the toasts claim (--toast-room, set
+     by the toast stack while one shows) and they sit in that strip, clear of
+     every column and drawer. A wide screen keeps the toast in its corner.
+     Not the landing page's demo frame, which is not where the toast sits. */
+  .app-frame:not(.app-demo) {
+    padding-bottom: var(--toast-room, 0px);
   }
 }
 /* Below 360px even the icon pushes a note page's bar past the screen's edge,

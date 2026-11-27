@@ -20,7 +20,7 @@ type RightPaneProps = {
 export function RightPane(props: RightPaneProps) {
   const ui = useWorkspaceUi();
   return (
-    <div class={`bg-sidebar flex flex-col h-full ${props.class ?? ""}`}>
+    <div class={`bg-sidebar flex flex-col h-full ${props.class ?? ""}`} data-testid="right-pane">
       <div class="relative flex items-center gap-1.5 pt-[14px] px-4 pb-[10px]">
         <span class="eyebrow-label">{props.label}</span>
         <Show when={props.info}>

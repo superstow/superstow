@@ -13,7 +13,7 @@ import { BrandLockup } from "@/components/primitives/BrandLockup";
  */
 export function AuthFrame(props: { children: JSX.Element }) {
   return (
-    <main class="min-h-screen bg-page text-fg flex">
+    <main class="room-for-toasts min-h-screen bg-page text-fg flex">
       {/* Left half: a larger wordmark above the centred credential block. */}
       <div class="flex-1 flex flex-col items-center justify-center min-h-screen px-8 py-12">
         <div class="w-full max-w-[380px]">
