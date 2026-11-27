@@ -24,4 +24,8 @@ export interface Realtime {
   /** Subscribe to the event stream. Returns an unsubscribe — call it from
    *  `onCleanup` so the listener doesn't outlive its surface. */
   subscribeToEvents(handler: WsEventHandler): () => void;
+  /** A count that moves whenever the server may have changed the vault's sealed
+   *  documents, or null while this tab cannot hear that. Equal to an earlier
+   *  answer: nothing has changed them since. */
+  vaultChangesHeard(): number | null;
 }

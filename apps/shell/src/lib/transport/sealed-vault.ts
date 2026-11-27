@@ -189,6 +189,9 @@ const raises = (from: Access | undefined, to: Access) => RANK[to] > RANK[from ??
  *  means another writer landed in between; three in a row is not contention
  *  a person can see, it is something wrong. */
 const MAX_ATTEMPTS = 3;
+/** How long a plain read may reuse the documents with nothing announced since:
+ *  a stream that is open but has stopped delivering does not keep them forever. */
+const DOCS_REUSE_MS = 5 * 60_000;
 
 const DOC_NAMES = ["folders", "access_rules", "shared_rules", "bridges"] as const;
 
@@ -321,6 +324,10 @@ interface SealedVaultDeps {
    *  from or written to the record meanwhile. False: this forgets its copy at once,
    *  and locks if unlocked. */
   readonly onForgottenElsewhere?: () => boolean;
+  /** A count that moves whenever the server may have changed the documents, or
+   *  null while nobody can say (see `Realtime.vaultChangesHeard`). Absent: every
+   *  plain read fetches them. */
+  readonly vaultChanges?: () => number | null;
 }
 
 /**
@@ -412,6 +419,7 @@ export function createSealedVault({
   deviceBackend,
   onRecordGone = () => undefined,
   onForgottenElsewhere = () => false,
+  vaultChanges = () => null,
 }: SealedVaultDeps) {
   let notes = new Map<string, OpenNote>();
   let notesLoaded = false;
@@ -420,6 +428,13 @@ export function createSealedVault({
   let rules: Doc<ReadonlyArray<FolderSetting>> = { version: 0, value: [] };
   let bridgesDoc: Doc<BridgesDoc> = { version: 0, value: EMPTY_BRIDGES };
   let docsLoaded = false;
+  // The last complete read of the documents: the vault changes heard when it was
+  // asked for, and when. A plain read reuses it while that count has not moved.
+  // Null: nothing to reuse.
+  let docsRead: { readonly heard: number; readonly at: number } | null = null;
+  // Moved as each write starts and ends, and on lock. A read that overlaps one
+  // may land after what it wrote, or belong to the vault before, and is not reused.
+  let writeMark = 0;
   // Documents the last read of a write that only reduces sharing could not open.
   // Their value and version above are not current: nothing may plan from them.
   let unreadable: ReadonlyMap<VaultDocName, Error> = new Map();
@@ -818,6 +833,22 @@ export function createSealedVault({
    * the write. A server's junk can then cost only what needs that document.
    */
   async function refreshDocs(lenient = false): Promise<void> {
+    // Taken before the request, so a change announced while it is on its way
+    // leaves this read not to be reused.
+    const asked = { heard: vaultChanges(), at: Date.now(), writes: writeMark };
+    try {
+      await readDocsNow(lenient);
+    } catch (err) {
+      docsRead = null;
+      throw err;
+    }
+    docsRead =
+      docsLoaded && unreadable.size === 0 && asked.heard !== null && asked.writes === writeMark
+        ? { heard: asked.heard, at: asked.at }
+        : null;
+  }
+
+  async function readDocsNow(lenient: boolean): Promise<void> {
     // The notes too, the first time: the check below reads the keys they
     // name, and after an unlock nothing may have been listed yet.
     const [docs, account] = await Promise.all([
@@ -941,6 +972,29 @@ export function createSealedVault({
   // state as it is now, not join a read that is already on its way.
   const readNotes = coalesce(refreshNotes);
   const readDocs = coalesce(() => refreshDocs());
+
+  /**
+   * The documents for a plain read, which shows them or decides from them what
+   * to show, and writes nothing. Fetched again only when the server may have
+   * changed them since the last read: every change is a batch, and every batch
+   * is announced as `vault.changed`, except to the tab that wrote it, whose own
+   * write leaves nothing to reuse. A write reads them afresh inside the lock
+   * whatever this holds.
+   *
+   * The device record is still synced, as a read would: it is local, and not
+   * announced. That retries a record that would not save, and picks up what
+   * another tab wrote to it without a batch, such as a Disconnect.
+   */
+  async function docsForReading(): Promise<void> {
+    const heard = vaultChanges();
+    const reusable =
+      docsRead !== null &&
+      heard !== null &&
+      docsRead.heard === heard &&
+      Date.now() - docsRead.at < DOCS_REUSE_MS;
+    if (!reusable) return readDocs();
+    await syncRecord();
+  }
 
   async function ensureLoaded(fresh: boolean, lenient = false): Promise<void> {
     // Both finish before either's failure is thrown: inside the lock, a read left
@@ -1991,6 +2045,7 @@ export function createSealedVault({
     };
     return navigator.locks.request(`superstow-sharing-${account ?? ""}`, async () => {
       deadline = Date.now() + SHARING_WRITE_BUDGET_MS;
+      writeMark++;
       try {
         granted?.();
         still();
@@ -2000,6 +2055,10 @@ export function createSealedVault({
       } catch (err) {
         throw asApiError(err);
       } finally {
+        // The server does not announce this tab's own writes to it, and one whose
+        // answer was lost may have landed: the next plain read fetches again.
+        writeMark++;
+        docsRead = null;
         // Whatever stopped it, what it learned is kept.
         await flushRecord();
       }
@@ -2213,9 +2272,10 @@ export function createSealedVault({
    *  server served from an older copy share a note. */
   async function reconcileAccess(): Promise<void> {
     if (!notesLoaded) return;
-    // Against the rules as they are now, never a copy that may be stale. A
-    // shared read still started after this was asked for.
-    await readDocs();
+    // Against the rules as they are now, never a copy that may be stale: one read
+    // since the last change announced, or a shared read still started after this
+    // was asked for. Whatever this finds, the write re-reads inside the lock.
+    await docsForReading();
     // O1, R: rules that may be a replay move nothing, not even toward private.
     if (gate.blocked()) return;
     // Only what `commit` would write unasked: moves toward private.
@@ -2298,7 +2358,7 @@ export function createSealedVault({
     noRecordMessage,
 
     async sharingBlocked(): Promise<SharingBlocked> {
-      await readDocs().catch(() => undefined);
+      await docsForReading().catch(() => undefined);
       const code = gate.blocked()?.code;
       if (code === "no_record") return recordWaiting() ? "record_waiting" : "no_record";
       return code === "older_key" || gate.isUnopenable() ? "older_key" : null;
@@ -2326,12 +2386,12 @@ export function createSealedVault({
     },
 
     async listFolders(opts?: { include_deleted?: boolean }): Promise<ReadonlyArray<Folder>> {
-      await readDocs();
+      await docsForReading();
       return opts?.include_deleted ? folders.value : folders.value.filter((f) => !f.deleted_at);
     },
 
     async listRules(): Promise<ReadonlyArray<FolderSetting>> {
-      await readDocs();
+      await docsForReading();
       return rules.value;
     },
 
@@ -2431,6 +2491,8 @@ export function createSealedVault({
       folders = { version: 0, value: [] };
       rules = { version: 0, value: [] };
       docsLoaded = false;
+      docsRead = null;
+      writeMark++;
       unreadable = new Map();
       served.clear();
       lastStored.clear();

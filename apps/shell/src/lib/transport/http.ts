@@ -275,12 +275,16 @@ interface HttpTransportConfig {
   /** Where the device record is kept. Null: nowhere, and shared writes are refused.
    *  Absent: IndexedDB, or null where the browser has none. */
   readonly deviceBackend?: DeviceBackend | null;
+  /** Vault changes heard on the event stream (`Realtime.vaultChangesHeard`), so a
+   *  plain read can reuse the documents until one is. Absent: it never does. */
+  readonly vaultChanges?: () => number | null;
 }
 
 export function createHttpTransport({
   api,
   draftBackend,
   deviceBackend,
+  vaultChanges,
 }: HttpTransportConfig): Transport {
   // The unlocked content key. Private to this closure — never exported, never
   // handed to a caller, and the only copy in the app. Zeroed on lock/replace.
@@ -381,6 +385,7 @@ export function createHttpTransport({
   const vault = createSealedVault({
     api,
     getKey: requireKey,
+    ...(vaultChanges ? { vaultChanges } : {}),
     getAccountId: () => keyAccountId,
     deviceBackend,
     onRecordGone: () => {
@@ -1119,7 +1124,10 @@ export function createHttpTransport({
   const proposals = {
     async list(status: "pending" | "resolved") {
       // Documents first: a list of them newer than the rows could call a row behind
-      // that was settled and rotated past since. An accept asks again inside the lock.
+      // that was settled and rotated past since. They are current as of the last
+      // change the event stream announced, so for a moment after another device's
+      // rotation a row kept behind can show as not. An accept asks again inside the
+      // lock, on a fresh read.
       if (status === "pending") await vault.sharingBlocked();
       // Whether a proposal is behind is this page's word, and never the server's.
       const rows = (await api.proposals.list(status)).map(({ kept_behind: _, ...row }) =>
