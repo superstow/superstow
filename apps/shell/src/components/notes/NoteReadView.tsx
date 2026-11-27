@@ -25,7 +25,9 @@ import { structureOverLimit } from "@/lib/notes/note-limits";
 import { withLeaf } from "@/lib/notes/paths";
 import {
   applyNoteMetadata,
+  applyPathChanges,
   clearNoteOverlay,
+  clearNoteOverlays,
   createNotesStore,
   enableNotesOnClient,
   refetchNotes,
@@ -311,10 +313,14 @@ export function NoteReadView(props: Props) {
     if (!current) return;
     const nextPath = withLeaf(current.path ?? null, nextLeaf);
     if (validatePath(nextPath).length > 0) return;
-    applyNoteMetadata(props.noteId, { path: nextPath });
+    // Links to it from other notes follow, on screen as in the write.
+    const overlaid = applyPathChanges(
+      notesStore.allNotes(),
+      new Map([[props.noteId, { path: nextPath }]]),
+    );
     void transport.notes
       .updateMetadata(props.noteId, { path: nextPath })
-      .catch(() => clearNoteOverlay(props.noteId));
+      .catch(() => clearNoteOverlays(overlaid));
   }
 
   return (

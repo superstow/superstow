@@ -140,6 +140,90 @@ describe("sealed metadata", () => {
     }
   });
 
+  it("rewrites the frontmatter links a rename breaks, in the same batch", async () => {
+    const plan = await transport.notes.createNote({ body: "a", path: "Launch plan" });
+    const pricing = await transport.notes.createNote({
+      body: "b",
+      path: "Pricing",
+      frontmatter: { project: "[\u005bLaunch plan#Goals|the plan]]", status: "draft" },
+    });
+    const still = await transport.notes.createNote({
+      body: "c",
+      path: "Other",
+      frontmatter: { project: "[\u005bNowhere]]" },
+    });
+
+    const before = batches(server).length;
+    await transport.notes.updateMetadata(plan.note_id, { path: "Go-live plan" });
+    expect(batches(server).length - before).toBe(1);
+
+    const byId = new Map((await transport.notes.list()).map((n) => [n.note_id, n]));
+    expect(byId.get(pricing.note_id)?.frontmatter).toEqual({
+      project: "[\u005bGo-live plan#Goals|the plan]]",
+      status: "draft",
+    });
+    expect(byId.get(still.note_id)?.frontmatter).toEqual({ project: "[\u005bNowhere]]" });
+  });
+
+  it("rewrites links into a folder that moves, and leaves ones that still resolve", async () => {
+    await transport.notes.createNote({ body: "root", path: "Plan" });
+    await transport.notes.createNote({ body: "a", path: "work/Plan" });
+    await transport.notes.createNote({ body: "u", path: "work/Unique" });
+    const r = await transport.notes.createNote({
+      body: "r",
+      path: "home/R",
+      frontmatter: { project: "[\u005bwork/Plan]]", related: ["[\u005bUnique]]"] },
+    });
+
+    await transport.folders.dirs.move("work", "jobs");
+
+    const after = (await transport.notes.list()).find((n) => n.note_id === r.note_id);
+    expect(after?.frontmatter).toEqual({
+      project: "[\u005bjobs/Plan]]",
+      related: ["[\u005bUnique]]"],
+    });
+  });
+
+  it("keeps a link on its note when a restore would take its name", async () => {
+    const root = await transport.notes.createNote({ body: "root", path: "Plan" });
+    await transport.notes.createNote({ body: "deep", path: "work/Plan" });
+    await transport.notes.delete(root.note_id);
+    const r = await transport.notes.createNote({
+      body: "r",
+      path: "home/R",
+      frontmatter: { project: "[\u005bPlan]]" },
+    });
+
+    await transport.notes.restore(root.note_id);
+
+    const after = (await transport.notes.list()).find((n) => n.note_id === r.note_id);
+    expect(after?.frontmatter).toEqual({ project: "[\u005bwork/Plan]]" });
+  });
+
+  it("turns frontmatter ids of live notes into links by name, once", async () => {
+    const plan = await transport.notes.createNote({ body: "a", path: "Launch plan" });
+    const gone = await transport.notes.createNote({ body: "g", path: "Gone" });
+    await transport.notes.delete(gone.note_id);
+    const pricing = await transport.notes.createNote({
+      body: "b",
+      path: "Pricing",
+      frontmatter: { project: plan.note_id, related: [plan.note_id, "x"], parent: gone.note_id },
+    });
+
+    expect(await transport.notes.migrateIdLinks()).toBe(true);
+    const after = (await transport.notes.list()).find((n) => n.note_id === pricing.note_id);
+    expect(after?.frontmatter).toEqual({
+      project: "[\u005bLaunch plan]]",
+      related: ["[\u005bLaunch plan]]", "x"],
+      parent: gone.note_id,
+    });
+
+    const before = batches(server).length;
+    expect(await transport.notes.migrateIdLinks()).toBe(false);
+    expect(server.stored()).not.toContain("Launch plan");
+    expect(batches(server).length - before).toBeLessThanOrEqual(1);
+  });
+
   it("refuses a move onto an occupied folder the way the server used to", async () => {
     await transport.notes.createNote({ body: "a", path: "work/plan" });
     await transport.notes.createNote({ body: "b", path: "home/list" });

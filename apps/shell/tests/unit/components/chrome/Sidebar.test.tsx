@@ -163,6 +163,63 @@ describe("Sidebar", () => {
     });
   });
 
+  it("keeps a link to a renamed note pointing at it", async () => {
+    const ref = store.notes.get("note-001");
+    if (!ref) throw new Error("seed changed");
+    ref.frontmatter = { project: "[\u005bmock-layer#Why|the pattern]]" };
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+
+    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Rename/i }));
+    const input = await screen.findByTestId("rename-input");
+    fireEvent.input(input, { target: { value: "layered mocks" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(
+      () =>
+        expect(store.notes.get("note-001")?.frontmatter).toEqual({
+          project: "[\u005blayered mocks#Why|the pattern]]",
+        }),
+      { timeout: 3000 },
+    );
+  });
+
+  it("keeps a link pointing at a note moved through the picker, on screen at once", async () => {
+    const ref = store.notes.get("note-001");
+    if (!ref) throw new Error("seed changed");
+    ref.frontmatter = { project: "[\u005bdecisions/mock-layer]]" };
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+    // The write is held, so what the store shows is the overlay.
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    const real = transport.notes.updateMetadata.bind(transport.notes);
+    vi.spyOn(transport.notes, "updateMetadata").mockImplementation(async (id, patch) => {
+      await held;
+      return real(id, patch);
+    });
+    const { createNotesStore } = await import("@/lib/notes/store");
+    const { createRoot } = await import("solid-js");
+    const view = createRoot(() => createNotesStore());
+
+    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Move to…" }));
+    fireEvent.click(await screen.findByTestId("move-to-option-captures"));
+
+    await waitFor(() =>
+      expect(view.allNotes().find((n) => n.note_id === "note-001")?.frontmatter).toEqual({
+        project: "[\u005bmock-layer]]",
+      }),
+    );
+    release();
+    await waitFor(() =>
+      expect(store.notes.get("note-001")?.frontmatter).toEqual({ project: "[\u005bmock-layer]]" }),
+    );
+  });
+
   it("refuses a / typed into the rename box, and one pasted in", async () => {
     const before = store.notes.get("note-002")?.path;
     renderAt("/welcome", () => <Sidebar />);
@@ -222,12 +279,12 @@ describe("Sidebar", () => {
   });
 
   it("surfaces danglers in a dialog when deleting a referenced note", async () => {
-    // Make note-001 reference note-002, so deleting note-002 would dangle it.
+    // Make note-001 link to note-002, so deleting note-002 would dangle it.
     const ref = store.notes.get("note-001");
     if (ref) {
       store.notes.set("note-001", {
         ...ref,
-        frontmatter: { ...ref.frontmatter, supersedes: "note-002" },
+        frontmatter: { ...ref.frontmatter, supersedes: "[\u005bmock-layer]]" },
       });
     }
     renderAt("/welcome", () => <Sidebar />);

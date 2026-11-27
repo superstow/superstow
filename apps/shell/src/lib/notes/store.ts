@@ -1,8 +1,10 @@
 import { createEffect, createMemo, createResource, createSignal, type Resource } from "solid-js";
 import { isServer } from "solid-js/web";
 import type { NoteMetadata } from "@/lib/api/types";
+import { planIdLinkMigration, planLinkRewrites } from "@/lib/notes/links";
 import { realtime } from "@/lib/realtime";
 import { transport } from "@/lib/transport";
+import { TransportLockedError } from "@/lib/transport/errors";
 import { heldLatest } from "@/lib/ui/held-latest";
 
 /**
@@ -123,10 +125,37 @@ function listForGeneration(generation: number): Promise<ReadonlyArray<NoteMetada
   const entry = { generation, list };
   shared = entry;
   // A failed list is not cached: the next mount or refetch tries again.
-  list.catch(() => {
+  list.then(migrateIdLinks, () => {
     if (shared === entry) shared = null;
   });
   return list;
+}
+
+/**
+ * The move from frontmatter links by id to links by name, run once a list of
+ * an unlocked vault has landed and holds a value that is a live note's id.
+ * The transport plans it again against the notes as they are, so another tab
+ * running it too writes once. A run that wrote is looked at again on the next
+ * list, in case a note was left out; one that wrote nothing, or failed, is not
+ * tried again until the vault is next unlocked (`resetNotesStore`).
+ */
+let idLinks: { state: "idle" | "running" | "done" } = { state: "idle" };
+
+function migrateIdLinks(notes: ReadonlyArray<NoteMetadata>): void {
+  if (idLinks.state !== "idle") return;
+  const planned = planIdLinkMigration(notes);
+  if (planned.size === 0) return;
+  const run = idLinks;
+  run.state = "running";
+  transport.notes.migrateIdLinks().then(
+    (wrote) => {
+      run.state = wrote ? "idle" : "done";
+      if (wrote) for (const noteId of planned.keys()) scheduleReconcile(noteId);
+    },
+    (err: unknown) => {
+      run.state = err instanceof TransportLockedError ? "idle" : "done";
+    },
+  );
 }
 
 export type NotesResource = Resource<ReadonlyArray<NoteMetadata>>;
@@ -235,13 +264,48 @@ export function applyNoteMetadata(noteId: string, patch: Partial<NoteMetadata>):
  * would wipe the whole overlay).
  */
 export function clearNoteOverlay(noteId: string): void {
+  clearNoteOverlays([noteId]);
+}
+
+/** `clearNoteOverlay` for several notes at once. */
+export function clearNoteOverlays(noteIds: Iterable<string>): void {
   if (isServer) return;
   setOverlay((prev) => {
-    if (!prev.has(noteId)) return prev;
+    let next: Map<string, Partial<NoteMetadata>> | null = null;
+    for (const noteId of noteIds) {
+      if (!prev.has(noteId)) continue;
+      next ??= new Map(prev);
+      next.delete(noteId);
+    }
+    return next ?? prev;
+  });
+}
+
+/**
+ * Overlay a change of paths, with the frontmatter link rewrites the transport
+ * writes alongside it (see `planLinkRewrites`), so a link to a renamed or
+ * moved note keeps working on screen before the write lands. Returns every
+ * note overlaid, for `clearNoteOverlays` when the write fails.
+ */
+export function applyPathChanges(
+  notes: ReadonlyArray<NoteMetadata>,
+  changes: ReadonlyMap<string, Partial<Pick<NoteMetadata, "path" | "unfiled_name">>>,
+): string[] {
+  if (isServer) return [];
+  const after = notes.map((n) => {
+    const change = changes.get(n.note_id);
+    return change ? { ...n, ...change } : n;
+  });
+  const rewrites = planLinkRewrites(notes, after);
+  setOverlay((prev) => {
     const next = new Map(prev);
-    next.delete(noteId);
+    for (const [noteId, change] of changes) next.set(noteId, { ...next.get(noteId), ...change });
+    for (const [noteId, frontmatter] of rewrites) {
+      next.set(noteId, { ...next.get(noteId), frontmatter });
+    }
     return next;
   });
+  return [...new Set([...changes.keys(), ...rewrites.keys()])];
 }
 
 /**
@@ -265,6 +329,7 @@ export function refetchNotes(): void {
  */
 export function resetNotesStore(): void {
   shared = null;
+  idLinks = { state: "idle" };
   setEnabled(false);
   setRefetchTrigger(0);
   setOverlay(new Map());

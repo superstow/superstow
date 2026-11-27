@@ -4,7 +4,9 @@ import { clientIdStore } from "@/lib/client-id";
 import {
   _resetNotesStoreForTests,
   applyNoteMetadata,
+  applyPathChanges,
   clearNoteOverlay,
+  clearNoteOverlays,
   createNotesStore,
   enableNotesOnClient,
   refetchNotes,
@@ -14,6 +16,7 @@ import { _resetMockBusForTests, publish as publishWs } from "@/lib/realtime/bus"
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { seed } from "../../../support/fake-transport";
+import { store as fakeStore } from "../../../support/fake-transport/store";
 import { unlockForTest } from "../../../support/unlock";
 
 beforeEach(async () => {
@@ -255,5 +258,62 @@ describe("notes store - shared and debounced reads", () => {
       dispose();
     });
     expect(listSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("notes store - links by id become links by name", () => {
+  it("rewrites a frontmatter id of a live note once the list lands, then stops", async () => {
+    const note = fakeStore.notes.get("note-002");
+    if (!note) throw new Error("seed changed");
+    note.frontmatter = { ...note.frontmatter, project: "note-003", parent: "note-gone" };
+    const migrate = vi.spyOn(transport.notes, "migrateIdLinks");
+
+    const { store, dispose } = await loadedStore();
+    await vi.waitFor(
+      () =>
+        expect(store.allNotes().find((n) => n.note_id === "note-002")?.frontmatter.project).toBe(
+          "[[superstow-mvp]]",
+        ),
+      { timeout: 3000 },
+    );
+    expect(store.allNotes().find((n) => n.note_id === "note-002")?.frontmatter.parent).toBe(
+      "note-gone",
+    );
+    refetchNotes();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(migrate).toHaveBeenCalledTimes(1);
+    dispose();
+  });
+
+  it("does nothing when no value is a note's id", async () => {
+    const migrate = vi.spyOn(transport.notes, "migrateIdLinks");
+    const { dispose } = await loadedStore();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(migrate).not.toHaveBeenCalled();
+    dispose();
+  });
+});
+
+describe("notes store - path changes keep links", () => {
+  it("overlays the link rewrites a move causes, and takes them back on failure", async () => {
+    const note = fakeStore.notes.get("note-002");
+    if (!note) throw new Error("seed changed");
+    note.frontmatter = { project: "[[projects/superstow-mvp|MVP]]" };
+    const { store, dispose } = await loadedStore();
+
+    const overlaid = applyPathChanges(
+      store.allNotes(),
+      new Map([["note-003", { path: "work/superstow-mvp" }]]),
+    );
+    expect(overlaid.sort()).toEqual(["note-002", "note-003"]);
+    expect(store.allNotes().find((n) => n.note_id === "note-002")?.frontmatter).toEqual({
+      project: "[[superstow-mvp|MVP]]",
+    });
+
+    clearNoteOverlays(overlaid);
+    expect(store.allNotes().find((n) => n.note_id === "note-002")?.frontmatter).toEqual({
+      project: "[[projects/superstow-mvp|MVP]]",
+    });
+    dispose();
   });
 });

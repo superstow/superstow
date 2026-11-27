@@ -60,8 +60,8 @@ import {
   withLeaf,
 } from "@/lib/notes/paths";
 import {
-  applyNoteMetadata,
-  clearNoteOverlay,
+  applyPathChanges,
+  clearNoteOverlays,
   createNotesStore,
   enableNotesOnClient,
   refetchNotes,
@@ -644,10 +644,13 @@ export function Sidebar(props: Props) {
       setMutationError(errors[0]?.reason ?? null);
       return;
     }
-    applyNoteMetadata(noteId, {
-      path: next,
-      ...(next === null ? { unfiled_name: noteDisplayName(note) } : {}),
-    });
+    // The links the move would break are rewritten with it, here as in the write.
+    const overlaid = applyPathChanges(
+      store.allNotes(),
+      new Map([
+        [noteId, { path: next, ...(next === null ? { unfiled_name: noteDisplayName(note) } : {}) }],
+      ]),
+    );
     revealFolder(targetFolder);
     try {
       await transport.notes.updateMetadata(noteId, { path: next });
@@ -655,7 +658,7 @@ export function Sidebar(props: Props) {
       // realtime reconcile handles other tabs. Keeps the move flash-free.
       announceMove(effect, next ?? noteDisplayName(note), targetFolder);
     } catch (err) {
-      clearNoteOverlay(noteId);
+      clearNoteOverlays(overlaid);
       refetchNotes();
       setMutationError(messageFor(err, "Move failed."));
     }
@@ -735,7 +738,10 @@ export function Sidebar(props: Props) {
         to: rewriteDescendantPath(n.path, srcPath, newFolderPath),
       }))
       .filter((m) => m.to !== m.from);
-    for (const m of moves) applyNoteMetadata(m.noteId, { path: m.to });
+    const overlaid = applyPathChanges(
+      store.allNotes(),
+      new Map(moves.map((m) => [m.noteId, { path: m.to }])),
+    );
     // Show it where it landed: a drop into a closed folder otherwise looks
     // like the folder vanished.
     moveOpenFolders(srcPath, newFolderPath);
@@ -751,7 +757,7 @@ export function Sidebar(props: Props) {
       void refetchFolders();
       announceMove(effect, newFolderPath, targetFolder);
     } catch (err) {
-      for (const m of moves) clearNoteOverlay(m.noteId);
+      clearNoteOverlays(overlaid);
       moveOpenFolders(newFolderPath, srcPath);
       moveFolderBookmarks(newFolderPath, srcPath);
       void refetchFolders();
