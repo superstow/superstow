@@ -486,12 +486,15 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
             aria-label="Frontmatter"
             onClick={() => ui?.toggleInfo()}
             title={`${ui?.infoOpen() ? "Hide" : "Show"} frontmatter (${displayCombo("Shift+Mod+\\")})`}
-            class="review-fm-toggle"
+            class="review-fm-toggle aria-pressed:bg-accent-soft aria-pressed:text-accent-ink aria-pressed:hover:bg-accent-soft aria-pressed:hover:text-accent-ink"
             data-testid="edit-frontmatter"
           >
             {/* It toggles the frontmatter pane; the body is editable in place.
                 A narrow screen shows only the top bar toggle's icon (shell.css),
-                so the label keeps the name. */}
+                so the label keeps the name. Pressed, it takes the Changes and
+                Result toggles' look (the class above), held through hover
+                since a phone keeps :hover on a tapped button; so on a desktop,
+                hovering a pressed toggle shows no hover change, as with those. */}
             <span
               aria-hidden="true"
               class={`review-fm-toggle__icon ${ui?.infoOpen() ? "i-iconoir-fast-arrow-right" : "i-iconoir-fast-arrow-left"} icon-md`}
