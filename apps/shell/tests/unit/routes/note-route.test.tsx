@@ -8,11 +8,11 @@ import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { markNewNote } from "@/lib/notes/new-note";
-import { _resetNotesStoreForTests } from "@/lib/notes/store";
+import { _resetNotesStoreForTests, refetchNotes } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import NoteRoute from "@/routes/(app)/notes/[id]";
-import { seed } from "../../support/fake-transport";
+import { seed, store } from "../../support/fake-transport";
 import { lockForTest, unlockForTest } from "../../support/unlock";
 
 beforeEach(async () => {
@@ -95,5 +95,40 @@ describe("note route", () => {
     const title = await screen.findByTestId("note-title", {}, { timeout: 3000 });
     await waitFor(() => expect(surfaceText()).toContain("First capture body"));
     expect(document.activeElement).not.toBe(title);
+  });
+
+  /** Type `value` into the title of the open note and press Enter. */
+  async function retitle(value: string) {
+    const title = (await screen.findByTestId(
+      "note-title",
+      {},
+      { timeout: 3000 },
+    )) as HTMLInputElement;
+    await waitFor(() => expect(title.value).not.toBe(""));
+    title.focus();
+    fireEvent.input(title, { target: { value } });
+    fireEvent.keyDown(title, { key: "Enter" });
+    return title;
+  }
+
+  it("refuses a title holding a character links use, and keeps what was typed", async () => {
+    renderRoute("/notes/note-001");
+    const title = await retitle("Plan #2");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/used for links between notes/);
+    expect(title.value).toBe("Plan #2");
+    expect(store.notes.get("note-001")?.path).toBe("captures/2026-05-16");
+  });
+
+  it("refuses a title another note in the folder already has, ignoring case", async () => {
+    await transport.notes.createNote({ body: "", path: "captures/Taken" });
+    refetchNotes();
+    renderRoute("/notes/note-001");
+    await retitle("taken");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "A note named \u201ctaken\u201d is already there.",
+    );
+    expect(store.notes.get("note-001")?.path).toBe("captures/2026-05-16");
   });
 });

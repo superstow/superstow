@@ -645,6 +645,92 @@ describe("Sidebar", () => {
 
   /* ── 04c: drag-and-drop / paste-move reorg ── */
 
+  /** Rename a note row through its menu, typing `value` and pressing Enter. */
+  const renameNote = async (row: string, value: string) => {
+    fireEvent.contextMenu(rowButton(row), { clientX: 100, clientY: 100 });
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Rename/i }));
+    const input = await screen.findByTestId("rename-input");
+    fireEvent.input(input, { target: { value } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    return input;
+  };
+
+  it("refuses a name holding a character links use, saying why beside the box", async () => {
+    const before = store.notes.get("note-002")?.path;
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+
+    const input = await renameNote("mock-layer", "Plan #2");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/used for links between notes/);
+    expect(input).toBeInTheDocument();
+    expect(store.notes.get("note-002")?.path).toBe(before);
+  });
+
+  it("refuses a rename onto a name another note has in the folder, ignoring case", async () => {
+    await transport.notes.createNote({ body: "", path: "decisions/Other" });
+    refetchNotes();
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("Other")).toBeInTheDocument(), { timeout: 3000 });
+
+    await renameNote("mock-layer", "other");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "A note named \u201cother\u201d is already there.",
+    );
+    expect(store.notes.get("note-002")?.path).toBe("decisions/mock-layer");
+  });
+
+  it("refuses a move onto a path another note has, ignoring case", async () => {
+    await transport.notes.createNote({ body: "", path: "captures/Mock-Layer" });
+    refetchNotes();
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("Mock-Layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Move to…" }));
+    fireEvent.click(await screen.findByTestId("move-to-option-captures"));
+
+    expect(
+      await screen.findByText("A note named \u201cmock-layer\u201d is already there."),
+    ).toBeInTheDocument();
+    expect(store.notes.get("note-002")?.path).toBe("decisions/mock-layer");
+  });
+
+  it("refuses a folder rename that lands a note on another's path, ignoring case", async () => {
+    await transport.notes.createNote({ body: "", path: "Choices/mock-layer" });
+    refetchNotes();
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    await renameFolder("decisions", "choices");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/already there/);
+    expect(store.notes.get("note-002")?.path).toBe("decisions/mock-layer");
+  });
+
+  it("refuses naming Unfiled where a note it would file is already", async () => {
+    const loose = await transport.notes.createNote({ body: "x" });
+    const kept = store.notes.get(loose.note_id);
+    if (!kept) throw new Error("not made");
+    kept.unfiled_name = "Plan";
+    await transport.notes.createNote({ body: "", path: "Inbox/plan" });
+    refetchNotes();
+    renderAt("/welcome", () => <Sidebar />);
+    fireEvent.contextMenu(await waitFor(() => rowButton("Unfiled"), { timeout: 3000 }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
+    const input = await screen.findByRole("textbox");
+    fireEvent.input(input, { target: { value: "Inbox" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/already there/);
+    expect(store.notes.get(loose.note_id)?.path).toBeNull();
+  });
+
   /* ── Move to… ─────────────────────────────────────────────────────────────
    *
    * Replaces Cut/Paste, which only ever worked on folders: Cut on a note put

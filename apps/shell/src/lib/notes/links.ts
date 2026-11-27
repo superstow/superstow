@@ -94,6 +94,20 @@ export function formatLink(
   return `[[${target}${heading}${shown}]]`;
 }
 
+/** The characters link syntax uses, which a note's name cannot hold: a name
+ *  with one could never be linked to. */
+const LINK_SYNTAX = /[[\]#|^]/;
+
+/** Why a name holding link syntax is refused. */
+export const NAME_HAS_LINK_SYNTAX =
+  "A name can't contain [ ] # | or ^. They're used for links between notes.";
+
+/** Why a note can't be given `name`, or null when it can. Only what a person
+ *  names a note is checked: an existing or imported name stays as it is. */
+export function nameRefusal(name: string): string | null {
+  return LINK_SYNTAX.test(name) ? NAME_HAS_LINK_SYNTAX : null;
+}
+
 /** A link found in frontmatter, and the key it is under. */
 export type FrontmatterLink = { readonly key: string; readonly link: Link };
 
@@ -164,6 +178,35 @@ export function linkIndex(notes: ReadonlyArray<LinkNote>): LinkIndex {
   const index: LinkIndex = { byPath, byName, byRootName, byId };
   indexes.set(notes, index);
   return index;
+}
+
+/**
+ * The first new path in `moves` (note id to path) that another live note in
+ * `notes` already has, or that two of the moving notes would share, or null
+ * when every one is free. Matched ignoring case, the way links resolve, since
+ * two notes at one path make a link to it ambiguous. A note moving away frees
+ * its path, and a move to no path (Unfiled) is never refused.
+ */
+export function takenPath(
+  notes: ReadonlyArray<LinkNote>,
+  moves: ReadonlyMap<string, string | null>,
+): string | null {
+  const { byPath } = linkIndex(notes);
+  const landing = new Set<string>();
+  for (const [noteId, path] of moves) {
+    if (path === null) continue;
+    const key = path.toLowerCase();
+    if (landing.has(key)) return path;
+    landing.add(key);
+    const there = byPath.get(key);
+    if (there?.some((n) => n.note_id !== noteId && !moves.has(n.note_id))) return path;
+  }
+  return null;
+}
+
+/** Why a note can't take `path`: another note is already there. */
+export function noteAlreadyThere(path: string): string {
+  return `A note named \u201c${displayNameFromPath(path) ?? path}\u201d is already there.`;
 }
 
 /** Where a note sits for the tie-break: its path, or its name at the root. */

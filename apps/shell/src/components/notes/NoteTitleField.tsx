@@ -6,8 +6,10 @@ type Props = {
   /** The note's display name (the path's trailing segment); null = untitled. */
   name: string | null;
   /** Commit a new leaf name (null clears it). The caller reconstructs the full
-   *  path (preserving the parent folder) and validates it. */
-  onCommit: (next: string | null) => void;
+   *  path (preserving the parent folder) and validates it, returning why the
+   *  name is refused, shown under the field, or null when the rename goes
+   *  ahead. */
+  onCommit: (next: string | null) => string | null;
   /** Focus the field with its text selected on mount, for a note just made. */
   autofocus?: boolean;
   /** After Enter commits the name, unless the field kept focus for an error. */
@@ -44,14 +46,16 @@ export function NoteTitleField(props: Props) {
     }
     // A leaf is one path segment — reject separators here; the caller does the
     // full-path validation after reattaching the parent folder.
-    if (next?.includes("/")) {
-      setError(NAME_HAS_SEPARATOR);
-      setDraft(raw);
+    const refused = next?.includes("/") ? NAME_HAS_SEPARATOR : props.onCommit(next);
+    if (refused) {
+      setError(refused);
+      // Focusing resets the draft to the current name, so keep what was typed
+      // after it.
       el.focus();
+      setDraft(raw);
       return;
     }
     setError(null);
-    props.onCommit(next);
   }
 
   return (

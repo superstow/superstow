@@ -216,6 +216,14 @@ describe("NoteRightPane (links from this note)", () => {
     });
   });
 
+  it("does not make a note whose name holds a character links use, and says why", async () => {
+    await seedPricing({ parent: "[\u005bPlan^draft]]" });
+    const before = (await transport.notes.list()).length;
+    fireEvent.click(screen.getByRole("button", { name: "Plan^draft" }));
+    expect(await screen.findByText(/used for links between notes/)).toBeInTheDocument();
+    expect(await transport.notes.list()).toHaveLength(before);
+  });
+
   it("shows no list for a note with no links", async () => {
     renderPane(() => <NoteRightPane noteId="x" frontmatter={{ a: "b" }} onChange={() => {}} />);
     expect(screen.queryByTestId("links-from")).not.toBeInTheDocument();

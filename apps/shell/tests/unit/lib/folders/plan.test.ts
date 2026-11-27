@@ -91,6 +91,16 @@ describe("planFolderMove", () => {
     expect(code(() => planFolderMove(notes, folders, [], "work", "../escape"))).toBe("invalid");
   });
 
+  it("refuses a destination where a note already has a path, ignoring case", () => {
+    const at = [note("p", "Dest/Plan"), note("q", "work/Plan")];
+    expect(
+      code(() => planFolderMove(at, [folder("Dest"), folder("work")], [], "work", "dest")),
+    ).toBe("conflict");
+    expect(() => planFolderMove(at, [folder("Dest"), folder("work")], [], "work", "dest")).toThrow(
+      /\u201cPlan\u201d is already there/,
+    );
+  });
+
   it("does not count trashed notes or folders as occupying the destination", () => {
     const plan = planFolderMove(
       [note("a", "work/x"), note("z", "dest/gone", "2026-10-01T00:00:00Z")],
@@ -231,6 +241,19 @@ describe("planFileUnfiled", () => {
 
   it("refuses a bad name", () => {
     expect(code(() => planFileUnfiled([], [], [], "../escape"))).toBe("invalid");
+  });
+
+  it("refuses a folder where a note already has a filed note's name, ignoring case", () => {
+    const named = { ...note("u", null), unfiled_name: "Plan" };
+    expect(code(() => planFileUnfiled([named, note("p", "Inbox/plan")], [], [], "Inbox"))).toBe(
+      "conflict",
+    );
+  });
+
+  it("refuses filing two notes that keep the same name", () => {
+    const one = { ...note("u", null), unfiled_name: "Plan" };
+    const two = { ...note("v", null), unfiled_name: "plan" };
+    expect(code(() => planFileUnfiled([one, two], [], [], "Inbox"))).toBe("conflict");
   });
 });
 
