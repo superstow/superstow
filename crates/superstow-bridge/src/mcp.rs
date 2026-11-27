@@ -48,7 +48,7 @@ fn tools() -> Value {
                 "type": "object",
                 "properties": {
                     "folder": { "type": "string", "description": "List the folders below this folder path. Leave out for the top level." },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "description": "Most folders to return: 50 unless set." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "description": format!("Most folders to return, from 1 to {MAX_LIMIT}: {DEFAULT_LIMIT} unless set.") },
                     "cursor": { "type": "string", "description": "The next_cursor from the previous page. Leave out for the first page." }
                 }
             }
@@ -245,6 +245,7 @@ fn run_tool(
     };
     match name {
         "list_folders" => {
+            let n = limit(args)?;
             let folder = arg_str(args, "folder")
                 .map(|f| f.trim_matches('/'))
                 .filter(|f| !f.is_empty())
@@ -256,7 +257,7 @@ fn run_tool(
                 &levels,
                 folder.as_deref(),
                 after.as_deref(),
-                limit(args),
+                n,
             ))
         }
         "list_notes" => {
@@ -827,7 +828,7 @@ mod tests {
     #[test]
     fn a_limit_outside_its_range_is_refused_with_the_range() {
         let server = NoteServer::new(3, usize::MAX);
-        for tool in ["list_notes", "search_notes"] {
+        for tool in ["list_notes", "search_notes", "list_folders"] {
             for bad in [
                 json!(0),
                 json!(-1),
@@ -851,6 +852,9 @@ mod tests {
                     "{tool} {bad}: {asked:?}"
                 );
             }
+            if tool == "list_folders" {
+                continue;
+            }
             let mut b = on(&server);
             for (good, shown) in [(json!(500), 3), (json!(2.0), 2), (Value::Null, 3)] {
                 let (text, is_error, _) =
@@ -867,7 +871,7 @@ mod tests {
     fn the_paged_tools_state_their_limit_range() {
         for tool in tools().as_array().expect("a list") {
             let name = tool["name"].as_str().expect("named");
-            if name == "list_notes" || name == "search_notes" {
+            if ["list_notes", "search_notes", "list_folders"].contains(&name) {
                 let limit = &tool["inputSchema"]["properties"]["limit"];
                 assert_eq!(
                     (&limit["minimum"], &limit["maximum"]),

@@ -94,6 +94,21 @@ pub struct Note {
     record: Map<String, Value>,
 }
 
+#[cfg(test)]
+impl Note {
+    /// A listed note with empty frontmatter, for tests outside this module.
+    pub(crate) fn listed(note_id: &str, path: Option<&str>, access: &str) -> Self {
+        Self {
+            note_id: note_id.to_string(),
+            path: path.map(str::to_string),
+            frontmatter: Map::new(),
+            access: access.to_string(),
+            meta_version: 0,
+            record: Map::new(),
+        }
+    }
+}
+
 /// As strict as the browser's `decodeMeta`: every field must be there, `null`
 /// included, so a bridge never lists a note the person cannot see.
 #[derive(Debug, Clone, Deserialize)]

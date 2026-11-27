@@ -235,18 +235,13 @@ pub fn list(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{json, Map};
+    use serde_json::json;
 
     fn notes(paths: &[Option<&str>]) -> Vec<Note> {
         let mut notes: Vec<Note> = paths
             .iter()
             .enumerate()
-            .map(|(i, path)| Note {
-                note_id: format!("n{i}"),
-                path: path.map(str::to_string),
-                frontmatter: Map::new(),
-                access: "shared".into(),
-            })
+            .map(|(i, path)| Note::listed(&format!("n{i}"), *path, "shared"))
             .collect();
         notes.sort_by(|a, b| (&a.path, &a.note_id).cmp(&(&b.path, &b.note_id)));
         notes
