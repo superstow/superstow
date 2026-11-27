@@ -9,6 +9,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::{json, Map, Value};
 
 use crate::api::HEADS_PER_REQUEST;
+use crate::folders;
 use crate::vault::{Note, Provenance, Vault, VaultError};
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -40,6 +41,18 @@ proposing an edit to it, and pass the snapshot_id you read as base_snapshot_id."
 
 fn tools() -> Value {
     json!([
+        {
+            "name": "list_folders",
+            "description": "List the folders shared with you, one level at a time, for an overview before listing notes: each folder's path, its level: trusted (your edits can land at once) or shared (they are reviewed), how many shared notes it holds at any depth, and how many shared folders sit directly below it. Leave folder out for the top level; pass a listed path as folder for the level below it. Returns a page of at most limit folders. When there are more, the reply says the list was cut off and ends with a next_cursor line: call again with that cursor and the same folder for the next page, until a reply says it is the end of the list.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "folder": { "type": "string", "description": "List the folders below this folder path. Leave out for the top level." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "description": format!("Most folders to return, from 1 to {MAX_LIMIT}: {DEFAULT_LIMIT} unless set.") },
+                    "cursor": { "type": "string", "description": "The next_cursor from the previous page. Leave out for the first page." }
+                }
+            }
+        },
         {
             "name": "list_notes",
             "description": format!("List the notes shared with you: path, id, and level: trusted (your edits can land at once) or shared (they are reviewed). Returns a page of at most limit notes (1 to {MAX_LIMIT}, {DEFAULT_LIMIT} unless set). When there are more, the reply says the list was cut off and ends with a next_cursor line: call again with that cursor and the same folder for the next page, until a reply says it is the end of the list."),
@@ -231,6 +244,22 @@ fn run_tool(
         session_id: None,
     };
     match name {
+        "list_folders" => {
+            let n = limit(args)?;
+            let folder = arg_str(args, "folder")
+                .map(|f| f.trim_matches('/'))
+                .filter(|f| !f.is_empty())
+                .map(str::to_string);
+            let after = folders::cursor(args.get("cursor"))?;
+            let levels = vault.folder_levels()?;
+            Ok(folders::list(
+                vault.notes()?,
+                &levels,
+                folder.as_deref(),
+                after.as_deref(),
+                n,
+            ))
+        }
         "list_notes" => {
             let folder = arg_str(args, "folder").map(|f| f.trim_matches('/').to_string());
             let n = limit(args)?;
@@ -799,7 +828,7 @@ mod tests {
     #[test]
     fn a_limit_outside_its_range_is_refused_with_the_range() {
         let server = NoteServer::new(3, usize::MAX);
-        for tool in ["list_notes", "search_notes"] {
+        for tool in ["list_notes", "search_notes", "list_folders"] {
             for bad in [
                 json!(0),
                 json!(-1),
@@ -823,6 +852,9 @@ mod tests {
                     "{tool} {bad}: {asked:?}"
                 );
             }
+            if tool == "list_folders" {
+                continue;
+            }
             let mut b = on(&server);
             for (good, shown) in [(json!(500), 3), (json!(2.0), 2), (Value::Null, 3)] {
                 let (text, is_error, _) =
@@ -839,7 +871,7 @@ mod tests {
     fn the_paged_tools_state_their_limit_range() {
         for tool in tools().as_array().expect("a list") {
             let name = tool["name"].as_str().expect("named");
-            if name == "list_notes" || name == "search_notes" {
+            if ["list_notes", "search_notes", "list_folders"].contains(&name) {
                 let limit = &tool["inputSchema"]["properties"]["limit"];
                 assert_eq!(
                     (&limit["minimum"], &limit["maximum"]),
@@ -1036,7 +1068,7 @@ mod tests {
     fn the_paged_tools_describe_their_cursor() {
         for tool in tools().as_array().expect("a list") {
             let name = tool["name"].as_str().expect("named");
-            if name == "list_notes" || name == "search_notes" {
+            if ["list_folders", "list_notes", "search_notes"].contains(&name) {
                 assert!(
                     tool["description"]
                         .as_str()
@@ -1049,6 +1081,38 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The folders tool lists what the sealed rules share, counting the
+    /// shared notes, and names no private folder.
+    #[test]
+    fn list_folders_gives_an_overview_from_the_sealed_rules() {
+        let server = NoteServer::new(2, usize::MAX);
+        server.add("t1", Some("trading/plan"));
+        server.add("t2", Some("trading/private-bit/day"));
+        server.share(&[
+            ("trading", "trusted"),
+            ("trading/private-bit", "private"),
+            ("notes", "shared"),
+        ]);
+        let mut b = on(&server);
+        let (text, is_error, asked) = run(&mut b, "list_folders", json!({}));
+        assert!(!is_error, "{text}");
+        assert_eq!(
+            text,
+            "notes  (shared, 2 notes)\ntrading  (trusted, 2 notes)\n\n\
+             End of the list: folders 1-2 of 2."
+        );
+        assert_eq!(
+            tally(&asked),
+            [("listing", 1), ("other", 1), ("session", 1)].into()
+        );
+        let (text, is_error, _) = run(
+            &mut b,
+            "list_folders",
+            json!({ "folder": "trading/", "cursor": "not a cursor" }),
+        );
+        assert!(is_error && text.contains("cursor"), "{text}");
     }
 
     /// After a search, reading a note it read costs nothing.
@@ -1221,6 +1285,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "list_folders",
                 "list_notes",
                 "read_note",
                 "search_notes",
