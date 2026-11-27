@@ -132,8 +132,9 @@ pub struct ProposalWithTarget {
     pub target: Option<NoteRow>,
     /// The target changed after the proposal was created, so the agent's read is
     /// stale. When the proposal records the snapshot the agent read
-    /// (`base_snapshot_id`), staleness is that base against the note's
-    /// current head snapshot — exact, and blind to metadata-only touches.
+    /// (`base_snapshot_id`), staleness is that base's text against the text
+    /// of the note's current head, as an accept checks it: exact, and blind
+    /// to re-seals and metadata-only touches.
     /// Without a recorded base it falls back to the note's `updated_at`
     /// moving past the proposal's creation. Always `false` for resolved
     /// proposals, which carry no hints.
@@ -728,17 +729,27 @@ impl Engine {
             .map(|n| (n.note_id.clone(), n))
             .collect();
 
-        // One batched lookup of every target's head snapshot id. When a
-        // proposal records the snapshot the agent read (the bridge's propose
-        // path captures it), staleness is exact: the
-        // note's current head differs from the base the agent read. A
-        // content change always materialises a snapshot, so this cannot
-        // miss an edit; conversely a metadata-only touch (frontmatter fix
-        // by reconcile) does not move the head, so it cannot cry wolf the
-        // way an `updated_at` comparison does.
+        // One batched lookup of the text every target's head holds, and one of
+        // the text each recorded base holds. When a proposal records the
+        // snapshot the agent read (the bridge's propose path captures it),
+        // staleness is exact: the note's head holds other text than the base
+        // the agent read, which is what an accept checks. A content change
+        // always materialises a snapshot with new text, so this cannot miss
+        // an edit; a re-seal for a share or a rotation keeps the text, and a
+        // metadata-only touch (frontmatter fix by reconcile) does not move
+        // the head, so neither cries wolf the way a snapshot id or an
+        // `updated_at` comparison does.
         let target_ids_for_heads: Vec<&str> = targets.keys().map(String::as_str).collect();
-        let head_snapshots =
-            snapshots::latest_snapshot_ids(&self.db, account_id, &target_ids_for_heads).await?;
+        let head_bodies =
+            snapshots::latest_body_ids(&self.db, account_id, &target_ids_for_heads).await?;
+        let bases: Vec<&str> = filtered
+            .iter()
+            .filter(|r| r.status == ProposalStatus::Pending)
+            .filter_map(|r| r.base_snapshot_id.as_deref())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let base_bodies = snapshots::body_ids(&self.db, account_id, &bases).await?;
 
         Ok(filtered
             .into_iter()
@@ -753,13 +764,20 @@ impl Engine {
                     None
                 };
                 let stale_read = match (proposal.base_snapshot_id.as_deref(), target.as_ref()) {
-                    // The agent named the version it read: compare against
-                    // the note's current head. A missing head snapshot for a
-                    // note that exists is itself evidence of something
-                    // having changed — warn rather than hide.
-                    (Some(base), Some(note)) => head_snapshots
-                        .get(&note.note_id)
-                        .is_none_or(|head| head != base),
+                    // The agent named the version it read: compare its text
+                    // with the note's current head's. A base of another note
+                    // is its own text, as an accept reads it. A missing head
+                    // snapshot for a note that exists is itself evidence of
+                    // something having changed: warn rather than hide.
+                    (Some(base), Some(note)) => {
+                        let read = base_bodies
+                            .get(base)
+                            .filter(|b| b.note_id == note.note_id)
+                            .map_or(base, |b| b.body.as_str());
+                        head_bodies
+                            .get(&note.note_id)
+                            .is_none_or(|head| head != read)
+                    }
                     // No recorded base (new-note proposals, or rows that
                     // predate the column): the creation timestamp is all
                     // there is, and a note touched since may have moved.
@@ -1327,6 +1345,105 @@ mod tests {
                 assert!(!item.stale_read, "head still equals the base");
             }
         }
+    }
+
+    /// A re-seal of `of` for `note_id`: the same text under another key, as a
+    /// share, an un-share or a rotation writes.
+    async fn insert_reseal(engine: &Engine, note_id: &str, snapshot_id: &str, of: &str, at: &str) {
+        snapshots::insert_reseal(
+            &engine.db,
+            &SnapshotRow {
+                snapshot_id: snapshot_id.into(),
+                note_id: note_id.into(),
+                payload: "p".into(),
+                nonce: String::new(),
+                associated_data: String::new(),
+                op_count: 0,
+                created_at: at.into(),
+            },
+            of,
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_re_seal_keeps_the_agents_read_current() {
+        // A re-seal moves the head and not the text, so the queue says what an
+        // accept finds: the agent read the text the note still holds. Either
+        // way round: the head re-sealed after the read, or the agent read a
+        // re-seal of the text the head holds. An edit on top still counts.
+        const MID: &str = "2026-07-21T11:00:00Z";
+        let engine = queue_fixture().await;
+        let resealed_after = new_note_id();
+        let read_a_reseal = new_note_id();
+        let edited_after = new_note_id();
+        for id in [&resealed_after, &read_a_reseal, &edited_after] {
+            insert_note(&engine, id, LATE).await;
+        }
+        // Read at `snap_a1`, then re-sealed twice (a chain names one text).
+        insert_snapshot(&engine, &resealed_after, "snap_a1", EARLY).await;
+        insert_reseal(&engine, &resealed_after, "snap_a2", "snap_a1", MID).await;
+        insert_reseal(&engine, &resealed_after, "snap_a3", "snap_a2", LATE).await;
+        // Read at the re-seal `snap_b2`; the head is another re-seal of its text.
+        insert_snapshot(&engine, &read_a_reseal, "snap_b1", EARLY).await;
+        insert_reseal(&engine, &read_a_reseal, "snap_b2", "snap_b1", MID).await;
+        insert_reseal(&engine, &read_a_reseal, "snap_b3", "snap_b2", LATE).await;
+        // Read at the re-seal `snap_c2`, then edited.
+        insert_snapshot(&engine, &edited_after, "snap_c1", EARLY).await;
+        insert_reseal(&engine, &edited_after, "snap_c2", "snap_c1", MID).await;
+        insert_snapshot(&engine, &edited_after, "snap_c3", LATE).await;
+        for (note, base) in [
+            (&resealed_after, "snap_a1"),
+            (&read_a_reseal, "snap_b2"),
+            (&edited_after, "snap_c2"),
+        ] {
+            insert_proposal_with_base(
+                &engine,
+                Some(note),
+                ProposalStatus::Pending,
+                LATE,
+                Some(base),
+            )
+            .await;
+        }
+
+        let queue = engine
+            .list_proposals_with_targets(ACCOUNT, ProposalStatusFilter::Pending)
+            .await
+            .unwrap();
+        assert_eq!(queue.len(), 3);
+        for item in &queue {
+            let target = item.target.as_ref().unwrap().note_id.clone();
+            assert_eq!(item.stale_read, target == edited_after, "{target}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_base_from_another_note_is_not_its_text() {
+        // A base names a snapshot of the target or it names nothing the
+        // target holds, as an accept reads it.
+        let engine = queue_fixture().await;
+        let target = new_note_id();
+        let other = new_note_id();
+        insert_note(&engine, &target, LATE).await;
+        insert_note(&engine, &other, LATE).await;
+        insert_snapshot(&engine, &target, "snap_t1", EARLY).await;
+        insert_reseal(&engine, &other, "snap_o1", "snap_t1", LATE).await;
+        insert_proposal_with_base(
+            &engine,
+            Some(&target),
+            ProposalStatus::Pending,
+            LATE,
+            Some("snap_o1"),
+        )
+        .await;
+
+        let queue = engine
+            .list_proposals_with_targets(ACCOUNT, ProposalStatusFilter::Pending)
+            .await
+            .unwrap();
+        assert!(queue[0].stale_read);
     }
 
     #[tokio::test]

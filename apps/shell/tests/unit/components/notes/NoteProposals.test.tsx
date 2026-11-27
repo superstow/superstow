@@ -19,11 +19,13 @@ function renderFor(
   opts: {
     canAccept?: boolean | (() => boolean);
     onNoteChanged?: () => void;
-    snapshotId?: string;
+    snapshotId?: string | (() => string);
   } = {},
 ) {
   const canAccept = opts.canAccept ?? true;
   const allowed = typeof canAccept === "function" ? canAccept : () => canAccept;
+  const shown = opts.snapshotId ?? "head";
+  const head = typeof shown === "function" ? shown : () => shown;
   render(() => (
     <MemoryRouter>
       <Route
@@ -32,7 +34,7 @@ function renderFor(
           <NoteProposals
             noteId={noteId}
             body="The original text."
-            snapshotId={opts.snapshotId ?? "head"}
+            snapshotId={head()}
             canAccept={allowed()}
             onNoteChanged={opts.onNoteChanged ?? (() => {})}
           />
@@ -49,6 +51,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   sessionStore.signOut();
   lockForTest();
 });
@@ -118,6 +121,98 @@ describe("NoteProposals", () => {
     await screen.findByTestId("note-proposal");
     expect(screen.queryByText(/Written against an earlier version/)).toBeNull();
   });
+
+  /** The server's word on prop-001: whether the note's text moved since the
+   *  agent read it (a stale_read hint) or not (no hints). */
+  function serverSays(moved: boolean) {
+    const list = transport.proposals.list.bind(transport.proposals);
+    vi.spyOn(transport.proposals, "list").mockImplementation(async (status) =>
+      (await list(status)).map((p) =>
+        p.proposal_id !== "prop-001"
+          ? p
+          : {
+              ...p,
+              hints: moved
+                ? [{ kind: "stale_read" as const, note_id: "note-002", note_path: "" }]
+                : [],
+            },
+      ),
+    );
+  }
+
+  /** The note's head as the server holds it now. */
+  function serverHead(snapshotId: string, body: string) {
+    return vi
+      .spyOn(transport.notes, "readBody")
+      .mockResolvedValue({ noteId: "note-002", snapshotId, opCount: 0, body });
+  }
+
+  function agentRead(snapshotId: string) {
+    const row = store.proposals.get("prop-001");
+    if (row) row.base_snapshot_id = snapshotId;
+  }
+
+  it("does not warn when only a re-seal moved the head", async () => {
+    // A share or a rotation re-seals the head: a new snapshot id, the same
+    // text. The agent read one id and the page shows the other, either way
+    // round, and the server says the text has not moved.
+    agentRead("the-head-the-agent-read");
+    serverSays(false);
+    serverHead("the-head-the-agent-read", "The original text.");
+    renderFor("note-002", { snapshotId: "the-same-text-re-sealed" });
+    await screen.findByTestId("note-proposal");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByText(/Written against an earlier version/)).toBeNull();
+  });
+
+  it("warns when the server says the text moved since the agent read it", async () => {
+    agentRead("the-head-the-agent-read");
+    serverSays(true);
+    renderFor("note-002", { snapshotId: "a-newer-head" });
+    expect(await screen.findByText(/Written against an earlier version/)).toBeTruthy();
+  });
+
+  it("warns when the page is behind an edit the agent read", async () => {
+    // Another device saved new text and the agent read it, but this page
+    // still shows the text before it. The server compares the agent's read
+    // with its own head and finds nothing; the page shows other text.
+    agentRead("the-other-devices-save");
+    serverSays(false);
+    serverHead("the-other-devices-save", "Text another device wrote.");
+    renderFor("note-002", { snapshotId: "the-head-this-page-read" });
+    expect(await screen.findByText(/Written against an earlier version/)).toBeTruthy();
+  });
+
+  it("warns when it cannot tell what the server holds", async () => {
+    agentRead("the-other-devices-save");
+    serverSays(false);
+    vi.spyOn(transport.notes, "readBody").mockRejectedValue(new Error("offline"));
+    renderFor("note-002", { snapshotId: "the-head-this-page-read" });
+    expect(await screen.findByText(/Written against an earlier version/)).toBeTruthy();
+  });
+
+  it("does not read the note when the agent read what the page shows", async () => {
+    agentRead("head");
+    serverSays(false);
+    const read = serverHead("head", "The original text.");
+    renderFor("note-002", { snapshotId: "head" });
+    await screen.findByTestId("note-proposal");
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("warns once a save here moves the page past what the agent read", async () => {
+    agentRead("the-head-the-agent-read");
+    serverSays(false);
+    serverHead("the-head-the-agent-read", "The original text.");
+    const [shown, setShown] = createSignal("the-same-text-re-sealed");
+    renderFor("note-002", { snapshotId: shown });
+    await screen.findByTestId("note-proposal");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByText(/Written against an earlier version/)).toBeNull();
+    setShown("typed-here");
+    expect(await screen.findByText(/Written against an earlier version/)).toBeTruthy();
+  });
+
   it("withdraws Undo once you type over the accepted text", async () => {
     const [canAccept, setCanAccept] = createSignal(true);
     renderFor("note-002", { canAccept });
