@@ -164,12 +164,16 @@ fn approval_lines(url: &str, code: &str, typed: &str, to_terminal: bool) -> Vec<
     if to_terminal {
         vec![
             format!("Open this address to approve the bridge: {url}"),
-            format!("The short code to check on that page: {code}"),
+            format!(
+                "The short code: {code}. Type its last five characters on that page to confirm."
+            ),
             format!("If the address will not open, type this whole code on the page: {typed}"),
         ]
     } else {
         vec![
-            format!("The short code to check on the page that opened: {code}"),
+            format!(
+                "The short code: {code}. Type its last five characters on the page that opened to confirm."
+            ),
             "If no page opened, run `superstow-bridge connect` in a terminal for the address."
                 .into(),
         ]
@@ -1507,6 +1511,23 @@ mod tests {
         assert!(logged.contains("superstow-bridge connect"), "{logged}");
         let shown = approval_lines(url, "AAAAA-BBBBB", typed, true).join("\n");
         assert!(shown.contains(url) && shown.contains(typed), "{shown}");
+    }
+
+    /// The page a link opens asks for the short code's last five characters, so
+    /// the bridge says to type them there: the link pre-fills the code, and the
+    /// person confirms it from what this bridge printed.
+    #[test]
+    fn the_short_code_comes_with_what_to_type_on_the_page() {
+        let url = "https://example.test/connect?code=AAAAA-BBBBB#s=SECRET";
+        for to_terminal in [true, false] {
+            let lines = approval_lines(url, "AAAAA-BBBBB", "AAAAA-BBBBB-SECR-ET", to_terminal);
+            let short = lines
+                .iter()
+                .find(|line| line.contains("The short code"))
+                .expect("a line for the short code");
+            assert!(short.contains("AAAAA-BBBBB"), "{short}");
+            assert!(short.contains("last five characters"), "{short}");
+        }
     }
 
     /// A request from before secrets is not collected: the approval would end in a
