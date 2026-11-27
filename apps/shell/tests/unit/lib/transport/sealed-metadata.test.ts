@@ -184,20 +184,20 @@ describe("sealed metadata", () => {
     });
   });
 
-  it("keeps a link on its note when a restore would take its name", async () => {
-    const root = await transport.notes.createNote({ body: "root", path: "Plan" });
-    await transport.notes.createNote({ body: "deep", path: "work/Plan" });
-    await transport.notes.delete(root.note_id);
+  it("gives a restored note back the links to its name", async () => {
+    const a = await transport.notes.createNote({ body: "a", path: "a/Plan" });
+    await transport.notes.createNote({ body: "z", path: "zz/Plan" });
     const r = await transport.notes.createNote({
       body: "r",
-      path: "home/R",
+      path: "Pricing",
       frontmatter: { project: "[\u005bPlan]]" },
     });
+    await transport.notes.delete(a.note_id);
 
-    await transport.notes.restore(root.note_id);
+    await transport.notes.restore(a.note_id);
 
     const after = (await transport.notes.list()).find((n) => n.note_id === r.note_id);
-    expect(after?.frontmatter).toEqual({ project: "[\u005bwork/Plan]]" });
+    expect(after?.frontmatter).toEqual({ project: "[\u005bPlan]]" });
   });
 
   it("turns frontmatter ids of live notes into links by name, once", async () => {

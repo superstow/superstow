@@ -44,6 +44,12 @@ describe("parseLink", () => {
     expect(parseLink("[[work/Plan.MD]]")?.target).toBe("work/Plan");
   });
 
+  it("keeps one leading slash, which anchors the target at the top level", () => {
+    expect(parseLink("[[/Plan]]")?.target).toBe("/Plan");
+    expect(parseLink("[[//work/Plan/]]")?.target).toBe("/work/Plan");
+    expect(parseLink("[[/]]")).toBeNull();
+  });
+
   it("is not a link unless the whole value is one link", () => {
     expect(parseLink("see [[Launch plan]]")).toBeNull();
     expect(parseLink("[[a]] [[b]]")).toBeNull();
@@ -124,6 +130,13 @@ describe("resolveLink", () => {
     expect(id("Trashed")).toBeNull();
   });
 
+  it("anchors a target with a leading slash at the top level", () => {
+    expect(id("/Plan", "work/Other")).toBe("root-plan");
+    expect(id("/work/Plan", "work/archive/Other")).toBe("work-plan");
+    expect(id("/Loose", "work/Other")).toBe("unfiled");
+    expect(id("/Unique")).toBeNull();
+  });
+
   it("is unresolved, not an error, when nothing matches", () => {
     expect(id("Nowhere")).toBeNull();
   });
@@ -142,6 +155,24 @@ describe("linkTargetFor", () => {
     expect(linkTargetFor(byId("root-plan"), "elsewhere/Me", idx)).toBe("Plan");
     expect(linkTargetFor(byId("work-plan"), "elsewhere/Me", idx)).toBe("work/Plan");
     expect(linkTargetFor(byId("work-plan"), "work/Me", idx)).toBe("Plan");
+  });
+
+  it("anchors a top-level note at the top when its own folder would win", () => {
+    const notes = [
+      note("root-plan", "Plan"),
+      note("work-plan", "work/Plan"),
+      note("loose", null, {}, { unfiled_name: "Loose" }),
+      note("work-loose", "work/Loose"),
+    ];
+    const idx = linkIndex(notes);
+    const byId = (i: string) => notes.find((n) => n.note_id === i) as LinkSource;
+    expect(linkTargetFor(byId("root-plan"), "work/Me", idx)).toBe("/Plan");
+    expect(linkTargetFor(byId("loose"), "work/Me", idx)).toBe("/Loose");
+  });
+
+  it("is null for a note that has no name to link by", () => {
+    const notes = [note("nameless", null)];
+    expect(linkTargetFor(notes[0] as LinkSource, null, linkIndex(notes))).toBeNull();
   });
 });
 
@@ -205,14 +236,32 @@ describe("planLinkRewrites", () => {
     expect(planLinkRewrites(before, after).size).toBe(0);
   });
 
-  it("keeps a link pointing at its note when a restore would take its name", () => {
+  it("lets a restored note take back the links to its name", () => {
+    // Trashing "a/Plan" let the link fall through to "zz/Plan"; restoring it
+    // is the undo, so the link goes back to it rather than being pinned away.
     const before = [
-      note("deep", "work/Plan"),
-      note("root", "Plan", {}, { deleted_at: "2026-01-01T00:00:00Z" }),
-      note("r", "other/R", { project: "[[Plan]]" }),
+      note("a", "a/Plan", {}, { deleted_at: "2026-01-01T00:00:00Z" }),
+      note("z", "zz/Plan"),
+      note("r", "Pricing", { project: "[[Plan]]" }),
     ];
-    const after = [before[0] as LinkSource, note("root", "Plan"), before[2] as LinkSource];
-    expect(planLinkRewrites(before, after).get("r")).toEqual({ project: "[[work/Plan]]" });
+    const after = [note("a", "a/Plan"), before[1] as LinkSource, before[2] as LinkSource];
+    expect(planLinkRewrites(before, after).size).toBe(0);
+  });
+
+  it("anchors a link at the top level when a note of that name moves into its folder", () => {
+    const before = [
+      note("root", "Plan"),
+      note("other", "elsewhere/Plan"),
+      note("r", "work/Pricing", { project: "[[Plan]]" }),
+    ];
+    const after = [before[0] as LinkSource, note("other", "work/Plan"), before[2] as LinkSource];
+    expect(planLinkRewrites(before, after).get("r")).toEqual({ project: "[[/Plan]]" });
+  });
+
+  it("leaves a link alone when its note is left with no name to link by", () => {
+    const before = [note("x", "X"), note("r", "R", { project: "[[X]]" })];
+    const after = [note("x", null), before[1] as LinkSource];
+    expect(planLinkRewrites(before, after).size).toBe(0);
   });
 
   it("updates a link to an unfiled note filed into a folder", () => {
@@ -264,6 +313,11 @@ describe("planIdLinkMigration", () => {
     expect(planIdLinkMigration(notes).size).toBe(0);
     const migrated = [note(id2, "Plan"), note("r", "R", { project: "[[Plan]]" })];
     expect(planIdLinkMigration(migrated).size).toBe(0);
+  });
+
+  it("leaves the id of a note with no name to link by alone", () => {
+    const notes = [note("nameless", null), note("a", "A", { project: "nameless" })];
+    expect(planIdLinkMigration(notes).size).toBe(0);
   });
 
   it("does not rewrite a trashed note's frontmatter", () => {

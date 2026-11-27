@@ -14,13 +14,16 @@ import { parentFolder } from "@/lib/notes/paths";
  * Resolving is case-insensitive. A target with a `/` matches that path;
  * otherwise it matches the notes with that name (an unfiled note by the name it
  * kept). Of several, the linking note's own folder wins, then the shortest
- * path, then the first path alphabetically. A trashed note never matches, and
- * no match means unresolved, which is normal rather than an error.
+ * path, then the first path alphabetically. A leading `/` anchors a target at
+ * the top level: `[[/Plan]]` is the top-level or unfiled Plan even from a
+ * folder that holds a Plan of its own. A trashed note never matches, and no
+ * match means unresolved, which is normal rather than an error.
  */
 
 /** One parsed link. */
 export type Link = {
-  /** The note it names: a name, or a path when it holds a `/`. */
+  /** The note it names: a name, or a path when it holds a `/`. A leading `/`
+   *  anchors it at the top level. */
   readonly target: string;
   /** After `#`: the heading it points into, kept on a rewrite. */
   readonly heading: string | null;
@@ -61,13 +64,19 @@ export function parseLink(value: unknown): Link | null {
   return target ? { target, heading, shown } : null;
 }
 
-/** A target as it is matched: no surrounding space or slashes, no `.md`. */
+/** A target as it is matched: no surrounding space, trailing slash or `.md`,
+ *  and at most one leading slash, which is kept as the top-level anchor. */
 function cleanTarget(raw: string): string {
-  return raw
-    .trim()
-    .replace(/\.md$/i, "")
-    .replace(/^\/+|\/+$/g, "")
-    .trim();
+  const target = raw.trim().replace(/\.md$/i, "").replace(/\/+$/, "").trim();
+  const rest = target.replace(/^\/+/, "").trim();
+  if (rest.length === 0) return "";
+  return target.startsWith("/") ? `/${rest}` : rest;
+}
+
+/** The path a note made for `link` would take: its target without the
+ *  top-level anchor, so a bare name or `/Name` lands at the top level. */
+export function linkedPath(link: Pick<Link, "target">): string {
+  return link.target.replace(/^\/+/, "");
 }
 
 /** A link to `target`, keeping the heading and shown text of `from`. */
@@ -110,10 +119,12 @@ export function linkName(note: LinkNote): string | null {
   return displayNameFromPath(note.path) ?? note.unfiled_name ?? null;
 }
 
-/** Live notes by lower-cased path and by lower-cased name, and by id. */
+/** Live notes by lower-cased path, by lower-cased name, by the name of those
+ *  at the top level (a top-level path, or unfiled), and by id. */
 export type LinkIndex = {
   readonly byPath: ReadonlyMap<string, ReadonlyArray<LinkNote>>;
   readonly byName: ReadonlyMap<string, ReadonlyArray<LinkNote>>;
+  readonly byRootName: ReadonlyMap<string, ReadonlyArray<LinkNote>>;
   readonly byId: ReadonlyMap<string, LinkNote>;
 };
 
@@ -128,6 +139,7 @@ export function linkIndex(notes: ReadonlyArray<LinkNote>): LinkIndex {
   if (cached) return cached;
   const byPath = new Map<string, LinkNote[]>();
   const byName = new Map<string, LinkNote[]>();
+  const byRootName = new Map<string, LinkNote[]>();
   const byId = new Map<string, LinkNote>();
   const add = (map: Map<string, LinkNote[]>, key: string, note: LinkNote) => {
     const list = map.get(key);
@@ -139,9 +151,12 @@ export function linkIndex(notes: ReadonlyArray<LinkNote>): LinkIndex {
     byId.set(note.note_id, note);
     if (note.path) add(byPath, note.path.toLowerCase(), note);
     const name = linkName(note);
-    if (name) add(byName, name.toLowerCase(), note);
+    if (name) {
+      add(byName, name.toLowerCase(), note);
+      if (parentFolder(note.path) === null) add(byRootName, name.toLowerCase(), note);
+    }
   }
-  const index: LinkIndex = { byPath, byName, byId };
+  const index: LinkIndex = { byPath, byName, byRootName, byId };
   indexes.set(notes, index);
   return index;
 }
@@ -160,13 +175,20 @@ export function resolveLink(
 ): LinkNote | null {
   const key = cleanTarget(target).toLowerCase();
   if (key.length === 0) return null;
-  const candidates = (key.includes("/") ? index.byPath : index.byName).get(key);
+  const candidates = candidatesFor(key, index);
   if (!candidates || candidates.length === 0) return null;
   if (candidates.length === 1) return candidates[0] ?? null;
   const home = parentFolder(fromPath);
   let best: LinkNote | null = null;
   for (const c of candidates) if (best === null || before(c, best, home)) best = c;
   return best;
+}
+
+/** The notes a cleaned, lower-cased target could name. */
+function candidatesFor(key: string, index: LinkIndex): ReadonlyArray<LinkNote> | undefined {
+  if (!key.startsWith("/")) return (key.includes("/") ? index.byPath : index.byName).get(key);
+  const rest = key.slice(1);
+  return (rest.includes("/") ? index.byPath : index.byRootName).get(rest);
 }
 
 /** Whether `a` wins over `b` for a link from a note in folder `home`. */
@@ -186,13 +208,23 @@ function before(a: LinkNote, b: LinkNote, home: string | null): boolean {
 
 /**
  * The shortest target that resolves to `note` from a note at `fromPath`: its
- * bare name when that does, else its full path. An unfiled note has no path,
- * so its name is the best there is.
+ * bare name when that does, else its full path, else the same anchored at the
+ * top level (a top-level or unfiled note whose name the linking note's own
+ * folder also holds). Null when no form reaches it: a note with no name to
+ * link by, or one sharing its path with another.
  */
-export function linkTargetFor(note: LinkNote, fromPath: string | null, index: LinkIndex): string {
+export function linkTargetFor(
+  note: LinkNote,
+  fromPath: string | null,
+  index: LinkIndex,
+): string | null {
   const name = linkName(note);
-  if (name && resolveLink(name, fromPath, index)?.note_id === note.note_id) return name;
-  return note.path ?? name ?? note.note_id;
+  if (name === null) return null;
+  const at = note.path ?? name;
+  for (const target of [name, at, `/${at}`]) {
+    if (resolveLink(target, fromPath, index)?.note_id === note.note_id) return target;
+  }
+  return null;
 }
 
 /** A link in a note's frontmatter, with the note it resolves to, if any. */
@@ -245,8 +277,9 @@ function mapStrings(
  * either side of the change. A link on a live note that resolved to a note
  * before, which is still live and which it would not resolve to afterwards, is
  * rewritten to that note's shortest target, keeping its heading and shown
- * text. Links that still resolve the same, and unresolved ones, are left
- * alone. Keyed by note id; only notes that change are in it.
+ * text. Links that still resolve the same, unresolved ones, ones a restored
+ * note takes back, and ones no target could reach are left alone. Keyed by
+ * note id; only notes that change are in it.
  */
 export function planLinkRewrites(
   before: ReadonlyArray<LinkSource>,
@@ -267,8 +300,14 @@ export function planLinkRewrites(
       if (!meant) return value;
       const target = now.byId.get(meant.note_id);
       if (!target) return value;
-      if (resolveLink(link.target, note.path, now)?.note_id === target.note_id) return value;
-      return formatLink(linkTargetFor(target, note.path, now), link);
+      const reached = resolveLink(link.target, note.path, now);
+      if (reached?.note_id === target.note_id) return value;
+      // A note that was not live before (a restore) takes back the links to
+      // its name: restoring is the undo of trashing, so the links that fell
+      // through to another note while it was gone return to it.
+      if (reached && !was.byId.has(reached.note_id)) return value;
+      const next = linkTargetFor(target, note.path, now);
+      return next === null ? value : formatLink(next, link);
     });
     if (next) out.set(note.note_id, next);
   }
@@ -278,8 +317,10 @@ export function planLinkRewrites(
 /**
  * The one-time move from links by id to links by name: every frontmatter
  * value, or list item, on a live note that equals a live note's id becomes a
- * link to that note's shortest target. The id of a note that is missing or
- * trashed is left as it is. Running it again finds nothing.
+ * link to that note's shortest target. The id of a note that is missing,
+ * trashed or has no name to link by is left as it is, so it still works as an
+ * id and a later run can convert it once the note is readable. Running it
+ * again finds nothing.
  */
 export function planIdLinkMigration(
   notes: ReadonlyArray<LinkSource>,
@@ -290,7 +331,8 @@ export function planIdLinkMigration(
     if (note.deleted_at !== null) continue;
     const next = mapStrings(note.frontmatter, (value) => {
       const target = index.byId.get(value);
-      return target ? formatLink(linkTargetFor(target, note.path, index)) : value;
+      const next = target ? linkTargetFor(target, note.path, index) : null;
+      return next === null ? value : formatLink(next);
     });
     if (next) out.set(note.note_id, next);
   }

@@ -206,6 +206,16 @@ describe("NoteRightPane (links from this note)", () => {
     });
   });
 
+  it("makes an anchored link's note at the top level, without the slash", async () => {
+    const { history } = await seedPricing({ parent: "[\u005b/Roadmap]]" });
+    fireEvent.click(screen.getByRole("button", { name: "/Roadmap" }));
+    await waitFor(async () => {
+      const made = (await transport.notes.list()).find((n) => n.path === "Roadmap");
+      expect(made).toBeDefined();
+      expect(history.get()).toBe(`/notes/${made?.note_id}`);
+    });
+  });
+
   it("shows no list for a note with no links", async () => {
     renderPane(() => <NoteRightPane noteId="x" frontmatter={{ a: "b" }} onChange={() => {}} />);
     expect(screen.queryByTestId("links-from")).not.toBeInTheDocument();

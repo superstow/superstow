@@ -7,7 +7,7 @@ import { RightPane } from "@/components/primitives/RightPane";
 import type { AgentProvenance, Frontmatter } from "@/lib/api/types";
 import { groupBackrefs, referencedBy } from "@/lib/notes/backrefs";
 import { noteDisplayName } from "@/lib/notes/display-name";
-import { type Link, linkIndex, outgoingLinks } from "@/lib/notes/links";
+import { type Link, linkedPath, linkIndex, outgoingLinks } from "@/lib/notes/links";
 import { type BridgeLookup, noteOrigin } from "@/lib/notes/origin";
 import { createNotesStore, refetchNotes } from "@/lib/notes/store";
 import { validatePath } from "@/lib/notes/validate";
@@ -69,22 +69,23 @@ export function NoteRightPane(props: Props) {
   const [createError, setCreateError] = createSignal<string | null>(null);
 
   /** Make the note an unresolved link names, at the path it gives (a bare
-   *  name: the top level), and open it. */
+   *  or anchored name: the top level), and open it. */
   async function createLinked(link: Link) {
     if (creating()) return;
-    const issue = validatePath(link.target)[0];
+    const path = linkedPath(link);
+    const issue = validatePath(path)[0];
     if (issue) {
-      setCreateError(`Can't make "${link.target}": ${issue.reason}`);
+      setCreateError(`Can't make "${path}": ${issue.reason}`);
       return;
     }
     setCreating(true);
     setCreateError(null);
     try {
-      const made = await transport.notes.createNote({ body: "", path: link.target });
+      const made = await transport.notes.createNote({ body: "", path });
       refetchNotes();
       navigate(`/notes/${made.note_id}`);
     } catch (err) {
-      setCreateError(`Couldn't make "${link.target}": ${errorText(err)}`);
+      setCreateError(`Couldn't make "${path}"${errorText(err)}`);
     } finally {
       setCreating(false);
     }
@@ -111,7 +112,7 @@ export function NoteRightPane(props: Props) {
                 </span>
                 <button
                   type="button"
-                  class="min-w-0 flex-1 truncate text-left py-[4px] font-sans text-[12.5px] cursor-pointer bg-transparent transition-colors duration-fast ease-superstow hover:text-fg hover:bg-surface focus-ring disabled:cursor-wait"
+                  class="min-w-0 flex-1 truncate text-left py-[5px] font-sans text-[12.5px] cursor-pointer bg-transparent transition-colors duration-fast ease-superstow hover:text-fg hover:bg-surface focus-ring disabled:cursor-wait"
                   classList={{
                     "text-fg-secondary": out.note !== null,
                     "text-fg-tertiary italic": out.note === null,
@@ -175,6 +176,8 @@ export function NoteRightPane(props: Props) {
   );
 }
 
+/** Why a create failed, as a clause after the note's name, or a full stop
+ *  when nothing says why. */
 function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : "the server refused it.";
+  return err instanceof Error && err.message ? `: ${err.message}` : ".";
 }
