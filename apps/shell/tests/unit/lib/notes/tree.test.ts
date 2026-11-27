@@ -100,45 +100,45 @@ describe("buildNoteTree", () => {
 });
 
 describe("findReferrers", () => {
-  it("finds notes whose scalar and list refs point at the target", () => {
+  it("finds notes whose frontmatter links resolve to the target, under any key", () => {
     const notes = [
-      note({ note_id: "target" }),
-      note({ note_id: "by-project", frontmatter: { project: "target" } }),
-      note({ note_id: "by-parent", frontmatter: { parent: "target" } }),
-      note({ note_id: "by-supersedes", frontmatter: { supersedes: "target" } }),
-      note({ note_id: "by-related", frontmatter: { related: ["other", "target"] } }),
-      note({ note_id: "unrelated", frontmatter: { project: "someone-else" } }),
+      note({ note_id: "target", path: "Target" }),
+      note({ note_id: "by-project", path: "a", frontmatter: { project: "[[Target]]" } }),
+      note({ note_id: "by-related", path: "b", frontmatter: { related: "[[target]]" } }),
+      note({ note_id: "by-list", path: "c", frontmatter: { client: ["x", "[[Target|t]]"] } }),
+      note({ note_id: "unrelated", path: "d", frontmatter: { project: "[[Someone]]" } }),
+      note({ note_id: "by-id", path: "e", frontmatter: { project: "target" } }),
     ];
     const ids = findReferrers("target", notes)
       .map((r) => r.note_id)
       .sort();
-    expect(ids).toEqual(["by-parent", "by-project", "by-related", "by-supersedes"]);
+    expect(ids).toEqual(["by-list", "by-project", "by-related"]);
   });
 
   it("excludes the target itself and soft-deleted referrers", () => {
     const notes = [
-      note({ note_id: "target", frontmatter: { related: ["target"] } }), // self-ref ignored
+      note({ note_id: "target", path: "T", frontmatter: { related: ["[[T]]"] } }),
       note({
         note_id: "dead",
-        frontmatter: { project: "target" },
+        path: "dead",
+        frontmatter: { project: "[[T]]" },
         deleted_at: "2026-05-18T00:00:00Z",
       }),
-      note({ note_id: "live", frontmatter: { project: "target" } }),
+      note({ note_id: "live", path: "live", frontmatter: { project: "[[T]]" } }),
     ];
     expect(findReferrers("target", notes).map((r) => r.note_id)).toEqual(["live"]);
   });
+});
 
-  it("is unaffected by a path rename of the referring note (refs are by id)", () => {
-    const before = [
-      note({ note_id: "t" }),
-      note({ note_id: "r", path: "old", frontmatter: { project: "t" } }),
+describe("findReferrersForFolder by name", () => {
+  it("finds outside notes linking into the folder, not the ones inside", () => {
+    const notes = [
+      note({ note_id: "in", path: "work/Plan" }),
+      note({ note_id: "in2", path: "work/Other", frontmatter: { project: "[[Plan]]" } }),
+      note({ note_id: "out", path: "home/Note", frontmatter: { project: "[[work/Plan]]" } }),
+      note({ note_id: "miss", path: "home/Miss", frontmatter: { project: "[[Plan2]]" } }),
     ];
-    const after = [
-      note({ note_id: "t" }),
-      note({ note_id: "r", path: "new/place", frontmatter: { project: "t" } }),
-    ];
-    expect(findReferrers("t", before).map((r) => r.note_id)).toEqual(["r"]);
-    expect(findReferrers("t", after).map((r) => r.note_id)).toEqual(["r"]);
+    expect(findReferrersForFolder("work", notes).map((r) => r.note_id)).toEqual(["out"]);
   });
 });
 
@@ -173,7 +173,7 @@ describe("findReferrersForFolder", () => {
   it("finds live notes outside the folder that reference notes inside it", () => {
     const notes = [
       note({ note_id: "inside", path: "team/alpha/x" }),
-      note({ note_id: "outside", path: "other", frontmatter: { project: "inside" } }),
+      note({ note_id: "outside", path: "other", frontmatter: { project: "[[x]]" } }),
       note({ note_id: "also-inside", path: "team/alpha/y" }),
     ];
     const ids = findReferrersForFolder("team/alpha", notes).map((r) => r.note_id);
@@ -183,7 +183,7 @@ describe("findReferrersForFolder", () => {
   it("excludes references from notes inside the folder", () => {
     const notes = [
       note({ note_id: "a", path: "team/alpha/x" }),
-      note({ note_id: "b", path: "team/alpha/y", frontmatter: { project: "a" } }),
+      note({ note_id: "b", path: "team/alpha/y", frontmatter: { project: "[[x]]" } }),
     ];
     expect(findReferrersForFolder("team/alpha", notes)).toHaveLength(0);
   });
@@ -194,7 +194,7 @@ describe("findReferrersForFolder", () => {
       note({
         note_id: "deleted-referrer",
         path: "other",
-        frontmatter: { project: "inside" },
+        frontmatter: { project: "[[x]]" },
         deleted_at: "2026-05-17T03:00:00Z",
       }),
     ];
@@ -204,7 +204,7 @@ describe("findReferrersForFolder", () => {
   it("treats boundary-mismatched paths as outside the folder", () => {
     const notes = [
       note({ note_id: "inside", path: "team/alpha/x" }),
-      note({ note_id: "boundary", path: "team/alphabeta", frontmatter: { project: "inside" } }),
+      note({ note_id: "boundary", path: "team/alphabeta", frontmatter: { project: "[[x]]" } }),
     ];
     const ids = findReferrersForFolder("team/alpha", notes).map((r) => r.note_id);
     expect(ids).toEqual(["boundary"]);

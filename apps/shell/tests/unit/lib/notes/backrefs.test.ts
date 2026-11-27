@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 import type { Frontmatter, NoteMetadata } from "@/lib/api/types";
 import { groupBackrefs, referencedBy } from "@/lib/notes/backrefs";
 
-function note(id: string, frontmatter: Frontmatter): NoteMetadata {
+function note(id: string, path: string | null, frontmatter: Frontmatter = {}): NoteMetadata {
   return {
     note_id: id,
-    path: `${id}.md`,
+    path,
     frontmatter,
     structure: null,
     created_at: "2026-01-01T00:00:00Z",
@@ -15,88 +15,59 @@ function note(id: string, frontmatter: Frontmatter): NoteMetadata {
 }
 
 describe("referencedBy", () => {
-  const target = note("dec-0", { status: "accepted", date: "2026-01-01" });
+  const plan = note("plan", "Launch plan");
 
-  it("finds single-value refs (supersedes) pointing at the target", () => {
-    const hit = note("dec-1", {
-      status: "accepted",
-      date: "2026-01-01",
-      supersedes: "dec-0",
-    });
-    const miss = note("dec-2", {
-      status: "accepted",
-      date: "2026-01-01",
-      supersedes: "dec-9",
-    });
-    const refs = referencedBy("dec-0", [target, hit, miss]);
-    expect(refs.map((r) => r.note.note_id)).toEqual(["dec-1"]);
-    expect(refs.map((r) => r.key)).toEqual(["supersedes"]);
+  it("lists a note whose frontmatter links to the target by name", () => {
+    const pricing = note("pricing", "Pricing", { project: "[[Launch plan]]" });
+    const refs = referencedBy("plan", [plan, pricing]);
+    expect(refs.map((r) => [r.note.note_id, r.key])).toEqual([["pricing", "project"]]);
   });
 
-  it("finds multi-value refs (related) where the target is a list member", () => {
-    const dec = note("dec-1", {
-      status: "accepted",
-      date: "2026-01-01",
-      related: ["dec-9", "dec-0"],
-    });
-    const refs = referencedBy("dec-0", [target, dec]);
-    expect(refs.map((r) => r.key)).toEqual(["related"]);
+  it("finds a link under any key, and in a list", () => {
+    const a = note("a", "A", { client: "[[launch plan]]" });
+    const b = note("b", "B", { related: ["[[Other]]", "[[Launch plan|the plan]]"] });
+    const refs = referencedBy("plan", [plan, a, b]);
+    expect(refs.map((r) => [r.note.note_id, r.key])).toEqual([
+      ["a", "client"],
+      ["b", "related"],
+    ]);
   });
 
-  it("emits one entry per matching field on the same note", () => {
-    const dec = note("dec-1", {
-      status: "accepted",
-      date: "2026-01-01",
-      supersedes: "dec-0",
-      related: ["dec-0"],
-    });
-    const refs = referencedBy("dec-0", [target, dec]);
-    expect(refs.map((r) => r.key).sort()).toEqual(["related", "supersedes"]);
+  it("emits one entry per matching key on the same note", () => {
+    const dec = note("d", "D", { supersedes: "[[Launch plan]]", related: ["[[Launch plan]]"] });
+    expect(referencedBy("plan", [plan, dec]).map((r) => r.key)).toEqual(["supersedes", "related"]);
   });
 
-  it("skips the target itself, deleted notes, and empty target id", () => {
-    const selfRel = note("dec-0", {
-      status: "accepted",
-      date: "2026-01-01",
-      related: ["dec-0"],
-    });
+  it("follows the resolver: a link to a same-named note elsewhere does not count", () => {
+    const other = note("other", "work/Launch plan");
+    const local = note("r", "work/R", { project: "[[Launch plan]]" });
+    expect(referencedBy("plan", [plan, other, local])).toHaveLength(0);
+    expect(referencedBy("other", [plan, other, local]).map((r) => r.note.note_id)).toEqual(["r"]);
+  });
+
+  it("skips the target itself, deleted notes, and an empty target id", () => {
+    const self = note("plan", "Launch plan", { related: ["[[Launch plan]]"] });
     const deleted = {
-      ...note("dec-x", {
-        status: "accepted",
-        date: "2026-01-01",
-        supersedes: "dec-0",
-      }),
+      ...note("x", "X", { supersedes: "[[Launch plan]]" }),
+      deleted_at: "2026-02-01T00:00:00Z",
     };
-    (deleted as { deleted_at: string | null }).deleted_at = "2026-02-01T00:00:00Z";
-    expect(referencedBy("dec-0", [selfRel, deleted])).toHaveLength(0);
-    expect(referencedBy("", [note("c", { supersedes: "dec-0" })])).toHaveLength(0);
+    expect(referencedBy("plan", [self, deleted])).toHaveLength(0);
+    expect(
+      referencedBy("", [plan, note("c", "C", { supersedes: "[[Launch plan]]" })]),
+    ).toHaveLength(0);
   });
 
-  it("ignores non-ref keys that coincidentally equal the id", () => {
-    // `source` is not one of the ref keys, so a value equal to the id must not match.
-    const cap = note("cap-1", { date: "2026-01-01", source: "dec-0" });
-    expect(referencedBy("dec-0", [cap])).toHaveLength(0);
+  it("does not treat a bare id as a link", () => {
+    expect(referencedBy("plan", [plan, note("c", "C", { project: "plan" })])).toHaveLength(0);
   });
 });
 
 describe("groupBackrefs", () => {
-  it("groups notes by their ref key, preserving key order", () => {
-    const target = note("dec-0", { status: "accepted", date: "2026-01-01" });
-    const a = note("a", {
-      status: "accepted",
-      date: "2026-01-01",
-      supersedes: "dec-0",
-    });
-    const b = note("b", {
-      status: "accepted",
-      date: "2026-01-01",
-      supersedes: "dec-0",
-    });
-    const c = note("c", {
-      status: "accepted",
-      date: "2026-01-01",
-      related: ["dec-0"],
-    });
+  it("groups notes by their key, preserving key order", () => {
+    const target = note("dec-0", "Dec 0");
+    const a = note("a", "A", { supersedes: "[[Dec 0]]" });
+    const b = note("b", "B", { supersedes: "[[Dec 0]]" });
+    const c = note("c", "C", { related: ["[[Dec 0]]"] });
     const groups = groupBackrefs(referencedBy("dec-0", [target, a, b, c]));
     expect(groups.map((g) => ({ field: g.key, ids: g.notes.map((n) => n.note_id) }))).toEqual([
       { field: "supersedes", ids: ["a", "b"] },
