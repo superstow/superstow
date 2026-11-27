@@ -136,7 +136,7 @@ export function ApproveBridge() {
       />
       <Card elevation="flat">
         <form
-          class="flex items-end gap-3"
+          class={fromLink() ? "flex flex-col gap-4" : "flex items-end gap-3"}
           onSubmit={(e) => {
             e.preventDefault();
             void look();
@@ -144,12 +144,12 @@ export function ApproveBridge() {
         >
           <div class="flex flex-col gap-2 flex-1">
             <label for="bridge-code" class="font-sans text-caption text-fg-tertiary">
-              The whole code the bridge shows
+              {fromLink() ? "Code from the link" : "The whole code the bridge shows"}
             </label>
             <Input
               value={code()}
               onInput={(e) => setCode(e.currentTarget.value)}
-              placeholder="XXXXX-XXXXX-XXXX-XXXX-XXXX-XXXX"
+              placeholder={fromLink() ? "XXXXX-XXXXX" : "XXXXX-XXXXX-XXXX-XXXX-XXXX-XXXX"}
               autocomplete="off"
               spellcheck={false}
               mono
@@ -159,9 +159,9 @@ export function ApproveBridge() {
             />
           </div>
           <Show when={fromLink()}>
-            <div class="flex flex-col gap-2 w-28">
+            <div class="flex flex-col gap-2">
               <label for="bridge-code-confirm" class="font-sans text-caption text-fg-tertiary">
-                Its last five
+                Last five characters of the short code your bridge printed
               </label>
               <Input
                 value={confirmation()}
@@ -170,22 +170,29 @@ export function ApproveBridge() {
                 autocomplete="off"
                 spellcheck={false}
                 mono
-                class="tracking-widest uppercase"
+                class="tracking-widest uppercase max-w-[8rem]"
+                aria-describedby="bridge-code-confirm-hint"
                 id="bridge-code-confirm"
                 data-testid="bridge-code-confirm"
               />
+              <span
+                id="bridge-code-confirm-hint"
+                class="font-sans text-caption text-fg-secondary max-w-prose"
+              >
+                Anyone can send a link, so check this one against your own bridge. If you did not
+                start a bridge, close this page.
+              </span>
             </div>
           </Show>
-          <Button type="submit" variant="secondary" disabled={stage().kind === "looking"}>
+          <Button
+            type="submit"
+            variant="secondary"
+            class={fromLink() ? "self-start" : ""}
+            disabled={stage().kind === "looking"}
+          >
             Find
           </Button>
         </form>
-        <Show when={fromLink()}>
-          <p class="font-sans text-caption text-fg-tertiary mt-3 mb-0 max-w-prose">
-            This code came from a link. Type the last five characters of the short code your own
-            bridge printed. If you did not start a bridge, close this page.
-          </p>
-        </Show>
 
         <div class="mt-6" aria-live="polite">
           <Switch>

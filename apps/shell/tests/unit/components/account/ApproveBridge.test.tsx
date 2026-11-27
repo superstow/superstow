@@ -191,10 +191,31 @@ describe("ApproveBridge", () => {
     expect(bridges.find).not.toHaveBeenCalled();
   });
 
-  it("says which of the two codes the bridge printed to take the last five of", () => {
+  it("a code from a link reads as whole, and the last five as a check against the person's own bridge", () => {
     openedByLink("KG48S-00QZX");
     renderAt("/connect?code=KG48S-00QZX");
-    expect(screen.getByText(/last five characters of the short code/)).toBeInTheDocument();
+
+    // Not "the whole code" with a longer pattern beside it: that read as a code
+    // missing its end, and the confirm box as the place to finish it.
+    const code = screen.getByLabelText("Code from the link");
+    expect(code).toHaveValue("KG48S-00QZX");
+    expect(code).toHaveAttribute("placeholder", "XXXXX-XXXXX");
+    expect(screen.queryByText(/whole code/)).toBeNull();
+
+    // Which of the two codes the bridge printed to take the last five of, and why.
+    const confirm = screen.getByLabelText(
+      "Last five characters of the short code your bridge printed",
+    );
+    expect(confirm).toHaveAttribute("data-testid", "bridge-code-confirm");
+    expect(confirm).toHaveAccessibleDescription(/your own bridge/);
+    expect(confirm).toHaveAccessibleDescription(/did not start a bridge, close this page/);
+  });
+
+  it("a page opened with no link still asks for the whole code, and for nothing else", () => {
+    renderAt("/connect");
+    const code = screen.getByLabelText("The whole code the bridge shows");
+    expect(code).toHaveAttribute("placeholder", "XXXXX-XXXXX-XXXX-XXXX-XXXX-XXXX");
+    expect(screen.queryByTestId("bridge-code-confirm")).toBeNull();
   });
 
   it("a deny forgets the secret", async () => {
