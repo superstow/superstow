@@ -1,17 +1,17 @@
 import { zipSync } from "fflate";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import type { Frontmatter, FrontmatterValue } from "@/lib/api/types";
-import { displayName, IMPORT_RAW_KEY } from "@/lib/notes/markdown-import";
+import { IMPORT_RAW_KEY } from "@/lib/notes/frontmatter-yaml";
+import { frontmatterLinks } from "@/lib/notes/links";
 
 /**
  * Client-side export: notes -> a markdown-per-note set (YAML frontmatter + body
- * verbatim) plus a manifest (id <-> path and the ref edges), zipped. The inverse
- * of the importer, so an import -> export -> re-import round-trips: ref ids turn
- * back into double-bracket wikilinks and the `_import_raw` passthrough is
- * re-expanded.
+ * verbatim) plus a manifest (id <-> path and the link edges), zipped. The
+ * inverse of the importer, so an import -> export -> re-import round-trips:
+ * frontmatter links are stored as written and exported the same way, and the
+ * `_import_raw` passthrough is re-expanded.
  */
 
-const REF_FIELDS: ReadonlySet<string> = new Set(["project", "parent", "supersedes", "related"]);
 /** Reserved keys that are superstow-internal and never written to the export. */
 const INTERNAL_KEYS: ReadonlySet<string> = new Set([IMPORT_RAW_KEY, "_legacy"]);
 
@@ -25,9 +25,7 @@ export type ExportNote = {
 export type ManifestEntry = {
   readonly id: string;
   readonly path: string;
-  /** Ref field -> its stored value(s), preserving edge identity across a
-   *  re-import. Usually target ids; an imported link that never resolved is
-   *  kept as the wikilink string it was written as. */
+  /** Key -> its stored value(s), for each key holding a frontmatter link. */
   readonly refs: Record<string, string | ReadonlyArray<string>>;
 };
 
@@ -38,26 +36,14 @@ export type ExportManifest = {
 
 export type ExportFile = { readonly path: string; readonly text: string };
 
-/** A double-bracket wikilink string for a ref target. */
-function wikilink(name: string): string {
-  return `[\u005b${name}]]`;
-}
-
 /** Rebuild a note's export frontmatter object from its stored frontmatter:
- *  expand `_import_raw`, turn ref ids back into double-bracket wikilinks, and drop
- *  internal keys. */
-function exportFrontmatter(
-  note: ExportNote,
-  nameById: ReadonlyMap<string, string>,
-): Record<string, unknown> {
+ *  expand `_import_raw` and drop internal keys. Everything else, links
+ *  included, is written as stored. */
+function exportFrontmatter(note: ExportNote): Record<string, unknown> {
   const out: Record<string, unknown> = {};
 
   for (const [key, value] of Object.entries(note.frontmatter)) {
     if (INTERNAL_KEYS.has(key)) continue;
-    if (REF_FIELDS.has(key)) {
-      out[key] = refToWikilink(value, nameById);
-      continue;
-    }
     out[key] = value;
   }
 
@@ -96,24 +82,9 @@ function readRaw(raw: FrontmatterValue | undefined): Record<string, unknown> {
   }
 }
 
-/** Turn a ref value (id or id list) back into double-bracket wikilink(s). A
- *  value that is no known id (an imported link that never resolved, still the
- *  wikilink as written) passes through unchanged. */
-function refToWikilink(
-  value: FrontmatterValue,
-  nameById: ReadonlyMap<string, string>,
-): string | string[] {
-  const toLink = (id: string) => {
-    const name = nameById.get(id);
-    return name ? wikilink(name) : id;
-  };
-  if (Array.isArray(value)) return value.map((v) => toLink(String(v)));
-  return toLink(String(value));
-}
-
 /** Render one note to a markdown file (frontmatter + body). */
-export function noteToMarkdown(note: ExportNote, nameById: ReadonlyMap<string, string>): string {
-  const fm = exportFrontmatter(note, nameById);
+export function noteToMarkdown(note: ExportNote): string {
+  const fm = exportFrontmatter(note);
   if (Object.keys(fm).length === 0) return note.body;
   const yaml = stringifyYaml(fm);
   return `---\n${yaml}---\n${note.body}`;
@@ -124,18 +95,14 @@ export function exportNotes(notes: ReadonlyArray<ExportNote>): {
   files: ReadonlyArray<ExportFile>;
   manifest: ExportManifest;
 } {
-  const nameById = new Map<string, string>();
-  for (const note of notes) nameById.set(note.id, displayName(note.path));
-
   const files: ExportFile[] = [];
   const entries: ManifestEntry[] = [];
   for (const note of notes) {
-    files.push({ path: `${note.path}.md`, text: noteToMarkdown(note, nameById) });
+    files.push({ path: `${note.path}.md`, text: noteToMarkdown(note) });
     const refs: Record<string, string | ReadonlyArray<string>> = {};
-    for (const [key, value] of Object.entries(note.frontmatter)) {
-      if (REF_FIELDS.has(key) && value !== null) {
-        refs[key] = Array.isArray(value) ? value.map(String) : String(value);
-      }
+    for (const { key } of frontmatterLinks(note.frontmatter)) {
+      const value = note.frontmatter[key];
+      if (value != null) refs[key] = Array.isArray(value) ? value.map(String) : String(value);
     }
     entries.push({ id: note.id, path: note.path, refs });
   }

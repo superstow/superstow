@@ -66,10 +66,9 @@ describe("summariseFailures", () => {
     { path: "a.md", message: "HTTP 413" },
     ...Array.from({ length: 3 }, (_, i) => ({ path: `n${i}.md`, message: "Failed to fetch" })),
     { path: "b.md", message: "Load failed" },
-    { path: "c.md", message: "links not set: Load failed" },
   ];
 
-  it("counts failed notes apart from notes imported without their links", () => {
+  it("counts failed notes grouped by cause, the largest first", () => {
     expect(summariseFailures(failures)).toEqual([
       {
         lead: "5 failed",
@@ -78,20 +77,11 @@ describe("summariseFailures", () => {
           { reason: "too large to upload", count: 1 },
         ],
       },
-      {
-        lead: "1 imported without links",
-        groups: [{ reason: "could not reach the server", count: 1 }],
-      },
     ]);
   });
 
-  it("has no failed clause when only links were not set", () => {
-    expect(summariseFailures([{ path: "c.md", message: "links not set: HTTP 500" }])).toEqual([
-      {
-        lead: "1 imported without links",
-        groups: [{ reason: "got error 500 from the server", count: 1 }],
-      },
-    ]);
+  it("says nothing when nothing failed", () => {
+    expect(summariseFailures([])).toEqual([]);
   });
 
   it("formats large counts", () => {
@@ -112,9 +102,9 @@ describe("failureListText", () => {
     expect(
       failureListText([
         { path: "vault/a.md", message: "Failed to fetch" },
-        { path: "vault/b.md", message: "links not set: HTTP 500" },
+        { path: "vault/b.md", message: "HTTP 500" },
       ]),
-    ).toBe("vault/a.md: Failed to fetch\nvault/b.md: links not set: HTTP 500");
+    ).toBe("vault/a.md: Failed to fetch\nvault/b.md: HTTP 500");
   });
 });
 

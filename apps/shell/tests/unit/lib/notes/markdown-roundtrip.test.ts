@@ -30,12 +30,6 @@ async function roundTrip(
       stored.set(noteId, { ...input });
       return noteId;
     },
-    updateMetadata: async (noteId, patch) => {
-      const existing = stored.get(noteId);
-      if (!existing) throw new Error(`no such note: ${noteId}`);
-      checkMeta({ ...existing, frontmatter: patch.frontmatter, structure: null });
-      stored.set(noteId, { ...existing, frontmatter: patch.frontmatter });
-    },
   });
   onFailures(result.failures);
 
@@ -81,10 +75,12 @@ describe("markdown round-trip parity", () => {
     expect(thought).toContain("created-at: 2026-06-19"); // hyphenated key kept
     expect(thought).toContain("No type here"); // body verbatim
 
-    // Decision: ref ids turned back into wikilinks pointing at Alpha.
+    // Decision: links are stored as written, so they export as written.
     const decision = byPath.get("decisions/Pick a db.md") ?? "";
-    expect(decision).toContain("Alpha"); // the ref resolves back to the target name
-    expect(decision).toContain("project:");
+    expect(parseYaml(splitFrontmatter(decision).frontmatter ?? "")).toMatchObject({
+      project: "[\u005bAlpha]]",
+      related: ["[\u005bAlpha]]"],
+    });
     expect(decision).toContain("We picked SQLite.");
 
     // Nested value re-expanded from the passthrough; no internal key leaks.

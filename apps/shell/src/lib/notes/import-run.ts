@@ -140,7 +140,7 @@ export async function startImport(
   setFinished(null);
   setActive({
     ...source,
-    progress: { done: 0, total: source.plan.notes.length, phase: "writing", path: "" },
+    progress: { done: 0, total: source.plan.notes.length, path: "" },
     waiting: false,
   });
   const letGo = holdWhileRunning();
@@ -163,9 +163,9 @@ export async function startImport(
         );
         return meta.note_id;
       },
-      // A link patch takes no signal; a lock stops waiting on it all the same.
-      updateMetadata: (noteId, patch) =>
-        untilCancelled(transport.notes.updateMetadata(noteId, patch), cancel.signal).then(() => {}),
+      // Which links point at no note: read against the whole vault, so a link
+      // to a note that was there before the import counts as resolved.
+      listVault: () => untilCancelled(transport.notes.list(), cancel.signal),
       onProgress: (progress) => {
         if (current === run) setActive((a) => a && { ...a, progress });
       },

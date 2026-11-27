@@ -29,10 +29,8 @@ type StoredNote = { body: string; path: string; frontmatter: Frontmatter };
 function fakeStore(over: Partial<ImportApplyDeps> = {}): {
   deps: ImportApplyDeps;
   notes: Map<string, StoredNote>;
-  patched: Array<{ noteId: string; patch: { frontmatter: Frontmatter } }>;
 } {
   const notes = new Map<string, StoredNote>();
-  const patched: Array<{ noteId: string; patch: { frontmatter: Frontmatter } }> = [];
   let n = 0;
   const d: ImportApplyDeps = {
     createNote: async (input) => {
@@ -40,15 +38,9 @@ function fakeStore(over: Partial<ImportApplyDeps> = {}): {
       notes.set(noteId, { ...input });
       return noteId;
     },
-    updateMetadata: async (noteId, patch) => {
-      const existing = notes.get(noteId);
-      if (!existing) throw new Error(`no such note: ${noteId}`);
-      notes.set(noteId, { ...existing, frontmatter: patch.frontmatter });
-      patched.push({ noteId, patch });
-    },
     ...over,
   };
-  return { deps: d, notes, patched };
+  return { deps: d, notes };
 }
 
 const byPath = (notes: Map<string, StoredNote>, path: string) =>
@@ -82,13 +74,12 @@ describe("applyImport", () => {
       { path: "Alpha.md", text: "---\ntype: project\n---\n" },
       { path: "decide.md", text: `---\ntype: decision\nproject: ${wl("Alpha")}\n---\n` },
     ]);
-    const { deps: d, notes, patched } = fakeStore();
+    const { deps: d, notes } = fakeStore();
 
     const result = await applyImport(plan, d);
 
-    // No patch was refused, so every id used was one the store had issued.
     expect(result.failures).toEqual([]);
-    expect(patched.every((p) => notes.has(p.noteId))).toBe(true);
+    expect([...notes.keys()]).toEqual(["store-1", "store-2"]);
     expect(result.created).toBe(2);
   });
 
@@ -109,79 +100,85 @@ describe("applyImport", () => {
     expect(created).toEqual([{ path: "docs/deep/a" }]);
   });
 
-  it("resolves frontmatter wikilink refs to the stored note ids", async () => {
+  it("keeps frontmatter links as written, under any key, in one pass", async () => {
     const plan = buildImportPlan([
       { path: "Alpha.md", text: "---\ntype: project\n---\n" },
       {
         path: "decide.md",
-        text: `---\ntype: decision\nproject: ${wl("Alpha")}\nrelated:\n  - ${wl("Alpha")}\n---\n`,
+        text: `---\nproject: ${wl("Alpha")}\nclient: ${wl("Acme|the client")}\nrelated:\n  - ${wl("Alpha")}\n  - ${wl("Ghost")}\n---\n`,
       },
     ]);
     const { deps: d, notes } = fakeStore();
-    const result = await applyImport(plan, d);
+    const seen: number[] = [];
+    const result = await applyImport(plan, { ...d, onProgress: (p) => seen.push(p.done) });
 
-    const alphaId = byPath(notes, "Alpha")?.[0];
-    const decide = byPath(notes, "decide")?.[1];
-    expect(alphaId).toBeDefined();
-    expect(decide?.frontmatter.project).toBe(alphaId);
-    expect(decide?.frontmatter.related).toEqual([alphaId]);
+    expect(byPath(notes, "decide")?.[1]?.frontmatter).toEqual({
+      project: "[\u005bAlpha]]",
+      client: "[\u005bAcme|the client]]",
+      related: ["[\u005bAlpha]]", "[\u005bGhost]]"],
+    });
+    // One unit of work per note: there is no second pass.
+    expect(seen).toEqual([1, 2]);
     expect(result.refsResolved).toBe(2);
-  });
-
-  it("resolves the resolvable part of a mixed multi ref, keeping the rest as written", async () => {
-    const plan = buildImportPlan([
-      { path: "Alpha.md", text: "---\ntype: project\n---\n" },
-      {
-        path: "decide.md",
-        text: `---\ntype: decision\nrelated:\n  - ${wl("Alpha")}\n  - ${wl("Ghost")}\n---\n`,
-      },
-    ]);
-    const { deps: d, notes } = fakeStore();
-    const result = await applyImport(plan, d);
-
-    const alphaId = byPath(notes, "Alpha")?.[0];
-    const decide = byPath(notes, "decide")?.[1];
-    expect(decide?.frontmatter.related).toEqual([alphaId, `[\u005bGhost]]`]);
-    expect(result.refsResolved).toBe(1);
     expect(result.unresolvedRefs).toEqual([
+      { path: "decide.md", field: "client", targets: ["Acme"] },
       { path: "decide.md", field: "related", targets: ["Ghost"] },
     ]);
   });
 
-  it("keeps an unresolved ref field as written", async () => {
+  it("counts a link to a note already in the vault as resolved", async () => {
     const plan = buildImportPlan([
-      { path: "decide.md", text: `---\ntype: decision\nproject: ${wl("Ghost")}\n---\n` },
+      { path: "decide.md", text: `---\nproject: ${wl("Launch plan")}\n---\n` },
     ]);
-    const { deps: d, notes } = fakeStore();
-    const result = await applyImport(plan, d);
-    expect([...notes.values()][0]?.frontmatter.project).toBe(`[\u005bGhost]]`);
-    expect(result.refsResolved).toBe(0);
+    const { deps: d } = fakeStore();
+    const result = await applyImport(plan, {
+      ...d,
+      listVault: async () => [
+        { note_id: "old", path: "Launch plan", deleted_at: null },
+        { note_id: "store-1", path: "decide", deleted_at: null },
+      ],
+    });
+    expect(result.refsResolved).toBe(1);
+    expect(result.unresolvedRefs).toEqual([]);
   });
 
-  /**
-   * Alpha was in the import, so the preview counted the link as resolvable.
-   * It was not set because Alpha's create failed, which the failures list
-   * names; it is not a link to nothing.
-   */
-  it("reports a ref whose target note failed to create as not set", async () => {
+  it("falls back to the notes it knows when the vault cannot be listed", async () => {
     const plan = buildImportPlan([
-      { path: "Alpha.md", text: "---\ntype: project\n---\n" },
-      { path: "decide.md", text: `---\ntype: decision\nproject: ${wl("Alpha")}\n---\n` },
+      { path: "Alpha.md", text: "A" },
+      { path: "decide.md", text: `---\nproject: ${wl("Alpha")}\n---\n` },
     ]);
-    const { deps: d } = fakeStore({
-      createNote: async (input) => {
-        if (input.path === "Alpha") throw new Error("store refused");
-        return "store-ok";
+    const { deps: d } = fakeStore();
+    const result = await applyImport(plan, {
+      ...d,
+      listVault: async () => {
+        throw new Error("offline");
       },
     });
-    const result = await applyImport(plan, d);
+    expect(result.refsResolved).toBe(1);
+  });
 
-    expect(result.failed).toBe(1);
-    expect(result.failures).toEqual([{ path: "Alpha.md", message: "store refused" }]);
-    expect(result.unsetRefs).toEqual([
-      { path: "decide.md", field: "project", targets: ["Alpha"], reason: "failed" },
+  /** Nothing is converted, so a stop leaves no note half linked. */
+  it("leaves every note it wrote whole when it stops", async () => {
+    const plan = buildImportPlan([
+      { path: "decide.md", text: `---\nproject: ${wl("Alpha")}\n---\n` },
+      { path: "Alpha.md", text: "---\ntype: project\n---\n" },
     ]);
-    expect(result.unresolvedRefs).toEqual([]);
+    const controller = new AbortController();
+    const { deps: d, notes } = fakeStore();
+    const result = await applyImport(plan, {
+      ...d,
+      signal: controller.signal,
+      onProgress: ({ done }) => {
+        if (done === 1) controller.abort();
+      },
+    });
+
+    expect(result.stopped).toBe(true);
+    expect(result.created).toBe(1);
+    expect(byPath(notes, "decide")?.[1]?.frontmatter.project).toBe("[\u005bAlpha]]");
+    expect(result.unresolvedRefs).toEqual([
+      { path: "decide.md", field: "project", targets: ["Alpha"] },
+    ]);
   });
 
   it("counts notes carrying unmodeled frontmatter, post-run", async () => {
@@ -194,7 +191,7 @@ describe("applyImport", () => {
     expect(result.notesWithRaw).toBe(1);
   });
 
-  it("reports no unresolved refs when every target resolves", async () => {
+  it("reports no unresolved links when every target resolves", async () => {
     const plan = buildImportPlan([
       { path: "Alpha.md", text: "---\ntype: project\n---\n" },
       { path: "decide.md", text: `---\ntype: decision\nproject: ${wl("Alpha")}\n---\n` },
@@ -203,98 +200,6 @@ describe("applyImport", () => {
     const result = await applyImport(plan, d);
     expect(result.unresolvedRefs).toEqual([]);
     expect(result.notesWithRaw).toBe(0);
-  });
-
-  /**
-   * A link pass that did not run for a note leaves its wikilinks as written,
-   * resolvable or not. The result has to say those links were not set, not
-   * that nothing failed to resolve.
-   */
-  it("reports links on a note the run stopped before linking as not set", async () => {
-    const plan = buildImportPlan([
-      { path: "Alpha.md", text: "---\ntype: project\n---\n" },
-      {
-        path: "decide.md",
-        text: `---\ntype: decision\nproject: ${wl("Alpha")}\nrelated:\n  - ${wl("Alpha")}\n  - ${wl("Ghost")}\n---\n`,
-      },
-    ]);
-    const controller = new AbortController();
-    const { deps: d, notes } = fakeStore();
-    const result = await applyImport(plan, {
-      ...d,
-      signal: controller.signal,
-      // Both notes written: stop before the link pass starts.
-      onProgress: ({ done }) => {
-        if (done === 2) controller.abort();
-      },
-    });
-
-    expect(result.stopped).toBe(true);
-    expect(result.refsResolved).toBe(0);
-    expect(byPath(notes, "decide")?.[1]?.frontmatter.project).toBe(`[[Alpha]]`);
-    expect(result.unsetRefs).toEqual([
-      { path: "decide.md", field: "project", targets: ["Alpha"], reason: "stopped" },
-      { path: "decide.md", field: "related", targets: ["Alpha"], reason: "stopped" },
-    ]);
-    // Ghost names no note in the import, so it would not have resolved anyway.
-    expect(result.unresolvedRefs).toEqual([
-      { path: "decide.md", field: "related", targets: ["Ghost"] },
-    ]);
-  });
-
-  it("counts a link to a note the stop kept from being written as not set", async () => {
-    const plan = buildImportPlan([
-      { path: "decide.md", text: `---\ntype: decision\nproject: ${wl("Alpha")}\n---\n` },
-      { path: "Alpha.md", text: "---\ntype: project\n---\n" },
-    ]);
-    const controller = new AbortController();
-    const { deps: d } = fakeStore();
-    const result = await applyImport(plan, {
-      ...d,
-      signal: controller.signal,
-      onProgress: ({ done }) => {
-        if (done === 1) controller.abort();
-      },
-    });
-
-    expect(result.created).toBe(1);
-    expect(result.unsetRefs).toEqual([
-      { path: "decide.md", field: "project", targets: ["Alpha"], reason: "stopped" },
-    ]);
-    expect(result.unresolvedRefs).toEqual([]);
-  });
-
-  it("reports links on a note whose link pass failed as not set", async () => {
-    const plan = buildImportPlan([
-      { path: "Alpha.md", text: "---\ntype: project\n---\n" },
-      { path: "one.md", text: `---\ntype: decision\nproject: ${wl("Alpha")}\n---\n` },
-      { path: "two.md", text: `---\ntype: decision\nproject: ${wl("Alpha")}\n---\n` },
-    ]);
-    const { deps: d, notes } = fakeStore();
-    const oneId = () => byPath(notes, "one")?.[0];
-    const result = await applyImport(plan, {
-      ...d,
-      updateMetadata: async (noteId, patch) => {
-        if (noteId === oneId()) throw new Error("offline");
-        await d.updateMetadata(noteId, patch);
-      },
-    });
-
-    expect(result.refsResolved).toBe(1);
-    expect(byPath(notes, "one")?.[1]?.frontmatter.project).toBe(`[[Alpha]]`);
-    expect(result.unsetRefs).toEqual([
-      { path: "one.md", field: "project", targets: ["Alpha"], reason: "failed" },
-    ]);
-    expect(result.unresolvedRefs).toEqual([]);
-  });
-
-  it("reports nothing not set when the run links every note", async () => {
-    const plan = buildImportPlan([
-      { path: "Alpha.md", text: "---\ntype: project\n---\n" },
-      { path: "decide.md", text: `---\ntype: decision\nproject: ${wl("Alpha")}\n---\n` },
-    ]);
-    const result = await applyImport(plan, fakeStore().deps);
-    expect(result.unsetRefs).toEqual([]);
   });
 
   /** A note this run did not create is not this run's to report on. */
@@ -311,7 +216,6 @@ describe("applyImport", () => {
     expect(result.created).toBe(0);
     expect(result.skipped).toBe(1);
     expect(result.unresolvedRefs).toEqual([]);
-    expect(result.unsetRefs).toEqual([]);
     expect(result.notesWithRaw).toBe(0);
   });
 
@@ -321,14 +225,6 @@ describe("applyImport", () => {
     ]);
     const result = await applyImport(plan, fakeStore().deps);
     expect(result.notesWithRaw).toBe(1);
-  });
-
-  /** A note with no refs costs one call, not two. */
-  it("does not patch a note that carries no refs", async () => {
-    const plan = buildImportPlan([{ path: "a.md", text: "---\ntype: capture\n---\nA" }]);
-    const { deps: d, patched } = fakeStore();
-    await applyImport(plan, d);
-    expect(patched).toEqual([]);
   });
 
   it("is best-effort: one failed note is counted and does not abort the rest", async () => {
@@ -348,29 +244,6 @@ describe("applyImport", () => {
     expect(result.failures[0]?.path).toBe("a.md");
   });
 
-  /**
-   * A body that is in but whose links are not is worth reporting, and is not
-   * a failure to import: the note is there, filed, readable.
-   */
-  it("reports a note that was written but whose links could not be set", async () => {
-    const plan = buildImportPlan([
-      { path: "Alpha.md", text: "---\ntype: project\n---\n" },
-      { path: "decide.md", text: `---\ntype: decision\nproject: ${wl("Alpha")}\n---\n` },
-    ]);
-    const { deps: d } = fakeStore({
-      updateMetadata: async () => {
-        throw new Error("offline");
-      },
-    });
-
-    const result = await applyImport(plan, d);
-
-    expect(result.created).toBe(2);
-    expect(result.failed).toBe(0);
-    expect(result.failures[0]).toMatchObject({ path: "decide.md" });
-    expect(result.failures[0]?.message).toContain("links not set");
-  });
-
   it("is idempotent via a manifest: an already-imported note is skipped", async () => {
     const plan = buildImportPlan([
       { path: "a.md", text: "---\ntype: capture\n---\nA" },
@@ -384,19 +257,15 @@ describe("applyImport", () => {
     expect([...notes.values()].map((v) => v.body)).toEqual(["B"]);
   });
 
-  /** A ref into the already-imported half of a vault still has to land. */
-  it("resolves a ref pointing at a note the manifest skipped", async () => {
+  /** A link into the already-imported half of a vault still resolves. */
+  it("resolves a link pointing at a note the manifest skipped", async () => {
     const plan = buildImportPlan([
       { path: "Alpha.md", text: "---\ntype: project\n---\n" },
       { path: "decide.md", text: `---\ntype: decision\nproject: ${wl("Alpha")}\n---\n` },
     ]);
     const manifest = new Map<string, string>([["Alpha.md", "existing-id"]]);
-    const { deps: d, notes } = fakeStore({ manifest });
-
-    const result = await applyImport(plan, d);
-
+    const result = await applyImport(plan, fakeStore({ manifest }).deps);
     expect(result.refsResolved).toBe(1);
-    expect(byPath(notes, "decide")?.[1]?.frontmatter.project).toBe("existing-id");
   });
 
   it("imports notes under folders without minting any project notes or bindings", async () => {
@@ -437,30 +306,9 @@ describe("progress reporting", () => {
     await applyImport(plan, d);
 
     expect(seen).toEqual([
-      { done: 1, total: 3, phase: "writing", path: "a.md" },
-      { done: 2, total: 3, phase: "writing", path: "b.md" },
-      { done: 3, total: 3, phase: "writing", path: "c.md" },
-    ]);
-  });
-
-  /**
-   * The linking pass is counted in the total from the start. A bar that fills
-   * and then keeps working is the same hang it exists to rule out.
-   */
-  it("counts the ref-linking pass in the total", async () => {
-    const plan = buildImportPlan([
-      { path: "Alpha.md", text: "---\ntype: project\n---\n" },
-      { path: "decide.md", text: `---\ntype: decision\nproject: ${wl("Alpha")}\n---\n` },
-    ]);
-    const seen: ImportProgress[] = [];
-    const { deps: d } = fakeStore({ onProgress: (p) => seen.push(p) });
-
-    await applyImport(plan, d);
-
-    expect(seen).toEqual([
-      { done: 1, total: 3, phase: "writing", path: "Alpha.md" },
-      { done: 2, total: 3, phase: "writing", path: "decide.md" },
-      { done: 3, total: 3, phase: "linking", path: "decide.md" },
+      { done: 1, total: 3, path: "a.md" },
+      { done: 2, total: 3, path: "b.md" },
+      { done: 3, total: 3, path: "c.md" },
     ]);
   });
 
@@ -740,34 +588,13 @@ describe("applyImport over a network that drops", () => {
       { path: "zed.md", text: "Z" },
     ]);
     const { deps } = fakeStore();
-    const updateMetadata = vi.fn(deps.updateMetadata);
     const createNote: ImportApplyDeps["createNote"] = async (input) => {
       if (input.path === "zed") throw new DOMException("The operation was aborted.", "AbortError");
       return deps.createNote(input);
     };
-    const result = await applyImport(plan, { ...deps, createNote, updateMetadata });
+    const result = await applyImport(plan, { ...deps, createNote });
     expect(result.created).toBe(2);
     expect(result.stopped).toBe(true);
-    expect(updateMetadata).not.toHaveBeenCalled();
-  });
-
-  it("tries a link patch again too", async () => {
-    const plan = buildImportPlan([
-      { path: "Alpha.md", text: "---\ntype: project\n---\n" },
-      { path: "decide.md", text: `---\ntype: decision\nproject: ${wl("Alpha")}\n---\n` },
-    ]);
-    const { deps, patched } = fakeStore();
-    let drops = 2;
-    const updateMetadata: ImportApplyDeps["updateMetadata"] = async (id, patch) => {
-      if (drops-- > 0) throw offline();
-      return deps.updateMetadata(id, patch);
-    };
-    const r = recorder();
-    const result = await applyImport(plan, { ...deps, updateMetadata, wait: r.wait });
-    expect(result.failures).toEqual([]);
-    expect(result.refsResolved).toBe(1);
-    expect(patched).toHaveLength(1);
-    expect(r.waits).toEqual([1000, 2000]);
   });
 
   it("stops at once when stopped while waiting, and says the note may be in", async () => {

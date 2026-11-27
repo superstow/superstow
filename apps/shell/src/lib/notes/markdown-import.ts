@@ -1,6 +1,12 @@
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import type { Frontmatter, FrontmatterValue } from "@/lib/api/types";
-import { checkValue, keyError, VALUE_MAX_BYTES } from "@/lib/notes/frontmatter-yaml";
+import {
+  checkValue,
+  IMPORT_RAW_KEY,
+  keyError,
+  VALUE_MAX_BYTES,
+} from "@/lib/notes/frontmatter-yaml";
+import { frontmatterLinks, linkIndex, resolveLink } from "@/lib/notes/links";
 import { bodyOverLimit, formatSize, metaOverLimit } from "@/lib/notes/note-limits";
 import { firstFreePath } from "@/lib/notes/paths";
 import { checkMeta, MetaError, type NoteMeta, serialiseMeta } from "@/lib/notes/sealed-meta";
@@ -10,8 +16,9 @@ import { validatePath } from "@/lib/notes/validate";
  * Pure planning for bulk markdown import (the owner path: warnings, never
  * blocks). Parses a set of markdown files with YAML frontmatter into a plan of
  * notes to create, plus a warnings report. No network, no encryption, no id
- * minting: the apply step (markdown-import-apply) drives the create calls and
- * resolves frontmatter wikilinks to ids.
+ * minting: the apply step (markdown-import-apply) drives the create calls.
+ * Frontmatter links are kept as written; they resolve by name when read (see
+ * `links.ts`), so nothing here converts them.
  *
  * The plan holds only what the upload accepts. Every planned note passes the
  * same checks the upload runs (`checkMeta`) and fits the server's size limits,
@@ -31,19 +38,12 @@ export type ImportFile = {
   readonly text: string;
 };
 
-/** Reserved key holding the frontmatter entries the upload can't store as
- *  fields, as YAML text, so export can give them back. Text past the value cap
- *  is split into a list of pieces, in order. Notes imported before this held
- *  JSON here, which export still reads. */
-export const IMPORT_RAW_KEY = "_import_raw";
-
-/** The built-in ref fields whose double-bracket wikilink values resolve to note ids. */
-const REF_FIELDS: ReadonlySet<string> = new Set(["project", "parent", "supersedes", "related"]);
+export { IMPORT_RAW_KEY };
 
 export type ImportWarningKind =
   | "complex_value" // a nested/mixed value kept aside as raw
   | "kept_aside" // a key or value the upload refuses as a field, kept aside as raw
-  | "unresolved_ref" // a frontmatter wikilink with no matching note in the set
+  | "unresolved_ref" // a frontmatter link with no matching note in the set
   | "invalid_path" // the file path can't map to a note path; not imported
   | "trimmed_path" // spaces trimmed from the path, perhaps renamed to stay free
   | "too_large" // the note is past the server's size limits; not imported
@@ -63,30 +63,15 @@ export type ImportWarning = {
   readonly message: string;
 };
 
-/** A pending frontmatter ref to resolve at apply time (wikilink target -> id). */
-export type PendingRef = {
-  readonly field: string;
-  /** Wikilink target names, in order; resolved to ids against created notes. */
-  readonly targets: ReadonlyArray<string>;
-  /** The wikilink strings as written (with aliases if any), in the same order
-   *  as `targets`. Kept verbatim for targets that never resolve. */
-  readonly rawTargets: ReadonlyArray<string>;
-  /** True if the field is multi-valued (a ref list like `related`). */
-  readonly multi: boolean;
-};
-
 /** A frontmatter entry kept aside under the raw key, and why. */
 export type KeptAside = { readonly key: string; readonly reason: string };
 
 export type PlannedNote = {
   /** superstow note path (folders preserved, trailing `.md` stripped). */
   readonly path: string;
-  /** Frontmatter as written. Ref fields hold their wikilinks as written; the
-   *  apply step rewrites resolved ones to ids and leaves unresolved ones alone. */
+  /** Frontmatter as written, links included. */
   readonly frontmatter: Frontmatter;
   readonly body: string;
-  /** Frontmatter wikilink refs to resolve once ids exist. */
-  readonly pendingRefs: ReadonlyArray<PendingRef>;
   /** The entries kept aside under the raw key, in the order written. */
   readonly keptAside: ReadonlyArray<KeptAside>;
   /** The source file path, for the manifest and idempotent re-import. */
@@ -125,15 +110,6 @@ export function splitFrontmatter(text: string): { frontmatter: string | null; bo
   return { frontmatter: match[1] ?? "", body: match[2] ?? "" };
 }
 
-/** A double-bracket wikilink string (target, optional |alias) → its target. */
-function wikilinkTarget(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const m = /^\[\[([^\]|]+)(?:\|[^\]]*)?\]\]$/.exec(value.trim());
-  // An empty target (brackets around only spaces) is no link at all.
-  const target = m?.[1]?.trim();
-  return target ? target : null;
-}
-
 /** Map a parsed YAML value to a wire FrontmatterValue, or flag it as complex.
  *  A list of mixed scalars becomes a list of text. */
 function mapValue(value: unknown): { value: FrontmatterValue } | { complex: true } {
@@ -152,33 +128,22 @@ function mapValue(value: unknown): { value: FrontmatterValue } | { complex: true
   return { complex: true };
 }
 
-type RefValue = NonNullable<ReturnType<typeof wikilinkTargets>>;
-
-/** Where one frontmatter entry goes: a field the upload accepts (with its
- *  wikilink ref, if it is one), or aside with the reason the upload would
- *  refuse it as a field. The checks are the upload's own. */
+/** Where one frontmatter entry goes: a field the upload accepts, or aside with
+ *  the reason the upload would refuse it as a field. The checks are the
+ *  upload's own. */
 function place(
   key: string,
   value: unknown,
-): { field: FrontmatterValue; ref: RefValue | null } | { aside: string; nested: boolean } {
+): { field: FrontmatterValue } | { aside: string; nested: boolean } {
   if (key === IMPORT_RAW_KEY) {
     return { aside: `"${key}" is a name the import keeps for itself.`, nested: false };
   }
   const badKey = keyError(key);
   if (badKey) return { aside: badKey, nested: false };
-  if (REF_FIELDS.has(key)) {
-    const ref = wikilinkTargets(value);
-    if (ref) {
-      const checked = checkValue(key, ref.raw);
-      return "error" in checked ? { aside: checked.error, nested: false } : { field: ref.raw, ref };
-    }
-  }
   const mapped = mapValue(value);
   if ("complex" in mapped) return { aside: `"${key}" holds a nested value.`, nested: true };
   const checked = checkValue(key, mapped.value);
-  return "error" in checked
-    ? { aside: checked.error, nested: false }
-    : { field: checked.value, ref: null };
+  return "error" in checked ? { aside: checked.error, nested: false } : { field: checked.value };
 }
 
 /** The UTF-8 length of one code point. */
@@ -261,7 +226,6 @@ function planNote(file: ImportFile, path: string, warn: Warn): PlannedNote | nul
   const fm: Record<string, FrontmatterValue> = Object.create(null);
   const aside: Record<string, unknown> = Object.create(null);
   const keptAside: KeptAside[] = [];
-  const pendingRefs: PendingRef[] = [];
 
   for (const [key, value] of Object.entries(parseFrontmatter(fmText, warn))) {
     const placed = place(key, value);
@@ -274,16 +238,6 @@ function planNote(file: ImportFile, path: string, warn: Warn): PlannedNote | nul
         warn("kept_aside", `${placed.aside} Kept aside as written, and given back on export.`);
       }
       continue;
-    }
-    // A ref field whose value is a wikilink (or list of them) stays in the
-    // frontmatter as written; the apply step rewrites resolved ones to ids.
-    if (placed.ref) {
-      pendingRefs.push({
-        field: key,
-        targets: placed.ref.targets,
-        rawTargets: placed.ref.rawTargets,
-        multi: Array.isArray(value),
-      });
     }
     fm[key] = placed.field;
   }
@@ -308,7 +262,7 @@ function planNote(file: ImportFile, path: string, warn: Warn): PlannedNote | nul
     warn("refused", `The upload would refuse it: ${err.message}`);
     return null;
   }
-  return { path, frontmatter, body, pendingRefs, keptAside, sourcePath: file.path };
+  return { path, frontmatter, body, keptAside, sourcePath: file.path };
 }
 
 /** Build the import plan from a set of files. Pure; resolves nothing yet. */
@@ -347,25 +301,26 @@ export function buildImportPlan(files: ReadonlyArray<ImportFile>): ImportPlan {
     if (note) notes.push(note);
   }
 
-  // Known target names (path tail, case-insensitive) for ref resolvability:
-  // only notes the plan will create, so a link to a skipped one is unresolved.
-  const knownNames = new Set(notes.map((n) => displayName(n.path).toLowerCase()));
+  // Links that resolve among the notes the plan will create, so a link to a
+  // skipped one is unresolved. A link to a note already in the vault is too,
+  // here: the plan does not see the vault, and the result counts again.
+  const index = linkIndex(
+    notes.map((n) => ({ note_id: n.sourcePath, path: n.path, deleted_at: null })),
+  );
   let refsDetected = 0;
   let refsResolvable = 0;
   for (const note of notes) {
-    for (const ref of note.pendingRefs) {
-      for (const target of ref.targets) {
-        refsDetected++;
-        if (knownNames.has(target.toLowerCase())) {
-          refsResolvable++;
-          continue;
-        }
-        warnings.push({
-          path: note.sourcePath,
-          kind: "unresolved_ref",
-          message: `${ref.field} -> "${target}" matches no imported note; kept as written.`,
-        });
+    for (const { key, link } of frontmatterLinks(note.frontmatter)) {
+      refsDetected++;
+      if (resolveLink(link.target, note.path, index)) {
+        refsResolvable++;
+        continue;
       }
+      warnings.push({
+        path: note.sourcePath,
+        kind: "unresolved_ref",
+        message: `${key} -> "${link.target}" matches no imported note; kept as written.`,
+      });
     }
   }
 
@@ -380,31 +335,6 @@ export function buildImportPlan(files: ReadonlyArray<ImportFile>): ImportPlan {
       notImported: warnings.filter((w) => SKIPPING_WARNINGS.has(w.kind)).length,
     },
   };
-}
-
-/** Wikilink targets for a ref value: a single wikilink or a list of them.
- *  Returns the target names, the wikilinks as written (with aliases if any,
- *  in the same order), and the raw value for the frontmatter. */
-function wikilinkTargets(
-  value: unknown,
-): { targets: string[]; rawTargets: string[]; raw: FrontmatterValue } | null {
-  const one = wikilinkTarget(value);
-  if (one !== null) {
-    return { targets: [one], rawTargets: [value as string], raw: value as string };
-  }
-  if (Array.isArray(value)) {
-    const targets: string[] = [];
-    const rawTargets: string[] = [];
-    for (const item of value) {
-      const target = wikilinkTarget(item);
-      if (target === null) return null;
-      targets.push(target);
-      rawTargets.push(item);
-    }
-    if (targets.length === 0) return null;
-    return { targets, rawTargets, raw: rawTargets };
-  }
-  return null;
 }
 
 /** The display name of a note path (its trailing segment). */
