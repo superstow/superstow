@@ -20,6 +20,7 @@ import { relativeTime } from "@/lib/format/datetime";
 import { displayCombo } from "@/lib/keyboard/registry";
 import { refetchNotes } from "@/lib/notes/store";
 import { ApiErrorResponse, transport } from "@/lib/transport";
+import { FrontmatterChanges } from "./FrontmatterChanges";
 import { KeptBehindNotice } from "./KeptBehindNotice";
 import { carryToQueue, leftNoteMessage } from "./left-note";
 import { bridgeName, type DecryptedProposal, projectProposals } from "./proposal-data";
@@ -51,6 +52,9 @@ type Loaded = {
   /** The body the suggestion-mark diff is computed against: the target note's
    *  current body. Null = no diff available. */
   readonly targetBody: string | null;
+  /** The target note's frontmatter now, to show an agent's changes against.
+   *  Null when it has none to show, or the note could not be read. */
+  readonly targetFrontmatter: Frontmatter | null;
   readonly index: number; // 0-based position in the pending queue
   readonly total: number;
   readonly prevId: string | null;
@@ -102,6 +106,9 @@ async function loadForReview(proposalId: string): Promise<LoadState> {
     initialFrontmatter,
     draftUnread,
     targetBody: await loadSnapshot(item.proposal.target_note_id).then((s) => s?.body ?? null),
+    targetFrontmatter: item.proposal.frontmatter_changes?.length
+      ? await loadFrontmatter(item.proposal.target_note_id)
+      : null,
     ...position,
   };
 }
@@ -116,6 +123,17 @@ async function loadWorkingCopy(wcKey: string) {
   } catch (err) {
     console.warn("[superstow] review working copy could not be read", err);
     return { wc: null, unread: true };
+  }
+}
+
+/** A note's frontmatter now, or null when it cannot be read. */
+async function loadFrontmatter(noteId: string | null): Promise<Frontmatter | null> {
+  if (noteId === null) return null;
+  try {
+    const notes = await transport.notes.list();
+    return notes.find((n) => n.note_id === noteId)?.frontmatter ?? null;
+  } catch {
+    return null;
   }
 }
 
@@ -365,6 +383,8 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
       // Frontmatter and path are a new note's alone. An edit shows no rail,
       // so sending the proposal's frontmatter would overwrite the target's
       // with something the reviewer never saw (an empty map on most edits).
+      // An agent's own changes to an edit's frontmatter, shown above the
+      // editor, land key by key with the accept.
       try {
         await transport.proposals.accept(
           props.loaded.item,
@@ -523,6 +543,16 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
         <div class="px-4 py-2 border-b border-hairline-2">
           <KeptBehindNotice item={props.loaded.item} />
         </div>
+      </Show>
+
+      {/* An edit's frontmatter changes are part of what it proposes, shown in
+          both views: accepting applies them with the body. */}
+      <Show when={props.loaded.item.proposal.frontmatter_changes}>
+        {(changes) => (
+          <div class="px-4 py-2 border-b border-hairline-2">
+            <FrontmatterChanges changes={changes()} current={props.loaded.targetFrontmatter} />
+          </div>
+        )}
       </Show>
 
       <Show when={draftKept()}>

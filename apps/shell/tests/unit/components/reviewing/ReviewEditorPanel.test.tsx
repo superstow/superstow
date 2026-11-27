@@ -370,6 +370,49 @@ describe("ReviewEditorPanel — accepting an edit", () => {
     // The body on screen, and nothing else.
     expect(acceptSpy.mock.calls[0]?.[1]).toEqual({ body: "Proposed addition: latency simulator" });
   });
+
+  /** The issue's case: the agent moves the status on with the body. */
+  function withChanges(): void {
+    const note = store.notes.get("note-002");
+    const proposal = store.proposals.get("prop-001");
+    if (!note || !proposal) throw new Error("seed changed");
+    note.frontmatter = { status: "blocked", updated: "2026-11-23", next: "ship it" };
+    proposal.frontmatter_changes = [
+      { key: "status", from: "draft", to: "done" },
+      { key: "updated", from: "2026-11-23", to: "2026-11-25" },
+    ];
+  }
+
+  it("shows the agent's frontmatter changes, marking a key the person changed since", async () => {
+    withChanges();
+    await unlockForTest();
+    renderAt("prop-001");
+    await waitFor(() => expect(screen.getAllByTestId("frontmatter-change")).toHaveLength(2), {
+      timeout: 5000,
+    });
+    const [status, updated] = screen.getAllByTestId("frontmatter-change");
+    expect(status).toHaveTextContent("status:blockedtodone");
+    expect(status).toHaveTextContent(/your value is kept/);
+    expect(status?.dataset.kept).toBe("true");
+    expect(updated).toHaveTextContent("updated:2026-11-23to2026-11-25");
+    expect(updated?.dataset.kept).toBeUndefined();
+  });
+
+  it("accepting applies the agent's changes with the body, keeping the person's", async () => {
+    withChanges();
+    await unlockForTest();
+    renderAt("prop-001");
+    await waitFor(() => expect(screen.getByTestId("frontmatter-changes")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
+    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
+    expect(store.notes.get("note-002")?.frontmatter).toEqual({
+      status: "blocked",
+      updated: "2026-11-25",
+      next: "ship it",
+    });
+  });
 });
 
 describe("ReviewEditorPanel — suggestion marks", () => {

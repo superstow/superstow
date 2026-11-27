@@ -172,6 +172,8 @@ export interface ProposalsGateway {
   reject(proposalId: string, body: { reason?: string }): Promise<Proposal>;
   /** Discard it. Returns a note an earlier try at accepting it left, if any. */
   dismiss(proposalId: string): Promise<LeftNote | null>;
+  /** Take back an accepted proposal. An edit's frontmatter changes go back
+   *  too, each key only while it still holds the agent's value. */
   undo(proposalId: string): Promise<void>;
 
   /** Read one proposal's body, opened in the browser. */
@@ -191,7 +193,12 @@ export interface ProposalsGateway {
    *
    *  `opts.body` is the text the reviewer accepted, sent from the review
    *  editor. Omitted (an accept from the queue or the note), the proposal's
-   *  own body is committed. */
+   *  own body is committed.
+   *
+   *  An edit's own frontmatter changes (`proposal.frontmatter_changes`) land
+   *  with it, key by key on the note as it is then: a key the person changed
+   *  after the agent read the note keeps the person's value. An edit with
+   *  none writes no frontmatter. */
   accept(
     item: DecryptedProposal,
     opts?: {

@@ -433,11 +433,18 @@ pub struct BridgeApplyInput {
     pub snapshot_id: String,
     /// The new body, sealed under the snapshot AD.
     pub payload: String,
-    /// New notes only: the note's id and its sealed metadata.
+    /// New notes only: the note's id.
     #[serde(default)]
     pub note_id: Option<String>,
+    /// The note's sealed metadata: a new note's, or an edit's that changes the
+    /// note's frontmatter along with its body.
     #[serde(default)]
     pub note_meta: Option<String>,
+    /// An edit's `note_meta` only: the metadata version it replaces. Any other
+    /// version means the note changed since the bridge read it, and nothing
+    /// lands.
+    #[serde(default)]
+    pub meta_version: Option<i64>,
 }
 
 /// What became of a bridge's proposal.
@@ -501,6 +508,13 @@ impl Engine {
                     .ok_or_else(|| EngineError::invalid_input("a new note needs apply.note_id"))?;
                 crate::validation::validate_client_id(id, "note_id")?;
                 crate::sealed::validate_meta(apply.note_meta.as_deref().unwrap_or(""))?;
+            } else if let Some(meta) = &apply.note_meta {
+                crate::sealed::validate_meta(meta)?;
+                if apply.meta_version.is_none() {
+                    return Err(EngineError::invalid_input(
+                        "an edit's apply.note_meta needs the apply.meta_version it replaces",
+                    ));
+                }
             }
         }
 
@@ -520,7 +534,9 @@ impl Engine {
         let mut tx = self.begin().await?;
         let incoming = (input.body.len()
             + input.meta.len()
-            + input.apply.as_ref().map_or(0, |a| a.payload.len())) as i64;
+            + input.apply.as_ref().map_or(0, |a| {
+                a.payload.len() + a.note_meta.as_ref().map_or(0, String::len)
+            })) as i64;
         self.check_storage(&mut tx, account_id, incoming).await?;
         let version = bridges::shared_key_version(&mut *tx, account_id).await?;
         if input.seal_key != version {
@@ -569,7 +585,28 @@ impl Engine {
                         snapshots::get_latest_for_note(&mut *tx, &note.note_id, account_id).await?;
                     let fresh = head.as_ref().map(|h| h.snapshot_id.as_str())
                         == input.base_snapshot_id.as_deref();
-                    if fresh {
+                    // The new record lands first, and only over the version the
+                    // bridge read: if the person changed the note since, neither
+                    // it nor the body lands, and the edit waits for review.
+                    let record_landed = match (&apply.note_meta, apply.meta_version) {
+                        (Some(meta), Some(expected)) if fresh => sealed::update_note(
+                            &mut *tx,
+                            account_id,
+                            &note.note_id,
+                            expected,
+                            &NoteChange {
+                                meta: Some(meta),
+                                access: None,
+                                trashed: None,
+                                seal_key: None,
+                            },
+                            &now,
+                        )
+                        .await?
+                        .is_some(),
+                        _ => true,
+                    };
+                    if fresh && record_landed {
                         snapshots::insert(
                             &mut *tx,
                             &SnapshotRow {

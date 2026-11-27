@@ -595,6 +595,89 @@ async fn the_listing_names_each_notes_head() {
     assert_eq!(listed_head().await, json!("snap_prop_h1"));
 }
 
+/// An agent's edit that changes frontmatter lands a new record with its body:
+/// both or neither, and only over the record version the bridge read, so a
+/// change the person made since is never written over.
+#[tokio::test]
+async fn a_trusted_edit_lands_its_record_with_its_body_only_over_the_version_read() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    note(&app, &session, "note_fm01", "trusted").await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let listed = || async {
+        send(
+            &app,
+            Method::GET,
+            "/api/v1/bridge/notes",
+            Auth::Bridge(&token),
+            None,
+        )
+        .await
+        .1[0]
+            .clone()
+    };
+    let propose = |body: Value| async {
+        send(
+            &app,
+            Method::POST,
+            "/api/v1/bridge/proposals",
+            Auth::Bridge(&token),
+            Some(body),
+        )
+        .await
+    };
+    let before = listed().await;
+    let version = before["meta_version"].as_i64().unwrap();
+    let base = before["head_snapshot_id"].clone();
+    let edit = |pid: &str, apply: Value| {
+        json!({
+            "proposal_id": pid, "target_note_id": "note_fm01", "base_snapshot_id": base,
+            "body": "Ym9keQ", "meta": "bWV0YQ", "seal_key": 1, "apply": apply
+        })
+    };
+
+    // The person changed the record since the bridge read it: nothing lands.
+    let (status, body) = propose(edit(
+        "prop_fm1",
+        json!({ "snapshot_id": "snap_fm1", "payload": "bmV3",
+                "note_meta": "bmV3bWV0YQ", "meta_version": version - 1 }),
+    ))
+    .await;
+    assert_eq!(
+        (status, body["status"].clone()),
+        (StatusCode::CREATED, json!("pending")),
+        "{body}"
+    );
+    let after = listed().await;
+    assert_eq!(
+        after["head_snapshot_id"], base,
+        "the body did not land either"
+    );
+    assert_eq!(after["meta"], before["meta"]);
+    assert_eq!(after["meta_version"], json!(version));
+
+    // A record with no version to check it against is refused outright.
+    let (status, _) = propose(edit(
+        "prop_fm2",
+        json!({ "snapshot_id": "snap_fm2", "payload": "bmV3", "note_meta": "bmV3bWV0YQ" }),
+    ))
+    .await;
+    assert!(status.is_client_error(), "{status}");
+
+    // Over the version read, both land together.
+    let (_, body) = propose(edit(
+        "prop_fm3",
+        json!({ "snapshot_id": "snap_fm3", "payload": "bmV3",
+                "note_meta": "bmV3bWV0YQ", "meta_version": version }),
+    ))
+    .await;
+    assert_eq!(body["status"], json!("applied"), "{body}");
+    let after = listed().await;
+    assert_eq!(after["head_snapshot_id"], json!("snap_fm3"));
+    assert_eq!(after["meta"], json!("bmV3bWV0YQ"));
+    assert_eq!(after["meta_version"], json!(version + 1));
+}
+
 /// Several heads in one request, under exactly the per-note read's rules: a
 /// note the bridge may not read is left out just as a missing one is, so the
 /// answer cannot tell them apart.

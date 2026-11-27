@@ -1,0 +1,254 @@
+{
+  "_comment": "Frontmatter the web app and the bridge both accept or both refuse. Each side's tests read this file, so the two checks cannot drift. A case with `long` also holds, under its key, `unit` repeated `times` times (in a one-item list when `in_list`).",
+  "cases": [
+    {
+      "name": "no frontmatter",
+      "frontmatter": {},
+      "ok": true
+    },
+    {
+      "name": "flat values of every kind",
+      "frontmatter": {
+        "status": "done",
+        "count": 3,
+        "ratio": 0.5,
+        "draft": false,
+        "due": null,
+        "tags": ["a", "b"]
+      },
+      "ok": true
+    },
+    {
+      "name": "a key with a space, a dash and an underscore inside",
+      "frontmatter": {
+        "last touched-at_x": "x"
+      },
+      "ok": true
+    },
+    {
+      "name": "a key starting with an underscore",
+      "frontmatter": {
+        "_private": "x"
+      },
+      "ok": true
+    },
+    {
+      "name": "a key of one letter",
+      "frontmatter": {
+        "a": "x"
+      },
+      "ok": true
+    },
+    {
+      "name": "a key of 64 characters",
+      "frontmatter": {
+        "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk": 1
+      },
+      "ok": true
+    },
+    {
+      "name": "a key of 65 characters",
+      "frontmatter": {
+        "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk": 1
+      },
+      "ok": false
+    },
+    {
+      "name": "a key starting with a digit",
+      "frontmatter": {
+        "1st": "x"
+      },
+      "ok": false
+    },
+    {
+      "name": "a key starting with a dash",
+      "frontmatter": {
+        "-x": "x"
+      },
+      "ok": false
+    },
+    {
+      "name": "a key ending in a space",
+      "frontmatter": {
+        "ab ": "x"
+      },
+      "ok": false
+    },
+    {
+      "name": "an empty key",
+      "frontmatter": {
+        "": "x"
+      },
+      "ok": false
+    },
+    {
+      "name": "a key with a dot",
+      "frontmatter": {
+        "a.b": "x"
+      },
+      "ok": false
+    },
+    {
+      "name": "a key with a letter outside ASCII",
+      "frontmatter": {
+        "caf\u00e9": "x"
+      },
+      "ok": false
+    },
+    {
+      "name": "a nested map",
+      "frontmatter": {
+        "a": {
+          "b": 1
+        }
+      },
+      "ok": false
+    },
+    {
+      "name": "a list of numbers",
+      "frontmatter": {
+        "a": [1, 2]
+      },
+      "ok": false
+    },
+    {
+      "name": "a list holding null",
+      "frontmatter": {
+        "a": ["x", null]
+      },
+      "ok": false
+    },
+    {
+      "name": "a list of 32 items",
+      "frontmatter": {
+        "a": [
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x"
+        ]
+      },
+      "ok": true
+    },
+    {
+      "name": "a list of 33 items",
+      "frontmatter": {
+        "a": [
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x"
+        ]
+      },
+      "ok": false
+    },
+    {
+      "name": "a value of 65536 bytes",
+      "frontmatter": {},
+      "long": {
+        "key": "a",
+        "unit": "x",
+        "times": 65536
+      },
+      "ok": true
+    },
+    {
+      "name": "a value of 65537 bytes",
+      "frontmatter": {},
+      "long": {
+        "key": "a",
+        "unit": "x",
+        "times": 65537
+      },
+      "ok": false
+    },
+    {
+      "name": "a value of 65536 bytes counted in UTF-8",
+      "frontmatter": {},
+      "long": {
+        "key": "a",
+        "unit": "\u00e9",
+        "times": 32768
+      },
+      "ok": true
+    },
+    {
+      "name": "a value over 65536 bytes counted in UTF-8",
+      "frontmatter": {},
+      "long": {
+        "key": "a",
+        "unit": "\u00e9",
+        "times": 32769
+      },
+      "ok": false
+    },
+    {
+      "name": "a list item over 65536 bytes",
+      "frontmatter": {},
+      "long": {
+        "key": "a",
+        "unit": "x",
+        "times": 65537,
+        "in_list": true
+      },
+      "ok": false
+    }
+  ]
+}

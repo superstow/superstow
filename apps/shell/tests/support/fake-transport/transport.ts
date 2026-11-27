@@ -20,8 +20,9 @@
 import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
 import type { ApiErrorCode } from "@/lib/api/errors";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import type { Access, NoteMetadata, Proposal, RuleKind } from "@/lib/api/types";
+import type { Access, Frontmatter, NoteMetadata, Proposal, RuleKind } from "@/lib/api/types";
 import { WrongPassphraseError } from "@/lib/crypto/key-wrap";
+import { applyFrontmatterChanges } from "@/lib/proposals/frontmatter-changes";
 import { publish } from "@/lib/realtime/bus";
 import { TransportLockedError } from "@/lib/transport/errors";
 import { createLocalSealer } from "@/lib/transport/local-sealer";
@@ -138,6 +139,9 @@ function proposalWire(proposal: FakeProposal): Proposal {
     ...(proposal.path ? { path: proposal.path } : {}),
     ...(proposal.frontmatter !== undefined ? { frontmatter: proposal.frontmatter } : {}),
     ...(proposal.hints !== undefined ? { hints: proposal.hints } : {}),
+    ...(proposal.frontmatter_changes?.length
+      ? { frontmatter_changes: proposal.frontmatter_changes }
+      : {}),
     ...(proposal.base_snapshot_id ? { base_snapshot_id: proposal.base_snapshot_id } : {}),
   } as Proposal;
 }
@@ -237,6 +241,14 @@ function acceptProposal(
     writeBody(note, body);
     if (reviewerFm) {
       note.frontmatter = { ...note.frontmatter, ...reviewerFm };
+      publish({ type: "note.updated", note_id: note.note_id, snapshot_id: note.snapshot_id });
+    } else if (proposal.frontmatter_changes?.length) {
+      // As the web transport lands an agent's changes: key by key, never over
+      // one the person changed since the agent read the note.
+      note.frontmatter = applyFrontmatterChanges(
+        note.frontmatter as Frontmatter,
+        proposal.frontmatter_changes,
+      ).frontmatter;
       publish({ type: "note.updated", note_id: note.note_id, snapshot_id: note.snapshot_id });
     }
     noteId = note.note_id;

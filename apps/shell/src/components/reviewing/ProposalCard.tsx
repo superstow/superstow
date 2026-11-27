@@ -4,6 +4,7 @@ import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
 import { shortSessionId } from "@/lib/format/id";
+import { FrontmatterChanges } from "./FrontmatterChanges";
 import { KeptBehindNotice } from "./KeptBehindNotice";
 import { ProposalHint } from "./ProposalHint";
 import { bridgeName, type DecryptedProposal } from "./proposal-data";
@@ -127,6 +128,10 @@ export function ProposalCard(props: Props) {
           </span>
         </Show>
       </div>
+
+      <Show when={props.item.proposal.frontmatter_changes}>
+        {(changes) => <FrontmatterChanges changes={changes()} />}
+      </Show>
 
       <Show when={props.item.proposal.summary || props.item.proposal.prompt_hint}>
         <div class="flex flex-col gap-0.5">
