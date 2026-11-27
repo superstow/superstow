@@ -9,7 +9,7 @@ import { EditorView } from "prosemirror-view";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { schema } from "@/lib/editor/schema";
 import { docToMarkdown, markdownToDoc } from "@/lib/editor/serialise";
-import { editorPlugins } from "@/lib/editor/view";
+import { createEditor, editorPlugins } from "@/lib/editor/view";
 import {
   refreshLinks,
   relinkDoc,
@@ -199,6 +199,112 @@ describe("editing a link", () => {
     view.dispatch(view.state.tr.delete(from, from + 2));
     caretAtEnd(view);
     expect(linkPos(view)).toBe(-1);
+  });
+});
+
+describe("saving a link being edited", () => {
+  /** An editor as a note's page makes it, with every doc it hands to save. */
+  function savedEditor(md: string) {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const saved: string[] = [];
+    const editor = createEditor({
+      container: host,
+      initialDoc: markdownToDoc(md),
+      onChange: (doc) => saved.push(docToMarkdown(doc)),
+      onSaveShortcut: () => true,
+      links: handlers(),
+    });
+    let view: EditorView | undefined;
+    editor.run((_state, _dispatch, v) => {
+      view = v;
+      return true;
+    });
+    if (!view) throw new Error("no view");
+    views.push(view);
+    return { view, last: () => saved.at(-1) };
+  }
+
+  function editFirstLink(view: EditorView) {
+    view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, linkPos(view))));
+    press(view, "Enter");
+  }
+
+  it("saves the link, not escaped brackets, while the caret is still inside it", () => {
+    const { view, last } = savedEditor("See [[Launch plan]] now");
+    editFirstLink(view);
+    type(view, "s");
+    expect(linkPos(view)).toBe(-1);
+    expect(last()).toBe("See [[Launch plans]] now");
+  });
+
+  it("saves the link when the caret leaves it", () => {
+    const { view, last } = savedEditor("See [[Launch plan]] now");
+    editFirstLink(view);
+    type(view, "s");
+    caretAtEnd(view);
+    expect(linkPos(view)).toBeGreaterThan(0);
+    expect(last()).toBe("See [[Launch plans]] now");
+  });
+
+  it("saves the link when the editor loses focus", () => {
+    const { view, last } = savedEditor("See [[Launch plan]] now");
+    editFirstLink(view);
+    type(view, "s");
+    view.dom.dispatchEvent(new FocusEvent("blur"));
+    expect(linkPos(view)).toBeGreaterThan(0);
+    expect(last()).toBe("See [[Launch plans]] now");
+  });
+
+  it("saves edited text that is no longer a link as text", () => {
+    const { view, last } = savedEditor("See [[Plan]] now");
+    editFirstLink(view);
+    const { from } = view.state.selection;
+    view.dispatch(view.state.tr.delete(from, from + 2));
+    expect(last()).toBe("See \\[\\[Plan now");
+  });
+});
+
+describe("editing a link by touch", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const touch = (el: Element, type: string) => {
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    el.dispatchEvent(event);
+    return event;
+  };
+
+  it("turns a link into its text on a long press, and the lift opens nothing", () => {
+    vi.useFakeTimers();
+    const open = vi.fn();
+    const view = viewOf("See [[Plan]] now", handlers({ open }));
+    const link = view.nodeDOM(linkPos(view)) as HTMLElement;
+    touch(link, "touchstart");
+    vi.advanceTimersByTime(600);
+    expect(linkPos(view)).toBe(-1);
+    expect(view.state.doc.textContent).toBe("See [[Plan]] now");
+    const end = touch(view.dom, "touchend");
+    // A cancelled lift sends no click, so the link is not opened as well.
+    expect(end.defaultPrevented).toBe(true);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("leaves a tap, and a press that moves, to the click", () => {
+    vi.useFakeTimers();
+    const view = viewOf("See [[Plan]] now", handlers());
+    let link = view.nodeDOM(linkPos(view)) as HTMLElement;
+    touch(link, "touchstart");
+    vi.advanceTimersByTime(100);
+    expect(touch(link, "touchend").defaultPrevented).toBe(false);
+    vi.advanceTimersByTime(1000);
+    expect(linkPos(view)).toBeGreaterThan(0);
+    link = view.nodeDOM(linkPos(view)) as HTMLElement;
+    touch(link, "touchstart");
+    touch(link, "touchmove");
+    vi.advanceTimersByTime(1000);
+    expect(linkPos(view)).toBeGreaterThan(0);
   });
 });
 

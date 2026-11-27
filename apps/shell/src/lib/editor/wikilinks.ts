@@ -18,9 +18,11 @@ import { schema } from "./schema";
  * - Typing `[[Name]]` makes one (`wikilinkRule`), so it saves as a link and
  *   not as escaped brackets. Not in code, not after `!` (an embed) or `\`.
  * - A click on one, or Mod-Enter with it selected, opens it.
- * - Enter with it selected (the arrow keys select it) turns it back into its
- *   text, `[[Name]]`, with the caret before the closing brackets. It becomes a
- *   link again when the caret leaves that text or the editor loses focus.
+ * - Enter with it selected (the arrow keys select it), Alt-click, or a long
+ *   press on a touch screen turns it back into its text, `[[Name]]`, with the
+ *   caret before the closing brackets. It becomes a link again when the caret
+ *   leaves that text or the editor loses focus, and is saved as a link even
+ *   while it is being edited (`docToSave`).
  * - One that names no note is marked `mv-wikilink--unresolved`.
  *
  * What a link names, and what opening it does, is the caller's: this module
@@ -170,6 +172,32 @@ function reform(
   return tr;
 }
 
+/**
+ * `state`'s doc as it should be saved: a link being edited as text goes out as
+ * the link it becomes when the caret leaves it, so closing the page meanwhile
+ * does not keep it as escaped brackets. Text that is no longer a link stays
+ * text.
+ */
+export function docToSave(state: EditorState): Node {
+  const editing = key.getState(state)?.editing;
+  return (editing && reform(state, editing)?.doc) || state.doc;
+}
+
+/** How long a touch rests on a link before it is edited rather than opened. */
+export const LONG_PRESS_MS = 500;
+
+/** The position of the link drawn as `dom`, or -1. */
+function linkAtDom(view: EditorView, dom: Element): number {
+  let at = -1;
+  linksBetween(view.state.doc, 0, view.state.doc.content.size, (_node, pos) => {
+    if (at < 0 && view.nodeDOM(pos) === dom) at = pos;
+  });
+  return at;
+}
+
+/** A touch resting on a link: its timer, and whether it fired. */
+type Press = { timer: ReturnType<typeof setTimeout> | null; fired: boolean };
+
 /** The editor's link behaviour. Without handlers links are made and edited,
  *  but neither opened nor marked. */
 export function wikilinkPlugin(handlers?: WikilinkHandlers): Plugin<LinkState> {
@@ -182,6 +210,15 @@ export function wikilinkPlugin(handlers?: WikilinkHandlers): Plugin<LinkState> {
     handlers
       ? DecorationSet.create(doc, unresolvedMarks(doc, 0, doc.content.size, handlers))
       : DecorationSet.empty;
+
+  // Per view: one plugin may serve more than one.
+  const presses = new WeakMap<EditorView, Press>();
+  const endPress = (view: EditorView) => {
+    const press = presses.get(view);
+    if (press?.timer) clearTimeout(press.timer);
+    presses.delete(view);
+    return press?.fired === true;
+  };
 
   return new Plugin<LinkState>({
     key,
@@ -245,6 +282,42 @@ export function wikilinkPlugin(handlers?: WikilinkHandlers): Plugin<LinkState> {
         return editLink(view.state, view.dispatch);
       },
       handleDOMEvents: {
+        // A touch screen has no Alt-click and no keys to select a link with:
+        // a long press on one edits it, as Enter does. A tap still opens it.
+        touchstart(view, event) {
+          endPress(view);
+          if (!handlers || !view.editable) return false;
+          const target = event.target instanceof Element ? event.target : null;
+          const dom = target?.closest(".mv-wikilink");
+          if (!dom || !view.dom.contains(dom)) return false;
+          const press: Press = { timer: null, fired: false };
+          press.timer = setTimeout(() => {
+            press.timer = null;
+            const pos = linkAtDom(view, dom);
+            if (pos < 0) return;
+            press.fired = true;
+            view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, pos)));
+            editLink(view.state, view.dispatch);
+            view.focus();
+          }, LONG_PRESS_MS);
+          presses.set(view, press);
+          return false;
+        },
+        touchmove(view) {
+          // A scroll or a drag, not a press.
+          if (!presses.get(view)?.fired) endPress(view);
+          return false;
+        },
+        touchend(view, event) {
+          if (!endPress(view)) return false;
+          // No click follows a cancelled lift, so the link is not opened too.
+          event.preventDefault();
+          return true;
+        },
+        touchcancel(view) {
+          endPress(view);
+          return false;
+        },
         blur(view) {
           if (key.getState(view.state)?.editing) {
             view.dispatch(view.state.tr.setMeta(key, { reform: true } satisfies LinkMeta));

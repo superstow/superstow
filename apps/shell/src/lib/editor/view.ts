@@ -44,6 +44,7 @@ import { EditorView } from "prosemirror-view";
 import { safeUrl } from "./safe-url";
 import { schema } from "./schema";
 import {
+  docToSave,
   refreshLinks,
   relinkDoc,
   scrollToHeading,
@@ -218,6 +219,8 @@ export type EditorStateSnapshot = {
 type CreateEditorOptions = {
   container: HTMLElement;
   initialDoc: Node;
+  /** Every changed doc, as it should be saved: a link being edited as text
+   *  is handed over as the link it will become. */
   onChange: (doc: Node) => void;
   onSaveShortcut: () => boolean;
   /** Called with the selection's read-out after every transaction, for the
@@ -598,11 +601,14 @@ export function createEditor(opts: CreateEditorOptions): EditorHandle {
     domParser: ownDomParser,
     clipboardParser,
     dispatchTransaction(tr: Transaction) {
+      const before = view.state.doc;
       const newState = view.state.apply(tr);
       view.updateState(newState);
       // A selection change alone still moves the toolbar's state.
       opts.onStateChange?.(readEditorState(newState));
-      if (tr.docChanged) opts.onChange(newState.doc);
+      // The doc, not `tr`: a plugin's appended transaction can change it after
+      // a selection change alone (a link re-formed as the caret leaves it).
+      if (newState.doc !== before) opts.onChange(docToSave(newState));
     },
   });
   opts.onStateChange?.(readEditorState(view.state));

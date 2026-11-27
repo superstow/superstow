@@ -293,6 +293,8 @@ a:hover {
   color: var(--accent-ink);
   border-bottom: 1px solid var(--color-accent-line);
   cursor: pointer;
+  /* A long press edits a link: no system menu over it. */
+  -webkit-touch-callout: none;
 }
 .superstow-editor .ProseMirror .mv-wikilink--unresolved {
   color: var(--color-text-tertiary);

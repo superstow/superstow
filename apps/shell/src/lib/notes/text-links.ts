@@ -74,7 +74,8 @@ export function relinkText(body: string, relink: (inner: string) => string | nul
   let out = "";
   let from = 0;
   for (const link of textLinks(body)) {
-    if (!link.at) continue;
+    // Out of order would splice text twice: such a link is left as it is.
+    if (!link.at || link.at.start < from) continue;
     const next = relink(link.inner);
     if (next === null || next === link.inner) continue;
     // A `|` written into a table cell would end the cell.
