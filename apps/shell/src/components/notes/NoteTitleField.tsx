@@ -1,4 +1,4 @@
-import { createSignal, onMount, Show } from "solid-js";
+import { createSignal, createUniqueId, onMount, Show } from "solid-js";
 import { NAME_HAS_SEPARATOR } from "@/lib/notes/paths";
 import { NOTE_TITLE_TYPE } from "./note-typography";
 
@@ -28,6 +28,7 @@ export function NoteTitleField(props: Props) {
   const [error, setError] = createSignal<string | null>(null);
   const value = () => draft() ?? props.name ?? "";
   let inputRef: HTMLInputElement | undefined;
+  const errorId = createUniqueId();
 
   // Selected, so typing a name replaces a placeholder leaf like "untitled".
   onMount(() => {
@@ -84,12 +85,13 @@ export function NoteTitleField(props: Props) {
         }}
         placeholder="Untitled note"
         aria-label="Note name"
+        aria-describedby={error() ? errorId : undefined}
         spellcheck={false}
         class={`w-full max-w-full truncate bg-transparent border-none outline-none ${NOTE_TITLE_TYPE} placeholder:text-fg-tertiary rounded-sm px-1 -mx-1 focus-ring`}
         data-testid="note-title"
       />
       <Show when={error()}>
-        <span class="px-1 font-sans text-caption text-danger" role="alert">
+        <span id={errorId} class="px-1 font-sans text-caption text-danger" role="alert">
           {error()}
         </span>
       </Show>

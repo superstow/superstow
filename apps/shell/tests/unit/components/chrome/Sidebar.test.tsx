@@ -676,7 +676,7 @@ describe("Sidebar", () => {
     await renameNote("mock-layer", "other");
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "A note named \u201cother\u201d is already there.",
+      'A note named "other" is already there.',
     );
     expect(store.notes.get("note-002")?.path).toBe("decisions/mock-layer");
   });
@@ -694,7 +694,7 @@ describe("Sidebar", () => {
     fireEvent.click(await screen.findByTestId("move-to-option-captures"));
 
     expect(
-      await screen.findByText("A note named \u201cmock-layer\u201d is already there."),
+      await screen.findByText('A note named "mock-layer" is already there.'),
     ).toBeInTheDocument();
     expect(store.notes.get("note-002")?.path).toBe("decisions/mock-layer");
   });
@@ -711,6 +711,21 @@ describe("Sidebar", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/already there/);
     expect(store.notes.get("note-002")?.path).toBe("decisions/mock-layer");
+  });
+
+  it("renames a folder whose notes already share a path in different cases", async () => {
+    const twin = await transport.notes.createNote({ body: "", path: "decisions/Mock-Layer" });
+    refetchNotes();
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("Mock-Layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    await renameFolder("decisions", "choices");
+
+    await waitFor(() => expect(store.notes.get("note-002")?.path).toBe("choices/mock-layer"));
+    expect(store.notes.get(twin.note_id)?.path).toBe("choices/Mock-Layer");
+    expect(screen.queryByText(/already there/)).not.toBeInTheDocument();
   });
 
   it("refuses naming Unfiled where a note it would file is already", async () => {

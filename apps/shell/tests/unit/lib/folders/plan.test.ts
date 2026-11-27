@@ -97,8 +97,20 @@ describe("planFolderMove", () => {
       code(() => planFolderMove(at, [folder("Dest"), folder("work")], [], "work", "dest")),
     ).toBe("conflict");
     expect(() => planFolderMove(at, [folder("Dest"), folder("work")], [], "work", "dest")).toThrow(
-      /\u201cPlan\u201d is already there/,
+      /"Plan" is already there/,
     );
+  });
+
+  it("moves a folder whose notes already share a path in different cases", () => {
+    const plan = planFolderMove(
+      [note("u", "work/Plan"), note("l", "work/plan")],
+      [folder("work")],
+      [],
+      "work",
+      "done",
+    );
+    expect(plan.notePaths.get("u")).toBe("done/Plan");
+    expect(plan.notePaths.get("l")).toBe("done/plan");
   });
 
   it("does not count trashed notes or folders as occupying the destination", () => {

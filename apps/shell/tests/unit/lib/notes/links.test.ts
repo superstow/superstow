@@ -577,11 +577,18 @@ describe("takenPath", () => {
     expect(takenPath(notes, moves(["a", "x/Plan"], ["b", "X/plan"]))).toBe("X/plan");
   });
 
+  it("lets notes that already share a path, in any case, move on together", () => {
+    const shared = [note("u", "a/Plan"), note("l", "a/plan"), note("d", "a/Plan")];
+    expect(takenPath(shared, moves(["u", "g/Plan"], ["l", "g/plan"], ["d", "g/Plan"]))).toBeNull();
+    // Each one still cannot join a note that was elsewhere.
+    expect(takenPath(shared, moves(["u", "g/Plan"], ["b", "g/plan"]))).toBe("g/plan");
+  });
+
   it("never refuses a move to no path", () => {
     expect(takenPath(notes, moves(["b", null]))).toBeNull();
   });
 
   it("names the note that is in the way", () => {
-    expect(noteAlreadyThere("a/Plan")).toBe("A note named \u201cPlan\u201d is already there.");
+    expect(noteAlreadyThere("a/Plan")).toBe('A note named "Plan" is already there.');
   });
 });

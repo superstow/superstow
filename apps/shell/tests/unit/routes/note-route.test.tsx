@@ -117,6 +117,7 @@ describe("note route", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/used for links between notes/);
     expect(title.value).toBe("Plan #2");
+    expect(title).toHaveAccessibleDescription(/used for links between notes/);
     expect(store.notes.get("note-001")?.path).toBe("captures/2026-05-16");
   });
 
@@ -127,7 +128,7 @@ describe("note route", () => {
     await retitle("taken");
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "A note named \u201ctaken\u201d is already there.",
+      'A note named "taken" is already there.',
     );
     expect(store.notes.get("note-001")?.path).toBe("captures/2026-05-16");
   });

@@ -182,22 +182,30 @@ export function linkIndex(notes: ReadonlyArray<LinkNote>): LinkIndex {
 
 /**
  * The first new path in `moves` (note id to path) that another live note in
- * `notes` already has, or that two of the moving notes would share, or null
- * when every one is free. Matched ignoring case, the way links resolve, since
- * two notes at one path make a link to it ambiguous. A note moving away frees
- * its path, and a move to no path (Unfiled) is never refused.
+ * `notes` already has, or that two of the moving notes would newly share, or
+ * null when every one is free. Matched ignoring case, the way links resolve,
+ * since two notes at one path make a link to it ambiguous. A note moving away
+ * frees its path, and a move to no path (Unfiled) is never refused. Notes that
+ * already share a path (an import keeps both `Plan` and `plan`) may move on
+ * together: the move makes no clash that was not there before.
  */
 export function takenPath(
   notes: ReadonlyArray<LinkNote>,
   moves: ReadonlyMap<string, string | null>,
 ): string | null {
-  const { byPath } = linkIndex(notes);
-  const landing = new Set<string>();
+  const { byPath, byId } = linkIndex(notes);
+  // Each new path, to the path its first note comes from (null: none).
+  const landing = new Map<string, string | null>();
   for (const [noteId, path] of moves) {
     if (path === null) continue;
     const key = path.toLowerCase();
-    if (landing.has(key)) return path;
-    landing.add(key);
+    const from = byId.get(noteId)?.path?.toLowerCase() ?? null;
+    if (landing.has(key)) {
+      const first = landing.get(key);
+      if (from === null || first !== from) return path;
+      continue;
+    }
+    landing.set(key, from);
     const there = byPath.get(key);
     if (there?.some((n) => n.note_id !== noteId && !moves.has(n.note_id))) return path;
   }
@@ -206,7 +214,7 @@ export function takenPath(
 
 /** Why a note can't take `path`: another note is already there. */
 export function noteAlreadyThere(path: string): string {
-  return `A note named \u201c${displayNameFromPath(path) ?? path}\u201d is already there.`;
+  return `A note named "${displayNameFromPath(path) ?? path}" is already there.`;
 }
 
 /** Where a note sits for the tie-break: its path, or its name at the root. */
