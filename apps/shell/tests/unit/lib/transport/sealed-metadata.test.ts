@@ -200,6 +200,57 @@ describe("sealed metadata", () => {
     expect(after?.frontmatter).toEqual({ project: "[\u005bPlan]]" });
   });
 
+  it("never writes a private note's path into a note agents can read", async () => {
+    await transport.folders.settings.set("work", "shared");
+    await transport.notes.createNote({ body: "h", path: "health/Plan" });
+    await transport.notes.createNote({ body: "p", path: "projects/Plan" });
+    const diet = await transport.notes.createNote({ body: "d", path: "health/Diet" });
+    const shared = await transport.notes.createNote({
+      body: "r",
+      path: "work/R",
+      frontmatter: { project: "[\u005bPlan]]", related: ["[\u005bDiet]]"] },
+    });
+    const own = await transport.notes.createNote({
+      body: "s",
+      path: "notes/S",
+      frontmatter: { project: "[\u005bPlan]]" },
+    });
+
+    // "Plan" now names projects/Plan, so only the path reaches the moved one.
+    await transport.folders.dirs.move("health", "private/health");
+    // "Diet" is unique, so its new bare name is enough.
+    await transport.notes.updateMetadata(diet.note_id, { path: "private/health/Food" });
+
+    const byId = new Map((await transport.notes.list()).map((n) => [n.note_id, n]));
+    expect(byId.get(shared.note_id)?.frontmatter).toEqual({
+      project: "[\u005bPlan]]",
+      related: ["[\u005bFood]]"],
+    });
+    expect(byId.get(own.note_id)?.frontmatter).toEqual({
+      project: "[\u005bprivate/health/Plan]]",
+    });
+  });
+
+  it("leaves the id where a note agents can read links to a private one", async () => {
+    await transport.folders.settings.set("work", "shared");
+    const plan = await transport.notes.createNote({ body: "a", path: "private/health/Plan" });
+    const shared = await transport.notes.createNote({
+      body: "r",
+      path: "work/R",
+      frontmatter: { project: plan.note_id },
+    });
+    const own = await transport.notes.createNote({
+      body: "s",
+      path: "notes/S",
+      frontmatter: { project: plan.note_id },
+    });
+
+    expect(await transport.notes.migrateIdLinks()).toBe(true);
+    const byId = new Map((await transport.notes.list()).map((n) => [n.note_id, n]));
+    expect(byId.get(shared.note_id)?.frontmatter).toEqual({ project: plan.note_id });
+    expect(byId.get(own.note_id)?.frontmatter).toEqual({ project: "[\u005bPlan]]" });
+  });
+
   it("turns frontmatter ids of live notes into links by name, once", async () => {
     const plan = await transport.notes.createNote({ body: "a", path: "Launch plan" });
     const gone = await transport.notes.createNote({ body: "g", path: "Gone" });

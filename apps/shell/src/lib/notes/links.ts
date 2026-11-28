@@ -1,4 +1,5 @@
 import type { Frontmatter, FrontmatterValue, NoteMetadata } from "@/lib/api/types";
+import { type AccessRule, mayRead, resolveAccess } from "@/lib/folders/sharing";
 import { displayNameFromPath } from "@/lib/notes/display-name";
 import { IMPORT_RAW_KEY } from "@/lib/notes/frontmatter-yaml";
 import { parentFolder } from "@/lib/notes/paths";
@@ -10,6 +11,10 @@ import { parentFolder } from "@/lib/notes/paths";
  * through here: backlinks, delete warnings, the drawer's outgoing links, the
  * import's counts, and the rewrites that keep links working across a rename
  * or a move.
+ *
+ * The rewrites never put a private note's folder path into a note agents can
+ * read: a link the app writes there names a private note by its bare name, or
+ * not at all. Links a person types are theirs to write.
  *
  * Resolving is case-insensitive. A target with a `/` matches that path;
  * otherwise it matches the notes with that name (an unfiled note by the name it
@@ -272,18 +277,35 @@ function mapStrings(
 }
 
 /**
+ * Whether a link the app writes from a note at `fromPath` to a note at
+ * `toPath` would tell agents about a note they cannot read: the linking note
+ * is shared or trusted and the target is private, by `rules`.
+ */
+function exposesPrivate(
+  fromPath: string | null,
+  toPath: string | null,
+  rules: ReadonlyArray<AccessRule>,
+): boolean {
+  return mayRead(resolveAccess(fromPath, rules)) && !mayRead(resolveAccess(toPath, rules));
+}
+
+/**
  * The frontmatter rewrites a change of paths, names or trash state needs so
  * links keep pointing where they did. `before` and `after` are the same notes
- * either side of the change. A link on a live note that resolved to a note
- * before, which is still live and which it would not resolve to afterwards, is
- * rewritten to that note's shortest target, keeping its heading and shown
- * text. Links that still resolve the same, unresolved ones, ones a restored
- * note takes back, and ones no target could reach are left alone. Keyed by
- * note id; only notes that change are in it.
+ * either side of the change, and `rules` are the agent access rules after it.
+ * A link on a live note that resolved to a note before, which is still live
+ * and which it would not resolve to afterwards, is rewritten to that note's
+ * shortest target, keeping its heading and shown text. Links that still
+ * resolve the same, unresolved ones, ones a restored note takes back, and ones
+ * no target could reach are left alone. So is a link from a note agents can
+ * read to a private note that only its path would reach: the path would tell
+ * them where it is, so the link keeps its old text, even if that now points
+ * elsewhere or nowhere. Keyed by note id; only notes that change are in it.
  */
 export function planLinkRewrites(
   before: ReadonlyArray<LinkSource>,
   after: ReadonlyArray<LinkSource>,
+  rules: ReadonlyArray<AccessRule>,
 ): ReadonlyMap<string, Frontmatter> {
   const was = linkIndex(before);
   const now = linkIndex(after);
@@ -307,7 +329,9 @@ export function planLinkRewrites(
       // through to another note while it was gone return to it.
       if (reached && !was.byId.has(reached.note_id)) return value;
       const next = linkTargetFor(target, note.path, now);
-      return next === null ? value : formatLink(next, link);
+      if (next === null) return value;
+      if (next !== linkName(target) && exposesPrivate(note.path, target.path, rules)) return value;
+      return formatLink(next, link);
     });
     if (next) out.set(note.note_id, next);
   }
@@ -319,11 +343,13 @@ export function planLinkRewrites(
  * value, or list item, on a live note that equals a live note's id becomes a
  * link to that note's shortest target. The id of a note that is missing,
  * trashed or has no name to link by is left as it is, so it still works as an
- * id and a later run can convert it once the note is readable. Running it
- * again finds nothing.
+ * id and a later run can convert it once the note is readable. So is the id of
+ * a private note on a note agents can read, by `rules`: the id named nothing
+ * they could follow, and any name would. Running it again finds nothing.
  */
 export function planIdLinkMigration(
   notes: ReadonlyArray<LinkSource>,
+  rules: ReadonlyArray<AccessRule>,
 ): ReadonlyMap<string, Frontmatter> {
   const index = linkIndex(notes);
   const out = new Map<string, Frontmatter>();
@@ -331,7 +357,8 @@ export function planIdLinkMigration(
     if (note.deleted_at !== null) continue;
     const next = mapStrings(note.frontmatter, (value) => {
       const target = index.byId.get(value);
-      const next = target ? linkTargetFor(target, note.path, index) : null;
+      if (!target || exposesPrivate(note.path, target.path, rules)) return value;
+      const next = linkTargetFor(target, note.path, index);
       return next === null ? value : formatLink(next);
     });
     if (next) out.set(note.note_id, next);

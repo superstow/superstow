@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createResource, createSignal, type Resource } from "solid-js";
 import { isServer } from "solid-js/web";
-import type { NoteMetadata } from "@/lib/api/types";
+import type { FolderSetting, NoteMetadata } from "@/lib/api/types";
+import { rulesFrom } from "@/lib/folders/sharing";
 import { planIdLinkMigration, planLinkRewrites } from "@/lib/notes/links";
 import { realtime } from "@/lib/realtime";
 import { transport } from "@/lib/transport";
@@ -143,7 +144,10 @@ let idLinks: { state: "idle" | "running" | "done" } = { state: "idle" };
 
 function migrateIdLinks(notes: ReadonlyArray<NoteMetadata>): void {
   if (idLinks.state !== "idle") return;
-  const planned = planIdLinkMigration(notes);
+  // Planned with no rules, as if every note were private: that finds every id
+  // the transport could convert. It plans again with the rules, and leaves the
+  // ids that would name a private note to agents.
+  const planned = planIdLinkMigration(notes, []);
   if (planned.size === 0) return;
   const run = idLinks;
   run.state = "running";
@@ -284,19 +288,21 @@ export function clearNoteOverlays(noteIds: Iterable<string>): void {
 /**
  * Overlay a change of paths, with the frontmatter link rewrites the transport
  * writes alongside it (see `planLinkRewrites`), so a link to a renamed or
- * moved note keeps working on screen before the write lands. Returns every
- * note overlaid, for `clearNoteOverlays` when the write fails.
+ * moved note keeps working on screen before the write lands. `rules` are the
+ * access rules as the change leaves them, as the transport plans with. Returns
+ * every note overlaid, for `clearNoteOverlays` when the write fails.
  */
 export function applyPathChanges(
   notes: ReadonlyArray<NoteMetadata>,
   changes: ReadonlyMap<string, Partial<Pick<NoteMetadata, "path" | "unfiled_name">>>,
+  rules: ReadonlyArray<FolderSetting>,
 ): string[] {
   if (isServer) return [];
   const after = notes.map((n) => {
     const change = changes.get(n.note_id);
     return change ? { ...n, ...change } : n;
   });
-  const rewrites = planLinkRewrites(notes, after);
+  const rewrites = planLinkRewrites(notes, after, rulesFrom(rules));
   setOverlay((prev) => {
     const next = new Map(prev);
     for (const [noteId, change] of changes) next.set(noteId, { ...next.get(noteId), ...change });

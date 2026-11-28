@@ -22,6 +22,7 @@ import type { ApiErrorCode } from "@/lib/api/errors";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Access, Frontmatter, NoteMetadata, Proposal, RuleKind } from "@/lib/api/types";
 import { WrongPassphraseError } from "@/lib/crypto/key-wrap";
+import type { AccessRule } from "@/lib/folders/sharing";
 import { type LinkSource, planIdLinkMigration, planLinkRewrites } from "@/lib/notes/links";
 import { applyFrontmatterChanges } from "@/lib/proposals/frontmatter-changes";
 import { publish } from "@/lib/realtime/bus";
@@ -297,6 +298,15 @@ function linkSources(): LinkSource[] {
   }));
 }
 
+/** The store's access rules as the link planners take them. */
+function accessRules(): AccessRule[] {
+  return [...store.folderSettings.values()].map((r) => ({
+    folderPath: r.folder_path,
+    access: r.access,
+    kind: r.kind,
+  }));
+}
+
 /** Apply frontmatter rewrites to the store's notes. */
 function writeFrontmatter(rewrites: ReadonlyMap<string, LinkSource["frontmatter"]>): void {
   for (const [noteId, frontmatter] of rewrites) {
@@ -310,7 +320,7 @@ function writeFrontmatter(rewrites: ReadonlyMap<string, LinkSource["frontmatter"
 function keepingLinks<T>(change: () => T): T {
   const before = linkSources();
   const result = change();
-  writeFrontmatter(planLinkRewrites(before, linkSources()));
+  writeFrontmatter(planLinkRewrites(before, linkSources(), accessRules()));
   return result;
 }
 
@@ -422,7 +432,7 @@ export function createFakeTransport(): Transport {
       },
       async migrateIdLinks() {
         requireUnlocked();
-        const rewrites = planIdLinkMigration(linkSources());
+        const rewrites = planIdLinkMigration(linkSources(), accessRules());
         writeFrontmatter(rewrites);
         for (const noteId of rewrites.keys()) publish({ type: "note.updated", note_id: noteId });
         return rewrites.size > 0;

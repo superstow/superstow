@@ -637,8 +637,8 @@ export function Sidebar(props: Props) {
         ? null
         : moveNotePath(note.path ?? noteDisplayName(note), targetFolder);
     if (next === note.path) return; // already there
-    const effect = moveEffect(note.path, next, "file");
-    if (effect === undefined) return;
+    const move = planMove(note.path, next, "file");
+    if (move === undefined) return;
     const errors = validatePath(next);
     if (errors.length > 0) {
       setMutationError(errors[0]?.reason ?? null);
@@ -650,13 +650,14 @@ export function Sidebar(props: Props) {
       new Map([
         [noteId, { path: next, ...(next === null ? { unfiled_name: noteDisplayName(note) } : {}) }],
       ]),
+      move.rules,
     );
     revealFolder(targetFolder);
     try {
       await transport.notes.updateMetadata(noteId, { path: next });
       // No refetchNotes on success — the overlay is authoritative and the
       // realtime reconcile handles other tabs. Keeps the move flash-free.
-      announceMove(effect, next ?? noteDisplayName(note), targetFolder);
+      announceMove(move.effect, next ?? noteDisplayName(note), targetFolder);
     } catch (err) {
       clearNoteOverlays(overlaid);
       refetchNotes();
@@ -664,15 +665,16 @@ export function Sidebar(props: Props) {
     }
   }
 
-  // What a move would do to the item's level, or undefined when it cannot be
-  // done (a folder and a note cannot hold a level on the same path).
-  function moveEffect(
+  // The rules a move would leave and what it would do to the item's level, or
+  // undefined when it cannot be done (a folder and a note cannot hold a level
+  // on the same path).
+  function planMove(
     from: string | null,
     to: string | null,
     kind: RuleKind,
-  ): MoveEffect | null | undefined {
+  ): ReturnType<typeof planMoveRules> | undefined {
     try {
-      return planMoveRules(folderRules(), from, to, kind).effect;
+      return planMoveRules(folderRules(), from, to, kind);
     } catch (err) {
       setMutationError(messageFor(err, "Move failed."));
       return undefined;
@@ -726,8 +728,8 @@ export function Sidebar(props: Props) {
       setMutationError(errors[0]?.reason ?? null);
       return;
     }
-    const effect = moveEffect(srcPath, newFolderPath, "folder");
-    if (effect === undefined) return;
+    const move = planMove(srcPath, newFolderPath, "folder");
+    if (move === undefined) return;
     // Capture descendant moves BEFORE applying the overlay (liveNotes merges
     // the overlay, so reading after would see the new paths).
     const moves = liveNotes()
@@ -741,6 +743,7 @@ export function Sidebar(props: Props) {
     const overlaid = applyPathChanges(
       store.allNotes(),
       new Map(moves.map((m) => [m.noteId, { path: m.to }])),
+      move.rules,
     );
     // Show it where it landed: a drop into a closed folder otherwise looks
     // like the folder vanished.
@@ -755,7 +758,7 @@ export function Sidebar(props: Props) {
       // folderMarkers).
       await transport.folders.dirs.move(srcPath, newFolderPath);
       void refetchFolders();
-      announceMove(effect, newFolderPath, targetFolder);
+      announceMove(move.effect, newFolderPath, targetFolder);
     } catch (err) {
       clearNoteOverlays(overlaid);
       moveOpenFolders(newFolderPath, srcPath);

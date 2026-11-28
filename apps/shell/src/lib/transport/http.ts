@@ -72,6 +72,7 @@ import {
   planNotesRestore,
   setRule,
 } from "@/lib/folders/plan";
+import { rulesFrom } from "@/lib/folders/sharing";
 import { displayNameFromPath } from "@/lib/notes/display-name";
 import { frontmatterError } from "@/lib/notes/frontmatter-yaml";
 import { type LinkSource, planIdLinkMigration, planLinkRewrites } from "@/lib/notes/links";
@@ -470,9 +471,15 @@ export function createHttpTransport({
    * `edits` with the frontmatter rewrites they call for, in the same batch: a
    * link that resolved to a note before the edits and would not after them
    * (a rename, a move, a restore that takes its name) is rewritten to point at
-   * it again. Nothing is added when no path, name or trash state changes.
+   * it again. `rules` are the access rules the batch leaves, which decide
+   * which notes agents can read. Nothing is added when no path, name or trash
+   * state changes.
    */
-  function withLinkRewrites(s: VaultState, edits: ReadonlyArray<NoteEdit>): NoteEdit[] {
+  function withLinkRewrites(
+    s: VaultState,
+    edits: ReadonlyArray<NoteEdit>,
+    rules: ReadonlyArray<FolderSetting>,
+  ): NoteEdit[] {
     const byId = new Map(edits.map((e) => [e.noteId, e]));
     const before = linkSources(s);
     let moved = false;
@@ -497,7 +504,7 @@ export function createHttpTransport({
       return next;
     });
     if (!moved) return [...edits];
-    const rewritten = frontmatterEdits(s, planLinkRewrites(before, after), byId);
+    const rewritten = frontmatterEdits(s, planLinkRewrites(before, after, rulesFrom(rules)), byId);
     if (rewritten.length === 0) return [...edits];
     const replaced = new Map(rewritten.map((e) => [e.noteId, e]));
     return [
@@ -665,7 +672,7 @@ export function createHttpTransport({
               planNotes(s).filter((n) => n.note_id !== noteId),
             );
       return {
-        notes: withLinkRewrites(s, [{ noteId, meta }]),
+        notes: withLinkRewrites(s, [{ noteId, meta }], rules),
         ...(rules !== s.rules ? { rules } : {}),
       };
     });
@@ -907,7 +914,10 @@ export function createHttpTransport({
       let wrote = false;
       await vault.mutate(
         (s) => {
-          const notes = frontmatterEdits(s, planIdLinkMigration(linkSources(s)));
+          const notes = frontmatterEdits(
+            s,
+            planIdLinkMigration(linkSources(s), rulesFrom(s.rules)),
+          );
           wrote = notes.length > 0;
           return wrote ? { notes } : {};
         },
@@ -922,7 +932,10 @@ export function createHttpTransport({
           throw new PlanError("not_found", "note not found");
         }
         const { notes, rules } = restoreNoteEdits(s, [noteId], s.rules);
-        return { notes: withLinkRewrites(s, notes), ...(rules !== s.rules ? { rules } : {}) };
+        return {
+          notes: withLinkRewrites(s, notes, rules),
+          ...(rules !== s.rules ? { rules } : {}),
+        };
       });
       return written(noteId);
     },
@@ -1776,7 +1789,7 @@ export function createHttpTransport({
             const plan = planFolderRestore(planNotes(s), s.folders, s.rules, folderPath);
             const { notes, rules } = restoreNoteEdits(s, plan.restoreNotes, plan.rules);
             return {
-              notes: withLinkRewrites(s, notes),
+              notes: withLinkRewrites(s, notes, rules),
               folders: plan.folders,
               ...(rules !== s.rules ? { rules } : {}),
             };
@@ -1798,6 +1811,7 @@ export function createHttpTransport({
                   >;
                   return { noteId, meta: { ...current.meta, path } };
                 }),
+                plan.rules,
               ),
               folders: plan.folders,
               rules: plan.rules,
@@ -1821,6 +1835,7 @@ export function createHttpTransport({
                   const { unfiled_name: _name, ...meta } = current.meta;
                   return { noteId, meta: { ...meta, path } };
                 }),
+                plan.rules,
               ),
               folders: plan.folders,
               ...(plan.rules !== s.rules ? { rules: plan.rules } : {}),

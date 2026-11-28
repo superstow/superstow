@@ -20,6 +20,11 @@ import { NoteTitleField } from "@/components/notes/NoteTitleField";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import type { Frontmatter, NoteStructure } from "@/lib/api/types";
+import { planMoveRules } from "@/lib/folders/plan";
+import {
+  createFolderSettingsStore,
+  enableFolderSettingsOnClient,
+} from "@/lib/folders/settings-store";
 import { displayNameFromPath, noteDisplayName } from "@/lib/notes/display-name";
 import { structureOverLimit } from "@/lib/notes/note-limits";
 import { withLeaf } from "@/lib/notes/paths";
@@ -40,6 +45,7 @@ import {
   transport,
 } from "@/lib/transport";
 import { EnvelopeError, type EnvelopeErrorCode } from "@/lib/transport/errors";
+import { heldLatest } from "@/lib/ui/held-latest";
 import { NoteEditor } from "./NoteEditor";
 import { NoteRightPane } from "./NoteRightPane";
 import { UnreadableNote } from "./UnreadableNote";
@@ -184,6 +190,10 @@ export function NoteReadView(props: Props) {
     return at ? new Date(at) : null;
   };
   onMount(enableNotesOnClient);
+  // Agent access rules, for the link rewrites a rename overlays: read through
+  // `heldLatest`, so a refetch never suspends the note.
+  const folderRules = heldLatest(createFolderSettingsStore().resource, []);
+  onMount(enableFolderSettingsOnClient);
   const metadata = createMemo(
     () => notesStore.allNotes().find((n) => n.note_id === props.noteId) ?? null,
   );
@@ -314,9 +324,18 @@ export function NoteReadView(props: Props) {
     const nextPath = withLeaf(current.path ?? null, nextLeaf);
     if (validatePath(nextPath).length > 0) return;
     // Links to it from other notes follow, on screen as in the write.
+    // Planned with the rules the rename leaves, as the write plans them.
+    let rules = folderRules();
+    try {
+      rules = planMoveRules(rules, current.path ?? null, nextPath, "file").rules;
+    } catch {
+      // The write refuses it too and the overlay is taken back, so the rules
+      // as they are do until then.
+    }
     const overlaid = applyPathChanges(
       notesStore.allNotes(),
       new Map([[props.noteId, { path: nextPath }]]),
+      rules,
     );
     void transport.notes
       .updateMetadata(props.noteId, { path: nextPath })

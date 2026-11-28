@@ -304,6 +304,7 @@ describe("notes store - path changes keep links", () => {
     const overlaid = applyPathChanges(
       store.allNotes(),
       new Map([["note-003", { path: "work/superstow-mvp" }]]),
+      [],
     );
     expect(overlaid.sort()).toEqual(["note-002", "note-003"]);
     expect(store.allNotes().find((n) => n.note_id === "note-002")?.frontmatter).toEqual({
@@ -314,6 +315,27 @@ describe("notes store - path changes keep links", () => {
     expect(store.allNotes().find((n) => n.note_id === "note-002")?.frontmatter).toEqual({
       project: "[[projects/superstow-mvp|MVP]]",
     });
+    dispose();
+  });
+
+  it("does not overlay a private note's path into a note agents can read", async () => {
+    const note = fakeStore.notes.get("note-002");
+    if (!note) throw new Error("seed changed");
+    note.frontmatter = { project: "[[superstow-mvp]]" };
+    const { store, dispose } = await loadedStore();
+
+    // From "decisions", "mock-layer" names note-002 itself, so only the path
+    // would reach the renamed note.
+    const overlaid = applyPathChanges(
+      store.allNotes(),
+      new Map([["note-003", { path: "private/mock-layer" }]]),
+      [{ folder_path: "decisions", access: "shared", kind: "folder" }],
+    );
+    expect(overlaid).toEqual(["note-003"]);
+    expect(store.allNotes().find((n) => n.note_id === "note-002")?.frontmatter).toEqual({
+      project: "[[superstow-mvp]]",
+    });
+    clearNoteOverlays(overlaid);
     dispose();
   });
 });

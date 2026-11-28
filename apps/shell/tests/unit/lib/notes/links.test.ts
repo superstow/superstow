@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Frontmatter } from "@/lib/api/types";
+import type { AccessRule } from "@/lib/folders/sharing";
 import {
   formatLink,
   frontmatterLinks,
@@ -198,7 +199,7 @@ describe("planLinkRewrites", () => {
       note("pricing", "Pricing", { project: "[[Launch plan#Goals|the plan]]", status: "draft" }),
     ];
     const after = [note("plan", "Go-live plan"), before[1] as LinkSource];
-    const out = planLinkRewrites(before, after);
+    const out = planLinkRewrites(before, after, []);
     expect(out.get("pricing")).toEqual({
       project: "[[Go-live plan#Goals|the plan]]",
       status: "draft",
@@ -213,7 +214,7 @@ describe("planLinkRewrites", () => {
       note("r", "R", { related: ["[[A]]", "[[B]]", "text"] }),
     ];
     const after = [note("a", "folder/A2"), before[1] as LinkSource, before[2] as LinkSource];
-    expect(planLinkRewrites(before, after).get("r")).toEqual({
+    expect(planLinkRewrites(before, after, []).get("r")).toEqual({
       related: ["[[A2]]", "[[B]]", "text"],
     });
   });
@@ -227,13 +228,13 @@ describe("planLinkRewrites", () => {
     // The folder is renamed: "work/Plan" no longer resolves, and "Plan" would
     // pick the root one.
     const after = [before[0] as LinkSource, note("x", "jobs/Plan"), before[2] as LinkSource];
-    expect(planLinkRewrites(before, after).get("r")).toEqual({ project: "[[jobs/Plan]]" });
+    expect(planLinkRewrites(before, after, []).get("r")).toEqual({ project: "[[jobs/Plan]]" });
   });
 
   it("leaves links that still resolve to the same note alone", () => {
     const before = [note("a", "one/A"), note("r", "R", { project: "[[A]]" })];
     const after = [note("a", "two/A"), before[1] as LinkSource];
-    expect(planLinkRewrites(before, after).size).toBe(0);
+    expect(planLinkRewrites(before, after, []).size).toBe(0);
   });
 
   it("lets a restored note take back the links to its name", () => {
@@ -245,7 +246,7 @@ describe("planLinkRewrites", () => {
       note("r", "Pricing", { project: "[[Plan]]" }),
     ];
     const after = [note("a", "a/Plan"), before[1] as LinkSource, before[2] as LinkSource];
-    expect(planLinkRewrites(before, after).size).toBe(0);
+    expect(planLinkRewrites(before, after, []).size).toBe(0);
   });
 
   it("anchors a link at the top level when a note of that name moves into its folder", () => {
@@ -255,13 +256,13 @@ describe("planLinkRewrites", () => {
       note("r", "work/Pricing", { project: "[[Plan]]" }),
     ];
     const after = [before[0] as LinkSource, note("other", "work/Plan"), before[2] as LinkSource];
-    expect(planLinkRewrites(before, after).get("r")).toEqual({ project: "[[/Plan]]" });
+    expect(planLinkRewrites(before, after, []).get("r")).toEqual({ project: "[[/Plan]]" });
   });
 
   it("leaves a link alone when its note is left with no name to link by", () => {
     const before = [note("x", "X"), note("r", "R", { project: "[[X]]" })];
     const after = [note("x", null), before[1] as LinkSource];
-    expect(planLinkRewrites(before, after).size).toBe(0);
+    expect(planLinkRewrites(before, after, []).size).toBe(0);
   });
 
   it("updates a link to an unfiled note filed into a folder", () => {
@@ -270,9 +271,9 @@ describe("planLinkRewrites", () => {
       note("r", "R", { project: "[[Loose]]" }),
     ];
     const after = [note("u", "inbox/Loose"), before[1] as LinkSource];
-    expect(planLinkRewrites(before, after).size).toBe(0);
+    expect(planLinkRewrites(before, after, []).size).toBe(0);
     const renamed = [note("u", "inbox/Tight"), before[1] as LinkSource];
-    expect(planLinkRewrites(before, renamed).get("r")).toEqual({ project: "[[Tight]]" });
+    expect(planLinkRewrites(before, renamed, []).get("r")).toEqual({ project: "[[Tight]]" });
   });
 
   it("does not touch trashed notes or unresolved links", () => {
@@ -282,7 +283,110 @@ describe("planLinkRewrites", () => {
       note("r", "R", { project: "[[Nowhere]]" }),
     ];
     const after = [note("a", "B"), before[1] as LinkSource, before[2] as LinkSource];
-    expect(planLinkRewrites(before, after).size).toBe(0);
+    expect(planLinkRewrites(before, after, []).size).toBe(0);
+  });
+});
+
+describe("planLinkRewrites - private notes stay private", () => {
+  // Agents can read "work"; nothing else has a rule, so everything else is private.
+  const rules: ReadonlyArray<AccessRule> = [
+    { folderPath: "work", access: "shared", kind: "folder" },
+  ];
+
+  it("leaves a shared note's link as it was when a renamed private note needs its path", () => {
+    const before = [
+      note("p", "private/health/Diet"),
+      note("q", "projects/Plan"),
+      note("r", "work/R", { project: "[[Diet#Goals|the diet]]" }),
+    ];
+    // "Plan" from work now names projects/Plan, so only the path would reach it.
+    const after = [
+      note("p", "private/health/Plan"),
+      before[1] as LinkSource,
+      before[2] as LinkSource,
+    ];
+    expect(planLinkRewrites(before, after, rules).size).toBe(0);
+  });
+
+  it("leaves it as it was when a private note moves so its path is needed", () => {
+    const before = [
+      note("p", "health/Plan"),
+      note("q", "projects/Plan"),
+      note("r", "work/R", { project: "[[Plan]]" }),
+    ];
+    const after = [
+      note("p", "private/health/Plan"),
+      before[1] as LinkSource,
+      before[2] as LinkSource,
+    ];
+    expect(planLinkRewrites(before, after, rules).size).toBe(0);
+  });
+
+  it("leaves it as it was when the move is what makes the note private", () => {
+    const before = [
+      note("p", "work/Plan"),
+      note("q", "projects/Plan"),
+      note("r", "work/R", { project: "[[Plan]]" }),
+    ];
+    const after = [
+      note("p", "private/health/Plan"),
+      before[1] as LinkSource,
+      before[2] as LinkSource,
+    ];
+    expect(planLinkRewrites(before, after, rules).size).toBe(0);
+  });
+
+  it("leaves it as it was when the linking note moves into a shared folder with it", () => {
+    const before = [
+      note("p", "health/Plan"),
+      note("q", "projects/Plan"),
+      note("r", "drafts/R", { project: "[[Plan]]" }),
+    ];
+    const after = [
+      note("p", "private/health/Plan"),
+      before[1] as LinkSource,
+      note("r", "work/R", { project: "[[Plan]]" }),
+    ];
+    expect(planLinkRewrites(before, after, rules).size).toBe(0);
+  });
+
+  it("writes the bare name when that reaches the private note", () => {
+    const before = [
+      note("p", "private/health/Diet"),
+      note("r", "work/R", { project: "[[Diet#Goals|the diet]]" }),
+    ];
+    const after = [note("p", "private/health/Plan"), before[1] as LinkSource];
+    expect(planLinkRewrites(before, after, rules).get("r")).toEqual({
+      project: "[[Plan#Goals|the diet]]",
+    });
+  });
+
+  it("writes the path as before when the linking note is private too", () => {
+    const before = [
+      note("p", "private/health/Diet"),
+      note("q", "projects/Plan"),
+      note("r", "notes/R", { project: "[[Diet]]" }),
+    ];
+    const after = [
+      note("p", "private/health/Plan"),
+      before[1] as LinkSource,
+      before[2] as LinkSource,
+    ];
+    expect(planLinkRewrites(before, after, rules).get("r")).toEqual({
+      project: "[[private/health/Plan]]",
+    });
+  });
+
+  it("writes the path as before between two notes agents can read", () => {
+    const before = [
+      note("p", "work/a/Diet"),
+      note("q", "work/Plan"),
+      note("r", "work/R", { project: "[[Diet]]" }),
+    ];
+    const after = [note("p", "work/a/Plan"), before[1] as LinkSource, before[2] as LinkSource];
+    expect(planLinkRewrites(before, after, rules).get("r")).toEqual({
+      project: "[[work/a/Plan]]",
+    });
   });
 });
 
@@ -297,7 +401,7 @@ describe("planIdLinkMigration", () => {
       note("root", "Plan"),
       note("r", "R", { project: id1, related: [id2, "x"], client: "[[Acme]]", n: 3 }),
     ];
-    expect(planIdLinkMigration(notes).get("r")).toEqual({
+    expect(planIdLinkMigration(notes, []).get("r")).toEqual({
       project: "[[Launch plan]]",
       related: ["[[work/Plan]]", "x"],
       client: "[[Acme]]",
@@ -310,14 +414,14 @@ describe("planIdLinkMigration", () => {
       note(id1, "Gone", {}, { deleted_at: "2026-01-01T00:00:00Z" }),
       note("r", "R", { project: id1, parent: "note_ZZZZZZZZZZZZZZZZ" }),
     ];
-    expect(planIdLinkMigration(notes).size).toBe(0);
+    expect(planIdLinkMigration(notes, []).size).toBe(0);
     const migrated = [note(id2, "Plan"), note("r", "R", { project: "[[Plan]]" })];
-    expect(planIdLinkMigration(migrated).size).toBe(0);
+    expect(planIdLinkMigration(migrated, []).size).toBe(0);
   });
 
   it("leaves the id of a note with no name to link by alone", () => {
     const notes = [note("nameless", null), note("a", "A", { project: "nameless" })];
-    expect(planIdLinkMigration(notes).size).toBe(0);
+    expect(planIdLinkMigration(notes, []).size).toBe(0);
   });
 
   it("does not rewrite a trashed note's frontmatter", () => {
@@ -325,6 +429,21 @@ describe("planIdLinkMigration", () => {
       note(id1, "Plan"),
       note("dead", "D", { project: id1 }, { deleted_at: "2026-01-01T00:00:00Z" }),
     ];
-    expect(planIdLinkMigration(notes).size).toBe(0);
+    expect(planIdLinkMigration(notes, []).size).toBe(0);
+  });
+
+  it("leaves the id when a note agents can read links to a private one", () => {
+    const rules: ReadonlyArray<AccessRule> = [
+      { folderPath: "work", access: "shared", kind: "folder" },
+    ];
+    const notes = [
+      note(id1, "private/health/Plan"),
+      note(id2, "work/Launch plan"),
+      note("r", "work/R", { project: id1, related: [id2] }),
+      note("s", "notes/S", { project: id1 }),
+    ];
+    const out = planIdLinkMigration(notes, rules);
+    expect(out.get("r")).toEqual({ project: id1, related: ["[[Launch plan]]"] });
+    expect(out.get("s")).toEqual({ project: "[[Plan]]" });
   });
 });
