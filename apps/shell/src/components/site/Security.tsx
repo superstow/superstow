@@ -175,9 +175,9 @@ export function Security() {
           details under their own privacy policy. The server sends your account number with each
           checkout, so the payment reaches the right account. Their notice that an order was paid
           (and the payment record the server reads back when an order is refunded) includes the
-          buyer's name, email, phone number if given, billing address, and the card's brand, type,
-          last four digits, expiry and issuing country. The server keeps only the order's payment
-          id, length, amount, currency and date, none of those.
+          buyer's name, email, phone number if given, billing address, the name on the card, and the
+          card's brand, type, last four digits, expiry and issuing country. The server keeps only
+          the order's payment id, length, amount, currency and date, none of those.
         </p>
 
         <h2>Hosting and source</h2>

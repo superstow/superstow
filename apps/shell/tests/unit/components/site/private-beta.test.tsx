@@ -77,6 +77,13 @@ describe("private beta", () => {
     expect(signups).toEqual([]);
     expect(within(main()).getAllByText("Superstow is in private beta.").length).toBeGreaterThan(0);
   });
+
+  it("the landing's closing section asks nothing of a visitor", async () => {
+    await renderSite("Landing");
+    expect(screen.queryByRole("heading", { name: "Start with one folder." })).toBeNull();
+    const heading = screen.getByRole("heading", { name: "Accounts are by invite for now." });
+    expect(heading.closest("section")).toHaveTextContent("Superstow is in private beta.");
+  });
 });
 
 describe("the footer", () => {
@@ -211,6 +218,11 @@ describe("while the bridge is not on npm", () => {
     const steps = within(agents).getAllByRole("list")[0] as HTMLElement;
     expect(steps).not.toHaveTextContent(/\bpaste\b/i);
     expect(steps).toHaveTextContent(/Invited users get setup details by email/);
+    // Nor does the list of apps that work today.
+    const works = within(agents).getByTestId("works-with");
+    expect(works).not.toHaveTextContent(/\bpaste\b/i);
+    expect(works).not.toHaveTextContent(/in a terminal|config file/i);
+    expect(works).toHaveTextContent(/Claude Desktop/);
   });
 
   it("once published, the landing shows the setup and the one line", async () => {
@@ -221,5 +233,6 @@ describe("while the bridge is not on npm", () => {
     await renderSite("Landing");
     expect(screen.getAllByText(/claude mcp add superstow/).length).toBeGreaterThan(0);
     expect(screen.getByTestId("connect-agent-snippet")).toBeInTheDocument();
+    expect(screen.getByTestId("works-with")).toHaveTextContent(/One line in a terminal/);
   });
 });

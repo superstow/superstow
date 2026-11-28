@@ -101,6 +101,13 @@ describe("public pages", () => {
     expect(screen.getByText(/keeps the server unable to read your notes/)).toBeInTheDocument();
   });
 
+  it("privacy lists everything the browser keeps, and the name on the card", () => {
+    renderPage(Privacy);
+    // What lib/bridge-approval.ts keeps while a bridge waits for approval.
+    expect(screen.getByText(/bridge's approval code .*\(in session storage\)/)).toBeInTheDocument();
+    expect(screen.getByText(/the name on the card/)).toBeInTheDocument();
+  });
+
   it("security, privacy and terms render their headings", () => {
     renderPage(Security);
     expect(screen.getByRole("heading", { name: /What Superstow protects/ })).toBeInTheDocument();

@@ -115,7 +115,7 @@ export function Landing() {
         </p>
       </Section>
 
-      <Section title="Start with one folder.">
+      <Section title="Accounts are by invite for now.">
         <div class="flex flex-wrap items-center gap-3">
           <PrivateBetaLine />
           {/* Null until the source is public (see `SOURCE_PUBLIC`). */}

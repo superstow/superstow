@@ -91,9 +91,9 @@ export function Privacy() {
             When you buy time, we send them your account number with the order, so the payment can
             be added to the right account. Their notice to us that an order was paid (and the
             payment record we read back from them when an order is refunded) includes the buyer's
-            name, email, phone number if given, and billing address, and the card's brand, type,
-            last four digits, expiry and issuing country; we do not store any of it. We never
-            receive full card details.
+            name, email, phone number if given, and billing address, and the name on the card and
+            the card's brand, type, last four digits, expiry and issuing country; we do not store
+            any of it. We never receive full card details.
           </li>
         </ul>
         <p>We do not sell or share your data with anyone else.</p>
@@ -115,8 +115,10 @@ export function Privacy() {
           Your browser also keeps, on your device: your account number and your "stay signed in"
           choice (in local storage), a few preferences such as the theme, encrypted drafts while you
           review agents' proposals, and a record of what this device has seen of your sharing (in
-          IndexedDB), which can hold the paths of your notes and is encrypted under your key. Your
-          key itself lives only in the tab's memory.
+          IndexedDB), which can hold the paths of your notes and is encrypted under your key. When a
+          bridge sends you here to approve it, the tab keeps the bridge's approval code and its
+          secret (in session storage) until you approve it. Your key itself lives only in the tab's
+          memory.
         </p>
 
         <h2>How long we keep it</h2>
