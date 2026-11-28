@@ -82,6 +82,18 @@ describe("the link being typed", () => {
     expect(last()).toBeNull();
   });
 
+  it("is not opened by a rewrite from elsewhere, kept out of undo history", () => {
+    const { view, last } = setup("See");
+    // How a rename's relink or a reload puts text in: not typing.
+    const end = view.state.doc.content.size - 1;
+    view.dispatch(view.state.tr.insertText(" [[La", end).setMeta("addToHistory", false));
+    expect(view.state.doc.textContent).toBe("See [[La");
+    expect(last()).toBeNull();
+    // Typing in it afterwards is typing, and opens it.
+    type(view, "u");
+    expect(last()?.link).toMatchObject({ kind: "note", query: "Lau" });
+  });
+
   it("is never in code", () => {
     const { view, last } = setup("```\nx\n```");
     type(view, "[[La");

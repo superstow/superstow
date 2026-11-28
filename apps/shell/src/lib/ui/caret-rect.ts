@@ -37,6 +37,12 @@ export function textareaCaretRect(area: HTMLTextAreaElement, index: number): Anc
   const style = getComputedStyle(area);
   const mirror = document.createElement("div");
   for (const prop of COPIED) mirror.style[prop] = style[prop];
+  // The width text wraps in, without a scrollbar the area may show: its
+  // inner width (padding included) and its borders.
+  if (area.clientWidth > 0) {
+    mirror.style.boxSizing = "border-box";
+    mirror.style.width = `${area.clientWidth + Number.parseFloat(style.borderLeftWidth || "0") + Number.parseFloat(style.borderRightWidth || "0")}px`;
+  }
   mirror.style.position = "fixed";
   mirror.style.visibility = "hidden";
   mirror.style.top = "0";
@@ -46,7 +52,7 @@ export function textareaCaretRect(area: HTMLTextAreaElement, index: number): Anc
   mirror.style.overflow = "hidden";
   mirror.textContent = area.value.slice(0, index);
   const marker = document.createElement("span");
-  marker.textContent = "​";
+  marker.textContent = "\u200b";
   mirror.append(marker);
   document.body.append(mirror);
   const at = marker.getBoundingClientRect();

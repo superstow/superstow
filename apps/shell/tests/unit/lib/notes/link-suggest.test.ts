@@ -170,6 +170,9 @@ describe("yamlLinkEdit", () => {
     expect(yamlLinkEdit(item, 13, item.length, "Plan").text).toBe('"[[Plan]]"');
     const flow = "related: [a, [[Lau";
     expect(yamlLinkEdit(flow, 13, flow.length, "Plan").text).toBe('"[[Plan]]"');
+    // A bracket inside a quoted item does not close the list.
+    const quoted = 'related: ["a]", [[Lau';
+    expect(yamlLinkEdit(quoted, 16, quoted.length, "Plan").text).toBe('"[[Plan]]"');
   });
 
   it("closes a quote already opened", () => {
@@ -189,6 +192,14 @@ describe("yamlLinkEdit", () => {
   it("leaves a link inside other text unquoted", () => {
     const value = "summary: see [[Lau";
     expect(yamlLinkEdit(value, 13, value.length, "Plan").text).toBe("[[Plan]]");
+  });
+
+  it("leaves a link after a comma in plain text unquoted", () => {
+    const value = "title: foo, [[Lau";
+    expect(yamlLinkEdit(value, 12, value.length, "Plan").text).toBe("[[Plan]]");
+    // A flow list closed earlier on the line is not open either.
+    const closed = "tags: [a], [[Lau";
+    expect(yamlLinkEdit(closed, 11, closed.length, "Plan").text).toBe("[[Plan]]");
   });
 
   it("takes in closing brackets already typed after the caret", () => {

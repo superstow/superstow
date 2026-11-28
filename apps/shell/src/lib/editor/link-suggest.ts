@@ -39,7 +39,7 @@ const CLOSE = "close";
 
 /** A character for each position that is not text: an atom, or the edges of
  *  an inline node, so the text's offsets are the doc's. Never part of a link. */
-const NOT_TEXT = "￼";
+const NOT_TEXT = "\ufffc";
 
 /** The link being typed at the caret, if any. Not in code. */
 function openAt(state: EditorState): SuggestAt | null {
@@ -85,9 +85,13 @@ export function linkSuggestPlugin(handlers: LinkSuggestHandlers): Plugin<number 
       init: () => null,
       apply(tr, prev, _old, state) {
         if (tr.getMeta(key) === CLOSE) return null;
+        // Only typing opens one: with none open, skip reading the paragraph
+        // on every caret move.
+        const isTyping = typed(tr);
+        if (prev === null && !isTyping) return null;
         const at = openAt(state);
         if (!at) return null;
-        if (typed(tr)) return at.from;
+        if (isTyping) return at.from;
         return prev !== null && tr.mapping.map(prev) === at.from ? at.from : null;
       },
     },

@@ -8,7 +8,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { EditorState, TextSelection } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
-import { onCleanup, onMount } from "solid-js";
+import { createSignal, onCleanup, onMount } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FrontmatterYamlField } from "@/components/notes/FrontmatterYamlField";
 import {
@@ -171,6 +171,30 @@ describe("in the frontmatter field", () => {
     expect(area.value).toBe('related: "[[/Launch plan#Risks]]"');
   });
 
+  it("keeps the highlight on a row that is there when the list gets shorter", () => {
+    const [notes, setNotes] = createSignal<ReadonlyArray<NoteMetadata>>(NOTES);
+    render(() => (
+      <FrontmatterYamlField
+        frontmatter={{}}
+        onChange={() => {}}
+        links={{ notes, path: () => "work/Notes" }}
+      />
+    ));
+    const area = screen.getByTestId("frontmatter-yaml") as HTMLTextAreaElement;
+    typeInto(area, "related: [[");
+    expect(options()).toHaveLength(3);
+    fireEvent.keyDown(area, { key: "ArrowDown" });
+    fireEvent.keyDown(area, { key: "ArrowDown" });
+    // A sync drops two notes while the list is open on the third row.
+    setNotes(NOTES.filter((n) => n.note_id === "price"));
+    const [only] = options();
+    expect(options()).toHaveLength(1);
+    expect(area.getAttribute("aria-activedescendant")).toBe(only?.id);
+    expect(only?.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(area, { key: "Enter" });
+    expect(area.value).toBe('related: "[[Pricing]]"');
+  });
+
   it("picks an option by a click, keeping focus in the field", () => {
     const { area } = renderField();
     typeInto(area, "related: [[pricing");
@@ -241,6 +265,22 @@ describe("in the editor", () => {
     expect(press(view(), "Enter")).toBe(true);
     expect(docToMarkdown(view().state.doc)).toBe("See [[Pricing]]");
     expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("closes on Escape without it reaching the page around the editor", () => {
+    const view = renderEditor("See");
+    const outside = vi.fn();
+    document.addEventListener("keydown", outside);
+    onCleanupDoc(() => document.removeEventListener("keydown", outside));
+    type(view(), " [[pric");
+    expect(screen.getByRole("listbox")).toBeTruthy();
+    // A real key event on the editor, as the drawer's document listener sees.
+    fireEvent.keyDown(view().dom, { key: "Escape" });
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(outside).not.toHaveBeenCalled();
+    // With no list open, Escape is the page's again.
+    fireEvent.keyDown(view().dom, { key: "Escape" });
+    expect(outside).toHaveBeenCalledTimes(1);
   });
 
   it("leaves Enter to the editor once the list is closed", () => {

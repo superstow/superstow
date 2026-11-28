@@ -25,7 +25,7 @@ export type OpenLink =
 
 /** The last `[[` before the caret, and nothing after it that ends or leaves
  *  the link: no bracket, line break, or atom (an object replacement char). */
-const OPEN = /(?<![!\\])\[\[([^[\]\n￼]*)$/;
+const OPEN = /(?<![!\\])\[\[([^[\]\n\ufffc]*)$/;
 
 /** The link being typed at the end of `before` (the text before the caret),
  *  or null when there is none, or it has reached its shown text. */
@@ -192,12 +192,26 @@ export function suggestHeadings(
 /** A change to a text field: replace `from`..`to` with `text`. */
 export type TextEdit = { readonly from: number; readonly to: number; readonly text: string };
 
+/** Quoted scalars on a line, whose brackets are text, not lists. */
+const QUOTED = /"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'/g;
+
+/** Whether `text` leaves a flow list (`[`) open. */
+function inFlowList(text: string): boolean {
+  let depth = 0;
+  for (const ch of text.replace(QUOTED, "")) {
+    if (ch === "[") depth++;
+    else if (ch === "]") depth = Math.max(0, depth - 1);
+  }
+  return depth > 0;
+}
+
 /** Whether the text before a value on its line leaves the value at its
- *  start: after `key: `, a list item's `- `, a flow list's `[` or `,`, or
- *  nothing (a value continued on its own line). */
+ *  start: after `key: `, a list item's `- `, a flow list's `[`, a `,` inside
+ *  an open flow list, or nothing (a value continued on its own line). */
 function startsValue(prefix: string): boolean {
   const trimmed = prefix.trimEnd();
-  if (trimmed.length === 0 || /[[,]$/.test(trimmed)) return true;
+  if (trimmed.length === 0 || trimmed.endsWith("[")) return true;
+  if (trimmed.endsWith(",")) return inFlowList(trimmed);
   if (/(^|\s)-$/.test(trimmed)) return true;
   return trimmed.endsWith(":") && trimmed.length < prefix.length;
 }

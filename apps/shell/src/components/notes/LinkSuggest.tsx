@@ -17,6 +17,7 @@ import { type OpenLink, suggestHeadings, suggestNotes } from "@/lib/notes/link-s
 import { linkIndex, resolveLink } from "@/lib/notes/links";
 import { transport } from "@/lib/transport";
 import type { Anchor } from "@/lib/ui/caret-rect";
+import { placeList, visibleArea } from "@/lib/ui/place-list";
 
 /** The notes a link can be made to, and where the note it is written in
  *  sits (null: unfiled), so a choice inserts the target that resolves. */
@@ -51,12 +52,6 @@ type Option = {
 /** A heading list, for the note it was read from. */
 type Headings = { readonly noteId: string; readonly list: ReadonlyArray<string> };
 
-const WIDTH = 320;
-const MAX_HEIGHT = 240;
-/** Space kept clear of the window's edges, the page's side gutter. */
-const EDGE = 16;
-const GAP = 4;
-
 const sameTarget = (a: SuggestTarget | null, b: SuggestTarget | null) =>
   a === b ||
   (a !== null &&
@@ -88,7 +83,7 @@ export function createLinkSuggest(source: LinkSuggestSource) {
   const optionId = (i: number) => `${listId}-${i}`;
   const [target, setTarget] = createSignal<SuggestTarget | null>(null, { equals: sameTarget });
   const [dismissed, setDismissed] = createSignal<number | null>(null);
-  const [active, setActive] = createSignal(0);
+  const [picked, setPicked] = createSignal(0);
   const [headings, setHeadings] = createSignal<Headings | null>(null);
 
   /** The note the heading stage names, when it names one. */
@@ -149,8 +144,13 @@ export function createLinkSuggest(source: LinkSuggestSource) {
     return t !== null && dismissed() !== t.key && options().length > 0;
   });
 
+  /** The highlighted row: the one picked, or the last when the list has
+   *  since got shorter (a sync, or a fresh heading list), so the field never
+   *  points at a row that is gone. */
+  const active = createMemo(() => Math.max(0, Math.min(picked(), options().length - 1)));
+
   // A new link, or more typed: back to the best match.
-  createEffect(on(target, () => setActive(0)));
+  createEffect(on(target, () => setPicked(0)));
 
   /** Report the link being typed, or null when there is none. */
   function show(next: SuggestTarget | null) {
@@ -170,10 +170,10 @@ export function createLinkSuggest(source: LinkSuggestSource) {
     const n = options().length;
     switch (e.key) {
       case "ArrowDown":
-        setActive((active() + 1) % n);
+        setPicked((active() + 1) % n);
         break;
       case "ArrowUp":
-        setActive((active() - 1 + n) % n);
+        setPicked((active() - 1 + n) % n);
         break;
       case "Enter":
         if (e.shiftKey) return false;
@@ -212,40 +212,42 @@ export function createLinkSuggest(source: LinkSuggestSource) {
   });
 
   /** Where the list goes: under the `[[`, or over it when there is more room
-   *  there, inside the window's gutters. */
+   *  there, inside the gutters of what can be seen (see `placeList`). */
   const [place, setPlace] = createSignal<JSX.CSSProperties>({});
   function measure() {
     const t = target();
     if (!t) return;
     const box = t.field.getBoundingClientRect();
     const at = t.anchor() ?? { left: box.left, top: box.top, bottom: box.bottom };
-    const view = window.visualViewport;
-    const vw = view?.width ?? window.innerWidth;
-    const vh = view?.height ?? window.innerHeight;
-    const width = Math.min(WIDTH, vw - 2 * EDGE);
-    const left = Math.max(EDGE, Math.min(at.left, vw - width - EDGE));
-    const below = vh - at.bottom - GAP - EDGE;
-    const above = at.top - GAP - EDGE;
-    const up = below < 160 && above > below;
-    setPlace({
-      left: `${left}px`,
-      width: `${width}px`,
-      "max-height": `${Math.max(0, Math.min(MAX_HEIGHT, up ? above : below))}px`,
-      ...(up ? { bottom: `${vh - at.top + GAP}px` } : { top: `${at.bottom + GAP}px` }),
-    });
+    setPlace(placeList(at, visibleArea()));
   }
   createEffect(() => {
     if (!open()) return;
     target();
     measure();
-    const again = () => measure();
+    // Scrolling and resizing fire many times a frame, and measuring a text
+    // area's caret lays out a copy of it: measure once a frame at most, and
+    // not for the list scrolling itself.
+    let frame = 0;
+    const again = (e: Event) => {
+      if (frame !== 0) return;
+      const list = document.getElementById(listId);
+      if (list && e.target instanceof Node && list.contains(e.target)) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        measure();
+      });
+    };
     window.addEventListener("scroll", again, true);
     window.addEventListener("resize", again);
     window.visualViewport?.addEventListener("resize", again);
+    window.visualViewport?.addEventListener("scroll", again);
     onCleanup(() => {
+      cancelAnimationFrame(frame);
       window.removeEventListener("scroll", again, true);
       window.removeEventListener("resize", again);
       window.visualViewport?.removeEventListener("resize", again);
+      window.visualViewport?.removeEventListener("scroll", again);
     });
   });
 
@@ -275,7 +277,7 @@ export function createLinkSuggest(source: LinkSuggestSource) {
                   class="palette-option"
                   onPointerDown={(e) => e.preventDefault()}
                   onMouseDown={(e) => e.preventDefault()}
-                  onMouseMove={() => setActive(i())}
+                  onMouseMove={() => setPicked(i())}
                   onClick={() => choose(option)}
                 >
                   <span class={`${option.icon} icon-md`} aria-hidden="true" />
