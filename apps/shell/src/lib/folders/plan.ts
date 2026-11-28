@@ -523,10 +523,14 @@ export function planMoveRules(
 
   // Any path change, a rename or a move to the top level included: the new key
   // can have an open rule of its own.
-  // Only its own kind: a note's rule on a folder's name says nothing of the folder.
+  // A note's level is the one it was sealed with, which a folder rule on its
+  // own path decides too. A folder's level ignores a note's rule on the
+  // folder's name, which says nothing of the folder.
   const before = resolveAccess(
     from,
-    rulesFrom(rules.filter((r) => r.folder_path !== from || r.kind === kind)),
+    rulesFrom(
+      kind === "file" ? rules : rules.filter((r) => r.folder_path !== from || r.kind === "folder"),
+    ),
   );
   const held = holdPrivate(moved, to, kind, before);
   if (held !== moved) return { rules: held, effect: "stayed-private" };
