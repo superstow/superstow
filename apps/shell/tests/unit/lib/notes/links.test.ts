@@ -388,6 +388,96 @@ describe("planLinkRewrites - private notes stay private", () => {
       project: "[[work/a/Plan]]",
     });
   });
+
+  it("writes the path when the move is what makes the note readable", () => {
+    const before = [
+      note("p", "health/Plan"),
+      note("q", "a/Plan"),
+      note("r", "work/R", { project: "[[health/Plan]]" }),
+    ];
+    const after = [note("p", "work/b/Plan"), before[1] as LinkSource, before[2] as LinkSource];
+    expect(planLinkRewrites(before, after, rules).get("r")).toEqual({
+      project: "[[work/b/Plan]]",
+    });
+  });
+
+  it("writes the path when the linking note moves out of what agents can read", () => {
+    const before = [
+      note("p", "health/Plan"),
+      note("q", "a/Plan"),
+      note("r", "work/R", { project: "[[health/Plan]]" }),
+    ];
+    const after = [
+      note("p", "private/health/Plan"),
+      before[1] as LinkSource,
+      note("r", "drafts/R", { project: "[[health/Plan]]" }),
+    ];
+    expect(planLinkRewrites(before, after, rules).get("r")).toEqual({
+      project: "[[private/health/Plan]]",
+    });
+  });
+
+  it("writes the path from an unfiled note, which no agent can read", () => {
+    const before = [
+      note("p", "health/Plan"),
+      note("q", "a/Plan"),
+      note("r", null, { project: "[[health/Plan]]" }, { unfiled_name: "R" }),
+    ];
+    const after = [
+      note("p", "private/health/Plan"),
+      before[1] as LinkSource,
+      before[2] as LinkSource,
+    ];
+    expect(planLinkRewrites(before, after, rules).get("r")).toEqual({
+      project: "[[private/health/Plan]]",
+    });
+  });
+
+  it("does not anchor a link at the top level to a note that was unfiled", () => {
+    const before = [
+      note("p", "health/Plan"),
+      note("w", "work/Plan"),
+      note("r", "work/R", { project: "[[health/Plan]]" }),
+    ];
+    // "Plan" from work names work/Plan; only "/Plan" would reach the unfiled one.
+    const after = [
+      note("p", null, {}, { unfiled_name: "Plan" }),
+      before[1] as LinkSource,
+      before[2] as LinkSource,
+    ];
+    expect(planLinkRewrites(before, after, rules).size).toBe(0);
+  });
+
+  it("counts a note held back by its own rule inside a shared folder as private", () => {
+    const held: ReadonlyArray<AccessRule> = [
+      ...rules,
+      { folderPath: "work/s/Plan", access: "private", kind: "file" },
+    ];
+    const before = [
+      note("p", "work/s/Diet"),
+      note("q", "work/Plan"),
+      note("r", "work/R", { project: "[[Diet]]" }),
+    ];
+    const after = [note("p", "work/s/Plan"), before[1] as LinkSource, before[2] as LinkSource];
+    expect(planLinkRewrites(before, after, held).size).toBe(0);
+  });
+
+  it("treats a trusted note like a shared one", () => {
+    const trusted: ReadonlyArray<AccessRule> = [
+      { folderPath: "work", access: "trusted", kind: "folder" },
+    ];
+    const before = [
+      note("p", "health/Plan"),
+      note("q", "projects/Plan"),
+      note("r", "work/R", { project: "[[Plan]]" }),
+    ];
+    const after = [
+      note("p", "private/health/Plan"),
+      before[1] as LinkSource,
+      before[2] as LinkSource,
+    ];
+    expect(planLinkRewrites(before, after, trusted).size).toBe(0);
+  });
 });
 
 describe("planIdLinkMigration", () => {

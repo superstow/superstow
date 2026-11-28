@@ -231,6 +231,46 @@ describe("sealed metadata", () => {
     });
   });
 
+  it("plans a folder move's links with the rules that hold its notes private", async () => {
+    await transport.folders.settings.set("work", "shared");
+    // A note rule with no note under it yet: the moved note would land on it,
+    // and only the hold the move adds keeps that note private.
+    await transport.folders.settings.set("work/health/Plan", "shared", "file");
+    const plan = await transport.notes.createNote({ body: "h", path: "health/Plan" });
+    await transport.notes.createNote({ body: "p", path: "projects/Plan" });
+    const shared = await transport.notes.createNote({
+      body: "r",
+      path: "work/R",
+      frontmatter: { project: "[[Plan]]" },
+    });
+
+    await transport.folders.dirs.move("health", "work/health");
+
+    const byId = new Map((await transport.notes.list()).map((n) => [n.note_id, n]));
+    expect(server.notes.get(plan.note_id)?.access).toBe("private");
+    expect(byId.get(shared.note_id)?.frontmatter).toEqual({ project: "[[Plan]]" });
+  });
+
+  it("plans filed notes' links with the rules that hold them private", async () => {
+    await transport.folders.settings.set("work", "shared");
+    await transport.notes.createNote({ body: "a", path: "a/Plan" });
+    await transport.notes.createNote({ body: "w", path: "work/Plan" });
+    // Unfiled, "Plan" reaches a/Plan; filed in work, it would reach work/Plan.
+    const loose = await transport.notes.createNote({
+      body: "n",
+      path: "N",
+      frontmatter: { project: "[[Plan]]" },
+    });
+    await transport.notes.updateMetadata(loose.note_id, { path: null });
+
+    await transport.folders.dirs.fileUnfiled("work");
+
+    const after = (await transport.notes.list()).find((n) => n.note_id === loose.note_id);
+    // Filed private, so the path it needs is its own business.
+    expect(server.notes.get(loose.note_id)?.access).toBe("private");
+    expect(after?.frontmatter).toEqual({ project: "[[a/Plan]]" });
+  });
+
   it("leaves the id where a note agents can read links to a private one", async () => {
     await transport.folders.settings.set("work", "shared");
     const plan = await transport.notes.createNote({ body: "a", path: "private/health/Plan" });

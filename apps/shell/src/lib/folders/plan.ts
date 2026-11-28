@@ -118,12 +118,7 @@ export function planFolderMove(
   return {
     notePaths,
     folders: nextFolders,
-    rules: holdNotesPrivate(
-      rules,
-      planMoveRules(rules, from, to, "folder").rules,
-      notes,
-      (n) => notePaths.get(n.note_id) ?? n.path,
-    ),
+    rules: planFolderMoveRules(rules, notes, from, to).rules,
   };
 }
 
@@ -491,6 +486,51 @@ export function planMoveRules(
   if (after === "private" && mayRead(before)) return { rules: moved, effect: "now-private" };
   if (after === "trusted" && before !== "trusted") return { rules: moved, effect: "now-trusted" };
   return { rules: moved, effect: null };
+}
+
+/**
+ * The rules a note's move or rename leaves, exactly as the write saves them:
+ * `planMoveRules`, then every other note checked so none it leaves behind
+ * goes from private to readable. The screen plans its link rewrites with
+ * these too, so it never shows a link the write would not make.
+ */
+export function planNoteMoveRules(
+  rules: ReadonlyArray<FolderSetting>,
+  notes: ReadonlyArray<PlanNote>,
+  noteId: string,
+  from: string | null,
+  to: string | null,
+): { readonly rules: ReadonlyArray<FolderSetting>; readonly effect: MoveEffect | null } {
+  if (from === to) return { rules, effect: null };
+  const move = planMoveRules(rules, from, to, "file");
+  return {
+    rules: holdNotesPrivate(
+      rules,
+      move.rules,
+      notes.filter((n) => n.note_id !== noteId),
+    ),
+    effect: move.effect,
+  };
+}
+
+/**
+ * The rules a folder's move or rename leaves, exactly as the write saves them:
+ * `planMoveRules`, then every note checked where it lands, so a private one
+ * stays private. Shared with the screen, as `planNoteMoveRules` is.
+ */
+export function planFolderMoveRules(
+  rules: ReadonlyArray<FolderSetting>,
+  notes: ReadonlyArray<PlanNote>,
+  from: string,
+  to: string,
+): { readonly rules: ReadonlyArray<FolderSetting>; readonly effect: MoveEffect | null } {
+  const move = planMoveRules(rules, from, to, "folder");
+  return {
+    rules: holdNotesPrivate(rules, move.rules, notes, (n) =>
+      live(n) && isUnderPath(n.path, from) ? rewriteDescendantPath(n.path, from, to) : n.path,
+    ),
+    effect: move.effect,
+  };
 }
 
 /**

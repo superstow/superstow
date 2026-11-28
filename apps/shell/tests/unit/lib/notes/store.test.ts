@@ -338,4 +338,24 @@ describe("notes store - path changes keep links", () => {
     clearNoteOverlays(overlaid);
     dispose();
   });
+
+  it("overlays no link rewrite before the rules load, but names the notes to reconcile", async () => {
+    const note = fakeStore.notes.get("note-002");
+    if (!note) throw new Error("seed changed");
+    note.frontmatter = { project: "[[superstow-mvp]]" };
+    const { store, dispose } = await loadedStore();
+
+    const overlaid = applyPathChanges(
+      store.allNotes(),
+      new Map([["note-003", { path: "private/mock-layer" }]]),
+      null,
+    );
+    expect(overlaid.sort()).toEqual(["note-002", "note-003"]);
+    expect(store.allNotes().find((n) => n.note_id === "note-003")?.path).toBe("private/mock-layer");
+    expect(store.allNotes().find((n) => n.note_id === "note-002")?.frontmatter).toEqual({
+      project: "[[superstow-mvp]]",
+    });
+    clearNoteOverlays(overlaid);
+    dispose();
+  });
 });

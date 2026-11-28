@@ -60,7 +60,6 @@ import {
 } from "@/lib/crypto";
 import {
   declareFolder,
-  holdNotesPrivate,
   PlanError,
   type PlanNote,
   planFileUnfiled,
@@ -68,7 +67,7 @@ import {
   planFolderPurge,
   planFolderRestore,
   planFolderTrash,
-  planMoveRules,
+  planNoteMoveRules,
   planNotesRestore,
   setRule,
 } from "@/lib/folders/plan";
@@ -662,15 +661,13 @@ export function createHttpTransport({
         throw new PlanError("not_found", "note not found");
       }
       const meta = patchMeta(current.meta, patch);
-      const from = current.meta.path;
-      const rules =
-        from === meta.path
-          ? s.rules
-          : holdNotesPrivate(
-              s.rules,
-              planMoveRules(s.rules, from, meta.path, "file").rules,
-              planNotes(s).filter((n) => n.note_id !== noteId),
-            );
+      const { rules } = planNoteMoveRules(
+        s.rules,
+        planNotes(s),
+        noteId,
+        current.meta.path,
+        meta.path,
+      );
       return {
         notes: withLinkRewrites(s, [{ noteId, meta }], rules),
         ...(rules !== s.rules ? { rules } : {}),

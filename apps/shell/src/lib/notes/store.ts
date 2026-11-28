@@ -146,7 +146,8 @@ function migrateIdLinks(notes: ReadonlyArray<NoteMetadata>): void {
   if (idLinks.state !== "idle") return;
   // Planned with no rules, as if every note were private: that finds every id
   // the transport could convert. It plans again with the rules, and leaves the
-  // ids that would name a private note to agents.
+  // ids that would name a private note to agents. Such an id is found here
+  // again on each unlock, which costs one run that writes nothing.
   const planned = planIdLinkMigration(notes, []);
   if (planned.size === 0) return;
   const run = idLinks;
@@ -289,29 +290,52 @@ export function clearNoteOverlays(noteIds: Iterable<string>): void {
  * Overlay a change of paths, with the frontmatter link rewrites the transport
  * writes alongside it (see `planLinkRewrites`), so a link to a renamed or
  * moved note keeps working on screen before the write lands. `rules` are the
- * access rules as the change leaves them, as the transport plans with. Returns
- * every note overlaid, for `clearNoteOverlays` when the write fails.
+ * access rules as the change leaves them, from the same planner the write
+ * uses (`planNoteMoveRules`, `planFolderMoveRules`); null when they have not
+ * loaded, and then no link is rewritten on screen, because which notes agents
+ * can read is not known.
+ *
+ * Returns every note the write may change: the ones overlaid, and with null
+ * rules the ones it might rewrite. Pass them to `clearNoteOverlays` when the
+ * write fails and to `reconcileNotes` when it lands, so the screen settles on
+ * what was written.
  */
 export function applyPathChanges(
   notes: ReadonlyArray<NoteMetadata>,
   changes: ReadonlyMap<string, Partial<Pick<NoteMetadata, "path" | "unfiled_name">>>,
-  rules: ReadonlyArray<FolderSetting>,
+  rules: ReadonlyArray<FolderSetting> | null,
 ): string[] {
   if (isServer) return [];
   const after = notes.map((n) => {
     const change = changes.get(n.note_id);
     return change ? { ...n, ...change } : n;
   });
-  const rewrites = planLinkRewrites(notes, after, rulesFrom(rules));
+  // With no rules every note counts as private, which refuses no rewrite:
+  // that finds every note the write could touch, to show none of them.
+  const rewrites = planLinkRewrites(notes, after, rulesFrom(rules ?? []));
   setOverlay((prev) => {
     const next = new Map(prev);
     for (const [noteId, change] of changes) next.set(noteId, { ...next.get(noteId), ...change });
-    for (const [noteId, frontmatter] of rewrites) {
-      next.set(noteId, { ...next.get(noteId), frontmatter });
+    if (rules !== null) {
+      for (const [noteId, frontmatter] of rewrites) {
+        next.set(noteId, { ...next.get(noteId), frontmatter });
+      }
     }
     return next;
   });
   return [...new Set([...changes.keys(), ...rewrites.keys()])];
+}
+
+/**
+ * Show what a write that landed actually saved for these notes: refetch, and
+ * drop their overlay once the fresh list arrives (never before, so nothing
+ * flickers back to the old value). The tab's own writes are not echoed over
+ * realtime, so without this an overlay that differs from the write would stay,
+ * and a later edit of the note would save it.
+ */
+export function reconcileNotes(noteIds: Iterable<string>): void {
+  if (isServer) return;
+  for (const noteId of noteIds) scheduleReconcile(noteId);
 }
 
 /**

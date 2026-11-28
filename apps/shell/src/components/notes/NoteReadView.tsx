@@ -19,8 +19,8 @@ import { NoteProposals } from "@/components/notes/NoteProposals";
 import { NoteTitleField } from "@/components/notes/NoteTitleField";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
-import type { Frontmatter, NoteStructure } from "@/lib/api/types";
-import { planMoveRules } from "@/lib/folders/plan";
+import type { FolderSetting, Frontmatter, NoteStructure } from "@/lib/api/types";
+import { planNoteMoveRules } from "@/lib/folders/plan";
 import {
   createFolderSettingsStore,
   enableFolderSettingsOnClient,
@@ -35,6 +35,7 @@ import {
   clearNoteOverlays,
   createNotesStore,
   enableNotesOnClient,
+  reconcileNotes,
   refetchNotes,
 } from "@/lib/notes/store";
 import { validatePath } from "@/lib/notes/validate";
@@ -45,7 +46,7 @@ import {
   transport,
 } from "@/lib/transport";
 import { EnvelopeError, type EnvelopeErrorCode } from "@/lib/transport/errors";
-import { heldLatest } from "@/lib/ui/held-latest";
+import { loadedLatest } from "@/lib/ui/held-latest";
 import { NoteEditor } from "./NoteEditor";
 import { NoteRightPane } from "./NoteRightPane";
 import { UnreadableNote } from "./UnreadableNote";
@@ -190,9 +191,10 @@ export function NoteReadView(props: Props) {
     return at ? new Date(at) : null;
   };
   onMount(enableNotesOnClient);
-  // Agent access rules, for the link rewrites a rename overlays: read through
-  // `heldLatest`, so a refetch never suspends the note.
-  const folderRules = heldLatest(createFolderSettingsStore().resource, []);
+  // Agent access rules, for the link rewrites a rename overlays: null until
+  // they first load, and then a rename overlays none. Read through `.latest`,
+  // so a refetch never suspends the note.
+  const folderRules = loadedLatest(createFolderSettingsStore().resource);
   onMount(enableFolderSettingsOnClient);
   const metadata = createMemo(
     () => notesStore.allNotes().find((n) => n.note_id === props.noteId) ?? null,
@@ -323,23 +325,33 @@ export function NoteReadView(props: Props) {
     if (!current) return;
     const nextPath = withLeaf(current.path ?? null, nextLeaf);
     if (validatePath(nextPath).length > 0) return;
-    // Links to it from other notes follow, on screen as in the write.
-    // Planned with the rules the rename leaves, as the write plans them.
-    let rules = folderRules();
-    try {
-      rules = planMoveRules(rules, current.path ?? null, nextPath, "file").rules;
-    } catch {
-      // The write refuses it too and the overlay is taken back, so the rules
-      // as they are do until then.
+    // Links to it from other notes follow, on screen as in the write, planned
+    // with the rules the rename leaves, as the write plans them.
+    const known = folderRules();
+    let rules: ReadonlyArray<FolderSetting> | null = null;
+    if (known !== null) {
+      try {
+        rules = planNoteMoveRules(
+          known,
+          notesStore.allNotes(),
+          props.noteId,
+          current.path ?? null,
+          nextPath,
+        ).rules;
+      } catch {
+        // The write refuses it too and the overlay is taken back; until then
+        // no link is rewritten on screen.
+      }
     }
     const overlaid = applyPathChanges(
       notesStore.allNotes(),
       new Map([[props.noteId, { path: nextPath }]]),
       rules,
     );
-    void transport.notes
-      .updateMetadata(props.noteId, { path: nextPath })
-      .catch(() => clearNoteOverlays(overlaid));
+    void transport.notes.updateMetadata(props.noteId, { path: nextPath }).then(
+      () => reconcileNotes(overlaid),
+      () => clearNoteOverlays(overlaid),
+    );
   }
 
   return (

@@ -9,7 +9,7 @@
 import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
 import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Sidebar } from "@/components/chrome/Sidebar";
 import { WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
 import { _resetFolderSettingsStoreForTests } from "@/lib/folders/settings-store";
@@ -218,6 +218,79 @@ describe("Sidebar", () => {
     await waitFor(() =>
       expect(store.notes.get("note-001")?.frontmatter).toEqual({ project: "[\u005bmock-layer]]" }),
     );
+  });
+
+  it("overlays a folder move's links with the rules the write keeps", async () => {
+    // "captures" agents can read. A note rule with no note under it yet sits
+    // where mock-layer lands, so only the hold the move adds keeps it private.
+    await transport.folders.settings.set("captures", "shared");
+    await transport.folders.settings.set("captures/decisions/mock-layer", "shared", "file");
+    // A second mock-layer, nearer by name, so only the path would reach note-002.
+    await transport.notes.createNote({ body: "m", path: "projects/mock-layer" });
+    const ref = store.notes.get("note-001");
+    if (!ref) throw new Error("seed changed");
+    ref.frontmatter = { project: "[[decisions/mock-layer]]" };
+    applyExpandedFolders(new Set(["decisions", "captures", "projects"]));
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    const real = transport.folders.dirs.move.bind(transport.folders.dirs);
+    const move = vi.spyOn(transport.folders.dirs, "move").mockImplementation(async (from, to) => {
+      await held;
+      return real(from, to);
+    });
+    onTestFinished(() => move.mockRestore());
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getAllByText("mock-layer").length).toBe(2), {
+      timeout: 3000,
+    });
+    const { createNotesStore } = await import("@/lib/notes/store");
+    const { createRoot } = await import("solid-js");
+    const view = createRoot(() => createNotesStore());
+
+    fireEvent.dragStart(rowButton("decisions"));
+    fireEvent.dragOver(rowButton("captures"));
+    fireEvent.drop(rowButton("captures"));
+
+    const note = (id: string) => view.allNotes().find((n) => n.note_id === id);
+    await waitFor(() => expect(note("note-002")?.path).toBe("captures/decisions/mock-layer"));
+    expect(note("note-001")?.frontmatter).toEqual({ project: "[[decisions/mock-layer]]" });
+    release();
+  });
+
+  it("shows what a folder move wrote once it lands, not what it overlaid", async () => {
+    const ref = store.notes.get("note-001");
+    if (!ref) throw new Error("seed changed");
+    ref.frontmatter = { project: "[[decisions/mock-layer]]" };
+    applyExpandedFolders(new Set(["decisions", "captures", "projects"]));
+    // The write lands, but writes something other than the overlay showed.
+    const real = transport.folders.dirs.move.bind(transport.folders.dirs);
+    const move = vi.spyOn(transport.folders.dirs, "move").mockImplementation(async (from, to) => {
+      const out = await real(from, to);
+      const written = store.notes.get("note-001");
+      if (written) written.frontmatter = { project: "[[written]]" };
+      return out;
+    });
+    onTestFinished(() => move.mockRestore());
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    const { createNotesStore } = await import("@/lib/notes/store");
+    const { createRoot } = await import("solid-js");
+    const view = createRoot(() => createNotesStore());
+
+    fireEvent.dragStart(rowButton("decisions"));
+    fireEvent.dragOver(rowButton("captures"));
+    fireEvent.drop(rowButton("captures"));
+
+    const note = (id: string) => view.allNotes().find((n) => n.note_id === id);
+    await waitFor(() => expect(move).toHaveBeenCalled());
+    await waitFor(() => expect(note("note-001")?.frontmatter).toEqual({ project: "[[written]]" }), {
+      timeout: 3000,
+    });
+    expect(note("note-002")?.path).toBe("captures/decisions/mock-layer");
   });
 
   it("refuses a / typed into the rename box, and one pasted in", async () => {

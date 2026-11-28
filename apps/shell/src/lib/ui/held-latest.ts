@@ -12,3 +12,12 @@ import { type Accessor, createMemo, type Resource } from "solid-js";
 export function heldLatest<T>(resource: Resource<T>, initial: T): Accessor<T> {
   return createMemo<T>((held) => (resource.error ? held : (resource.latest ?? initial)), initial);
 }
+
+/**
+ * `heldLatest` with null standing in until a first value lands, so a caller
+ * can tell "not known yet" from a real value. Kept the same way when a
+ * refetch fails; still null after a first load that failed.
+ */
+export function loadedLatest<T>(resource: Resource<T>): Accessor<T | null> {
+  return createMemo<T | null>((held) => (resource.error ? held : (resource.latest ?? held)), null);
+}
