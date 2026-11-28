@@ -5,6 +5,7 @@
 //! bodies, and seals what the agent proposes. Private notes never reach it,
 //! and would not open if they did.
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -805,8 +806,20 @@ pub struct Provenance {
     pub session_id: Option<String>,
 }
 
+/// A level's place from most private to most open, as the browser orders
+/// them. Anything unknown counts as private, the safe end.
+fn openness(access: &str) -> u8 {
+    match access {
+        "shared" => 1,
+        "trusted" => 2,
+        _ => 0,
+    }
+}
+
 /// The nearest covering rule's level, as the browser resolves it: a folder
-/// rule covers its subtree, a note rule only its own path.
+/// rule covers its subtree, a note rule only its own path. When a folder rule
+/// and a note rule share the nearest key, the more private wins, whatever
+/// order they come in.
 fn resolve(path: &str, rules: &[Rule]) -> String {
     rules
         .iter()
@@ -817,7 +830,7 @@ fn resolve(path: &str, rules: &[Rule]) -> String {
                 path == r.folder_path || path.starts_with(&format!("{}/", r.folder_path))
             }
         })
-        .max_by_key(|r| r.folder_path.len())
+        .min_by_key(|r| (Reverse(r.folder_path.len()), openness(&r.access)))
         .map_or_else(|| "private".to_string(), |r| r.access.clone())
 }
 

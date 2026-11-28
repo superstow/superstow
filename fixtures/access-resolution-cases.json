@@ -1,5 +1,5 @@
 {
-  "_comment": "Agent access resolution cases. Read by both the Rust resolver tests and the web mirror's tests so the two cannot drift. A folder rule covers its key and everything beneath it; a file rule covers exactly its key. The nearest (longest) covering key wins in either direction; no covering rule, or an unfiled note (path null), is private.",
+  "_comment": "Agent access resolution cases. Read by both the Rust resolver tests and the web mirror's tests so the two cannot drift. A folder rule covers its key and everything beneath it; a file rule covers exactly its key. The nearest (longest) covering key wins in either direction, and when a folder rule and a file rule share that key the more private of the two wins, whatever their order; no covering rule, or an unfiled note (path null), is private.",
   "cases": [
     {
       "name": "nothing is visible without a rule",
@@ -150,6 +150,69 @@
       ],
       "path": "work/x",
       "expect": "private"
+    },
+    {
+      "name": "a folder and a note at one key: the more private wins (private note first)",
+      "rules": [
+        { "key": "work/x", "kind": "file", "access": "private" },
+        { "key": "work/x", "kind": "folder", "access": "trusted" }
+      ],
+      "path": "work/x",
+      "expect": "private"
+    },
+    {
+      "name": "a folder and a note at one key: the more private wins (private note second)",
+      "rules": [
+        { "key": "work/x", "kind": "folder", "access": "trusted" },
+        { "key": "work/x", "kind": "file", "access": "private" }
+      ],
+      "path": "work/x",
+      "expect": "private"
+    },
+    {
+      "name": "a folder and a note at one key: the more private wins (private folder first)",
+      "rules": [
+        { "key": "work/x", "kind": "folder", "access": "private" },
+        { "key": "work/x", "kind": "file", "access": "shared" }
+      ],
+      "path": "work/x",
+      "expect": "private"
+    },
+    {
+      "name": "a folder and a note at one key: the more private wins (private folder second)",
+      "rules": [
+        { "key": "work/x", "kind": "file", "access": "shared" },
+        { "key": "work/x", "kind": "folder", "access": "private" }
+      ],
+      "path": "work/x",
+      "expect": "private"
+    },
+    {
+      "name": "a folder and a note at one key: shared beats trusted (shared first)",
+      "rules": [
+        { "key": "work/x", "kind": "folder", "access": "shared" },
+        { "key": "work/x", "kind": "file", "access": "trusted" }
+      ],
+      "path": "work/x",
+      "expect": "shared"
+    },
+    {
+      "name": "a folder and a note at one key: shared beats trusted (shared second)",
+      "rules": [
+        { "key": "work/x", "kind": "file", "access": "trusted" },
+        { "key": "work/x", "kind": "folder", "access": "shared" }
+      ],
+      "path": "work/x",
+      "expect": "shared"
+    },
+    {
+      "name": "a note rule at a folder's key does not reach inside the folder",
+      "rules": [
+        { "key": "work/x", "kind": "file", "access": "private" },
+        { "key": "work/x", "kind": "folder", "access": "trusted" }
+      ],
+      "path": "work/x/inside",
+      "expect": "trusted"
     }
   ]
 }

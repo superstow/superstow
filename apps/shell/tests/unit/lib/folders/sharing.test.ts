@@ -70,6 +70,29 @@ describe("accessStateOf", () => {
     expect(accessStateOf("work/report", rules, "file").own).toBe(false);
     expect(accessStateOf("work/report", rules, "folder").own).toBe(true);
   });
+
+  it("shows a note no more open than a more private folder rule at its key seals it", () => {
+    for (const rules of [
+      [rule("work/x", "trusted", "file"), rule("work/x", "private")],
+      [rule("work/x", "private"), rule("work/x", "trusted", "file")],
+    ]) {
+      expect(accessStateOf("work/x", rules, "file")).toEqual({
+        level: "private",
+        own: true,
+        from: null,
+      });
+    }
+  });
+
+  it("never lets a note's rule decide the folder of the same name", () => {
+    const rules = [rule("work", "shared"), rule("work/x", "trusted", "file")];
+    expect(accessStateOf("work/x", rules, "folder")).toEqual({
+      level: "shared",
+      own: false,
+      from: "work",
+    });
+    expect(parentLevelOf("work/x", [...rules, rule("work/x", "private")], "folder")).toBe("shared");
+  });
 });
 
 describe("parentLevelOf and privateWrite", () => {
