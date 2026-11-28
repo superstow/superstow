@@ -1078,6 +1078,7 @@ export function createHttpTransport({
               deleted_at: record.deleted_at,
               created_at: record.created_at,
             })),
+            s.rules.map((r) => r.folder_path),
           );
           // Only a note that can take new metadata now is renamed; one that
           // cannot keeps the path it shares until it can.
