@@ -97,6 +97,27 @@ describe("embed texts", () => {
     expect(embedText("gone")).toEqual({ kind: "none" });
   });
 
+  it("checks again text whose first read was under way when the notes changed", async () => {
+    const a = await made("alpha");
+    let land: (v: { bodies: ReadonlyMap<string, string>; complete: boolean }) => void = () => {};
+    const spy = vi.spyOn(transport.notes, "textsForLinks").mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          land = resolve;
+        }),
+    );
+    loadEmbedTexts([a]);
+    await settle();
+    expect(spy).toHaveBeenCalledTimes(1);
+    // The notes change while that read is out; it then lands with what it read before.
+    embedTextsChanged();
+    land({ bodies: new Map([[a, "alpha"]]), complete: true });
+    await settle();
+    loadEmbedTexts([a]);
+    await settle();
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
   it("forgets everything on reset, and drops a read that lands after it", async () => {
     const a = await made("alpha");
     loadEmbedTexts([a]);

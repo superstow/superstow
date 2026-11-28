@@ -283,6 +283,66 @@ describe("an embed", () => {
     }
   });
 
+  it("keeps a click on an ordinary link in an embedded note from leaving the app", () => {
+    const f = fake([
+      { id: "a", name: "A", text: "see [site](https://example.com) and [here](/x)" },
+    ]);
+    const view = viewOf("![[A]]", f.handlers);
+    const anchors = frames(view)[0]?.querySelectorAll<HTMLAnchorElement>("a[href]") ?? [];
+    expect(anchors).toHaveLength(2);
+    for (const a of anchors) {
+      const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+      a.dispatchEvent(click);
+      expect(click.defaultPrevented).toBe(true);
+    }
+    expect(f.open).not.toHaveBeenCalled();
+  });
+
+  it("watches for nearing the screen from the region that scrolls it", () => {
+    const options: Array<IntersectionObserverInit | undefined> = [];
+    class Watcher {
+      constructor(_cb: unknown, init?: IntersectionObserverInit) {
+        options.push(init);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal("IntersectionObserver", Watcher);
+    const scroller = document.createElement("div");
+    scroller.style.overflowY = "auto";
+    document.body.append(scroller);
+    try {
+      const f = fake([{ id: "a", name: "A", text: "alpha" }]);
+      const host = document.createElement("div");
+      scroller.append(host);
+      const view = new EditorView(host, {
+        state: EditorState.create({
+          doc: markdownToDoc("![[A]]"),
+          schema,
+          plugins: editorPlugins(() => true, undefined, undefined, f.handlers),
+        }),
+      });
+      views.push(view);
+      expect(options.at(-1)?.root).toBe(scroller);
+    } finally {
+      vi.unstubAllGlobals();
+      scroller.remove();
+    }
+  });
+
+  it("names its frame and its open control for a screen reader", () => {
+    const f = fake([{ id: "a", name: "Plan", text: "x" }]);
+    const view = viewOf("![[Plan#Goals]] ![[Missing]]", f.handlers);
+    const [frame, missing] = frames(view);
+    expect(frame?.getAttribute("role")).toBe("group");
+    expect(frame?.getAttribute("aria-label")).toBe("Embedded note: Plan");
+    expect(frame?.querySelector("[data-embed-open]")?.getAttribute("aria-label")).toBe(
+      "Open Plan, section Goals",
+    );
+    expect(missing?.hasAttribute("role")).toBe(false);
+  });
+
   it("stays the literal source without handlers", () => {
     const view = viewOf("![[Plan]]");
     expect(frames(view)).toHaveLength(0);

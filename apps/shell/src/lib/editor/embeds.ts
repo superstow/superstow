@@ -196,15 +196,25 @@ function drawEmbed(
   const target = handlers.resolve(inner, from);
   reads.resolved.push({ inner, from, sig: sigOf(target) });
   if (!target) {
+    into.removeAttribute("role");
+    into.removeAttribute("aria-label");
     into.classList.add("mv-embed-frame--unresolved");
     into.textContent = wikilinkLabel(inner);
     return;
   }
 
+  // A boundary for a screen reader: the embedded note's headings and lists
+  // are not the host note's.
+  into.setAttribute("role", "group");
+  into.setAttribute("aria-label", `Embedded note: ${target.name}`);
   const bar = el("span", "mv-embed-frame__bar");
   const open = el("button", "mv-embed-frame__open", target.name);
   open.setAttribute("type", "button");
   open.setAttribute("data-embed-open", "");
+  open.setAttribute(
+    "aria-label",
+    target.heading ? `Open ${target.name}, section ${target.heading}` : `Open ${target.name}`,
+  );
   if (target.heading) open.append(el("span", "mv-embed-frame__heading", target.heading));
   controls.set(open, target);
   bar.append(open);
@@ -290,33 +300,71 @@ function serializerFor(
 /** How near the screen an embed comes before its text is drawn. */
 const DRAW_MARGIN = "800px 0px";
 
-/** One watcher for every embed: each is drawn in outline until it nears the
- *  screen, so a note of many embeds opens at the cost of the ones in view. */
-let watcher: IntersectionObserver | null = null;
-const watched = new WeakMap<Element, EmbedNodeView>();
+/** One watcher per scrolling region, shared by every embed in it: each is
+ *  drawn in outline until it nears the screen, so a note of many embeds opens
+ *  at the cost of the ones in view. The margin has to be the region's, not
+ *  the window's: a region that scrolls clips what is beyond its edge, however
+ *  wide the window's margin. */
+const watchers = new WeakMap<Element, IntersectionObserver>();
+/** For an editor in no scrolling region: the window's. */
+let pageWatcher: IntersectionObserver | null = null;
+const watched = new WeakMap<Element, { embed: EmbedNodeView; by: IntersectionObserver }>();
 
-/** Watch `dom` until it nears the screen. False where nothing can watch. */
-function watch(dom: Element, embed: EmbedNodeView): boolean {
+const onNear: IntersectionObserverCallback = (entries) => {
+  for (const entry of entries) {
+    if (!entry.isIntersecting) continue;
+    const near = watched.get(entry.target);
+    unwatch(entry.target);
+    near?.embed.reveal();
+  }
+};
+
+/** The scrolling regions editors sit in, by view, once found. */
+const scrollers = new WeakMap<EditorView, Element | null>();
+
+/** The nearest region around the editor that scrolls it, or null for the
+ *  window. Found once per view, when the view is in the page. */
+function scrollerOf(view: EditorView): Element | null {
+  const held = scrollers.get(view);
+  if (held !== undefined) return held;
+  let found: Element | null = null;
+  for (let at = view.dom.parentElement; at && at !== document.body; at = at.parentElement) {
+    const overflow = getComputedStyle(at).overflowY;
+    if (overflow === "auto" || overflow === "scroll" || overflow === "overlay") {
+      found = at;
+      break;
+    }
+  }
+  if (view.dom.isConnected) scrollers.set(view, found);
+  return found;
+}
+
+function watcherFor(root: Element | null): IntersectionObserver {
+  if (root === null) {
+    pageWatcher ??= new IntersectionObserver(onNear, { rootMargin: DRAW_MARGIN });
+    return pageWatcher;
+  }
+  let held = watchers.get(root);
+  if (!held) {
+    held = new IntersectionObserver(onNear, { root, rootMargin: DRAW_MARGIN });
+    watchers.set(root, held);
+  }
+  return held;
+}
+
+/** Watch `dom`, an embed in `view`, until it nears the screen. False where
+ *  nothing can watch. */
+function watch(dom: Element, view: EditorView, embed: EmbedNodeView): boolean {
   if (typeof IntersectionObserver === "undefined") return false;
-  watcher ??= new IntersectionObserver(
-    (entries) => {
-      for (const entry of entries) {
-        if (!entry.isIntersecting) continue;
-        const near = watched.get(entry.target);
-        unwatch(entry.target);
-        near?.reveal();
-      }
-    },
-    { rootMargin: DRAW_MARGIN },
-  );
-  watched.set(dom, embed);
-  watcher.observe(dom);
+  const by = watcherFor(scrollerOf(view));
+  watched.set(dom, { embed, by });
+  by.observe(dom);
   return true;
 }
 
 function unwatch(dom: Element): void {
+  watched.get(dom)?.by.unobserve(dom);
   watched.delete(dom);
-  watcher?.unobserve(dom);
 }
 
 /** The embeds drawn in each view, for a refresh. */
@@ -341,7 +389,7 @@ class EmbedNodeView implements NodeView {
     const set = drawn.get(view) ?? new Set<EmbedNodeView>();
     drawn.set(view, set);
     set.add(this);
-    this.outline = watch(this.dom, this);
+    this.outline = watch(this.dom, view, this);
     this.draw();
   }
 
@@ -381,6 +429,11 @@ class EmbedNodeView implements NodeView {
 
   private onClick = (event: MouseEvent) => {
     const target = event.target instanceof Element ? event.target : null;
+    // The body is not editable, so the browser would follow an ordinary link
+    // in it on a plain click, off the app (and the vault would lock). In the
+    // note's own text the same link does nothing on a click: so here too.
+    const anchor = target?.closest("a[href]");
+    if (anchor && this.dom.contains(anchor)) event.preventDefault();
     const control = target?.closest("[data-embed-open], .mv-wikilink");
     if (!control || !this.dom.contains(control)) return;
     event.preventDefault();

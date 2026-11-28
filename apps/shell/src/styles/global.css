@@ -388,6 +388,11 @@ a:hover {
 .superstow-editor .ProseMirror .mv-embed-frame__body > :last-child {
   margin-bottom: 0;
 }
+/* In the note's own text an unresolved link makes the note on a click; in an
+ * embed it does nothing, so it should not look clickable. */
+.superstow-editor .ProseMirror .mv-embed-frame__body .mv-wikilink--unresolved {
+  cursor: default;
+}
 .superstow-editor .ProseMirror .mv-embed-frame__note {
   display: block;
   padding-top: var(--space-3);

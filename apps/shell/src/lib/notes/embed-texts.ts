@@ -61,6 +61,9 @@ export function embedTextsChanged(): void {
     if (text.kind === "failed") texts.delete(id);
     else stale.add(id);
   }
+  // A read under way may have read the notes from before the change: what it
+  // lands is checked again on the next ask too.
+  for (const id of asking) stale.add(id);
 }
 
 /** Forget every note's text: the vault was locked. */
