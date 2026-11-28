@@ -307,6 +307,42 @@ describe("sealed metadata", () => {
     });
   });
 
+  it("never writes a private note's path into text agents can read", async () => {
+    await transport.folders.settings.set("work", "shared");
+    await transport.notes.createNote({ body: "h", path: "health/Plan" });
+    await transport.notes.createNote({ body: "p", path: "projects/Plan" });
+    const diet = await transport.notes.createNote({ body: "d", path: "health/Diet" });
+    const shared = await transport.notes.createNote({
+      body: "See [\u005bPlan]] and [\u005bDiet#Goals|the diet]].",
+      path: "work/R",
+    });
+    const own = await transport.notes.createNote({ body: "See [\u005bPlan]].", path: "notes/S" });
+    const open = await transport.notes.createNote({ body: "[\u005bPlan]]", path: "work/Open" });
+    const taken: string[] = [];
+    const release = registerOpenEditor(open.note_id, (relink) => {
+      taken.push(relink("Plan") ?? "kept");
+    });
+    try {
+      // "Plan" now names projects/Plan, so only the path reaches the moved one.
+      await transport.folders.dirs.move("health", "private/health");
+      // "Diet" is unique, so its new bare name is enough.
+      await transport.notes.updateMetadata(diet.note_id, { path: "private/health/Food" });
+    } finally {
+      release();
+    }
+
+    expect((await transport.notes.readBody(shared.note_id, { fresh: true })).body).toBe(
+      "See [\u005bPlan]] and [\u005bFood#Goals|the diet]].",
+    );
+    expect((await transport.notes.readBody(own.note_id, { fresh: true })).body).toBe(
+      "See [\u005bprivate/health/Plan]].",
+    );
+    // The note open in an editor, with typing maybe unsaved, is given the
+    // same answer: its link is left as it was.
+    expect(taken).not.toContain("private/health/Plan");
+    expect(taken[0]).toBe("kept");
+  });
+
   it("plans a folder move's links with the rules that hold its notes private", async () => {
     await transport.folders.settings.set("work", "shared");
     // A note rule with no note under it yet: the moved note would land on it,

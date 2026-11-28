@@ -329,8 +329,9 @@ function keepingLinks<T>(change: () => T): T {
   const before = linkSources();
   const result = change();
   const after = linkSources();
-  writeFrontmatter(planLinkRewrites(before, after, accessRules()));
-  const relinker = textRelinker({ before, after });
+  const rules = accessRules();
+  writeFrontmatter(planLinkRewrites(before, after, rules));
+  const relinker = textRelinker({ before, after, rules });
   for (const source of after) {
     const relink = relinker(source);
     if (!relink || relinkOpenEditor(source.note_id, relink)) continue;

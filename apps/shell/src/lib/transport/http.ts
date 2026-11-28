@@ -521,9 +521,10 @@ export function createHttpTransport({
       }
       return next;
     });
-    if (track) track.move = moved ? { before, after } : null;
+    const access = rulesFrom(rules);
+    if (track) track.move = moved ? { before, after, rules: access } : null;
     if (!moved) return [...edits];
-    const rewritten = frontmatterEdits(s, planLinkRewrites(before, after, rulesFrom(rules)), byId);
+    const rewritten = frontmatterEdits(s, planLinkRewrites(before, after, access), byId);
     if (rewritten.length === 0) return [...edits];
     const replaced = new Map(rewritten.map((e) => [e.noteId, e]));
     return [

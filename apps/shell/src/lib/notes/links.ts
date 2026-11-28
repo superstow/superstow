@@ -433,16 +433,19 @@ function relinkTarget(
 /** Rewrites a link's inner text: its new inner text, or null to leave it. */
 export type Relink = (inner: string) => string | null;
 
-/** The notes either side of a change of paths, names or trash state. */
+/** The notes either side of a change of paths, names or trash state, and
+ *  the agent access rules after it. */
 export type LinkMove = {
   readonly before: ReadonlyArray<LinkNote>;
   readonly after: ReadonlyArray<LinkNote>;
+  readonly rules: ReadonlyArray<AccessRule>;
 };
 
 /**
  * `planLinkRewrites` for the links in notes' text: for a note as it is after
  * `move`, how to rewrite each link written in it, by the same rules as a
- * frontmatter link (a heading and shown text are kept). Null for a note no
+ * frontmatter link (a heading and shown text are kept, and a private note's
+ * path is never written into a note agents can read). Null for a note no
  * link of which could need it: trashed, or new since.
  */
 export function textRelinker(move: LinkMove): (note: LinkNote) => Relink | null {
@@ -454,7 +457,7 @@ export function textRelinker(move: LinkMove): (note: LinkNote) => Relink | null 
     if (!from || note.deleted_at !== null) return null;
     return (inner) => {
       const link = parseInner(inner);
-      const next = link && relinkTarget(link, from.path, note.path, was, now, []);
+      const next = link && relinkTarget(link, from.path, note.path, was, now, move.rules);
       return link && next !== null ? formatInner(next, link) : null;
     };
   };

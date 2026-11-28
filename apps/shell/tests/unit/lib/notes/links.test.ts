@@ -507,17 +507,61 @@ describe("links in note text", () => {
   it("rewrites a text link the way a frontmatter link is rewritten", () => {
     const before = [note("p", "Launch plan"), note("r", "Pricing"), note("x", "work/Plan")];
     const after = [note("p", "Go-live"), note("r", "Pricing"), note("x", "work/Plan")];
-    const relink = textRelinker({ before, after })(note("r", "Pricing"));
+    const relink = textRelinker({ before, after, rules: [] })(note("r", "Pricing"));
     expect(relink?.("Launch plan#Goals|the plan")).toBe("Go-live#Goals|the plan");
     expect(relink?.("work/Plan")).toBeNull();
     expect(relink?.("Nowhere")).toBeNull();
     expect(relink?.("#Goals")).toBeNull();
   });
 
+  it("keeps a private note's path out of text agents can read, as in frontmatter", () => {
+    const rules: ReadonlyArray<AccessRule> = [
+      { folderPath: "work", access: "shared", kind: "folder" },
+    ];
+    const before = [
+      note("p", "private/health/Diet"),
+      note("q", "projects/Diet"),
+      note("f", "private/Food"),
+      note("w", "work/a/Old"),
+      note("v", "work/New"),
+      note("r", "work/R"),
+      note("s", "notes/S"),
+    ];
+    const after = [
+      note("p", "private/health/Plan"),
+      note("q", "projects/Plan"),
+      note("f", "private/Meal"),
+      note("w", "work/a/New"),
+      note("v", "work/New"),
+      note("r", "work/R"),
+      note("s", "notes/S"),
+    ];
+    const relinker = textRelinker({ before, after, rules });
+    const shared = relinker(note("r", "work/R"));
+    // Only the path would reach it now: the old text stays.
+    expect(shared?.("private/health/Diet#Goals|the diet")).toBeNull();
+    // The bare name reaches it: that is written, heading and shown text kept.
+    expect(shared?.("Food#Goals|the food")).toBe("Meal#Goals|the food");
+    // Between two notes agents can read, the path as before.
+    expect(shared?.("Old")).toBe("work/a/New");
+    // A private note may hold a private note's path.
+    expect(relinker(note("s", "notes/S"))?.("private/health/Diet")).toBe("private/health/Plan");
+  });
+
+  it("counts the linking note at where the change leaves it", () => {
+    const rules: ReadonlyArray<AccessRule> = [
+      { folderPath: "work", access: "shared", kind: "folder" },
+    ];
+    const before = [note("p", "health/Plan"), note("q", "a/Plan"), note("r", "drafts/R")];
+    const after = [note("p", "private/health/Plan"), note("q", "a/Plan"), note("r", "work/R")];
+    const relink = textRelinker({ before, after, rules })(note("r", "work/R"));
+    expect(relink?.("health/Plan")).toBeNull();
+  });
+
   it("has nothing for a trashed note or one new since", () => {
     const before = [note("p", "Plan")];
     const after = [note("p", "Go"), note("n", "New"), note("t", "T", {}, { deleted_at: "x" })];
-    const relinker = textRelinker({ before, after });
+    const relinker = textRelinker({ before, after, rules: [] });
     expect(relinker(note("n", "New"))).toBeNull();
     expect(relinker(note("t", "T", {}, { deleted_at: "x" }))).toBeNull();
   });
