@@ -74,9 +74,18 @@ import {
 import { rulesFrom } from "@/lib/folders/sharing";
 import { displayNameFromPath } from "@/lib/notes/display-name";
 import { frontmatterError } from "@/lib/notes/frontmatter-yaml";
-import { type LinkSource, planIdLinkMigration, planLinkRewrites } from "@/lib/notes/links";
+import {
+  type LinkMove,
+  type LinkSource,
+  planIdLinkMigration,
+  planLinkRewrites,
+  type Relink,
+  textRelinker,
+} from "@/lib/notes/links";
+import { relinkOpenEditor } from "@/lib/notes/open-editors";
 import type { NoteMeta } from "@/lib/notes/sealed-meta";
 import { eachLimited, rankNotes, searchTerms } from "@/lib/notes/search";
+import { relinkText } from "@/lib/notes/text-links";
 import {
   applyFrontmatterChanges,
   parseFrontmatterChanges,
@@ -108,6 +117,7 @@ import type {
   DecryptedSnapshot,
   FoldersGateway,
   LeftNote,
+  NoteTexts,
   PairingsGateway,
   PatchBodyInput,
   ProposalBodyResult,
@@ -173,6 +183,13 @@ type ApiClient = ReturnType<typeof createApiClient>;
 const BODIES_PER_REQUEST = 100;
 /** How many of those requests run at once. */
 const BODY_REQUESTS_AT_ONCE = 4;
+/** How many times a link rewrite in a note's text is tried against a note
+ *  that keeps changing under it before it is left as it is. */
+const RELINK_TRIES = 3;
+
+/** The notes either side of a change a plan made, for `relinkTexts`. The
+ *  last plan run is the one that landed. */
+type MoveTrack = { move: LinkMove | null };
 
 /** Whether the server refused a write because the note was re-sealed since
  *  this tab read it. The key it names is never used. */
@@ -472,12 +489,14 @@ export function createHttpTransport({
    * (a rename, a move, a restore that takes its name) is rewritten to point at
    * it again. `rules` are the access rules the batch leaves, which decide
    * which notes agents can read. Nothing is added when no path, name or trash
-   * state changes.
+   * state changes. `track` is told the notes either side, for the links in
+   * notes' text, which `relinkTexts` rewrites once the batch has landed.
    */
   function withLinkRewrites(
     s: VaultState,
     edits: ReadonlyArray<NoteEdit>,
     rules: ReadonlyArray<FolderSetting>,
+    track?: MoveTrack,
   ): NoteEdit[] {
     const byId = new Map(edits.map((e) => [e.noteId, e]));
     const before = linkSources(s);
@@ -502,8 +521,10 @@ export function createHttpTransport({
       }
       return next;
     });
+    const access = rulesFrom(rules);
+    if (track) track.move = moved ? { before, after, rules: access } : null;
     if (!moved) return [...edits];
-    const rewritten = frontmatterEdits(s, planLinkRewrites(before, after, rulesFrom(rules)), byId);
+    const rewritten = frontmatterEdits(s, planLinkRewrites(before, after, access), byId);
     if (rewritten.length === 0) return [...edits];
     const replaced = new Map(rewritten.map((e) => [e.noteId, e]));
     return [
@@ -646,6 +667,71 @@ export function createHttpTransport({
     return run;
   }
 
+  /**
+   * After a change of paths, names or trash state has landed: every link in a
+   * note's text that it broke, rewritten as `withLinkRewrites` rewrote the
+   * frontmatter. A note open in an editor here takes the rewrite into its
+   * doc, unsaved typing and all, and saves it with the rest. Any other is
+   * read, rewritten and saved over the head it was read from; one changed
+   * meanwhile is read again and tried again. One that cannot be read or
+   * saved keeps its text: a link left behind is better than a move that
+   * reads as failed. Code is never rewritten (see `relinkText`).
+   */
+  async function relinkTexts(track: MoveTrack): Promise<void> {
+    const move = track.move;
+    if (!move) return;
+    // The change itself has landed: nothing here may make it read as failed.
+    await relinkMoved(move).catch(() => undefined);
+  }
+
+  async function relinkMoved(move: LinkMove): Promise<void> {
+    const gen = generation();
+    const relinker = textRelinker(move);
+    const pending: Array<{ readonly noteId: string; readonly relink: Relink }> = [];
+    for (const note of move.after) {
+      const relink = relinker(note);
+      if (!relink || relinkOpenEditor(note.note_id, relink)) continue;
+      pending.push({ noteId: note.note_id, relink });
+    }
+    await loadBodies(
+      pending.map((p) => p.noteId),
+      gen,
+    );
+    const changed = pending.filter(({ noteId, relink }) => {
+      const body = cached(noteId)?.snap?.body;
+      return body !== undefined && relinkText(body, relink) !== null;
+    });
+    await eachLimited(changed, BODY_REQUESTS_AT_ONCE, async ({ noteId, relink }) => {
+      if (gen !== generation()) return;
+      await relinkSaved(noteId, relink, gen).catch(() => undefined);
+    });
+  }
+
+  /** Rewrite the links in one note's saved text, over the head it was read
+   *  from, a few times at most when it moves under the write. */
+  async function relinkSaved(noteId: string, relink: Relink, gen: number): Promise<void> {
+    let snap = cached(noteId)?.snap ?? (await notes.readBody(noteId));
+    for (let tries = 0; tries < RELINK_TRIES; tries++) {
+      if (gen !== generation()) return;
+      const body = relinkText(snap.body, relink);
+      if (body === null) return;
+      try {
+        await notes.patchBody(noteId, {
+          body,
+          previousSnapshotId: snap.snapshotId,
+          opCount: snap.opCount + 1,
+        });
+        return;
+      } catch (err) {
+        if (!(err instanceof ApiErrorResponse) || err.code !== "conflict") return;
+        if (err.details?.sharing_changed === true) return;
+      }
+      // Opened here meanwhile: the editor takes it from now on.
+      if (relinkOpenEditor(noteId, relink)) return;
+      snap = await notes.readBody(noteId, { fresh: true });
+    }
+  }
+
   /** The note as it now stands, after a write that touched it. */
   function written(noteId: string): NoteMetadata {
     const note = vault.peek(noteId);
@@ -655,6 +741,7 @@ export function createHttpTransport({
 
   /** Change one note's metadata: its own rule follows a path change. */
   async function updateMeta(noteId: string, patch: Record<string, unknown>): Promise<NoteMetadata> {
+    const track: MoveTrack = { move: null };
     await vault.mutate((s) => {
       const current = s.notes.get(noteId);
       if (!current || current.record.deleted_at !== null) {
@@ -669,10 +756,11 @@ export function createHttpTransport({
         meta.path,
       );
       return {
-        notes: withLinkRewrites(s, [{ noteId, meta }], rules),
+        notes: withLinkRewrites(s, [{ noteId, meta }], rules, track),
         ...(rules !== s.rules ? { rules } : {}),
       };
     });
+    await relinkTexts(track);
     return written(noteId);
   }
 
@@ -905,6 +993,19 @@ export function createHttpTransport({
       void warm().catch(() => undefined);
     },
 
+    async textsForLinks(noteIds: ReadonlyArray<string>): Promise<NoteTexts> {
+      requireKey();
+      const gen = generation();
+      await warming?.catch(() => undefined);
+      const complete = await loadBodies(noteIds, gen);
+      const bodies = new Map<string, string>();
+      for (const noteId of noteIds) {
+        const body = cached(noteId)?.snap?.body;
+        if (body !== undefined) bodies.set(noteId, body);
+      }
+      return { bodies, complete };
+    },
+
     updateMetadata: updateMeta,
 
     async migrateIdLinks(): Promise<boolean> {
@@ -924,16 +1025,18 @@ export function createHttpTransport({
     },
 
     async restore(noteId: string): Promise<NoteMetadata> {
+      const track: MoveTrack = { move: null };
       await vault.mutate((s) => {
         if (!s.notes.get(noteId)?.record.deleted_at) {
           throw new PlanError("not_found", "note not found");
         }
         const { notes, rules } = restoreNoteEdits(s, [noteId], s.rules);
         return {
-          notes: withLinkRewrites(s, notes, rules),
+          notes: withLinkRewrites(s, notes, rules, track),
           ...(rules !== s.rules ? { rules } : {}),
         };
       });
+      await relinkTexts(track);
       return written(noteId);
     },
 
@@ -1781,21 +1884,24 @@ export function createHttpTransport({
         );
       },
       async restore(folderPath: string): Promise<Folder> {
+        const track: MoveTrack = { move: null };
         await vault.mutate(
           (s) => {
             const plan = planFolderRestore(planNotes(s), s.folders, s.rules, folderPath);
             const { notes, rules } = restoreNoteEdits(s, plan.restoreNotes, plan.rules);
             return {
-              notes: withLinkRewrites(s, notes, rules),
+              notes: withLinkRewrites(s, notes, rules, track),
               folders: plan.folders,
               ...(rules !== s.rules ? { rules } : {}),
             };
           },
           { fresh: true },
         );
+        await relinkTexts(track);
         return { folder_path: folderPath, deleted_at: null };
       },
       async move(from: string, to: string): Promise<Folder> {
+        const track: MoveTrack = { move: null };
         await vault.mutate(
           (s) => {
             const plan = planFolderMove(planNotes(s), s.folders, s.rules, from, to);
@@ -1809,6 +1915,7 @@ export function createHttpTransport({
                   return { noteId, meta: { ...current.meta, path } };
                 }),
                 plan.rules,
+                track,
               ),
               folders: plan.folders,
               rules: plan.rules,
@@ -1816,9 +1923,11 @@ export function createHttpTransport({
           },
           { fresh: true },
         );
+        await relinkTexts(track);
         return { folder_path: to, deleted_at: null };
       },
       async fileUnfiled(folderPath: string): Promise<Folder> {
+        const track: MoveTrack = { move: null };
         await vault.mutate(
           (s) => {
             const plan = planFileUnfiled(planNotes(s), s.folders, s.rules, folderPath);
@@ -1833,6 +1942,7 @@ export function createHttpTransport({
                   return { noteId, meta: { ...meta, path } };
                 }),
                 plan.rules,
+                track,
               ),
               folders: plan.folders,
               ...(plan.rules !== s.rules ? { rules: plan.rules } : {}),
@@ -1840,6 +1950,7 @@ export function createHttpTransport({
           },
           { fresh: true },
         );
+        await relinkTexts(track);
         return { folder_path: folderPath, deleted_at: null };
       },
       async purge(folderPath: string): Promise<void> {

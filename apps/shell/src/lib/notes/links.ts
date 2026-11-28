@@ -89,9 +89,32 @@ export function formatLink(
   target: string,
   from: Pick<Link, "heading" | "shown"> = { heading: null, shown: null },
 ): string {
+  return `[[${formatInner(target, from)}]]`;
+}
+
+/** `formatLink` without the brackets: what a link in a note's text holds. */
+export function formatInner(
+  target: string,
+  from: Pick<Link, "heading" | "shown"> = { heading: null, shown: null },
+): string {
   const heading = from.heading ? `#${from.heading}` : "";
   const shown = from.shown ? `|${from.shown}` : "";
-  return `[[${target}${heading}${shown}]]`;
+  return `${target}${heading}${shown}`;
+}
+
+/** The text between a link's brackets, as a link: null when it names no
+ *  note, as `#Heading` (a heading in the same note) does not. */
+export function parseInner(inner: string): Link | null {
+  return parseLink(`[[${inner}]]`);
+}
+
+/** The heading `#Heading` (shown text allowed) points at in the note it is
+ *  written in, or null when the text names a note. */
+export function sameNoteHeading(inner: string): string | null {
+  const bar = inner.indexOf("|");
+  const text = (bar === -1 ? inner : inner.slice(0, bar)).trim();
+  if (!text.startsWith("#")) return null;
+  return text.slice(1).trim() || null;
 }
 
 /** The characters link syntax uses, which a note's name cannot hold: a name
@@ -368,25 +391,76 @@ export function planLinkRewrites(
     if (!prior || frontmatterLinks(note.frontmatter).length === 0) continue;
     const next = mapStrings(note.frontmatter, (value) => {
       const link = parseLink(value);
-      if (!link) return value;
-      const meant = resolveLink(link.target, prior.path, was);
-      if (!meant) return value;
-      const target = now.byId.get(meant.note_id);
-      if (!target) return value;
-      const reached = resolveLink(link.target, note.path, now);
-      if (reached?.note_id === target.note_id) return value;
-      // A note that was not live before (a restore) takes back the links to
-      // its name: restoring is the undo of trashing, so the links that fell
-      // through to another note while it was gone return to it.
-      if (reached && !was.byId.has(reached.note_id)) return value;
-      const next = linkTargetFor(target, note.path, now);
-      if (next === null) return value;
-      if (next !== linkName(target) && exposesPrivate(note.path, target.path, rules)) return value;
-      return formatLink(next, link);
+      const next = link && relinkTarget(link, prior.path, note.path, was, now, rules);
+      return link && next !== null ? formatLink(next, link) : value;
     });
     if (next) out.set(note.note_id, next);
   }
   return out;
+}
+
+/**
+ * The target `link` needs after a change, on a note at `priorPath` before it
+ * and `notePath` after: the moved note's shortest target when the link
+ * resolved to it before and would not now; null to leave the link. Also null
+ * when that target is a private note's path and the linking note is one
+ * agents can read, by `rules` (see `planLinkRewrites`).
+ */
+function relinkTarget(
+  link: Link,
+  priorPath: string | null,
+  notePath: string | null,
+  was: LinkIndex,
+  now: LinkIndex,
+  rules: ReadonlyArray<AccessRule>,
+): string | null {
+  const meant = resolveLink(link.target, priorPath, was);
+  if (!meant) return null;
+  const target = now.byId.get(meant.note_id);
+  if (!target) return null;
+  const reached = resolveLink(link.target, notePath, now);
+  if (reached?.note_id === target.note_id) return null;
+  // A note that was not live before (a restore) takes back the links to
+  // its name: restoring is the undo of trashing, so the links that fell
+  // through to another note while it was gone return to it.
+  if (reached && !was.byId.has(reached.note_id)) return null;
+  const next = linkTargetFor(target, notePath, now);
+  if (next === null) return null;
+  if (next !== linkName(target) && exposesPrivate(notePath, target.path, rules)) return null;
+  return next;
+}
+
+/** Rewrites a link's inner text: its new inner text, or null to leave it. */
+export type Relink = (inner: string) => string | null;
+
+/** The notes either side of a change of paths, names or trash state, and
+ *  the agent access rules after it. */
+export type LinkMove = {
+  readonly before: ReadonlyArray<LinkNote>;
+  readonly after: ReadonlyArray<LinkNote>;
+  readonly rules: ReadonlyArray<AccessRule>;
+};
+
+/**
+ * `planLinkRewrites` for the links in notes' text: for a note as it is after
+ * `move`, how to rewrite each link written in it, by the same rules as a
+ * frontmatter link (a heading and shown text are kept, and a private note's
+ * path is never written into a note agents can read). Null for a note no
+ * link of which could need it: trashed, or new since.
+ */
+export function textRelinker(move: LinkMove): (note: LinkNote) => Relink | null {
+  const was = linkIndex(move.before);
+  const now = linkIndex(move.after);
+  const prior = new Map(move.before.map((n) => [n.note_id, n]));
+  return (note) => {
+    const from = prior.get(note.note_id);
+    if (!from || note.deleted_at !== null) return null;
+    return (inner) => {
+      const link = parseInner(inner);
+      const next = link && relinkTarget(link, from.path, note.path, was, now, move.rules);
+      return link && next !== null ? formatInner(next, link) : null;
+    };
+  };
 }
 
 /**

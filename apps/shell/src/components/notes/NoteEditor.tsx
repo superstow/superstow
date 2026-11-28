@@ -10,6 +10,7 @@ import { type SaveState, SaveStatus } from "@/components/primitives/SaveStatus";
 import type { NoteStructure } from "@/lib/api/types";
 import { loadMarkdown, type SourceMap, spliceMarkdown } from "@/lib/editor/splice";
 import { createEditor, type EditorHandle } from "@/lib/editor/view";
+import { registerOpenEditor } from "@/lib/notes/open-editors";
 import { mergeStructure } from "@/lib/notes/sections";
 import {
   clearUnsavedEdit,
@@ -22,12 +23,15 @@ import { EnvelopeError, type EnvelopeErrorCode } from "@/lib/transport/errors";
 import { DocumentSurface } from "./DocumentSurface";
 import { EditorHeader } from "./EditorHeader";
 import { createToolbarBinding } from "./EditorToolbar";
+import { editorLinks, type NoteLinks } from "./note-links";
 import { NOTE_META_LINE } from "./note-typography";
 import { PaperSheet } from "./PaperSheet";
 
 const SAVE_DEBOUNCE_MS = 1500;
 /// What takes a click itself, so a click on it is never moved into the text:
 /// the text (its links and checkboxes included), the title, and any control.
+/// A link to a note is an uneditable atom inside the text, so it matches too
+/// and its click reaches the editor, which opens it.
 const TAKES_ITS_OWN_CLICK =
   "a, button, input, textarea, select, label, summary, [role='button'], [contenteditable]";
 /// How long a closed editor waits on an unanswered save before giving up on
@@ -68,6 +72,11 @@ type Props = {
   onConflictReload?: () => void;
   /** Offer "Keep mine" on the conflict card, as well as "Discard mine". */
   onConflictKeepMine?: boolean;
+  /** Opens and marks the links in the text. Without it they are inert. */
+  links?: NoteLinks;
+  /** A heading to open the note at (a link's `#Heading`): the top when the
+   *  note has none by that name. */
+  openAtHeading?: string | null;
 };
 
 /**
@@ -129,6 +138,7 @@ export function NoteEditor(props: Props) {
   /// with each top-level block's range in it. Set on mount.
   let sourceMap: SourceMap = loadMarkdown("").map;
   let unregisterFlush: (() => void) | undefined;
+  let releaseOpen: (() => void) | undefined;
   /// Gives up on the save on the wire. Set while one is.
   let abandonSave: (() => void) | null = null;
   /// The last save given up on, which may still land. A save on the same base
@@ -461,14 +471,23 @@ export function NoteEditor(props: Props) {
     if (!containerRef) return;
     const loaded = loadMarkdown(props.initialSnapshot.body);
     sourceMap = loaded.map;
+    const links = editorLinks(() => props.links);
     editor = createEditor({
       container: containerRef,
       initialDoc: loaded.doc,
       onChange: handleDocChange,
       onStateChange: toolbar.onStateChange,
       onSaveShortcut: handleSaveShortcut,
+      ...(links ? { links } : {}),
     });
     toolbar.attach(editor);
+    // A rename elsewhere in this tab rewrites links here, in the doc, where
+    // the next save carries it with any typing not saved yet.
+    releaseOpen = registerOpenEditor(props.initialSnapshot.noteId, (relink) => {
+      editor?.relink(relink);
+    });
+    const heading = props.openAtHeading;
+    if (heading) requestAnimationFrame(() => editor?.scrollToHeading(heading));
     unregisterFlush = registerEditorFlush(() =>
       pendingDoc !== null || inFlight !== null ? flushSave() : undefined,
     );
@@ -510,6 +529,7 @@ export function NoteEditor(props: Props) {
     if (inFlight === null) unregisterFlush?.();
     // Closed with a save already stalled: nothing left to wait on it for.
     if (stalled()) abandonSave?.();
+    releaseOpen?.();
     editor?.destroy();
     toolbar.attach(null);
   });
@@ -569,6 +589,15 @@ export function NoteEditor(props: Props) {
   }
 
   createEffect(on(state, (s) => props.onSavedStateChange?.(s === "idle" || s === "saved")));
+
+  // The notes changed, so what each link names may have: mark them again.
+  createEffect(
+    on(
+      () => props.links?.resolves(),
+      () => editor?.refreshLinks(),
+      { defer: true },
+    ),
+  );
 
   // The "saved" state auto-fades to "idle" after a beat so the indicator
   // doesn't sit lit forever between edits.

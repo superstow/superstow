@@ -1,8 +1,9 @@
-import { type JSX, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, type JSX, on, onCleanup, onMount, Show } from "solid-js";
 import { DocumentScroll } from "@/components/notes/DocumentScroll";
 import { DocumentSurface } from "@/components/notes/DocumentSurface";
 import { EditorHeader } from "@/components/notes/EditorHeader";
 import { createToolbarBinding } from "@/components/notes/EditorToolbar";
+import { editorLinks, type NoteLinks } from "@/components/notes/note-links";
 import { PaperSheet } from "@/components/notes/PaperSheet";
 import { loadMarkdown, spliceMarkdown } from "@/lib/editor/splice";
 import { createEditor, type EditorHandle } from "@/lib/editor/view";
@@ -18,6 +19,8 @@ type Props = {
   title?: JSX.Element;
   /** Mono meta line under the title — `type · status · date`. */
   meta?: JSX.Element;
+  /** Opens and marks the links in the text, as in a note. */
+  links?: NoteLinks;
 };
 
 /**
@@ -41,6 +44,7 @@ export function ReviewEditor(props: Props) {
     // map moves to each text written, as a note's own saves do.
     const loaded = loadMarkdown(props.initialBody);
     let sourceMap = loaded.map;
+    const links = editorLinks(() => props.links);
     editor = createEditor({
       container: containerRef,
       initialDoc: loaded.doc,
@@ -53,9 +57,19 @@ export function ReviewEditor(props: Props) {
       // Mod-S has nothing to flush to (autosave handles persistence); just
       // swallow the browser's save dialog.
       onSaveShortcut: () => true,
+      ...(links ? { links } : {}),
     });
     toolbar.attach(editor);
   });
+
+  // The notes changed, so what each link names may have: mark them again.
+  createEffect(
+    on(
+      () => props.links?.resolves(),
+      () => editor?.refreshLinks(),
+      { defer: true },
+    ),
+  );
 
   onCleanup(() => {
     editor?.destroy();

@@ -23,7 +23,14 @@ import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Access, Frontmatter, NoteMetadata, Proposal, RuleKind } from "@/lib/api/types";
 import { WrongPassphraseError } from "@/lib/crypto/key-wrap";
 import type { AccessRule } from "@/lib/folders/sharing";
-import { type LinkSource, planIdLinkMigration, planLinkRewrites } from "@/lib/notes/links";
+import {
+  type LinkSource,
+  planIdLinkMigration,
+  planLinkRewrites,
+  textRelinker,
+} from "@/lib/notes/links";
+import { relinkOpenEditor } from "@/lib/notes/open-editors";
+import { relinkText } from "@/lib/notes/text-links";
 import { applyFrontmatterChanges } from "@/lib/proposals/frontmatter-changes";
 import { publish } from "@/lib/realtime/bus";
 import { TransportLockedError } from "@/lib/transport/errors";
@@ -315,12 +322,23 @@ function writeFrontmatter(rewrites: ReadonlyMap<string, LinkSource["frontmatter"
   }
 }
 
-/** Run a change of paths, names or trash state, and rewrite the frontmatter
- *  links it would break, as the web transport does in the same batch. */
+/** Run a change of paths, names or trash state, and rewrite the links it
+ *  would break, as the web transport does: frontmatter in the same batch, then
+ *  the text of each note (an open editor's doc for a note open in one). */
 function keepingLinks<T>(change: () => T): T {
   const before = linkSources();
   const result = change();
-  writeFrontmatter(planLinkRewrites(before, linkSources(), accessRules()));
+  const after = linkSources();
+  const rules = accessRules();
+  writeFrontmatter(planLinkRewrites(before, after, rules));
+  const relinker = textRelinker({ before, after, rules });
+  for (const source of after) {
+    const relink = relinker(source);
+    if (!relink || relinkOpenEditor(source.note_id, relink)) continue;
+    const note = store.notes.get(source.note_id);
+    const body = note && relinkText(note.body, relink);
+    if (note && body) writeBody(note, body);
+  }
   return result;
 }
 
@@ -387,6 +405,15 @@ export function createFakeTransport(): Transport {
           .map(noteWire);
       },
       prepareSearch() {},
+      async textsForLinks(noteIds) {
+        requireUnlocked();
+        const bodies = new Map<string, string>();
+        for (const noteId of noteIds) {
+          const n = store.notes.get(noteId);
+          if (n && n.deleted_at === null) bodies.set(noteId, n.body);
+        }
+        return { bodies, complete: true };
+      },
       async search(query, limit = 20) {
         const q = query.trim().toLowerCase();
         if (q === "") return { notes: [], complete: true };

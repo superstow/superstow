@@ -3,6 +3,7 @@ import { isServer } from "solid-js/web";
 import type { FolderSetting, NoteMetadata } from "@/lib/api/types";
 import { rulesFrom } from "@/lib/folders/sharing";
 import { planIdLinkMigration, planLinkRewrites } from "@/lib/notes/links";
+import { resetTextLinks } from "@/lib/notes/text-link-index";
 import { realtime } from "@/lib/realtime";
 import { transport } from "@/lib/transport";
 import { TransportLockedError } from "@/lib/transport/errors";
@@ -371,6 +372,7 @@ export function resetNotesStore(): void {
   pendingFullRefetch = false;
   realtimeUnsub?.();
   realtimeUnsub = null;
+  resetTextLinks();
 }
 
 /** Test-only alias: reset module state so each test starts cold. */

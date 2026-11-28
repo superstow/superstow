@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Frontmatter, NoteMetadata } from "@/lib/api/types";
-import { groupBackrefs, referencedBy } from "@/lib/notes/backrefs";
+import { groupBackrefs, mentionedIn, referencedBy } from "@/lib/notes/backrefs";
+import { textLinks } from "@/lib/notes/text-links";
 
 function note(id: string, path: string | null, frontmatter: Frontmatter = {}): NoteMetadata {
   return {
@@ -73,5 +74,40 @@ describe("groupBackrefs", () => {
       { field: "supersedes", ids: ["a", "b"] },
       { field: "related", ids: ["c"] },
     ]);
+  });
+});
+
+describe("mentionedIn", () => {
+  const plan = note("plan", "Launch plan");
+  const texts = (entries: Record<string, string>) =>
+    new Map(Object.entries(entries).map(([id, body]) => [id, textLinks(body)]));
+
+  it("lists each text link to the target with its line, in note order", () => {
+    const a = note("a", "A");
+    const b = note("b", "work/B");
+    const refs = mentionedIn(
+      "plan",
+      [plan, a, b],
+      texts({
+        a: "See [[Launch plan]] today\n\nand [[launch plan#Goals|goals]]",
+        b: "[[Other]] only",
+        plan: "self [[Launch plan]]",
+      }),
+    );
+    expect(refs.map((r) => [r.note.note_id, r.line])).toEqual([
+      ["a", "See [[Launch plan]] today"],
+      ["a", "and [[launch plan#Goals|goals]]"],
+    ]);
+  });
+
+  it("resolves from the linking note's folder, and skips trashed notes", () => {
+    const local = note("local", "work/Launch plan");
+    const w = note("w", "work/W");
+    const gone = { ...note("g", "G"), deleted_at: "2026-02-01T00:00:00Z" };
+    const bodies = texts({ w: "[[Launch plan]]", g: "[[Launch plan]]" });
+    expect(mentionedIn("plan", [plan, local, w, gone], bodies)).toHaveLength(0);
+    expect(mentionedIn("local", [plan, local, w, gone], bodies).map((r) => r.note.note_id)).toEqual(
+      ["w"],
+    );
   });
 });
