@@ -118,6 +118,14 @@ describe("public pages", () => {
     expect(screen.getByRole("heading", { name: "Terms of service" })).toBeInTheDocument();
   });
 
+  it("privacy gives the log and backup retention the server is set to", () => {
+    renderPage(Privacy);
+    expect(screen.getByText(/kept for at most 30 days/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/backups holding it expire on their own schedule, within 30 days/),
+    ).toBeInTheDocument();
+  });
+
   it("about says it is one person and their agents, and what that means", () => {
     renderPage(About);
     expect(

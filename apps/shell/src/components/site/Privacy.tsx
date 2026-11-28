@@ -61,7 +61,7 @@ export function Privacy() {
             attempts. Lawful basis: the contract, and our legitimate interest in a secure service.
           </li>
           <li>
-            <strong>Server logs</strong> with IP addresses, kept for at most 14 days to keep the
+            <strong>Server logs</strong> with IP addresses, kept for at most 30 days to keep the
             service running and stop abuse. Lawful basis: our legitimate interest in a secure
             service.
           </li>
@@ -126,7 +126,7 @@ export function Privacy() {
           Your account and notes stay until you delete them. Notes in the trash are erased after 30
           days. On the free plan, earlier versions of a note are kept for 30 days; paid time keeps
           them all. Deleting your account (Settings, Account, Delete account) erases everything in
-          it at once; backups holding it expire on their own schedule, within 7 days.
+          it at once; backups holding it expire on their own schedule, within 30 days.
         </p>
 
         <h2>Your rights</h2>
