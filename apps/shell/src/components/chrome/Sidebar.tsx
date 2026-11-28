@@ -30,7 +30,13 @@ import {
   levelInfo,
   moveNotice,
 } from "@/lib/folders/access-levels";
-import { type MoveEffect, planFolderMoveRules, planNoteMoveRules } from "@/lib/folders/plan";
+import {
+  fileUnfiledPaths,
+  folderMovePaths,
+  type MoveEffect,
+  planFolderMoveRules,
+  planNoteMoveRules,
+} from "@/lib/folders/plan";
 import {
   createFolderSettingsStore,
   enableFolderSettingsOnClient,
@@ -47,6 +53,7 @@ import {
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { createEmptyNote } from "@/lib/notes/create-note";
 import { displayNameFromPath, noteDisplayName } from "@/lib/notes/display-name";
+import { nameRefusal, noteAlreadyThere, takenPath } from "@/lib/notes/links";
 import {
   copyPath,
   isInSubtree,
@@ -575,6 +582,11 @@ export function Sidebar(props: Props) {
       setMutationError(issue.reason);
       return;
     }
+    const taken = takenPathRefusal(fileUnfiledPaths(liveNotes(), name));
+    if (taken) {
+      setMutationError(taken);
+      return;
+    }
     const held = mayRead(resolveAccess(name, accessRules()));
     await transport.folders.dirs.fileUnfiled(name);
     openFolder(name);
@@ -589,10 +601,41 @@ export function Sidebar(props: Props) {
     }
   }
 
+  // Why another note in the way refuses these moves, or null when none is.
+  function takenPathRefusal(moves: ReadonlyMap<string, string | null>): string | null {
+    const taken = takenPath(liveNotes(), moves);
+    return taken === null ? null : noteAlreadyThere(taken);
+  }
+
+  // Why a rename is refused before it starts, shown beside the box, which stays
+  // open: a name links can't reach, or one another note already has there.
+  // The other refusals are said under the tree, as the rename runs.
+  function renameRefusal(target: MenuTarget, leaf: string): string | null {
+    if (leaf.length === 0 || leaf.includes("/")) return null;
+    if (target.kind === "note") {
+      const path = withLeaf(target.currentPath, leaf);
+      if (path === target.currentPath) return null;
+      return nameRefusal(leaf) ?? takenPathRefusal(new Map([[target.noteId, path]]));
+    }
+    if (target.folderPath === UNFILED) {
+      return leaf === UNFILED ? null : takenPathRefusal(fileUnfiledPaths(liveNotes(), leaf));
+    }
+    const next = withLeaf(target.folderPath, leaf);
+    if (next === target.folderPath || next === UNFILED) return null;
+    return takenPathRefusal(folderMovePaths(liveNotes(), target.folderPath, next));
+  }
+
   // Rename edits the name only; the note stays in its folder (Move moves it).
-  // An emptied name reverts rather than unfiling the note.
-  async function commitRename(target: MenuTarget, raw: string) {
-    const leaf = raw.trim();
+  // An emptied name reverts rather than unfiling the note. Returns why the
+  // name is refused, for the box to show, or null once the rename is under way.
+  function commitRename(target: MenuTarget, raw: string): string | null {
+    const refused = renameRefusal(target, raw.trim());
+    if (refused) return refused;
+    void runRename(target, raw.trim());
+    return null;
+  }
+
+  async function runRename(target: MenuTarget, leaf: string) {
     setEditing(null);
     setMutationError(null);
     try {
@@ -649,6 +692,11 @@ export function Sidebar(props: Props) {
     const errors = validatePath(next);
     if (errors.length > 0) {
       setMutationError(errors[0]?.reason ?? null);
+      return;
+    }
+    const taken = takenPathRefusal(new Map([[noteId, next]]));
+    if (taken) {
+      setMutationError(taken);
       return;
     }
     // The links the move would break are rewritten with it, here as in the write.
@@ -735,6 +783,11 @@ export function Sidebar(props: Props) {
     const errors = validatePath(newFolderPath);
     if (errors.length > 0) {
       setMutationError(errors[0]?.reason ?? null);
+      return;
+    }
+    const taken = takenPathRefusal(folderMovePaths(liveNotes(), srcPath, newFolderPath));
+    if (taken) {
+      setMutationError(taken);
       return;
     }
     const move = planMove((rules) =>
@@ -1642,7 +1695,7 @@ type ProjectTreeNodeProps = {
   onToggleFolder: (path: string) => void;
   activeId: string | null;
   editing: MenuTarget | null;
-  onCommitRename: (target: MenuTarget, v: string) => void;
+  onCommitRename: (target: MenuTarget, v: string) => string | null;
   onCancelRename: () => void;
   onOpenMenu: (e: MouseEvent | KeyboardEvent, target: MenuTarget) => void;
   onCreate: (e: MouseEvent, folderPath: string) => void;
@@ -1744,7 +1797,7 @@ type NoteListItemProps = {
   depth: number;
   activeId: string | null;
   editing: MenuTarget | null;
-  onCommitRename: (target: MenuTarget, v: string) => void;
+  onCommitRename: (target: MenuTarget, v: string) => string | null;
   onCancelRename: () => void;
   onOpenMenu: (e: MouseEvent | KeyboardEvent, target: MenuTarget) => void;
   onNoteDragStart: (e: DragEvent, noteId: string) => void;
@@ -1812,21 +1865,22 @@ function NoteListItem(props: NoteListItemProps) {
 function RenameInput(props: {
   depth: number;
   initial: string;
-  onCommit: (value: string) => void;
+  /** Returns why the name is refused, shown under the box, which stays open. */
+  onCommit: (value: string) => string | null;
   onCancel: () => void;
 }) {
   let inputRef: HTMLInputElement | undefined;
   const [value, setValue] = createSignal(props.initial);
-  const [refused, setRefused] = createSignal(false);
+  const [refused, setRefused] = createSignal<string | null>(null);
 
   function onKeyDown(e: KeyboardEvent) {
     if (e.key === "/") {
       // A name is one segment: refuse the separator as it is typed.
       e.preventDefault();
-      setRefused(true);
+      setRefused(NAME_HAS_SEPARATOR);
     } else if (e.key === "Enter") {
       e.preventDefault();
-      props.onCommit(value());
+      setRefused(props.onCommit(value()));
     } else if (e.key === "Escape") {
       e.preventDefault();
       props.onCancel();
@@ -1862,7 +1916,7 @@ function RenameInput(props: {
           class="m-0 py-1 pl-6 font-sans text-caption text-danger"
           role="alert"
         >
-          {NAME_HAS_SEPARATOR}
+          {refused()}
         </p>
       </Show>
     </div>

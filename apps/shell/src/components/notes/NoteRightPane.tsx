@@ -6,8 +6,8 @@ import { NoteOriginView } from "@/components/notes/NoteOriginView";
 import { RightPane } from "@/components/primitives/RightPane";
 import type { AgentProvenance, Frontmatter } from "@/lib/api/types";
 import { groupBackrefs, referencedBy } from "@/lib/notes/backrefs";
-import { noteDisplayName } from "@/lib/notes/display-name";
-import { type Link, linkedPath, linkIndex, outgoingLinks } from "@/lib/notes/links";
+import { displayNameFromPath, noteDisplayName } from "@/lib/notes/display-name";
+import { type Link, linkedPath, linkIndex, nameRefusal, outgoingLinks } from "@/lib/notes/links";
 import { type BridgeLookup, noteOrigin } from "@/lib/notes/origin";
 import { createNotesStore, refetchNotes } from "@/lib/notes/store";
 import { validatePath } from "@/lib/notes/validate";
@@ -76,6 +76,11 @@ export function NoteRightPane(props: Props) {
     const issue = validatePath(path)[0];
     if (issue) {
       setCreateError(`Can't make "${path}": ${issue.reason}`);
+      return;
+    }
+    const refused = nameRefusal(displayNameFromPath(path) ?? path);
+    if (refused) {
+      setCreateError(refused);
       return;
     }
     setCreating(true);

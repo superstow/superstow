@@ -26,6 +26,7 @@ import {
   enableFolderSettingsOnClient,
 } from "@/lib/folders/settings-store";
 import { displayNameFromPath, noteDisplayName } from "@/lib/notes/display-name";
+import { nameRefusal, noteAlreadyThere, takenPath } from "@/lib/notes/links";
 import { structureOverLimit } from "@/lib/notes/note-limits";
 import { withLeaf } from "@/lib/notes/paths";
 import {
@@ -314,17 +315,22 @@ export function NoteReadView(props: Props) {
   // current parent folder to form the full path so the note stays put (folder
   // moves happen via the sidebar's full-path rename). Validate, then persist
   // optimistically so the sidebar reflects the rename without a list refetch.
-  function renameLeaf(nextLeaf: string | null) {
+  // Returns why the name is refused, for the field to show.
+  function renameLeaf(nextLeaf: string | null): string | null {
     // Clearing the title reverts (the field shows the current name again)
     // rather than silently unfiling the note to the root. Moving/unfiling is
     // an explicit sidebar action.
-    if (nextLeaf === null) return;
+    if (nextLeaf === null) return null;
     // Until the notes list has loaded the note's folder is not known, and a path
     // built without it would move the note to the root.
     const current = metadata();
-    if (!current) return;
+    if (!current) return null;
+    const refused = nameRefusal(nextLeaf);
+    if (refused) return refused;
     const nextPath = withLeaf(current.path ?? null, nextLeaf);
-    if (validatePath(nextPath).length > 0) return;
+    if (validatePath(nextPath).length > 0) return null;
+    const taken = takenPath(notesStore.allNotes(), new Map([[props.noteId, nextPath]]));
+    if (taken !== null) return noteAlreadyThere(taken);
     // Links to it from other notes follow, on screen as in the write, planned
     // with the rules the rename leaves, as the write plans them.
     const known = folderRules();
@@ -352,6 +358,7 @@ export function NoteReadView(props: Props) {
       () => reconcileNotes(overlaid),
       () => clearNoteOverlays(overlaid),
     );
+    return null;
   }
 
   return (
@@ -433,7 +440,7 @@ export function NoteReadView(props: Props) {
                         null
                       }
                       autofocus={props.isNew}
-                      onCommit={(leaf) => void renameLeaf(leaf)}
+                      onCommit={renameLeaf}
                       onEnter={focusBody}
                     />
                   )}

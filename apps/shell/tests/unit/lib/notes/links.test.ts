@@ -7,11 +7,15 @@ import {
   type LinkSource,
   linkIndex,
   linkTargetFor,
+  NAME_HAS_LINK_SYNTAX,
+  nameRefusal,
+  noteAlreadyThere,
   outgoingLinks,
   parseLink,
   planIdLinkMigration,
   planLinkRewrites,
   resolveLink,
+  takenPath,
 } from "@/lib/notes/links";
 
 function note(
@@ -535,5 +539,56 @@ describe("planIdLinkMigration", () => {
     const out = planIdLinkMigration(notes, rules);
     expect(out.get("r")).toEqual({ project: id1, related: ["[[Launch plan]]"] });
     expect(out.get("s")).toEqual({ project: "[[Plan]]" });
+  });
+});
+
+describe("nameRefusal", () => {
+  it("refuses a name holding a character links use", () => {
+    for (const name of ["Q3 [draft]", "a]b", "Plan #2", "this|that", "x^y"]) {
+      expect(nameRefusal(name)).toBe(NAME_HAS_LINK_SYNTAX);
+    }
+  });
+
+  it("lets any other name through", () => {
+    expect(nameRefusal("Plan (v2) & notes, 50% done!")).toBeNull();
+  });
+});
+
+describe("takenPath", () => {
+  const notes = [
+    note("a", "a/Plan"),
+    note("b", "b/Plan"),
+    note("t", "c/Plan", {}, { deleted_at: "2026-01-01T00:00:00Z" }),
+  ];
+  const moves = (...pairs: Array<[string, string | null]>) => new Map(pairs);
+
+  it("finds a path another live note already has, ignoring case", () => {
+    expect(takenPath(notes, moves(["b", "a/Plan"]))).toBe("a/Plan");
+    expect(takenPath(notes, moves(["b", "A/plan"]))).toBe("A/plan");
+  });
+
+  it("lets a note keep or recase its own path, or take a trashed note's", () => {
+    expect(takenPath(notes, moves(["b", "b/plan"]))).toBeNull();
+    expect(takenPath(notes, moves(["b", "c/Plan"]))).toBeNull();
+  });
+
+  it("frees the path of a note moving away, and refuses two landing on one", () => {
+    expect(takenPath(notes, moves(["a", "x/Plan"], ["b", "a/Plan"]))).toBeNull();
+    expect(takenPath(notes, moves(["a", "x/Plan"], ["b", "X/plan"]))).toBe("X/plan");
+  });
+
+  it("lets notes that already share a path, in any case, move on together", () => {
+    const shared = [note("u", "a/Plan"), note("l", "a/plan"), note("d", "a/Plan")];
+    expect(takenPath(shared, moves(["u", "g/Plan"], ["l", "g/plan"], ["d", "g/Plan"]))).toBeNull();
+    // Each one still cannot join a note that was elsewhere.
+    expect(takenPath(shared, moves(["u", "g/Plan"], ["b", "g/plan"]))).toBe("g/plan");
+  });
+
+  it("never refuses a move to no path", () => {
+    expect(takenPath(notes, moves(["b", null]))).toBeNull();
+  });
+
+  it("names the note that is in the way", () => {
+    expect(noteAlreadyThere("a/Plan")).toBe('A note named "Plan" is already there.');
   });
 });

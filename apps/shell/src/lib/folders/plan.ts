@@ -12,6 +12,7 @@
 
 import type { Access, Folder, FolderSetting, RuleKind } from "@/lib/api/types";
 import { noteDisplayName } from "@/lib/notes/display-name";
+import { noteAlreadyThere, takenPath } from "@/lib/notes/links";
 import { isUnderPath, parentFolder, rewriteDescendantPath } from "@/lib/notes/paths";
 import { validatePath } from "@/lib/notes/validate";
 import { mayRead, resolveAccess, rulesFrom } from "./sharing";
@@ -62,6 +63,43 @@ export function declareFolder(folders: ReadonlyArray<Folder>, path: string): Rea
   ];
 }
 
+/** The new paths of the live notes at or under `from` when it moves to `to`. */
+export function folderMovePaths(
+  notes: ReadonlyArray<PlanNote>,
+  from: string,
+  to: string,
+): ReadonlyMap<string, string | null> {
+  const out = new Map<string, string | null>();
+  for (const n of notes) {
+    if (live(n) && isUnderPath(n.path, from)) {
+      out.set(n.note_id, rewriteDescendantPath(n.path, from, to));
+    }
+  }
+  return out;
+}
+
+/** The paths the live notes with no folder take when filed into `folder`:
+ *  each keeps the name it shows under now. */
+export function fileUnfiledPaths(
+  notes: ReadonlyArray<PlanNote>,
+  folder: string,
+): ReadonlyMap<string, string> {
+  const out = new Map<string, string>();
+  for (const n of notes) {
+    if (live(n) && !n.path) out.set(n.note_id, `${folder}/${noteDisplayName(n)}`);
+  }
+  return out;
+}
+
+/** Refuse moves that would put a note at a path another live note has. */
+function refuseTakenPaths(
+  notes: ReadonlyArray<PlanNote>,
+  moves: ReadonlyMap<string, string | null>,
+): void {
+  const taken = takenPath(notes, moves);
+  if (taken !== null) throw new PlanError("conflict", noteAlreadyThere(taken));
+}
+
 export type FolderMovePlan = {
   /** New paths for the live notes that move. */
   readonly notePaths: ReadonlyMap<string, string | null>;
@@ -72,8 +110,9 @@ export type FolderMovePlan = {
 /**
  * Move (rename) a folder: every live note at or under it, every folder marker
  * at or under it, and every rule at or under it. Refuses a move into its own
- * subtree, and a destination that is already occupied by a live folder or by
- * live notes.
+ * subtree, a destination that is already occupied by a live folder or by
+ * live notes, and one that would put a note at a path another live note has
+ * in any case.
  */
 export function planFolderMove(
   notes: ReadonlyArray<PlanNote>,
@@ -93,12 +132,8 @@ export function planFolderMove(
     notes.some((n) => live(n) && isUnderPath(n.path, to));
   if (occupied) throw new PlanError("conflict", "a folder already exists at the target path");
 
-  const notePaths = new Map<string, string | null>();
-  for (const n of notes) {
-    if (live(n) && isUnderPath(n.path, from)) {
-      notePaths.set(n.note_id, rewriteDescendantPath(n.path, from, to));
-    }
-  }
+  const notePaths = folderMovePaths(notes, from, to);
+  refuseTakenPaths(notes, notePaths);
 
   // Every live marker beneath moves too, not only the folder's own: an empty
   // subfolder left at the old path would reappear as a ghost of the old tree.
@@ -126,7 +161,8 @@ export function planFolderMove(
  * File every live note with no folder into a folder, which is made if need be.
  * Each keeps the name it shows under now. Those notes are private, because no
  * rule can cover a note without a path, so filing them into a folder agents
- * can read holds each one private with a rule of its own.
+ * can read holds each one private with a rule of its own. Refused when a note
+ * would land on a path another live note has, or two would share one.
  */
 export function planFileUnfiled(
   notes: ReadonlyArray<PlanNote>,
@@ -139,10 +175,8 @@ export function planFileUnfiled(
   readonly rules: ReadonlyArray<FolderSetting>;
 } {
   requireFolderPath(folder, "folder");
-  const notePaths = new Map<string, string>();
-  for (const n of notes) {
-    if (live(n) && !n.path) notePaths.set(n.note_id, `${folder}/${noteDisplayName(n)}`);
-  }
+  const notePaths = fileUnfiledPaths(notes, folder);
+  refuseTakenPaths(notes, notePaths);
   const opens = mayRead(resolveAccess(folder, rulesFrom(rules)));
   return {
     notePaths,
