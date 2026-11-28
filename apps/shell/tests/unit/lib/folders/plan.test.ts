@@ -5,17 +5,21 @@ import {
   carryNoteRules,
   declareFolder,
   followNoteRename,
+  holdNotesPrivate,
   moveRules,
   PlanError,
   planFileUnfiled,
   planFolderMove,
+  planFolderMoveRules,
   planFolderPurge,
   planFolderRestore,
   planFolderTrash,
   planMoveRules,
+  planNoteMoveRules,
   pruneExpiredFolders,
   setRule,
 } from "@/lib/folders/plan";
+import { resolveAccess, rulesFrom } from "@/lib/folders/sharing";
 
 const note = (note_id: string, path: string | null, deleted_at: string | null = null) => ({
   note_id,
@@ -328,6 +332,37 @@ describe("planMoveRules", () => {
     expect(plan.rules).toEqual([rule("open", "shared"), rule("open/n", "private", "file")]);
   });
 
+  it("holds a note at a private folder's own path, as it was sealed", () => {
+    // The folder rule on the note's own path decides the note too.
+    const rules = [rule("open", "shared"), rule("top", "trusted"), rule("top/shut", "private")];
+    for (const to of ["open/moved", "top/other"]) {
+      const plan = moving(rules, "top/shut", to, "file");
+      expect(plan.effect).toBe("stayed-private");
+      expect(plan.rules).toEqual([...rules, rule(to, "private", "file")]);
+    }
+  });
+
+  it("a note at an open folder's own path counts as open when it moves", () => {
+    const rules = [rule("top/open", "shared")];
+    expect(moving(rules, "top/open", "diary/n", "file")).toEqual({
+      rules,
+      effect: "now-private",
+    });
+  });
+
+  it("a folder's level ignores a note's rule on its name", () => {
+    const rules = [
+      rule("open", "shared"),
+      rule("top", "trusted"),
+      rule("top/n", "private", "file"),
+    ];
+    expect(moving(rules, "top/n", "open/n").rules).toEqual([
+      rule("open", "shared"),
+      rule("top", "trusted"),
+      rule("open/n", "private", "file"),
+    ]);
+  });
+
   it("a private folder moved in keeps what is shared inside it", () => {
     const plan = moving([rule("open", "shared"), rule("d/in", "shared")], "d", "open/d");
     expect(plan.rules).toEqual(
@@ -364,6 +399,41 @@ describe("planMoveRules", () => {
       rules: [rule("b", "shared")],
       effect: null,
     });
+  });
+});
+
+describe("a note at a private folder's own path", () => {
+  const rules = [rule("open", "shared"), rule("top", "trusted"), rule("top/shut", "private")];
+  const notes = [note("n", "top/shut"), note("m", "top/m")];
+  // The level sealing gives a note at `path`.
+  const levelOf = (next: ReadonlyArray<FolderSetting>, path: string) =>
+    resolveAccess(path, rulesFrom(next));
+
+  it("stays private when the note moves", () => {
+    const plan = planNoteMoveRules(rules, notes, "n", "top/shut", "open/moved");
+    expect(plan.effect).toBe("stayed-private");
+    expect(levelOf(plan.rules, "open/moved")).toBe("private");
+  });
+
+  it("stays private when the folder, or one around it, moves", () => {
+    for (const [from, to, at] of [
+      ["top/shut", "open/shut", "open/shut"],
+      ["top", "open/top", "open/top/shut"],
+    ] as const) {
+      expect(levelOf(planFolderMoveRules(rules, notes, from, to).rules, at)).toBe("private");
+    }
+  });
+
+  it("stays private when it is renamed off a path it shared", () => {
+    const twins = [note("a", "top/shut"), note("b", "top/shut")];
+    const renamed = new Map([["b", "top/shut 2"]]);
+    const next = holdNotesPrivate(
+      rules,
+      carryNoteRules(rules, twins, renamed),
+      twins.filter((n) => renamed.has(n.note_id)),
+      (n) => renamed.get(n.note_id) ?? n.path,
+    );
+    expect(levelOf(next, "top/shut 2")).toBe("private");
   });
 });
 
