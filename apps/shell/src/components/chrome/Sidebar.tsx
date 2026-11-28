@@ -63,6 +63,7 @@ import {
   NAME_HAS_SEPARATOR,
   parentFolder,
   rewriteDescendantPath,
+  TakenPaths,
   withAncestors,
   withLeaf,
 } from "@/lib/notes/paths";
@@ -397,7 +398,7 @@ export function Sidebar(props: Props) {
     if (!note) return;
     try {
       const snapshot = await transport.notes.readBody(noteId);
-      const taken = new Set(liveNotes().flatMap((n) => (n.path ? [n.path] : [])));
+      const taken = new TakenPaths(liveNotes().map((n) => n.path));
       const created = await transport.notes.createNote({
         body: snapshot?.body ?? "",
         ...(note.path ? { path: copyPath(note.path, taken) } : {}),
@@ -415,10 +416,12 @@ export function Sidebar(props: Props) {
     setMutationError(null);
     const under = liveNotes().filter((n) => isUnderPath(n.path, folderPath));
     // A trashed folder still holds its name: restoring it would land on a copy.
-    const taken = withAncestors([
-      ...folderMarkers().map((f) => f.folder_path),
-      ...liveNotes().flatMap((n) => (n.path ? [n.path] : [])),
-    ]);
+    const taken = new TakenPaths(
+      withAncestors([
+        ...folderMarkers().map((f) => f.folder_path),
+        ...liveNotes().flatMap((n) => (n.path ? [n.path] : [])),
+      ]),
+    );
     const suffix = copyPath(folderPath, taken);
     try {
       await transport.folders.dirs.create(suffix);
@@ -1061,15 +1064,20 @@ export function Sidebar(props: Props) {
       // delete), restoring the note must NOT resurrect that folder — bring it
       // back to Unfiled, keeping its name. A note trashed on its own (folder
       // still live) restores into that folder unchanged.
+      // One write: a path another note took meanwhile gives the next free name.
       const note = store.allNotes().find((n) => n.note_id === noteId);
       const unfile = note?.path != null && ancestorFolderTrashed(note.path);
       const rulesBefore = await transport.folders.settings.list();
-      await transport.notes.restore(noteId);
-      const finalPath = unfile && note?.path ? leafName(note.path) : (note?.path ?? null);
-      if (unfile && finalPath) {
-        await transport.notes.updateMetadata(noteId, { path: finalPath });
-      }
+      const restored = await transport.notes.restore(noteId, { unfile });
+      const wanted = unfile && note?.path ? leafName(note.path) : (note?.path ?? null);
+      const finalPath = restored.path;
       refetchNotes();
+      if (finalPath && finalPath !== wanted) {
+        moveToasts.push({
+          message: `A note named "${displayNameFromPath(wanted) ?? wanted}" is already there, so it came back as "${displayNameFromPath(finalPath) ?? finalPath}".`,
+          durationMs: 8000,
+        });
+      }
       if (finalPath) await announceRestore(rulesBefore, finalPath);
     } catch (err) {
       setMutationError(messageFor(err, "Restore failed."));

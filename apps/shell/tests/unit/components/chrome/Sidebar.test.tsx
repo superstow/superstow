@@ -435,6 +435,30 @@ describe("Sidebar", () => {
     expect(folders.find((f) => f.folder_path === "decisions")?.deleted_at).toBeTruthy();
   });
 
+  it("restoring to Unfiled at a taken name takes the next free one, and says so", async () => {
+    // note-002 is decisions/mock-layer; its folder goes to the trash with it,
+    // and a note named "Mock-Layer" takes its top-level name meanwhile.
+    await transport.folders.dirs.delete("decisions");
+    await transport.notes.createNote({ body: "", path: "Mock-Layer" });
+
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByTestId("trash-toggle")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    fireEvent.click(screen.getByTestId("trash-toggle"));
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: /Restore mock-layer/i }));
+    await waitFor(async () => {
+      const n = (await transport.notes.list()).find((x) => x.note_id === "note-002");
+      expect(n?.deleted_at ?? null).toBeNull();
+      expect(n?.path).toBe("mock-layer 2");
+    });
+    await screen.findByText(
+      'A note named "mock-layer" is already there, so it came back as "mock-layer 2".',
+    );
+  });
+
   /* ── 04c: right-click create ── */
 
   it("right-clicking a folder offers New note/folder and creates inside it", async () => {
@@ -714,6 +738,9 @@ describe("Sidebar", () => {
   });
 
   it("renames a folder whose notes already share a path in different cases", async () => {
+    // Held as they are: opening the vault would otherwise mend the pair first.
+    const held = vi.spyOn(transport.notes, "repairDuplicatePaths").mockResolvedValue(false);
+    onTestFinished(() => held.mockRestore());
     const twin = await transport.notes.createNote({ body: "", path: "decisions/Mock-Layer" });
     refetchNotes();
     renderAt("/welcome", () => <Sidebar />);

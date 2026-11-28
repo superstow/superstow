@@ -93,19 +93,47 @@ export function isInSubtree(folderPath: string, maybeAncestor: string | null): b
 }
 
 /**
+ * Paths compared ignoring case, the way links resolve and the taken check
+ * matches them: `Plan` and `plan` are one place.
+ */
+export class TakenPaths {
+  readonly #keys = new Set<string>();
+
+  constructor(paths: Iterable<string | null | undefined> = []) {
+    for (const path of paths) if (path) this.add(path);
+  }
+
+  has(path: string): boolean {
+    return this.#keys.has(path.toLowerCase());
+  }
+
+  add(path: string): this {
+    this.#keys.add(path.toLowerCase());
+    return this;
+  }
+}
+
+/**
  * The first free path for a copy of `path`: "x copy", then "x copy 2", "x copy
  * 3" and so on, the way a file manager names them. The transport writes a path
  * as given, so a name already in `taken` would give two rows the same name.
  */
-export function copyPath(path: string, taken: ReadonlySet<string>): string {
+export function copyPath(path: string, taken: TakenPaths): string {
   return firstFreePath(`${path} copy`, taken);
 }
 
-/** `base` if it is free, else the first of "base 2", "base 3" and so on that is. */
-export function firstFreePath(base: string, taken: ReadonlySet<string>): string {
-  if (!taken.has(base)) return base;
+/** `base` if it is free, else the first of "base 2", "base 3" and so on that
+ *  is. Compared ignoring case, as `TakenPaths` holds them. */
+export function firstFreePath(base: string, taken: TakenPaths): string {
+  return nextFreePath(base, (path) => taken.has(path));
+}
+
+/** `base` if `isTaken` says it is free, else the first free "base 2", "base 3"
+ *  and so on. `isTaken` must compare ignoring case. */
+export function nextFreePath(base: string, isTaken: (path: string) => boolean): string {
+  if (!isTaken(base)) return base;
   let n = 2;
-  while (taken.has(`${base} ${n}`)) n++;
+  while (isTaken(`${base} ${n}`)) n++;
   return `${base} ${n}`;
 }
 

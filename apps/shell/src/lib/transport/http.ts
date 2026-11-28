@@ -60,6 +60,7 @@ import {
 } from "@/lib/crypto";
 import {
   declareFolder,
+  holdNotesPrivate,
   PlanError,
   type PlanNote,
   planFileUnfiled,
@@ -75,14 +76,20 @@ import { rulesFrom } from "@/lib/folders/sharing";
 import { displayNameFromPath } from "@/lib/notes/display-name";
 import { frontmatterError } from "@/lib/notes/frontmatter-yaml";
 import {
+  freePath,
   type LinkMove,
   type LinkSource,
+  noteAlreadyThere,
+  pathRefusal,
   planIdLinkMigration,
   planLinkRewrites,
   type Relink,
+  sharedPathRenames,
+  takenPath,
   textRelinker,
 } from "@/lib/notes/links";
 import { relinkOpenEditor } from "@/lib/notes/open-editors";
+import { leafName, TakenPaths } from "@/lib/notes/paths";
 import type { NoteMeta } from "@/lib/notes/sealed-meta";
 import { eachLimited, rankNotes, searchTerms } from "@/lib/notes/search";
 import { relinkText } from "@/lib/notes/text-links";
@@ -252,19 +259,35 @@ function linkSources(s: VaultState): ReadonlyArray<LinkSource> {
  * Bring notes back from the trash. A note in the trash keeps the level it went
  * in with, and a note under the content key was private then whatever level
  * the server lists: its metadata would not open otherwise.
+ *
+ * Each comes back at its path, or at the one `at` gives it (its name at the
+ * top level, when its folder is gone), unless a live note took that path
+ * meanwhile, compared ignoring case: then at the next free name after it.
  */
 function restoreNoteEdits(
   s: VaultState,
   noteIds: ReadonlyArray<string>,
   rules: ReadonlyArray<FolderSetting>,
+  at: ReadonlyMap<string, string> = new Map(),
 ): { readonly notes: ReadonlyArray<NoteEdit>; readonly rules: ReadonlyArray<FolderSetting> } {
+  const live = planNotes(s);
+  const handedOut = new TakenPaths();
+  const pathOf = new Map<string, string | null>();
+  for (const noteId of noteIds) {
+    const current = s.notes.get(noteId);
+    if (!current) continue;
+    const wanted = at.get(noteId) ?? current.meta.path;
+    const path = wanted === null ? null : freePath(live, wanted, noteId, handedOut);
+    if (path !== null) handedOut.add(path);
+    pathOf.set(noteId, path);
+  }
   const restoring = noteIds.flatMap((noteId) => {
     const current = s.notes.get(noteId);
     if (!current) return [];
     return [
       {
         note_id: noteId,
-        path: current.meta.path,
+        path: pathOf.get(noteId) ?? null,
         before: (current.record.seal_key ?? 0) === 0 ? ("private" as const) : current.record.access,
         own: current.meta.trashed_access,
       },
@@ -272,9 +295,12 @@ function restoreNoteEdits(
   });
   const notes = noteIds.map((noteId): NoteEdit => {
     const current = s.notes.get(noteId);
-    if (!current?.meta.trashed_access) return { noteId, trashed: false };
-    const { trashed_access: _kept, ...meta } = current.meta;
-    return { noteId, trashed: false, meta };
+    const path = pathOf.get(noteId) ?? null;
+    if (!current) return { noteId, trashed: false };
+    const moves = path !== current.meta.path;
+    if (!current.meta.trashed_access && !moves) return { noteId, trashed: false };
+    const { trashed_access: _kept, ...kept } = current.meta;
+    return { noteId, trashed: false, meta: moves ? patchMeta(kept, { path }) : kept };
   });
   return { notes, rules: planNotesRestore(rules, planNotes(s), restoring) };
 }
@@ -748,6 +774,12 @@ export function createHttpTransport({
         throw new PlanError("not_found", "note not found");
       }
       const meta = patchMeta(current.meta, patch);
+      // Every save that changes a path comes through here, so this is where
+      // two live notes are kept from sharing one, compared ignoring case.
+      if (meta.path !== null && meta.path !== current.meta.path) {
+        const taken = takenPath(planNotes(s), new Map([[noteId, meta.path]]));
+        if (taken !== null) throw new PlanError("conflict", noteAlreadyThere(taken));
+      }
       const { rules } = planNoteMoveRules(
         s.rules,
         planNotes(s),
@@ -1024,13 +1056,60 @@ export function createHttpTransport({
       return wrote;
     },
 
-    async restore(noteId: string): Promise<NoteMetadata> {
+    async repairDuplicatePaths(): Promise<boolean> {
+      const track: MoveTrack = { move: null };
+      let wrote = false;
+      await vault.mutate(
+        (s) => {
+          const renames = sharedPathRenames(
+            [...s.notes.values()].map(({ record, meta }) => ({
+              note_id: record.note_id,
+              path: meta.path,
+              deleted_at: record.deleted_at,
+              created_at: record.created_at,
+            })),
+          );
+          // Only a note that can take new metadata now is renamed; one that
+          // cannot keeps the path it shares until it can.
+          const applied = new Map<string, string>();
+          const edits: NoteEdit[] = [];
+          for (const [noteId, path] of renames) {
+            const current = s.notes.get(noteId);
+            if (!current || !canCarryMeta(current)) continue;
+            applied.set(noteId, path);
+            edits.push({ noteId, meta: patchMeta(current.meta, { path }) });
+          }
+          wrote = edits.length > 0;
+          if (!wrote) return {};
+          // A note's own rule stays with the oldest, at the path: a renamed note
+          // that was private there is held private where it goes.
+          const rules = holdNotesPrivate(
+            s.rules,
+            s.rules,
+            planNotes(s).filter((n) => applied.has(n.note_id)),
+            (n) => applied.get(n.note_id) ?? n.path,
+          );
+          return {
+            notes: withLinkRewrites(s, edits, rules, track),
+            ...(rules !== s.rules ? { rules } : {}),
+          };
+        },
+        { fresh: true },
+      );
+      await relinkTexts(track);
+      return wrote;
+    },
+
+    async restore(noteId: string, opts?: { readonly unfile?: boolean }): Promise<NoteMetadata> {
       const track: MoveTrack = { move: null };
       await vault.mutate((s) => {
-        if (!s.notes.get(noteId)?.record.deleted_at) {
+        const current = s.notes.get(noteId);
+        if (!current?.record.deleted_at) {
           throw new PlanError("not_found", "note not found");
         }
-        const { notes, rules } = restoreNoteEdits(s, [noteId], s.rules);
+        const path = current.meta.path;
+        const at = new Map(opts?.unfile && path !== null ? [[noteId, leafName(path)]] : []);
+        const { notes, rules } = restoreNoteEdits(s, [noteId], s.rules, at);
         return {
           notes: withLinkRewrites(s, notes, rules, track),
           ...(rules !== s.rules ? { rules } : {}),
@@ -1517,6 +1596,12 @@ export function createHttpTransport({
         // that got no answer is tried again on the note it made.
         await w.refreshNotes();
         let made = false;
+        // The agent named it, so its name is checked as a person's is, and the
+        // path against the notes as they are now: the server cannot read paths.
+        if (path !== null) {
+          const refused = pathRefusal(vault.peekAll(), noteId, path);
+          if (refused) throw acceptRefused(refused);
+        }
         if (!vault.peek(noteId)) {
           // The row went missing. Making it again would seal past G3.
           if (vault.gate.isQuarantined(noteId)) {

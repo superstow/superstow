@@ -586,7 +586,23 @@ impl Vault {
         provenance: &Provenance,
     ) -> Result<Value, VaultError> {
         check_path(path)?;
+        check_name(path)?;
         self.check_key_current()?;
+        // Compared ignoring case, as links match a path. Only the notes this
+        // bridge can see: a clash with a private one is mended by the browser.
+        let wanted = path.to_lowercase();
+        let taken = self.notes()?.iter().any(|n| {
+            n.path
+                .as_deref()
+                .is_some_and(|p| p.to_lowercase() == wanted)
+        });
+        if taken {
+            return Err(VaultError::Invalid(format!(
+                "A note named \"{}\" is already there. Pick another path, or read that note \
+                 and propose an edit to it.",
+                leaf_name(path)
+            )));
+        }
         let proposal_id = new_proposal_id();
         let mut request = self.proposal(
             &proposal_id,
@@ -866,6 +882,22 @@ pub fn check_path(path: &str) -> Result<(), VaultError> {
         .any(|s| s.is_empty() || s == "." || s == "..")
     {
         return bad("must not have empty, . or .. segments");
+    }
+    Ok(())
+}
+
+/// A path's last segment: the note's name.
+fn leaf_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Refuse a note name holding link syntax, as the browser does: a name with
+/// one could never be linked to. Only the name is checked, not its folders.
+pub fn check_name(path: &str) -> Result<(), VaultError> {
+    if leaf_name(path).contains(['[', ']', '#', '|', '^']) {
+        return Err(VaultError::Invalid(
+            "A name can't contain [ ] # | or ^. They're used for links between notes.".into(),
+        ));
     }
     Ok(())
 }
@@ -1795,6 +1827,80 @@ pub(crate) mod tests {
             .collect();
         listed.sort();
         assert_eq!(listed, ["n_imported", "n_ok", "n_shape"]);
+    }
+
+    /// A name with link syntax could never be linked to: refused before
+    /// anything is listed or sent, with the reason the browser gives.
+    #[test]
+    fn a_proposed_name_with_link_syntax_is_refused() {
+        let pair = BridgeKeyPair::generate();
+        let server = serve_at(&pair, 1, vec![]);
+        let mut vault = Vault::open(
+            Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
+            &pair,
+            None,
+            0,
+            Some(APPROVED),
+        )
+        .expect("opens");
+        for bad in ["inbox/a#b", "inbox/[x]", "a|b", "a^b"] {
+            let sent = vault.propose_note(bad, "text", Map::new(), None, &Provenance::default());
+            match sent {
+                Err(VaultError::Invalid(why)) => assert_eq!(
+                    why, "A name can't contain [ ] # | or ^. They're used for links between notes.",
+                    "{bad}"
+                ),
+                other => panic!("{bad}: {other:?}"),
+            }
+        }
+        // Only the name: a folder holding one is the browser's to judge.
+        assert!(check_name("a#b/c").is_ok());
+    }
+
+    /// A path a shared note already has, compared ignoring case as links
+    /// match it, is refused: two notes there would make a link to it reach
+    /// only one. Only the notes this bridge can see are checked; the browser
+    /// mends a clash with a private one when the vault next opens.
+    #[test]
+    fn a_proposed_path_a_shared_note_has_is_refused_whatever_its_case() {
+        let pair = BridgeKeyPair::generate();
+        let sealed = encrypt_envelope(
+            &serde_json::to_vec(
+                &json!({ "v": 1, "path": "inbox/Idea", "frontmatter": {}, "structure": null }),
+            )
+            .expect("serialises"),
+            &[7; 32],
+            &ad_for_note_meta("n_1"),
+        )
+        .expect("seals");
+        let rows = json!([{ "note_id": "n_1", "meta": sealed, "access": "shared", "seal_key": 1 }]);
+        let server = serve_at(
+            &pair,
+            1,
+            vec![("GET", "/bridge/notes".into(), rows.to_string())],
+        );
+        let mut vault = Vault::open(
+            Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
+            &pair,
+            None,
+            0,
+            Some(APPROVED),
+        )
+        .expect("opens");
+        let sent = vault.propose_note(
+            "inbox/idea",
+            "agent text",
+            Map::new(),
+            None,
+            &Provenance::default(),
+        );
+        match sent {
+            Err(VaultError::Invalid(why)) => assert!(
+                why.starts_with("A note named \"idea\" is already there."),
+                "{why}"
+            ),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

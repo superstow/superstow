@@ -33,6 +33,8 @@ type FakeNote = {
   seal_key: number;
   deleted_at: string | null;
   updated_at: string;
+  /** When it was made, in order; a seeded note has the fixed stamp. */
+  created_at?: string;
   snapshot: {
     snapshot_id: string;
     payload: string;
@@ -123,7 +125,7 @@ export function installFakeServer(initialKdf: KdfParams) {
     meta_version: n.meta_version,
     access: n.access,
     seal_key: n.seal_key,
-    created_at: STAMP,
+    created_at: n.created_at ?? STAMP,
     updated_at: n.updated_at,
     deleted_at: n.deleted_at,
     head_snapshot_id: n.snapshot.payload === "" ? null : n.snapshot.snapshot_id,
@@ -339,6 +341,7 @@ export function installFakeServer(initialKdf: KdfParams) {
       if (sealKey !== (access === "private" ? 0 : sharedKeyVersion)) {
         return json(400, { code: "invalid_input", message: "wrong key for its level" });
       }
+      const made = nextStamp();
       const n: FakeNote = {
         note_id: noteId,
         meta,
@@ -346,7 +349,8 @@ export function installFakeServer(initialKdf: KdfParams) {
         access,
         seal_key: sealKey,
         deleted_at: null,
-        updated_at: nextStamp(),
+        updated_at: made,
+        created_at: made,
         snapshot: {
           snapshot_id: (snap.snapshot_id as string) ?? "server-minted",
           payload: (snap.payload as string) ?? "",

@@ -2385,6 +2385,12 @@ export function createSealedVault({
       return n ? toMetadata(n) : null;
     },
 
+    /** Every opened note from the cache, after a list, trashed ones too. Reads
+     *  nothing: for a check against the notes a write has just re-read. */
+    peekAll(): ReadonlyArray<NoteMetadata> {
+      return [...notes.values()].map(toMetadata);
+    },
+
     async listFolders(opts?: { include_deleted?: boolean }): Promise<ReadonlyArray<Folder>> {
       await docsForReading();
       return opts?.include_deleted ? folders.value : folders.value.filter((f) => !f.deleted_at);

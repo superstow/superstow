@@ -244,6 +244,51 @@ describe("applyImport", () => {
     expect(result.failures[0]?.path).toBe("a.md");
   });
 
+  it("names a note whose path the vault already has with the next free name", async () => {
+    const plan = buildImportPlan([
+      { path: "work/Plan.md", text: "new plan" },
+      { path: "work/other.md", text: "other" },
+    ]);
+    const { deps: d, notes } = fakeStore({
+      existingPaths: async () => ["work/plan", "work/plan 2", null],
+    });
+    const result = await applyImport(plan, d);
+    expect(result.created).toBe(2);
+    expect(byPath(notes, "work/Plan 3")?.[1].body).toBe("new plan");
+    expect(byPath(notes, "work/other")?.[1].body).toBe("other");
+    expect(result.renamed).toEqual([{ path: "work/Plan.md", as: "work/Plan 3" }]);
+  });
+
+  it("names the second of two files that differ only in case with the next free name", async () => {
+    const plan = buildImportPlan([
+      { path: "Plan.md", text: "first" },
+      { path: "plan.md", text: "second" },
+    ]);
+    const { deps: d, notes } = fakeStore({ existingPaths: async () => [] });
+    const result = await applyImport(plan, d);
+    expect(byPath(notes, "Plan")?.[1].body).toBe("first");
+    expect(byPath(notes, "plan 2")?.[1].body).toBe("second");
+    expect(result.renamed).toEqual([{ path: "plan.md", as: "plan 2" }]);
+  });
+
+  it("resolves links on a renamed note from where it landed", async () => {
+    const plan = buildImportPlan([{ path: "Plan.md", text: `---\nsee: ${wl("Plan 2")}\n---\n` }]);
+    const { deps: d } = fakeStore({ existingPaths: async () => ["Plan"] });
+    const result = await applyImport(plan, d);
+    expect(result.renamed).toEqual([{ path: "Plan.md", as: "Plan 2" }]);
+    expect(result.refsResolved).toBe(1);
+  });
+
+  it("does not rename a note the manifest matched: it is the note already there", async () => {
+    const plan = buildImportPlan([{ path: "a.md", text: "A" }]);
+    const manifest = new Map<string, string>([["a.md", "existing-id"]]);
+    const { deps: d, notes } = fakeStore({ manifest, existingPaths: async () => ["a"] });
+    const result = await applyImport(plan, d);
+    expect(result.skipped).toBe(1);
+    expect(result.renamed).toEqual([]);
+    expect(notes.size).toBe(0);
+  });
+
   it("is idempotent via a manifest: an already-imported note is skipped", async () => {
     const plan = buildImportPlan([
       { path: "a.md", text: "---\ntype: capture\n---\nA" },

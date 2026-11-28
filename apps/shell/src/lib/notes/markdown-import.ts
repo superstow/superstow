@@ -8,7 +8,7 @@ import {
 } from "@/lib/notes/frontmatter-yaml";
 import { frontmatterLinks, linkIndex, resolveLink } from "@/lib/notes/links";
 import { bodyOverLimit, formatSize, metaOverLimit } from "@/lib/notes/note-limits";
-import { firstFreePath } from "@/lib/notes/paths";
+import { firstFreePath, TakenPaths } from "@/lib/notes/paths";
 import { checkMeta, MetaError, type NoteMeta, serialiseMeta } from "@/lib/notes/sealed-meta";
 import { validatePath } from "@/lib/notes/validate";
 
@@ -275,9 +275,11 @@ export function buildImportPlan(files: ReadonlyArray<ImportFile>): ImportPlan {
       warnings.push({ path, kind, message });
 
   // A trimmed path that lands on another note's takes the next free name, the
-  // way the app names a new note or a copy. Paths as written keep theirs.
+  // way the app names a new note or a copy. Paths as written keep theirs here;
+  // two that differ only in case, or one a note in the vault has, take the next
+  // free name when the run makes them (`applyImport`).
   const located = files.map((file) => ({ file, at: locate(file.path) }));
-  const taken = new Set<string>();
+  const taken = new TakenPaths();
   for (const { at } of located) if ("path" in at && !at.trimmed) taken.add(at.path);
 
   for (const { file, at } of located) {

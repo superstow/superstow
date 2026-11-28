@@ -166,6 +166,10 @@ export async function startImport(
       // Which links point at no note: read against the whole vault, so a link
       // to a note that was there before the import counts as resolved.
       listVault: () => untilCancelled(transport.notes.list(), cancel.signal),
+      // A note whose path one already in the vault has is made under the next
+      // free name.
+      existingPaths: async () =>
+        (await untilCancelled(transport.notes.list(), cancel.signal)).map((n) => n.path),
       onProgress: (progress) => {
         if (current === run) setActive((a) => a && { ...a, progress });
       },

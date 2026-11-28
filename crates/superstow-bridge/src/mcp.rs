@@ -93,7 +93,7 @@ fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Folder path and title, e.g. research/llm-evals." },
+                    "path": { "type": "string", "description": "Folder path and title, e.g. research/llm-evals. A path a note already has is refused, and a title can't contain [ ] # | or ^." },
                     "body": { "type": "string", "description": "Markdown." },
                     "frontmatter": { "type": "object", "description": "Optional flat key/value metadata. A value written as \"[[Note name]]\" links to that note." },
                     "summary": { "type": "string", "description": "One line on why, shown to the reviewer." },

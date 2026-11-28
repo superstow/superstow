@@ -695,6 +695,12 @@ function ResultState(props: {
         complexNotes={props.result.notesWithRaw}
         notImported={props.result.notImported}
       />
+      <NoticeList
+        title="Imported under another name"
+        note="A note already had the name, so each of these took the next free one."
+        testid="import-renamed"
+        items={props.result.renamed.map((r) => ({ path: r.path, text: `Imported as "${r.as}".` }))}
+      />
       <Show when={props.result.failures.length > 0}>
         <FailureList failures={props.result.failures} />
       </Show>

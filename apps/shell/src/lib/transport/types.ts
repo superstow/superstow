@@ -134,7 +134,8 @@ export interface NotesGateway {
   search(query: string, limit?: number): Promise<SearchResult>;
   /** Change a note's metadata. A path change also rewrites, in the same
    *  write, the frontmatter links it would otherwise break, and then the
-   *  links in notes' text (see the web transport's `relinkTexts`). */
+   *  links in notes' text (see the web transport's `relinkTexts`). A path
+   *  another live note has, compared ignoring case, is refused (409). */
   updateMetadata(noteId: string, patch: Record<string, unknown>): Promise<NoteMetadata>;
   /**
    * Turn every frontmatter value that is a live note's id into a link to it
@@ -143,7 +144,17 @@ export interface NotesGateway {
    * anything was written.
    */
   migrateIdLinks(): Promise<boolean>;
-  restore(noteId: string): Promise<NoteMetadata>;
+  /**
+   * Live notes that share a path, compared ignoring case, as two tabs or
+   * devices saving at once can leave them: the oldest keeps it and each later
+   * one takes the next free name. Planned against the notes as they are, so
+   * two tabs running it write once. Resolves to whether anything was written.
+   */
+  repairDuplicatePaths(): Promise<boolean>;
+  /** Bring a note back from the trash, at its path, or with `unfile` at its
+   *  name at the top level. A path another live note took meanwhile, compared
+   *  ignoring case, gives the next free name: the result says where it went. */
+  restore(noteId: string, opts?: { readonly unfile?: boolean }): Promise<NoteMetadata>;
   delete(noteId: string): Promise<void>;
   /** Keep a note a bridge filed outside a trusted folder where it is, at the
    *  level its folder gives it, and stop flagging it. */

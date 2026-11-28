@@ -24,12 +24,17 @@ import type { Access, Frontmatter, NoteMetadata, Proposal, RuleKind } from "@/li
 import { WrongPassphraseError } from "@/lib/crypto/key-wrap";
 import type { AccessRule } from "@/lib/folders/sharing";
 import {
+  freePath,
   type LinkSource,
+  noteAlreadyThere,
   planIdLinkMigration,
   planLinkRewrites,
+  sharedPathRenames,
+  takenPath,
   textRelinker,
 } from "@/lib/notes/links";
 import { relinkOpenEditor } from "@/lib/notes/open-editors";
+import { leafName } from "@/lib/notes/paths";
 import { relinkText } from "@/lib/notes/text-links";
 import { applyFrontmatterChanges } from "@/lib/proposals/frontmatter-changes";
 import { publish } from "@/lib/realtime/bus";
@@ -439,6 +444,11 @@ export function createFakeTransport(): Transport {
           frontmatter?: Record<string, unknown>;
           structure?: unknown;
         };
+        // As the web transport: a path another live note has is refused.
+        if (typeof input.path === "string" && input.path !== note.path) {
+          const taken = takenPath(linkSources(), new Map([[noteId, input.path]]));
+          if (taken !== null) fail(409, "conflict", noteAlreadyThere(taken));
+        }
         if (input.frontmatter !== undefined) note.frontmatter = input.frontmatter;
         // Tri-state path: absent leaves it, null unfiles, a value moves.
         if ("path" in input) {
@@ -464,13 +474,30 @@ export function createFakeTransport(): Transport {
         for (const noteId of rewrites.keys()) publish({ type: "note.updated", note_id: noteId });
         return rewrites.size > 0;
       },
-      async restore(noteId) {
+      async repairDuplicatePaths() {
+        requireUnlocked();
+        const renames = sharedPathRenames([...store.notes.values()]);
+        keepingLinks(() => {
+          for (const [noteId, path] of renames) {
+            const note = store.notes.get(noteId);
+            if (note) note.path = path;
+          }
+        });
+        for (const noteId of renames.keys()) publish({ type: "note.updated", note_id: noteId });
+        return renames.size > 0;
+      },
+      async restore(noteId, opts) {
         requireUnlocked();
         const note = store.notes.get(noteId);
         // Only a trashed note can be restored.
         if (!note?.deleted_at) return notFound("note not found");
+        // As the web transport: at its path or its top-level name, or the next
+        // free name after it when a live note took that meanwhile.
+        const wanted = opts?.unfile && note.path !== null ? leafName(note.path) : note.path;
+        const path = wanted === null ? null : freePath(linkSources(), wanted, noteId);
         keepingLinks(() => {
           note.deleted_at = null;
+          note.path = path;
         });
         note.updated_at = nowIso();
         publish({ type: "note.updated", note_id: note.note_id });

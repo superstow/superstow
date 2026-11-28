@@ -173,14 +173,14 @@ describe("re-importing an export", () => {
   }
 
   it("finds every note already present, even when all sit in one folder", async () => {
-    const { result, created } = await reimport(zipExport(notes));
+    const { result, created } = await reimport(zipExport(notes).zip);
     expect(created).toEqual([]);
     expect(result.created).toBe(0);
     expect(result.skipped).toBe(notes.length);
   });
 
   it("does the same for an export re-zipped inside a folder", async () => {
-    const inner = unzipSync(zipExport(notes));
+    const inner = unzipSync(zipExport(notes).zip);
     const rezipped = zipSync(
       Object.fromEntries(Object.entries(inner).map(([k, v]) => [`my-export/${k}`, v])),
     );
