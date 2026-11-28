@@ -6,7 +6,7 @@
 
 import { createMemoryHistory, MemoryRouter, Route, useLocation } from "@solidjs/router";
 import { render, waitFor } from "@solidjs/testing-library";
-import { createEffect } from "solid-js";
+import { createEffect, createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createNoteLinks, linkedHeading, type NoteLinks } from "@/components/notes/note-links";
 import type { NoteMetadata } from "@/lib/api/types";
@@ -42,7 +42,7 @@ afterEach(() => {
   lockForTest();
 });
 
-function setup(create = true) {
+function setup(create = true, notes: () => ReadonlyArray<NoteMetadata> = () => NOTES) {
   const history = createMemoryHistory();
   history.set({ value: "/notes/self" });
   let links!: NoteLinks;
@@ -57,7 +57,7 @@ function setup(create = true) {
           links = createNoteLinks({
             noteId: () => "self",
             path: () => "work/Pricing",
-            notes: () => NOTES,
+            notes,
             create,
             onError: (m) => errors.push(m),
           });
@@ -120,6 +120,66 @@ describe("createNoteLinks", () => {
     review.links.open("Elsewhere", review.here);
     await new Promise((r) => setTimeout(r, 10));
     expect((await transport.notes.list()).some((n) => n.path === "Elsewhere")).toBe(false);
+  });
+});
+
+describe("createNoteLinks embeds", () => {
+  it("resolve from the note being edited, or from the note they are in", () => {
+    const { links } = setup();
+    expect(links.embeds.hostId()).toBe("self");
+    expect(links.embeds.resolve("Launch plan#Goals|x", null)).toEqual({
+      noteId: "plan",
+      name: "Launch plan",
+      heading: "Goals",
+    });
+    expect(links.embeds.resolve("#Tiers", null)).toEqual({
+      noteId: "self",
+      name: "Pricing",
+      heading: "Tiers",
+    });
+    expect(links.embeds.resolve("#Goals", "plan")).toEqual({
+      noteId: "plan",
+      name: "Launch plan",
+      heading: "Goals",
+    });
+    expect(links.embeds.resolve("Nowhere", null)).toBeNull();
+  });
+
+  it("open their note at its heading, or scroll to one in this note", async () => {
+    const opened = setup();
+    const { history, links, here } = opened;
+    links.embeds.open({ noteId: "self", name: "Pricing", heading: "Tiers" }, here);
+    expect(here.scrollToHeading).toHaveBeenCalledWith("Tiers");
+    links.embeds.open({ noteId: "plan", name: "Launch plan", heading: "Goals" }, here);
+    await waitFor(() => expect(history.get()).toBe("/notes/plan"));
+    await waitFor(() => expect(linkedHeading(opened.state())).toBe("Goals"));
+  });
+
+  it("check held text again once the notes change, and not before", async () => {
+    const made = await transport.notes.createNote({ body: "one", path: "Shown" });
+    const [notes, setNotes] = createSignal<ReadonlyArray<NoteMetadata>>(NOTES);
+    const { links } = setup(true, notes);
+    links.embeds.load([made.note_id]);
+    await waitFor(() => expect(links.embeds.text(made.note_id)).toMatchObject({ kind: "text" }));
+    const spy = vi.spyOn(transport.notes, "textsForLinks");
+    links.embeds.load([made.note_id]);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(spy).not.toHaveBeenCalled();
+    setNotes([...NOTES]);
+    links.embeds.load([made.note_id]);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(spy).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
+  });
+
+  it("read text through the session's decrypted bodies", async () => {
+    const made = await transport.notes.createNote({ body: "# Hi\n\nthere", path: "Shown" });
+    const { links } = setup();
+    expect(links.embeds.text(made.note_id)).toEqual({ kind: "loading" });
+    links.embeds.load([made.note_id]);
+    await waitFor(() =>
+      expect(links.embeds.text(made.note_id)).toEqual({ kind: "text", text: "# Hi\n\nthere" }),
+    );
   });
 });
 

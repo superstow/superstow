@@ -41,6 +41,7 @@ import {
   tableEditing,
 } from "prosemirror-tables";
 import { EditorView } from "prosemirror-view";
+import { type EmbedHandlers, embedPlugin, refreshEmbeds } from "./embeds";
 import { type LinkSuggestHandlers, linkSuggestPlugin } from "./link-suggest";
 import { safeUrl } from "./safe-url";
 import { schema } from "./schema";
@@ -233,6 +234,8 @@ type CreateEditorOptions = {
   links?: WikilinkHandlers;
   /** Suggests notes while a link is typed. */
   suggest?: LinkSuggestHandlers;
+  /** What embeds name and show. Without it an embed shows as its source. */
+  embeds?: EmbedHandlers;
 };
 
 export type EditorHandle = {
@@ -250,6 +253,8 @@ export type EditorHandle = {
   focusAt(x: number, y: number): void;
   /** Mark links again, after what they name has changed. */
   refreshLinks(): void;
+  /** Draw embeds again where what they show has changed. */
+  refreshEmbeds(): void;
   /** Rewrite links by their inner text (null leaves one), as a change to the
    *  doc that undo leaves alone. False when none changed. */
   relink(relink: (inner: string) => string | null): boolean;
@@ -512,6 +517,7 @@ export function editorPlugins(
   onSaveShortcut: () => boolean,
   links?: WikilinkHandlers,
   suggest?: LinkSuggestHandlers,
+  embeds?: EmbedHandlers,
 ): Plugin[] {
   const saveKey = keymap({
     "Mod-s": () => onSaveShortcut(),
@@ -555,6 +561,8 @@ export function editorPlugins(
     saveKey,
     // Ahead of every Enter binding: Enter on a selected link edits it.
     wikilinkPlugin(links),
+    // Ahead of the Enter bindings too: Mod-Enter on a selected embed opens it.
+    ...(embeds ? [embedPlugin(embeds)] : []),
     tableKeymap,
     editKeymap,
     taskToggle,
@@ -596,7 +604,7 @@ export function createEditor(opts: CreateEditorOptions): EditorHandle {
   const state = EditorState.create({
     doc: opts.initialDoc,
     schema,
-    plugins: editorPlugins(opts.onSaveShortcut, opts.links, opts.suggest),
+    plugins: editorPlugins(opts.onSaveShortcut, opts.links, opts.suggest, opts.embeds),
   });
 
   const view = new EditorView(opts.container, {
@@ -653,6 +661,9 @@ export function createEditor(opts: CreateEditorOptions): EditorHandle {
     },
     refreshLinks() {
       refreshLinks(view);
+    },
+    refreshEmbeds() {
+      refreshEmbeds(view);
     },
     relink(relink) {
       const tr = relinkDoc(view.state, relink);

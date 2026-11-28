@@ -24,7 +24,7 @@ import { DocumentSurface } from "./DocumentSurface";
 import { EditorHeader } from "./EditorHeader";
 import { createToolbarBinding } from "./EditorToolbar";
 import { createLinkSuggest, editorSuggest } from "./LinkSuggest";
-import { editorLinks, type NoteLinks } from "./note-links";
+import { editorEmbeds, editorLinks, type NoteLinks } from "./note-links";
 import { NOTE_META_LINE } from "./note-typography";
 import { PaperSheet } from "./PaperSheet";
 
@@ -478,6 +478,7 @@ export function NoteEditor(props: Props) {
     sourceMap = loaded.map;
     const links = editorLinks(() => props.links);
     const suggestHandlers = suggest ? editorSuggest(suggest) : undefined;
+    const embeds = editorEmbeds(() => props.links);
     editor = createEditor({
       container: containerRef,
       initialDoc: loaded.doc,
@@ -486,6 +487,7 @@ export function NoteEditor(props: Props) {
       onSaveShortcut: handleSaveShortcut,
       ...(links ? { links } : {}),
       ...(suggestHandlers ? { suggest: suggestHandlers } : {}),
+      ...(embeds ? { embeds } : {}),
     });
     toolbar.attach(editor);
     // A rename elsewhere in this tab rewrites links here, in the doc, where
@@ -602,6 +604,16 @@ export function NoteEditor(props: Props) {
     on(
       () => props.links?.resolves(),
       () => editor?.refreshLinks(),
+      { defer: true },
+    ),
+  );
+
+  // The notes changed, or text an embed waits for landed: draw again the
+  // embeds that show something else now.
+  createEffect(
+    on(
+      () => props.links?.embeds.changed(),
+      () => editor?.refreshEmbeds(),
       { defer: true },
     ),
   );

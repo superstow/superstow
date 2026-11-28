@@ -2,9 +2,23 @@ import { useNavigate } from "@solidjs/router";
 import { type Accessor, createMemo } from "solid-js";
 import type { LinkSuggestSource } from "@/components/notes/LinkSuggest";
 import type { NoteMetadata } from "@/lib/api/types";
+import type { EmbedHandlers, EmbedTarget } from "@/lib/editor/embeds";
 import type { LinkHere, WikilinkHandlers } from "@/lib/editor/wikilinks";
 import { createLinkedNote, LinkedNoteError } from "@/lib/notes/create-linked";
-import { linkIndex, parseInner, resolveLink, sameNoteHeading } from "@/lib/notes/links";
+import {
+  embedText,
+  embedTextsChanged,
+  embedTextsVersion,
+  loadEmbedTexts,
+} from "@/lib/notes/embed-texts";
+import {
+  type LinkNote,
+  linkIndex,
+  linkName,
+  parseInner,
+  resolveLink,
+  sameNoteHeading,
+} from "@/lib/notes/links";
 
 /** What an editor needs to open and mark the links in a note's text. */
 export type NoteLinks = {
@@ -17,6 +31,14 @@ export type NoteLinks = {
   /** The notes a link typed in the text can name, for suggestions. Without
    *  it nothing is suggested. */
   readonly suggest?: LinkSuggestSource;
+  /** What embeds name and show, and opening one. */
+  readonly embeds: NoteEmbeds;
+};
+
+/** An editor's embed handlers, and when to draw them again. */
+export type NoteEmbeds = EmbedHandlers & {
+  /** Changes when what an embed shows may have: the notes, or text landing. */
+  readonly changed: Accessor<unknown>;
 };
 
 /** An editor's link handlers over `links`, read at each use so they follow
@@ -26,6 +48,19 @@ export function editorLinks(links: () => NoteLinks | undefined): WikilinkHandler
   return {
     resolves: (inner) => links()?.resolves()(inner) ?? true,
     open: (inner, here) => links()?.open(inner, here),
+  };
+}
+
+/** An editor's embed handlers over `links`, read at each use so they follow
+ *  the props they come from. Undefined when there are none. */
+export function editorEmbeds(links: () => NoteLinks | undefined): EmbedHandlers | undefined {
+  if (!links()) return undefined;
+  return {
+    hostId: () => links()?.embeds.hostId() ?? null,
+    resolve: (inner, from) => links()?.embeds.resolve(inner, from) ?? null,
+    text: (noteId) => links()?.embeds.text(noteId) ?? { kind: "none" },
+    load: (noteIds) => links()?.embeds.load(noteIds),
+    open: (target, here) => links()?.embeds.open(target, here),
   };
 }
 
@@ -63,6 +98,16 @@ export function createNoteLinks(opts: {
     };
   });
 
+  /** Go to note `noteId`, at `heading`: in this note, scroll there. */
+  function goTo(noteId: string, heading: string | null, here: LinkHere): void {
+    if (noteId === opts.noteId()) {
+      if (heading) here.scrollToHeading(heading);
+      return;
+    }
+    const state: LinkState | undefined = heading ? { heading } : undefined;
+    navigate(`/notes/${noteId}`, state ? { state } : undefined);
+  }
+
   let creating = false;
   async function open(inner: string, here: LinkHere): Promise<void> {
     opts.onError?.(null);
@@ -74,13 +119,8 @@ export function createNoteLinks(opts: {
     const link = parseInner(inner);
     if (!link) return;
     const to = resolveLink(link.target, opts.path(), index());
-    if (to?.note_id === opts.noteId()) {
-      if (link.heading) here.scrollToHeading(link.heading);
-      return;
-    }
     if (to) {
-      const state: LinkState | undefined = link.heading ? { heading: link.heading } : undefined;
-      navigate(`/notes/${to.note_id}`, state ? { state } : undefined);
+      goTo(to.note_id, link.heading, here);
       return;
     }
     if (!opts.create || creating) return;
@@ -95,9 +135,45 @@ export function createNoteLinks(opts: {
     }
   }
 
+  // Embeds. Seen from the note being edited (`from` null) or from the note
+  // an embed shows, whose own links and embeds resolve from where it sits.
+  const target = (note: LinkNote | undefined, heading: string | null): EmbedTarget | null =>
+    note ? { noteId: note.note_id, name: linkName(note) ?? "Untitled", heading } : null;
+  function resolveEmbed(inner: string, from: string | null): EmbedTarget | null {
+    const notes = index();
+    const fromId = from ?? opts.noteId();
+    const own = sameNoteHeading(inner);
+    if (own !== null) return fromId === null ? null : target(notes.byId.get(fromId), own);
+    const link = parseInner(inner);
+    if (!link) return null;
+    const fromPath = from === null ? opts.path() : (notes.byId.get(from)?.path ?? null);
+    return target(resolveLink(link.target, fromPath, notes) ?? undefined, link.heading);
+  }
+  // A change to the notes may be a change to a note's text: what is held is
+  // checked again by the first load after one.
+  let loadedFor = index();
+  function loadEmbeds(noteIds: ReadonlyArray<string>): void {
+    const now = index();
+    if (now !== loadedFor) {
+      loadedFor = now;
+      embedTextsChanged();
+    }
+    loadEmbedTexts(noteIds);
+  }
+  const changed = createMemo(() => [index(), embedTextsVersion()]);
+  const embeds: NoteEmbeds = {
+    hostId: () => opts.noteId(),
+    resolve: resolveEmbed,
+    text: embedText,
+    load: loadEmbeds,
+    open: (to, here) => goTo(to.noteId, to.heading, here),
+    changed,
+  };
+
   return {
     resolves,
     open: (inner, here) => void open(inner, here),
     suggest: { notes: opts.notes, path: opts.path },
+    embeds,
   };
 }

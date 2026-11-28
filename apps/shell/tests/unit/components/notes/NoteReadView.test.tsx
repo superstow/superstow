@@ -49,6 +49,20 @@ describe("NoteReadView", () => {
     });
   });
 
+  it("shows an embedded note's text inline, and saves the embed as written", async () => {
+    await unlockForTest();
+    await transport.notes.createNote({ body: "# Goals\n\nShip the embed.", path: "Plan" });
+    const host = await transport.notes.createNote({ body: "Before\n\n![[Plan]]", path: "Host" });
+    renderView(() => <NoteReadView noteId={host.note_id} />);
+    await waitFor(() => expect(screen.getByText("Ship the embed.")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    const frame = screen.getByText("Ship the embed.").closest(".mv-embed-node");
+    expect(frame?.getAttribute("contenteditable")).toBe("false");
+    expect(frame?.querySelector("[data-embed-open]")?.textContent).toBe("Plan");
+    expect((await transport.notes.readBody(host.note_id)).body).toBe("Before\n\n![[Plan]]");
+  });
+
   it("shows the not-found state for an unknown note id", async () => {
     await unlockForTest();
     renderView(() => <NoteReadView noteId="note-does-not-exist" />);
