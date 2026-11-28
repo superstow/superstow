@@ -122,7 +122,11 @@ export function NoteRightPane(props: Props) {
 
   return (
     <RightPane label="Frontmatter" info={<FrontmatterHelp />}>
-      <FrontmatterYamlField frontmatter={props.frontmatter} onChange={props.onChange} />
+      <FrontmatterYamlField
+        frontmatter={props.frontmatter}
+        onChange={props.onChange}
+        links={{ notes: store.liveNotes, path: ownPath }}
+      />
 
       {/* ── links from this note's frontmatter ── */}
       <Show when={links().length > 0}>

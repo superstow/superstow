@@ -1,6 +1,9 @@
 import { createEffect, createSignal, createUniqueId, on, onCleanup, Show } from "solid-js";
+import { createLinkSuggest, type LinkSuggestSource } from "@/components/notes/LinkSuggest";
 import type { Frontmatter } from "@/lib/api/types";
 import { frontmatterToYaml, parseFrontmatterYaml } from "@/lib/notes/frontmatter-yaml";
+import { openLinkAt, yamlLinkEdit } from "@/lib/notes/link-suggest";
+import { textareaCaretRect } from "@/lib/ui/caret-rect";
 
 /**
  * Frontmatter as one plain YAML text area, shared by the note drawer and the
@@ -11,11 +14,16 @@ import { frontmatterToYaml, parseFrontmatterYaml } from "@/lib/notes/frontmatter
  * While the field is not being edited it follows `frontmatter` from outside
  * (another tab, an accepted proposal), so it never shows a stale copy. That
  * includes replacing a refused draft once the note changes underneath it.
+ *
+ * With `links`, typing `[[` lists notes to link to under the caret, and a
+ * choice goes in quoted where YAML needs it (see `yamlLinkEdit`).
  */
 export function FrontmatterYamlField(props: {
   frontmatter: Frontmatter;
   /** May return the save, so a failure is shown here rather than lost. */
   onChange: (next: Frontmatter) => unknown;
+  /** The notes a link typed here can name. */
+  links?: LinkSuggestSource;
   "data-testid"?: string;
 }) {
   const id = `fm-yaml-${createUniqueId()}`;
@@ -59,12 +67,48 @@ export function FrontmatterYamlField(props: {
     if (editing()) commit();
   });
 
+  let area: HTMLTextAreaElement | undefined;
+  const suggest = props.links ? createLinkSuggest(props.links) : undefined;
+  /** Where the `[[` being suggested for is, while one is. */
+  let openAt: number | null = null;
+
+  /** Look for a link being typed at the caret. Typing opens the list; moving
+   *  the caret keeps it only inside the same link. */
+  function lookForLink(typed: boolean) {
+    if (!suggest || !area) return;
+    const value = area.value;
+    const caret = area.selectionStart;
+    const lineStart = value.lastIndexOf("\n", caret - 1) + 1;
+    const link = area.selectionEnd === caret ? openLinkAt(value.slice(lineStart, caret)) : null;
+    const start = link ? lineStart + link.start : null;
+    if (!link || start === null || (!typed && start !== openAt)) {
+      openAt = null;
+      suggest.show(null);
+      return;
+    }
+    openAt = start;
+    const field = area;
+    suggest.show({
+      link,
+      key: start,
+      field,
+      anchor: () => textareaCaretRect(field, start),
+      insert: (inner) => {
+        const edit = yamlLinkEdit(field.value, start, field.selectionStart, inner);
+        field.setRangeText(edit.text, edit.from, edit.to, "end");
+        setDraft(field.value);
+        lookForLink(false);
+      },
+    });
+  }
+
   return (
     <div class="px-3 py-[10px]">
       <label for={id} class="font-mono text-[10.5px] text-fg-tertiary tracking-[0.04em] block mb-1">
         frontmatter
       </label>
       <textarea
+        ref={area}
         id={id}
         class="w-full min-h-[160px] resize-y bg-transparent text-fg font-mono text-[12px] leading-[1.6] border border-hairline-2 rounded-sm px-[9px] py-[7px] transition-colors duration-fast ease-superstow focus:outline-none focus:border-hairline-1"
         classList={{ "border-warning": error() !== null }}
@@ -74,10 +118,23 @@ export function FrontmatterYamlField(props: {
         aria-invalid={error() !== null}
         aria-describedby={error() !== null ? `${id}-error` : undefined}
         onFocus={() => setEditing(true)}
-        onInput={(e) => setDraft(e.currentTarget.value)}
-        onBlur={commit}
+        onInput={(e) => {
+          setDraft(e.currentTarget.value);
+          lookForLink(true);
+        }}
+        // Not delegated: Escape that closes the list must stop here, before
+        // the page's own Escape (which closes the drawer) hears it.
+        on:keydown={(e) => suggest?.keydown(e)}
+        onKeyUp={() => lookForLink(false)}
+        onClick={() => lookForLink(false)}
+        onBlur={() => {
+          openAt = null;
+          suggest?.show(null);
+          commit();
+        }}
         data-testid={props["data-testid"] ?? "frontmatter-yaml"}
       />
+      {suggest && <suggest.List />}
       <Show when={error()}>
         {(message) => (
           <p

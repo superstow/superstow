@@ -1,5 +1,6 @@
 import { useNavigate } from "@solidjs/router";
 import { type Accessor, createMemo } from "solid-js";
+import type { LinkSuggestSource } from "@/components/notes/LinkSuggest";
 import type { NoteMetadata } from "@/lib/api/types";
 import type { LinkHere, WikilinkHandlers } from "@/lib/editor/wikilinks";
 import { createLinkedNote, LinkedNoteError } from "@/lib/notes/create-linked";
@@ -13,6 +14,9 @@ export type NoteLinks = {
   /** Open a link: its note, at its heading; a heading in this note; or, for
    *  one that names no note, a new note at the path it gives. */
   readonly open: (inner: string, here: LinkHere) => void;
+  /** The notes a link typed in the text can name, for suggestions. Without
+   *  it nothing is suggested. */
+  readonly suggest?: LinkSuggestSource;
 };
 
 /** An editor's link handlers over `links`, read at each use so they follow
@@ -91,5 +95,9 @@ export function createNoteLinks(opts: {
     }
   }
 
-  return { resolves, open: (inner, here) => void open(inner, here) };
+  return {
+    resolves,
+    open: (inner, here) => void open(inner, here),
+    suggest: { notes: opts.notes, path: opts.path },
+  };
 }
