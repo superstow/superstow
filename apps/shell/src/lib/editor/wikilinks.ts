@@ -74,7 +74,7 @@ export const wikilinkRule = new InputRule(
 
 /** A link node carrying `marks`, less a link mark: a link inside a link has
  *  no way to be written. */
-function linkNode(inner: string, marks: ReadonlyArray<Mark>): Node {
+export function linkNode(inner: string, marks: ReadonlyArray<Mark>): Node {
   const kept = marks.filter((m) => m.type !== schema.marks.link);
   return schema.nodes.wikilink.create({ inner }, null, kept);
 }

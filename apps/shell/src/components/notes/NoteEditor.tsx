@@ -23,6 +23,7 @@ import { EnvelopeError, type EnvelopeErrorCode } from "@/lib/transport/errors";
 import { DocumentSurface } from "./DocumentSurface";
 import { EditorHeader } from "./EditorHeader";
 import { createToolbarBinding } from "./EditorToolbar";
+import { createLinkSuggest, editorSuggest } from "./LinkSuggest";
 import { editorLinks, type NoteLinks } from "./note-links";
 import { NOTE_META_LINE } from "./note-typography";
 import { PaperSheet } from "./PaperSheet";
@@ -467,11 +468,16 @@ export function NoteEditor(props: Props) {
     return true;
   }
 
+  // Notes to link to, listed under the caret as a link is typed.
+  const suggestSource = props.links?.suggest;
+  const suggest = suggestSource ? createLinkSuggest(suggestSource) : undefined;
+
   onMount(() => {
     if (!containerRef) return;
     const loaded = loadMarkdown(props.initialSnapshot.body);
     sourceMap = loaded.map;
     const links = editorLinks(() => props.links);
+    const suggestHandlers = suggest ? editorSuggest(suggest) : undefined;
     editor = createEditor({
       container: containerRef,
       initialDoc: loaded.doc,
@@ -479,6 +485,7 @@ export function NoteEditor(props: Props) {
       onStateChange: toolbar.onStateChange,
       onSaveShortcut: handleSaveShortcut,
       ...(links ? { links } : {}),
+      ...(suggestHandlers ? { suggest: suggestHandlers } : {}),
     });
     toolbar.attach(editor);
     // A rename elsewhere in this tab rewrites links here, in the doc, where
@@ -612,6 +619,7 @@ export function NoteEditor(props: Props) {
   return (
     <div class="flex flex-col h-full min-h-0">
       <EditorHeader toolbar={toolbar.toolbar()} />
+      {suggest && <suggest.List />}
       {/* The save status sits in the shell's top bar; outside a shell (tests,
           embeds) it stays with the editor. */}
       <Show

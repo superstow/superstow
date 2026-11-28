@@ -18,9 +18,11 @@ export function FrontmatterHelp() {
         A value written as <code class={key}>"[[Note name]]"</code> links to that note, under any
         key, and so does a list of them. A name with a folder, like{" "}
         <code class={key}>"[[work/Plan]]"</code>, picks one of several notes with the same name.
-        Renaming or moving a note keeps the links to it working, with one exception: a note agents
-        can read is never given the folder of a private note, so a link there that only the folder
-        could keep pointing right is left as it was. Once a note is saved, Superstow shows its{" "}
+        Typing <code class={key}>[[</code> lists notes to pick from, and a note's{" "}
+        <code class={key}>aliases</code>, a list of other names, find it under those too. Renaming
+        or moving a note keeps the links to it working, with one exception: a note agents can read
+        is never given the folder of a private note, so a link there that only the folder could keep
+        pointing right is left as it was. Once a note is saved, Superstow shows its{" "}
         <code class={key}>status</code> and <code class={key}>date</code> on the line above the
         title, and lists the notes that link to it under <span class={label}>referenced by</span>.
       </p>

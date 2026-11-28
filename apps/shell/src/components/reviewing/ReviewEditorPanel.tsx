@@ -595,6 +595,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
             frontmatter={frontmatter()}
             path={notePath() === "" ? null : notePath()}
             onChange={onFrontmatterChange}
+            links={links.suggest}
             onPathChange={(next) => {
               setNotePath(next);
               scheduleSave();

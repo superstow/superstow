@@ -706,6 +706,24 @@
   color: var(--color-text-tertiary);
 }
 
+/* Notes suggested while a link is typed: the palette's rows, under the caret. */
+.link-suggest .palette-option {
+  min-width: 0;
+}
+/* A long folder gives way before the name does. */
+.link-suggest__name:not(:last-child) {
+  flex-shrink: 0;
+  max-width: 65%;
+}
+.link-suggest .palette__where {
+  min-width: 0;
+}
+@media (pointer: coarse) {
+  .link-suggest .palette-option {
+    min-height: 40px;
+  }
+}
+
 /* Touch: the explorer's compact rows are too small to tap reliably. */
 @media (pointer: coarse) {
   .app-explorer .tree-row {

@@ -41,6 +41,7 @@ import {
   tableEditing,
 } from "prosemirror-tables";
 import { EditorView } from "prosemirror-view";
+import { type LinkSuggestHandlers, linkSuggestPlugin } from "./link-suggest";
 import { safeUrl } from "./safe-url";
 import { schema } from "./schema";
 import {
@@ -230,6 +231,8 @@ type CreateEditorOptions = {
   /** What links name and what opening one does. Without it links are made
    *  and edited, but neither opened nor marked unresolved. */
   links?: WikilinkHandlers;
+  /** Suggests notes while a link is typed. */
+  suggest?: LinkSuggestHandlers;
 };
 
 export type EditorHandle = {
@@ -505,7 +508,11 @@ export function linkHref(state: EditorState): string {
  * Every plugin the note editor runs, in precedence order. Exported so tests can
  * drive a view with exactly the editor's behaviour.
  */
-export function editorPlugins(onSaveShortcut: () => boolean, links?: WikilinkHandlers): Plugin[] {
+export function editorPlugins(
+  onSaveShortcut: () => boolean,
+  links?: WikilinkHandlers,
+  suggest?: LinkSuggestHandlers,
+): Plugin[] {
   const saveKey = keymap({
     "Mod-s": () => onSaveShortcut(),
   });
@@ -539,6 +546,9 @@ export function editorPlugins(onSaveShortcut: () => boolean, links?: WikilinkHan
   });
 
   return [
+    // First: while a link is being typed, its list takes the arrows, Enter
+    // and Escape ahead of every other binding.
+    ...(suggest ? [linkSuggestPlugin(suggest)] : []),
     buildInputRules(),
     history(),
     keymap({ "Mod-z": undo, "Mod-y": redo, "Mod-Shift-z": redo }),
@@ -586,7 +596,7 @@ export function createEditor(opts: CreateEditorOptions): EditorHandle {
   const state = EditorState.create({
     doc: opts.initialDoc,
     schema,
-    plugins: editorPlugins(opts.onSaveShortcut, opts.links),
+    plugins: editorPlugins(opts.onSaveShortcut, opts.links, opts.suggest),
   });
 
   const view = new EditorView(opts.container, {

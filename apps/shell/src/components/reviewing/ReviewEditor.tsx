@@ -3,6 +3,7 @@ import { DocumentScroll } from "@/components/notes/DocumentScroll";
 import { DocumentSurface } from "@/components/notes/DocumentSurface";
 import { EditorHeader } from "@/components/notes/EditorHeader";
 import { createToolbarBinding } from "@/components/notes/EditorToolbar";
+import { createLinkSuggest, editorSuggest } from "@/components/notes/LinkSuggest";
 import { editorLinks, type NoteLinks } from "@/components/notes/note-links";
 import { PaperSheet } from "@/components/notes/PaperSheet";
 import { loadMarkdown, spliceMarkdown } from "@/lib/editor/splice";
@@ -38,6 +39,10 @@ export function ReviewEditor(props: Props) {
   let editor: EditorHandle | undefined;
   const toolbar = createToolbarBinding();
 
+  // Notes to link to, listed under the caret as a link is typed.
+  const suggestSource = props.links?.suggest;
+  const suggest = suggestSource ? createLinkSuggest(suggestSource) : undefined;
+
   onMount(() => {
     if (!containerRef) return;
     // Blocks the reviewer did not touch are written back as they were; the
@@ -45,6 +50,7 @@ export function ReviewEditor(props: Props) {
     const loaded = loadMarkdown(props.initialBody);
     let sourceMap = loaded.map;
     const links = editorLinks(() => props.links);
+    const suggestHandlers = suggest ? editorSuggest(suggest) : undefined;
     editor = createEditor({
       container: containerRef,
       initialDoc: loaded.doc,
@@ -58,6 +64,7 @@ export function ReviewEditor(props: Props) {
       // swallow the browser's save dialog.
       onSaveShortcut: () => true,
       ...(links ? { links } : {}),
+      ...(suggestHandlers ? { suggest: suggestHandlers } : {}),
     });
     toolbar.attach(editor);
   });
@@ -79,6 +86,7 @@ export function ReviewEditor(props: Props) {
   return (
     <div class="flex flex-col h-full min-h-0">
       <EditorHeader toolbar={toolbar.toolbar()} />
+      {suggest && <suggest.List />}
       <DocumentScroll>
         <PaperSheet>
           <Show when={props.title}>

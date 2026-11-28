@@ -1,6 +1,7 @@
 import { createUniqueId, Show } from "solid-js";
 import { FrontmatterHelp } from "@/components/notes/FrontmatterHelp";
 import { FrontmatterYamlField } from "@/components/notes/FrontmatterYamlField";
+import type { LinkSuggestSource } from "@/components/notes/LinkSuggest";
 import { FormInput, FormRow } from "@/components/primitives/FormRow";
 import { RightPane } from "@/components/primitives/RightPane";
 import type { Frontmatter } from "@/lib/api/types";
@@ -19,6 +20,8 @@ export function ReviewFrontmatterRail(props: {
   onChange: (next: Frontmatter) => void;
   /** Retarget before accepting. Absent for an edit. */
   onPathChange?: (next: string) => void;
+  /** The notes a link typed in the YAML can name. */
+  links?: LinkSuggestSource;
 }) {
   const pathId = `review-path-${createUniqueId()}`;
   return (
@@ -45,6 +48,7 @@ export function ReviewFrontmatterRail(props: {
       <FrontmatterYamlField
         frontmatter={props.frontmatter}
         onChange={props.onChange}
+        links={props.links}
         data-testid="review-frontmatter-yaml"
       />
     </RightPane>
