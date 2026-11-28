@@ -321,7 +321,7 @@ pub async fn rename_bridge(
 
 /// Revoke a bridge: its token and its wrap go, now.
 pub async fn revoke_bridge(
-    pool: &DbPool,
+    executor: impl Executor<'_, Database = Sqlite>,
     account_id: &str,
     pairing_id: &str,
     now: &str,
@@ -335,7 +335,7 @@ pub async fn revoke_bridge(
     .bind(now)
     .bind(account_id)
     .bind(pairing_id)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(result.rows_affected() > 0)
 }

@@ -1454,6 +1454,51 @@ async fn ws_event_replay_since_event_id() {
     assert_eq!(v["event_id"], id2);
 }
 
+/// A replayed event says so, and a live one does not: a client that just
+/// connected can tell the history it is caught up on from what happens now,
+/// so it does not announce old events as new.
+#[tokio::test]
+async fn ws_marks_replayed_events_and_not_live_ones() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+    let (state, pool, addr, token, account_id) = ws_test_server().await;
+    let old = insert_note_event(&pool, &account_id, "note_old").await;
+
+    let mut ws = ws_connect(addr, &token).await;
+    ws.send(WsMsg::Text(
+        r#"{"type":"hello","since_event_id":0}"#.to_string(),
+    ))
+    .await
+    .unwrap();
+    let v = next_json(&mut ws).await;
+    assert_eq!(
+        (
+            v["note_id"].clone(),
+            v["event_id"].clone(),
+            v["replayed"].clone()
+        ),
+        (json!("note_old"), json!(old), json!(true))
+    );
+
+    state
+        .engine
+        .emit_event(
+            &account_id,
+            "vault.changed",
+            &json!({ "type": "vault.changed" }),
+            "2026-05-23T00:02:00Z",
+        )
+        .await
+        .unwrap();
+    let v = next_json(&mut ws).await;
+    assert_eq!(v["type"], "vault.changed");
+    assert!(
+        v.get("replayed").is_none(),
+        "a live event is not replayed: {v}"
+    );
+}
+
 /// A client resuming from an event the ring has pruned would get a replay
 /// that looks complete but is not. It is told to re-read instead.
 #[tokio::test]

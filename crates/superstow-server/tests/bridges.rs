@@ -25,6 +25,8 @@ const FAKE_HASH: &str = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0
 enum Auth<'a> {
     None,
     Session(&'a str),
+    /// A session from one tab, named by the client id it sends.
+    SessionFromTab(&'a str, &'a str),
     Bridge(&'a str),
 }
 
@@ -42,6 +44,11 @@ async fn send(
     match auth {
         Auth::None => {}
         Auth::Session(t) => req = req.header(header::AUTHORIZATION, format!("Bearer {t}")),
+        Auth::SessionFromTab(t, tab) => {
+            req = req
+                .header(header::AUTHORIZATION, format!("Bearer {t}"))
+                .header("x-client-id", tab);
+        }
         Auth::Bridge(t) => req = req.header(header::AUTHORIZATION, format!("Bridge {t}")),
     }
     let mut req = req
@@ -3081,4 +3088,112 @@ async fn an_undo_with_no_body_still_undoes() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["status"], json!("pending"), "{body}");
+}
+
+/// The events the app's notices are built from: each one a bridge caused, or
+/// that connects or disconnects one, names the bridge and nothing from a note.
+#[tokio::test]
+async fn bridge_events_name_the_bridge_and_nothing_from_a_note() {
+    let db = test_pool().await;
+    let app = build_router(AppState::for_tests(db.clone()));
+    let (session, account) = signup(&app).await;
+    note(&app, &session, "note_trusted05", "trusted").await;
+    note(&app, &session, "note_shared05", "shared").await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let bridge_id = bridge_id_of(&token).to_string();
+
+    let head = |id: &'static str| {
+        let app = app.clone();
+        let token = token.clone();
+        async move {
+            let (_, h) = send(
+                &app,
+                Method::GET,
+                &format!("/api/v1/bridge/notes/{id}"),
+                Auth::Bridge(&token),
+                None,
+            )
+            .await;
+            h["snapshot_id"].as_str().unwrap().to_string()
+        }
+    };
+    let edit = |id: &str, pid: &str, base: &str| {
+        json!({
+            "proposal_id": pid, "target_note_id": id, "base_snapshot_id": base,
+            "body": "Ym9keQ", "meta": "bWV0YQ", "seal_key": 1, "model": "test-model",
+            "apply": { "snapshot_id": format!("snap_{pid}"), "payload": "bmV3" }
+        })
+    };
+    // One waits for review, one lands in the trusted note.
+    let base = head("note_shared05").await;
+    let (_, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/bridge/proposals",
+        Auth::Bridge(&token),
+        Some(edit("note_shared05", "prop_e1", &base)),
+    )
+    .await;
+    assert_eq!(body["status"], json!("pending"), "{body}");
+    let base = head("note_trusted05").await;
+    let (_, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/bridge/proposals",
+        Auth::Bridge(&token),
+        Some(edit("note_trusted05", "prop_e2", &base)),
+    )
+    .await;
+    assert_eq!(body["status"], json!("applied"), "{body}");
+    // Disconnected from one tab: that tab is not told what it did itself.
+    let (status, _) = send(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/bridges/{bridge_id}"),
+        Auth::SessionFromTab(&session, "tab-1"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let events: Vec<Value> = superstow_db::events::drain_since(&db, &account, 0)
+        .await
+        .unwrap()
+        .iter()
+        .map(|e| serde_json::from_str(&e.payload).unwrap())
+        .collect();
+    let named: Vec<(String, Option<String>)> = events
+        .iter()
+        .filter(|e| e["bridge_id"] == json!(bridge_id))
+        .map(|e| {
+            (
+                e["type"].as_str().unwrap().to_string(),
+                e["proposal"]["status"].as_str().map(str::to_string),
+            )
+        })
+        .collect();
+    assert_eq!(
+        named,
+        vec![
+            ("bridge.connected".to_string(), None),
+            ("proposal.created".to_string(), Some("pending".to_string())),
+            (
+                "proposal.resolved".to_string(),
+                Some("accepted".to_string())
+            ),
+            ("bridge.disconnected".to_string(), None),
+        ],
+        "{events:?}"
+    );
+    let disconnected = events
+        .iter()
+        .find(|e| e["type"] == json!("bridge.disconnected"))
+        .unwrap();
+    assert_eq!(disconnected["origin"], json!("tab-1"));
+    // Nothing a bridge sent about a note is in the stream: not its body, its
+    // sealed metadata, its new text or its model.
+    let all = serde_json::to_string(&events).unwrap();
+    for sent in ["Ym9keQ", "bWV0YQ", "bmV3", "test-model"] {
+        assert!(!all.contains(sent), "{sent} in {all}");
+    }
 }

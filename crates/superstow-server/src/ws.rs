@@ -5,10 +5,11 @@
 //! 2. Subscribes to the in-process EventBus *before* draining the DB ring-
 //!    buffer so no events can slip through the gap.
 //! 3. Replays any missed events from the DB in ascending order, each with its
-//!    `event_id`. If the client resumes from an event the ring no longer
-//!    holds, it sends one `{"type":"resync","event_id":N}` frame instead (N
-//!    the newest id, to resume from next time): a partial replay would look
-//!    complete, so the client is told to re-read everything.
+//!    `event_id` and `"replayed": true`. If the client resumes from an event
+//!    the ring no longer holds, it sends one `{"type":"resync","event_id":N}`
+//!    frame instead (N the newest id, to resume from next time): a partial
+//!    replay would look complete, so the client is told to re-read
+//!    everything.
 //! 4. Forwards live events as they arrive (also carrying `event_id`), pinging
 //!    on `ws_ping_interval`. A subscriber that falls behind the live channel
 //!    is disconnected, so it reconnects and replays what it missed.
@@ -89,7 +90,7 @@ async fn handle_socket(mut socket: WebSocket, auth: AuthContext, state: AppState
         Err(_) => return,
     };
     for row in replay {
-        let payload = superstow_engine::events::with_event_id(&row.payload, row.event_id);
+        let payload = replayed(&row.payload, row.event_id);
         if let Some(text) = prepare_for_client(&payload, &client_id) {
             if socket.send(Message::Text(text)).await.is_err() {
                 return;
@@ -98,6 +99,22 @@ async fn handle_socket(mut socket: WebSocket, auth: AuthContext, state: AppState
     }
 
     stream_live(socket, rx, client_id, state.ws_ping_interval).await;
+}
+
+/// `payload` as the ring replays it: with its `event_id`, as a live event
+/// carries, and marked `"replayed": true`, since it was sent from the ring at
+/// connect and not as it happened. A client that connected from the start
+/// reads such events as history it is catching up on, and does not announce
+/// them as new. A payload that is not a JSON object goes out unchanged.
+fn replayed(payload: &str, event_id: i64) -> String {
+    match serde_json::from_str::<Value>(payload) {
+        Ok(Value::Object(mut map)) => {
+            map.insert("event_id".into(), event_id.into());
+            map.insert("replayed".into(), Value::Bool(true));
+            Value::Object(map).to_string()
+        }
+        _ => payload.to_owned(),
+    }
 }
 
 async fn stream_live(
