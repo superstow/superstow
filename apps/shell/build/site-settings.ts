@@ -9,20 +9,30 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { SOURCE_PUBLIC } from "../src/lib/site/source";
 
 export const REQUIRED_FOR_PUBLIC_SITE = [
   "VITE_OPERATOR_NAME",
   "VITE_OPERATOR_COUNTRY",
   "VITE_CONTACT",
   "VITE_HOSTING",
-  "VITE_SOURCE_URL",
 ] as const;
+
+/** The source repository's address: required too once the source is public
+ *  (the AGPL has the site offer it), and ignored by the pages before. */
+export const SOURCE_SETTING = "VITE_SOURCE_URL";
 
 /** The required settings that are missing or blank; empty for a build that
  *  is not the public site. */
-export function missingSiteSettings(env: Readonly<Record<string, string | undefined>>): string[] {
+export function missingSiteSettings(
+  env: Readonly<Record<string, string | undefined>>,
+  sourcePublic: boolean = SOURCE_PUBLIC,
+): string[] {
   if (env.SUPERSTOW_PUBLIC_SITE !== "1") return [];
-  return REQUIRED_FOR_PUBLIC_SITE.filter((name) => !env[name]?.trim());
+  const required: ReadonlyArray<string> = sourcePublic
+    ? [...REQUIRED_FOR_PUBLIC_SITE, SOURCE_SETTING]
+    : REQUIRED_FOR_PUBLIC_SITE;
+  return required.filter((name) => !env[name]?.trim());
 }
 
 /** Vite's env files for a production build, lowest priority first. */

@@ -1,4 +1,5 @@
 import type { DemoScene } from "@/components/site/demo/demo-data";
+import { SOURCE_PUBLIC } from "@/lib/site/source";
 
 /**
  * The four steps the landing page walks through, one per demo scene. One
@@ -30,7 +31,7 @@ export const LANDING_STEPS: ReadonlyArray<LandingStep> = [
     num: "02",
     short: "Shared",
     label: "Shared on purpose",
-    copy: "Pick a folder and share it. Connect Claude Desktop or your coding agent, confirm the code it shows, and approve. A small bridge on your computer decrypts what you shared, and nothing else.",
+    copy: "Pick a folder and share it. Connect Claude, Codex, Grok Build, OpenCode or Cursor, confirm the code it shows, and approve. A small bridge on your computer decrypts what you shared, and nothing else.",
     command: true,
   },
   {
@@ -45,7 +46,7 @@ export const LANDING_STEPS: ReadonlyArray<LandingStep> = [
     num: "04",
     short: "Trusted",
     label: "Trusted, where you say so",
-    copy: "Some folders don't need you in the loop: an agent's scratch space, benchmark runs, a weekly digest. Mark one trusted and agents write straight in, with every note stamped with the agent and model that wrote it. Trusted needs paid time or self-hosting.",
+    copy: `Some folders don't need you in the loop: an agent's scratch space, benchmark runs, a weekly digest. Mark one trusted and agents write straight in, with every note stamped with the agent and model that wrote it. ${SOURCE_PUBLIC ? "Trusted needs paid time or self-hosting." : "Trusted needs paid time."}`,
   },
 ];
 

@@ -1,5 +1,5 @@
 import { A } from "@solidjs/router";
-import { type ClientGroup, clientSetups } from "@/lib/bridges/setup";
+import { BRIDGE_PUBLISHED, type ClientGroup, clientSetups } from "@/lib/bridges/setup";
 import { PointGrid } from "./Section";
 
 /** The apps with a tested setup, by group, named from the setup guide's own
@@ -27,11 +27,16 @@ export function WorksWith() {
         items={[
           {
             title: "Chat apps",
-            body: `${namesIn("chat")}. You paste a short setup into its settings for now; a one-click Claude Desktop extension is in progress.`,
+            // How it works, not a step to take now, until the bridge is on npm.
+            body: BRIDGE_PUBLISHED
+              ? `${namesIn("chat")}. You paste a short setup into its settings for now; a one-click Claude Desktop extension is in progress.`
+              : `${namesIn("chat")}. A short setup in the app's settings starts the bridge; a one-click Claude Desktop extension is in progress.`,
           },
           {
             title: "Coding agents",
-            body: `${namesIn("coding")}. One line in a terminal, or a few in a config file.`,
+            body: BRIDGE_PUBLISHED
+              ? `${namesIn("coding")}. One line in a terminal, or a few in a config file.`
+              : `${namesIn("coding")}. A line of setup starts the same bridge.`,
           },
           {
             title: "Not yet",

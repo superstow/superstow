@@ -1,6 +1,7 @@
 import { A } from "@solidjs/router";
 import { Show } from "solid-js";
 import { SITE } from "@/lib/site/config";
+import { SOURCE_PUBLIC } from "@/lib/site/source";
 import { Prose, Section } from "./Section";
 
 /**
@@ -54,16 +55,34 @@ export function Security() {
         <h2>What the server can see</h2>
         <ul>
           <li>That your account exists, its number, and when you sign in.</li>
+          <li>
+            Your IP address, as any web server does, and the full user-agent string each signed-in
+            browser sends (it names the browser and system).
+          </li>
+          <li>
+            A hash of each signed-in browser's device cookie, so a browser you use gets its own
+            allowance of sign-in attempts.
+          </li>
           <li>How many notes you have, how big each sealed record is, and when they change.</li>
           <li>The shape of your edit history: when versions were saved, not what they say.</li>
           <li>
             Each note's agent access level (private, shared or trusted), but not why: the rules that
             decide it are encrypted.
           </li>
-          <li>The agents you connected, by the name their bridge gave itself.</li>
-          <li>Your IP address and browser, as any web server does.</li>
+          <li>
+            The agents you connected, by the name their bridge gave itself, and the version each
+            bridge reports.
+          </li>
+          <li>
+            While a bridge waits for your approval, the IP address its request came from, shown on
+            the approve page. It is erased when you approve or deny, or with the request after about
+            10 minutes.
+          </li>
           <li>Which note an agent's proposal is for, and the model name its bridge reports.</li>
-          <li>Your plan, the date your paid time ends, and what each order cost.</li>
+          <li>
+            Your plan, the date your paid time ends, what each order cost, and the payment
+            provider's id for it.
+          </li>
         </ul>
         <p>
           Because every record is sealed with your key, the server can't change your notes or make
@@ -100,11 +119,13 @@ export function Security() {
           </li>
         </ul>
         <p>
-          Marking a note or folder Trusted takes paid time or a self-hosted server. An agent's edit
-          there lands without review, recorded and undoable. If paid time runs out, the mark stays
-          and edits come to you for review like any other until you add more. That trust is enforced
-          by the server for edits; for a new note placed in a trusted folder it rests on the bridge,
-          because the server cannot see your folders. A bridge can never delete.
+          Marking a note or folder Trusted takes paid time
+          {SOURCE_PUBLIC ? " or a self-hosted server" : ""}. An agent's edit there lands without
+          review, recorded and undoable. At most 240 of a bridge's writes land this way in any hour;
+          past that, they wait for your review. If paid time runs out, the mark stays and edits come
+          to you for review like any other until you add more. That trust is enforced by the server
+          for edits; for a new note placed in a trusted folder it rests on the bridge, because the
+          server cannot see your folders. A bridge can never delete.
         </p>
 
         <h2 id="web-browser" class="scroll-mt-20">
@@ -128,8 +149,10 @@ export function Security() {
           <li>
             <strong>The code you run.</strong> Superstow is a web app, so your browser runs the code
             the server sends. A compromised or compelled server could send code that leaks your key.
-            Every end-to-end encrypted web app shares this limit. The code is open source; if it is
-            outside what you can accept, run your own server.
+            Every end-to-end encrypted web app shares this limit.{" "}
+            {SOURCE_PUBLIC
+              ? "The code is open source; if it is outside what you can accept, run your own server."
+              : "The code will be published under the AGPL at public launch, so anyone can read what the server sends."}
           </li>
           <li>
             <strong>Your device.</strong> Malware on your computer, or someone at your unlocked
@@ -149,27 +172,36 @@ export function Security() {
         <h2>Payments</h2>
         <p>
           Dodo Payments, the merchant of record, takes payments. They hold your email and payment
-          details under their own privacy policy. Their notice that an order was paid includes the
-          buyer's email, billing country and the last four digits of the card; the server keeps only
-          the order's length, amount and date, none of those.
+          details under their own privacy policy. The server sends your account number with each
+          checkout, so the payment reaches the right account. Their notice that an order was paid
+          (and the payment record the server reads back when an order is refunded) includes the
+          buyer's name, email, phone number if given, billing address, the name on the card, and the
+          card's brand, type, last four digits, expiry and issuing country. The server keeps only
+          the order's payment id, length, amount, currency and date, none of those.
         </p>
 
         <h2>Hosting and source</h2>
         <p>
           This service is run by {SITE.operator}
-          <Show when={SITE.hosting}>{(h) => <>, with servers and backups hosted by {h()}</>}</Show>.
-          Superstow is open source under the AGPL
-          <Show when={SITE.sourceUrl}>
-            {(url) => (
-              <>
-                :{" "}
-                <a href={url()} rel="noopener noreferrer">
-                  read the code
-                </a>
-              </>
-            )}
+          <Show when={SITE.hosting}>{(h) => <>, with servers and backups hosted by {h()}</>}</Show>.{" "}
+          <Show
+            when={SOURCE_PUBLIC}
+            fallback={<>The code will be published under the AGPL at public launch.</>}
+          >
+            Superstow is open source under the AGPL
+            <Show when={SITE.sourceUrl}>
+              {(url) => (
+                <>
+                  :{" "}
+                  <a href={url()} rel="noopener noreferrer">
+                    read the code
+                  </a>
+                </>
+              )}
+            </Show>
+            , or run it on your own server, where the trust boundary becomes the machine you
+            control.
           </Show>
-          , or run it on your own server, where the trust boundary becomes the machine you control.
         </p>
 
         <h2>Cryptographic details</h2>
@@ -194,7 +226,8 @@ export function Security() {
             <tr>
               <th scope="row">Bridge code</th>
               <td>
-                SHA-256 of the bridge's label and public key, ten Crockford characters (50 bits)
+                SHA-256 of a fixed domain label and the bridge's public key, ten Crockford
+                characters (50 bits)
               </td>
             </tr>
           </tbody>
@@ -206,15 +239,22 @@ export function Security() {
             when={SITE.securityUrl}
             fallback={<>Report security issues privately to {SITE.operator}. </>}
           >
-            {(url) => (
-              <>
-                Report security issues privately through{" "}
-                <a href={url()} rel="noopener noreferrer">
-                  the advisory form
-                </a>
-                .{" "}
-              </>
-            )}
+            {(url) =>
+              url().startsWith("mailto:") ? (
+                <>
+                  Report security issues privately by email to{" "}
+                  <a href={url()}>{url().slice("mailto:".length)}</a>.{" "}
+                </>
+              ) : (
+                <>
+                  Report security issues privately through{" "}
+                  <a href={url()} rel="noopener noreferrer">
+                    the advisory form
+                  </a>
+                  .{" "}
+                </>
+              )
+            }
           </Show>
           See also the <A href="/privacy">privacy policy</A>.
         </p>

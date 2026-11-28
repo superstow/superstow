@@ -4,7 +4,7 @@ import { SITE } from "@/lib/site/config";
 import { Prose, Section } from "./Section";
 
 /** Bumped whenever this policy changes in substance. */
-export const PRIVACY_UPDATED = "10 October 2026";
+export const PRIVACY_UPDATED = "28 November 2026";
 
 export function Privacy() {
   return (
@@ -48,22 +48,28 @@ export function Privacy() {
           </li>
           <li>
             <strong>Metadata we cannot avoid</strong>: when records were made and changed, their
-            sizes, each note's agent access level, and the names and use of the agents you
-            connected. Lawful basis: the contract.
+            sizes, each note's agent access level, and the names, use and reported versions of the
+            agents' bridges you connected. While a bridge waits for your approval, we also hold the
+            IP address its request came from, to show it on the approve page; it is erased when you
+            approve or deny, or with the request after about 10 minutes. Lawful basis: the contract.
           </li>
           <li>
-            <strong>Sessions</strong>: when each device signed in, last used Superstow, and its
-            browser name, so you can see and sign out devices. Lawful basis: the contract.
+            <strong>Sessions and devices</strong>: when each device signed in and last used
+            Superstow, and the full user-agent string its browser sent (which names the browser and
+            system), so you can see and sign out devices. We also keep a hash of each signed-in
+            browser's device cookie, so a browser you use gets its own allowance of sign-in
+            attempts. Lawful basis: the contract, and our legitimate interest in a secure service.
           </li>
           <li>
-            <strong>Server logs</strong> with IP addresses, kept for at most 14 days to keep the
+            <strong>Server logs</strong> with IP addresses, kept for at most 30 days to keep the
             service running and stop abuse. Lawful basis: our legitimate interest in a secure
             service.
           </li>
           <li>
-            <strong>Payments</strong>: for each order, how many months, the amount, the currency and
-            the date. Lawful basis: the contract. Dodo Payments, as the seller, keeps the records
-            tax law requires; ours go when you delete your account.
+            <strong>Payments</strong>: for each order, Dodo Payments' payment id, how many months,
+            the amount, the currency, the date, and whether it was refunded. Lawful basis: the
+            contract. Dodo Payments, as the seller, keeps the records tax law requires; ours go when
+            you delete your account.
           </li>
         </ul>
 
@@ -80,19 +86,39 @@ export function Privacy() {
           </Show>
           <li>
             <strong>Dodo Payments, Inc.</strong>, our merchant of record, takes payments. They
-            collect the email and payment details they need under their own privacy policy, and
-            process payments through payment providers of their choosing. Their notice to us that an
-            order was paid includes the buyer's email, billing address and the card's brand and last
-            four digits; we do not store any of it. We never receive full card details.
+            collect the details they need, such as your name, email and billing address, under their
+            own privacy policy, and process payments through payment providers of their choosing.
+            When you buy time, we send them your account number with the order, so the payment can
+            be added to the right account. Their notice to us that an order was paid (and the
+            payment record we read back from them when an order is refunded) includes the buyer's
+            name, email, phone number if given, and billing address, and the name on the card and
+            the card's brand, type, last four digits, expiry and issuing country; we do not store
+            any of it. We never receive full card details.
           </li>
         </ul>
         <p>We do not sell or share your data with anyone else.</p>
 
         <h2>In your browser</h2>
+        <p>We set two cookies, both strictly necessary, and none for tracking:</p>
+        <ul>
+          <li>
+            <code>superstow_session</code>, to keep you signed in. It has no expiry date of its own:
+            it goes when you sign out or your browser ends the session.
+          </li>
+          <li>
+            <code>__Host-superstow_device</code>, kept for up to 400 days, so the server can tell a
+            browser you have signed in from before and give it its own allowance of sign-in
+            attempts.
+          </li>
+        </ul>
         <p>
-          We set one cookie, to keep you signed in. Your browser also keeps a few preferences (such
-          as the theme) and, while you review agents' proposals, encrypted drafts. Your key itself
-          lives only in the tab's memory.
+          Your browser also keeps, on your device: your account number and your "stay signed in"
+          choice (in local storage), a few preferences such as the theme, encrypted drafts while you
+          review agents' proposals, and a record of what this device has seen of your sharing (in
+          IndexedDB), which can hold the paths of your notes and is encrypted under your key. When a
+          bridge sends you here to approve it, the tab keeps the bridge's approval code and its
+          secret (in session storage) until you approve it. Your key itself lives only in the tab's
+          memory.
         </p>
 
         <h2>How long we keep it</h2>

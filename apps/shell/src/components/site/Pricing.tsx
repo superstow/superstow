@@ -1,5 +1,5 @@
 import { A } from "@solidjs/router";
-import { For, type JSX } from "solid-js";
+import { For, type JSX, Show } from "solid-js";
 import { LinkButton } from "@/components/primitives/Button";
 import {
   cheapestDuration,
@@ -11,7 +11,12 @@ import {
   SELF_HOSTED,
 } from "@/lib/billing/plans";
 import { levelInfo } from "@/lib/folders/access-levels";
+import { SOURCE_PUBLIC } from "@/lib/site/source";
+import { PrivateBetaLine } from "./PrivateBeta";
 import { Section } from "./Section";
+
+/** Self-hosting is offered beside the plans only once the source is out. */
+const SELF = SOURCE_PUBLIC;
 
 type Row = {
   readonly label: string;
@@ -87,7 +92,7 @@ const FAQ: ReadonlyArray<{ readonly q: string; readonly a: () => JSX.Element }> 
   {
     q: "What happens when my time runs out?",
     a: () =>
-      "Your account goes back to the free limits. Nothing is locked or deleted. Agents' writes to folders you trusted wait for your review until you add time. If you store more than the free plan holds, you can still read, move, share, shorten, export and delete; anything that adds text waits until there is room or you add time.",
+      "Your account goes back to the free limits. Your notes stay, but as on the free plan, earlier versions of a note older than 30 days are removed; each note's latest version is always kept. Agents' writes to folders you trusted wait for your review until you add time. If you store more than the free plan holds, you can still read, move, share, shorten, export and delete; anything that adds text waits until there is room or you add time.",
   },
   {
     q: "Is it a subscription?",
@@ -95,15 +100,31 @@ const FAQ: ReadonlyArray<{ readonly q: string; readonly a: () => JSX.Element }> 
       "No. You buy time up front and it never renews by itself. Buying more while you have time left adds to the end of it.",
   },
   {
+    q: "Can I get a refund?",
+    a: () => (
+      <>
+        Yes, a full refund of any purchase within 14 days of buying it. See the{" "}
+        <A href="/refunds" class="text-fg">
+          refund policy
+        </A>{" "}
+        for how to ask.
+      </>
+    ),
+  },
+  {
     q: "Who handles the payment?",
     a: () =>
-      "Dodo Payments, the merchant of record. They take the payment, send the receipt and handle sales tax and VAT. They ask for an email for the receipt; Superstow does not keep it, and never sees your card.",
+      "Dodo Payments, the merchant of record. They take the payment, send the receipt and handle sales tax and VAT. They ask for what the receipt and the tax need, such as your email and billing address; Superstow does not keep any of it, and never receives your full card number.",
   },
   {
     q: "Do I need to pay to use agents?",
     a: () =>
-      "No. On the free plan an agent reads what you share and proposes changes for you to review, through one connected bridge. Paid time lets you mark folders trusted, so an agent's writes land straight away, and connects every agent you use. A self-hosted copy does both, free.",
+      `No. On the free plan an agent reads what you share and proposes changes for you to review, through one connected bridge. Paid time lets you mark folders trusted, so an agent's writes land straight away, and connects every agent you use.${SELF ? " A self-hosted copy does both, free." : ""}`,
   },
+];
+
+/** Asked only once there is a published source to run. */
+const SELF_HOSTING_FAQ: ReadonlyArray<{ readonly q: string; readonly a: () => JSX.Element }> = [
   {
     q: "Can I run it myself instead?",
     a: () => (
@@ -125,7 +146,7 @@ export function Pricing() {
       <Section
         eyebrow="Pricing"
         title="Free to use. Pay for room and for trusted agents, never for privacy."
-        lead="Self-hosting is free and has every feature, with no limits. On the hosted service, both plans are the same app with the same encryption; paid time buys more room, every agent you use, and trusted folders."
+        lead={`${SELF ? "Self-hosting is free and has every feature, with no limits. On the hosted service, both" : "Both"} plans are the same app with the same encryption; paid time buys more room, every agent you use, and trusted folders.`}
       >
         <div class="overflow-x-auto">
           <table class="w-full border-collapse font-sans text-ui">
@@ -142,10 +163,12 @@ export function Pricing() {
                     from {perMonth(cheapestDuration())}
                   </span>
                 </th>
-                <th scope="col" class="py-3 pl-4 font-normal">
-                  <span class="text-h3 text-fg">{SELF_HOSTED.name}</span>
-                  <span class="block text-caption text-fg-tertiary">$0, on your server</span>
-                </th>
+                <Show when={SELF}>
+                  <th scope="col" class="py-3 pl-4 font-normal">
+                    <span class="text-h3 text-fg">{SELF_HOSTED.name}</span>
+                    <span class="block text-caption text-fg-tertiary">$0, on your server</span>
+                  </th>
+                </Show>
               </tr>
             </thead>
             <tbody>
@@ -157,7 +180,9 @@ export function Pricing() {
                     </th>
                     <td class="py-3 px-4 text-fg">{row.free}</td>
                     <td class="py-3 px-4 text-fg">{row.paid}</td>
-                    <td class="py-3 pl-4 text-fg">{row.self}</td>
+                    <Show when={SELF}>
+                      <td class="py-3 pl-4 text-fg">{row.self}</td>
+                    </Show>
                   </tr>
                 )}
               </For>
@@ -179,7 +204,7 @@ export function Pricing() {
                 <p class="m-0 text-ui text-fg">{row.label}</p>
                 <p class="m-0 mt-1 text-ui text-fg-secondary">{row.can}</p>
                 <p class="m-0 mt-2 text-caption text-fg-tertiary">
-                  {`${PLANS.free.name}: ${row.free} · ${PLANS.paid.name}: ${row.paid} · ${SELF_HOSTED.name}: ${row.self}`}
+                  {`${PLANS.free.name}: ${row.free} · ${PLANS.paid.name}: ${row.paid}${SELF ? ` · ${SELF_HOSTED.name}: ${row.self}` : ""}`}
                 </p>
               </li>
             )}
@@ -201,9 +226,11 @@ export function Pricing() {
                 <th scope="col" class="py-3 px-4 font-normal text-fg-tertiary whitespace-nowrap">
                   {PLANS.paid.name}
                 </th>
-                <th scope="col" class="py-3 pl-4 font-normal text-fg-tertiary whitespace-nowrap">
-                  {SELF_HOSTED.name}
-                </th>
+                <Show when={SELF}>
+                  <th scope="col" class="py-3 pl-4 font-normal text-fg-tertiary whitespace-nowrap">
+                    {SELF_HOSTED.name}
+                  </th>
+                </Show>
               </tr>
             </thead>
             <tbody>
@@ -216,7 +243,9 @@ export function Pricing() {
                     <td class="py-3 px-4 text-fg-secondary min-w-[16rem]">{row.can}</td>
                     <td class="py-3 px-4 text-fg whitespace-nowrap">{row.free}</td>
                     <td class="py-3 px-4 text-fg whitespace-nowrap">{row.paid}</td>
-                    <td class="py-3 pl-4 text-fg whitespace-nowrap">{row.self}</td>
+                    <Show when={SELF}>
+                      <td class="py-3 pl-4 text-fg whitespace-nowrap">{row.self}</td>
+                    </Show>
                   </tr>
                 )}
               </For>
@@ -245,10 +274,15 @@ export function Pricing() {
             )}
           </For>
         </ul>
-        <div class="flex flex-wrap gap-3 mt-8">
-          <LinkButton href="/signup" size="lg">
-            Start free
-          </LinkButton>
+        <p class="font-sans text-caption text-fg-tertiary mt-4 mb-0">
+          A full refund of any purchase within 14 days of buying it: see the{" "}
+          <A href="/refunds" class="text-fg-secondary">
+            refund policy
+          </A>
+          .
+        </p>
+        <div class="flex flex-wrap items-center gap-x-6 gap-y-3 mt-8">
+          <PrivateBetaLine />
           <LinkButton href="/settings#plan" size="lg" variant="secondary">
             Add time to your account
           </LinkButton>
@@ -257,13 +291,13 @@ export function Pricing() {
 
       <Section eyebrow="Questions" width="prose">
         <div class="flex flex-col">
-          <For each={FAQ}>
+          <For each={SELF ? [...FAQ, ...SELF_HOSTING_FAQ] : FAQ}>
             {(item) => (
-              <details class="border-t border-hairline-2 py-4 group">
-                <summary class="cursor-pointer font-sans text-body text-fg list-none flex justify-between gap-4 rounded-sm focus-ring">
-                  {item.q}
+              <details class="site-faq border-t border-hairline-2 py-4 group">
+                <summary class="cursor-pointer font-sans text-body text-fg list-none flex justify-between items-start gap-4 rounded-sm focus-ring">
+                  <span class="flex-1 min-w-0 text-left">{item.q}</span>
                   <span
-                    class="i-iconoir-nav-arrow-down icon-md text-fg-tertiary transition-transform group-open:rotate-180"
+                    class="i-iconoir-nav-arrow-down icon-md shrink-0 text-fg-tertiary transition-transform group-open:rotate-180"
                     aria-hidden="true"
                   />
                 </summary>
