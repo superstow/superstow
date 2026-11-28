@@ -271,6 +271,19 @@ describe("applyImport", () => {
     expect(result.renamed).toEqual([{ path: "plan.md", as: "plan 2" }]);
   });
 
+  it("never hands a clashing note a name a later file in the import has", async () => {
+    // "a 2.md" clashes with nothing, so it keeps its name; "a.md" goes past it.
+    const plan = buildImportPlan([
+      { path: "a.md", text: "first" },
+      { path: "a 2.md", text: "second" },
+    ]);
+    const { deps: d, notes } = fakeStore({ existingPaths: async () => ["a"] });
+    const result = await applyImport(plan, d);
+    expect(byPath(notes, "a 3")?.[1].body).toBe("first");
+    expect(byPath(notes, "a 2")?.[1].body).toBe("second");
+    expect(result.renamed).toEqual([{ path: "a.md", as: "a 3" }]);
+  });
+
   it("resolves links on a renamed note from where it landed", async () => {
     const plan = buildImportPlan([{ path: "Plan.md", text: `---\nsee: ${wl("Plan 2")}\n---\n` }]);
     const { deps: d } = fakeStore({ existingPaths: async () => ["Plan"] });

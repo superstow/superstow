@@ -7,7 +7,7 @@ import {
   type ImportPlan,
   type PlannedNote,
 } from "@/lib/notes/markdown-import";
-import { firstFreePath, TakenPaths } from "@/lib/notes/paths";
+import { nextFreePath, TakenPaths } from "@/lib/notes/paths";
 import type { CreateAttempt } from "@/lib/transport/types";
 
 /**
@@ -217,6 +217,9 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
       // rest when it next opens.
     }
   }
+  // Every path the import names, held from the start: a note that has to take
+  // another name never takes one a later file has, which clashed with nothing.
+  const named = new TakenPaths(plan.notes.map((n) => n.path));
   // Where each note this run made landed, by source path.
   const landedAt = new Map<string, string>();
   const renamed: ImportRename[] = [];
@@ -234,7 +237,9 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
       continue;
     }
     const attempt: CreateAttempt = {};
-    const path = firstFreePath(note.path, taken);
+    const path = taken.has(note.path)
+      ? nextFreePath(note.path, (p) => taken.has(p) || named.has(p))
+      : note.path;
     try {
       const noteId = await persist(() =>
         deps.createNote({

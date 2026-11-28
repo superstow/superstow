@@ -59,6 +59,7 @@ import {
   wrapContentKey,
 } from "@/lib/crypto";
 import {
+  carryNoteRules,
   declareFolder,
   holdNotesPrivate,
   PlanError,
@@ -271,14 +272,22 @@ function restoreNoteEdits(
   at: ReadonlyMap<string, string> = new Map(),
 ): { readonly notes: ReadonlyArray<NoteEdit>; readonly rules: ReadonlyArray<FolderSetting> } {
   const live = planNotes(s);
-  const handedOut = new TakenPaths();
-  const pathOf = new Map<string, string | null>();
+  const wantedOf = new Map<string, string | null>();
   for (const noteId of noteIds) {
     const current = s.notes.get(noteId);
-    if (!current) continue;
-    const wanted = at.get(noteId) ?? current.meta.path;
-    const path = wanted === null ? null : freePath(live, wanted, noteId, handedOut);
-    if (path !== null) handedOut.add(path);
+    if (current) wantedOf.set(noteId, at.get(noteId) ?? current.meta.path);
+  }
+  // A note that has to take another name never takes one a coming note wants.
+  const handedOut = new TakenPaths();
+  const held = new TakenPaths(wantedOf.values());
+  const pathOf = new Map<string, string | null>();
+  for (const [noteId, wanted] of wantedOf) {
+    let path = wanted === null ? null : freePath(live, wanted, noteId, handedOut);
+    if (wanted !== null && path !== wanted) path = freePath(live, wanted, noteId, held);
+    if (path !== null) {
+      handedOut.add(path);
+      held.add(path);
+    }
     pathOf.set(noteId, path);
   }
   const restoring = noteIds.flatMap((noteId) => {
@@ -774,8 +783,9 @@ export function createHttpTransport({
         throw new PlanError("not_found", "note not found");
       }
       const meta = patchMeta(current.meta, patch);
-      // Every save that changes a path comes through here, so this is where
-      // two live notes are kept from sharing one, compared ignoring case.
+      // Every single-note save that changes a path comes through here, so this
+      // is where two live notes are kept from sharing one, compared ignoring
+      // case. A folder move or unfile refuses taken paths in its own plan.
       if (meta.path !== null && meta.path !== current.meta.path) {
         const taken = takenPath(planNotes(s), new Map([[noteId, meta.path]]));
         if (taken !== null) throw new PlanError("conflict", noteAlreadyThere(taken));
@@ -1081,12 +1091,14 @@ export function createHttpTransport({
           }
           wrote = edits.length > 0;
           if (!wrote) return {};
-          // A note's own rule stays with the oldest, at the path: a renamed note
-          // that was private there is held private where it goes.
+          // The path's own note rule stays with the oldest and is copied to
+          // each renamed note, so none opens wider than it was; then a renamed
+          // note that was private by its folder is held private where it goes.
+          const notes = planNotes(s);
           const rules = holdNotesPrivate(
             s.rules,
-            s.rules,
-            planNotes(s).filter((n) => applied.has(n.note_id)),
+            carryNoteRules(s.rules, notes, applied),
+            notes.filter((n) => applied.has(n.note_id)),
             (n) => applied.get(n.note_id) ?? n.path,
           );
           return {

@@ -1072,7 +1072,7 @@ export function Sidebar(props: Props) {
       const wanted = unfile && note?.path ? leafName(note.path) : (note?.path ?? null);
       const finalPath = restored.path;
       refetchNotes();
-      if (finalPath && finalPath !== wanted) {
+      if (finalPath && wanted !== null && finalPath !== wanted) {
         moveToasts.push({
           message: `A note named "${displayNameFromPath(wanted) ?? wanted}" is already there, so it came back as "${displayNameFromPath(finalPath) ?? finalPath}".`,
           durationMs: 8000,

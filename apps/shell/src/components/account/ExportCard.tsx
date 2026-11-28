@@ -90,13 +90,18 @@ export function ExportCard() {
   );
 }
 
+/** How many renamed notes the result names before it only counts the rest. */
+const RENAMED_SHOWN = 3;
+
 /** What the result says of notes written under another name, or nothing. */
 function renamedText(renamed: ReadonlyArray<ExportRename>): string {
   if (renamed.length === 0) return "";
-  const names = renamed.map((r) => `"${r.to}"`).join(", ");
+  const shown = renamed.slice(0, RENAMED_SHOWN).map((r) => `"${r.to}"`);
+  const rest = renamed.length - shown.length;
+  const names = rest > 0 ? `${shown.join(", ")} and ${rest} more` : shown.join(", ");
   return renamed.length === 1
-    ? ` One note had the same name as another in its folder, so it was saved as ${names}.`
-    : ` ${renamed.length} notes had the same name as another in their folder, so they were saved as ${names}.`;
+    ? ` One note had the same name as another note in the same place, so it was saved as ${names}.`
+    : ` ${renamed.length} notes had the same name as another note in the same place, so they were saved as ${names}.`;
 }
 
 /** Trigger a browser download of the zip archive. */

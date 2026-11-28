@@ -115,6 +115,17 @@ describe("no two live notes at one path", () => {
       expect(await pathOf(a.note_id)).toBe("work/plan 2");
       expect(await pathOf(b.note_id)).toBe("work/notes");
     });
+
+    it("of a folder never hands a note the free path another coming note has", async () => {
+      const a = await transport.notes.createNote({ body: "a", path: "work/plan" });
+      const b = await transport.notes.createNote({ body: "b", path: "work/plan 2" });
+      await transport.folders.dirs.create("work");
+      await transport.folders.dirs.delete("work");
+      await transport.notes.createNote({ body: "c", path: "work/plan" });
+      await transport.folders.dirs.restore("work");
+      expect(await pathOf(a.note_id)).toBe("work/plan 3");
+      expect(await pathOf(b.note_id)).toBe("work/plan 2");
+    });
   });
 
   describe("repair on open", () => {
@@ -146,6 +157,28 @@ describe("no two live notes at one path", () => {
       expect(await pathOf(later.note_id)).toBe("work/plan 2");
       expect(server.notes.get(later.note_id)).toMatchObject({ access: "private", seal_key: 0 });
       expect(server.notes.get(first.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+    });
+
+    it("gives a renamed note its shared path's own level, so it opens no wider", async () => {
+      // A trusted folder, and a note level that keeps this name only shared.
+      await transport.folders.settings.set("work", "trusted");
+      const first = await transport.notes.createNote({ body: "1", path: "work/plan" });
+      const later = await transport.notes.createNote({ body: "2", path: "work/plan" });
+      await transport.folders.settings.set("work/plan", "shared", "file");
+      expect(server.notes.get(later.note_id)).toMatchObject({ access: "shared" });
+
+      await transport.notes.repairDuplicatePaths();
+
+      expect(await pathOf(later.note_id)).toBe("work/plan 2");
+      expect(server.notes.get(later.note_id)).toMatchObject({ access: "shared" });
+      expect(server.notes.get(first.note_id)).toMatchObject({ access: "shared" });
+      const rules = await transport.folders.settings.list();
+      expect(rules).toContainEqual(
+        expect.objectContaining({ folder_path: "work/plan 2", kind: "file", access: "shared" }),
+      );
+      expect(rules).toContainEqual(
+        expect.objectContaining({ folder_path: "work/plan", kind: "file", access: "shared" }),
+      );
     });
 
     it("leaves notes in the trash and unfiled notes alone", async () => {
