@@ -3,7 +3,7 @@ import { isServer } from "solid-js/web";
 import type { FolderSetting, NoteMetadata } from "@/lib/api/types";
 import { rulesFrom } from "@/lib/folders/sharing";
 import { resetEmbedTexts } from "@/lib/notes/embed-texts";
-import { planIdLinkMigration, planLinkRewrites } from "@/lib/notes/links";
+import { hasSharedPaths, planIdLinkMigration, planLinkRewrites } from "@/lib/notes/links";
 import { resetTextLinks } from "@/lib/notes/text-link-index";
 import { realtime } from "@/lib/realtime";
 import { transport } from "@/lib/transport";
@@ -128,9 +128,15 @@ function listForGeneration(generation: number): Promise<ReadonlyArray<NoteMetada
   const entry = { generation, list };
   shared = entry;
   // A failed list is not cached: the next mount or refetch tries again.
-  list.then(migrateIdLinks, () => {
-    if (shared === entry) shared = null;
-  });
+  list.then(
+    (notes) => {
+      migrateIdLinks(notes);
+      repairSharedPaths(notes);
+    },
+    () => {
+      if (shared === entry) shared = null;
+    },
+  );
   return list;
 }
 
@@ -158,6 +164,30 @@ function migrateIdLinks(notes: ReadonlyArray<NoteMetadata>): void {
     (wrote) => {
       run.state = wrote ? "idle" : "done";
       if (wrote) for (const noteId of planned.keys()) scheduleReconcile(noteId);
+    },
+    (err: unknown) => {
+      run.state = err instanceof TransportLockedError ? "idle" : "done";
+    },
+  );
+}
+
+/**
+ * Two tabs or devices can each pass the taken check and save one path; the
+ * vault mends that once a list of it has landed: the oldest note keeps the
+ * path and each later one takes the next free name. Planned again against the
+ * notes as they are, so two tabs running it write once. Run at most once per
+ * unlock unless it wrote, in case another clash arrived while it ran.
+ */
+let sharedPaths: { state: "idle" | "running" | "done" } = { state: "idle" };
+
+function repairSharedPaths(notes: ReadonlyArray<NoteMetadata>): void {
+  if (sharedPaths.state !== "idle" || !hasSharedPaths(notes)) return;
+  const run = sharedPaths;
+  run.state = "running";
+  transport.notes.repairDuplicatePaths().then(
+    (wrote) => {
+      run.state = wrote ? "idle" : "done";
+      if (wrote) scheduleReconcile(null);
     },
     (err: unknown) => {
       run.state = err instanceof TransportLockedError ? "idle" : "done";
@@ -362,6 +392,7 @@ export function refetchNotes(): void {
 export function resetNotesStore(): void {
   shared = null;
   idLinks = { state: "idle" };
+  sharedPaths = { state: "idle" };
   setEnabled(false);
   setRefetchTrigger(0);
   setOverlay(new Map());

@@ -440,6 +440,39 @@ export function holdNotesPrivate(
 }
 
 /**
+ * Notes that shared a path and were given new names, with the rest left where
+ * they are: each takes the level the path's own note rule gave it, whatever
+ * that level, so a renamed note is never more open than it was. The rule stays
+ * at the old path while a live note is still there, and moves when none is.
+ * Destination wins: a rule already at the new path is kept.
+ */
+export function carryNoteRules(
+  rules: ReadonlyArray<FolderSetting>,
+  notes: ReadonlyArray<PlanNote>,
+  renamed: ReadonlyMap<string, string>,
+): ReadonlyArray<FolderSetting> {
+  const staying = new Set(
+    notes.flatMap((n) => (live(n) && n.path !== null && !renamed.has(n.note_id) ? [n.path] : [])),
+  );
+  let next = rules;
+  for (const n of notes) {
+    const to = renamed.get(n.note_id);
+    if (to === undefined || n.path === null || !live(n)) continue;
+    const own = rules.find((r) => r.kind === "file" && r.folder_path === n.path);
+    if (!own || next.some((r) => r.folder_path === to)) continue;
+    next = [...next, { ...own, folder_path: to }];
+  }
+  const orphaned = new Set(
+    notes.flatMap((n) =>
+      renamed.has(n.note_id) && n.path !== null && !staying.has(n.path) ? [n.path] : [],
+    ),
+  );
+  return orphaned.size > 0
+    ? next.filter((r) => !(r.kind === "file" && orphaned.has(r.folder_path)))
+    : next;
+}
+
+/**
  * Put back rules that were kept while their item was in the trash. Where the
  * path has a rule again, **that rule wins**: it was set about what is there
  * now.

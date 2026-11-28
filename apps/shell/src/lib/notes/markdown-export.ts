@@ -3,6 +3,7 @@ import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import type { Frontmatter, FrontmatterValue } from "@/lib/api/types";
 import { IMPORT_RAW_KEY } from "@/lib/notes/frontmatter-yaml";
 import { frontmatterLinks } from "@/lib/notes/links";
+import { firstFreePath, TakenPaths } from "@/lib/notes/paths";
 
 /**
  * Client-side export: notes -> a markdown-per-note set (YAML frontmatter + body
@@ -35,6 +36,10 @@ export type ExportManifest = {
 };
 
 export type ExportFile = { readonly path: string; readonly text: string };
+
+/** A note written under another name than its own, because an earlier note in
+ *  the export already had its path. */
+export type ExportRename = { readonly id: string; readonly from: string; readonly to: string };
 
 /** Rebuild a note's export frontmatter object from its stored frontmatter:
  *  expand `_import_raw` and drop internal keys. Everything else, links
@@ -90,33 +95,57 @@ export function noteToMarkdown(note: ExportNote): string {
   return `---\n${yaml}---\n${note.body}`;
 }
 
-/** Build the export files + manifest for a set of notes. */
+/**
+ * Build the export files + manifest for a set of notes. Every note is written:
+ * where two share a path (compared ignoring case, as links and most file
+ * systems compare them), the first keeps it and each later one is written
+ * under the next free name, in the files and the manifest alike, and listed in
+ * `renamed`. Callers pass the oldest note first, so it is the one that keeps
+ * its path, as it does when a vault is repaired on opening.
+ */
 export function exportNotes(notes: ReadonlyArray<ExportNote>): {
   files: ReadonlyArray<ExportFile>;
   manifest: ExportManifest;
+  renamed: ReadonlyArray<ExportRename>;
 } {
   const files: ExportFile[] = [];
   const entries: ManifestEntry[] = [];
+  const renamed: ExportRename[] = [];
+  // Every path in the export is held from the start, so an extra is never
+  // named after a note that comes later.
+  const taken = new TakenPaths(notes.map((n) => n.path));
+  const written = new TakenPaths();
   for (const note of notes) {
-    files.push({ path: `${note.path}.md`, text: noteToMarkdown(note) });
+    let path = note.path;
+    if (written.has(path)) {
+      path = firstFreePath(path, taken);
+      taken.add(path);
+      renamed.push({ id: note.id, from: note.path, to: path });
+    }
+    written.add(path);
+    files.push({ path: `${path}.md`, text: noteToMarkdown(note) });
     const refs: Record<string, string | ReadonlyArray<string>> = {};
     for (const { key } of frontmatterLinks(note.frontmatter)) {
       const value = note.frontmatter[key];
       if (value != null) refs[key] = Array.isArray(value) ? value.map(String) : String(value);
     }
-    entries.push({ id: note.id, path: note.path, refs });
+    entries.push({ id: note.id, path, refs });
   }
-  return { files, manifest: { version: 1, notes: entries } };
+  return { files, manifest: { version: 1, notes: entries }, renamed };
 }
 
-/** Zip the export files + manifest.json into a single archive. */
-export function zipExport(notes: ReadonlyArray<ExportNote>): Uint8Array {
-  const { files, manifest } = exportNotes(notes);
+/** Zip the export files + manifest.json into a single archive, with the notes
+ *  written under another name (see `exportNotes`). */
+export function zipExport(notes: ReadonlyArray<ExportNote>): {
+  zip: Uint8Array;
+  renamed: ReadonlyArray<ExportRename>;
+} {
+  const { files, manifest, renamed } = exportNotes(notes);
   const enc = new TextEncoder();
   const archive: Record<string, Uint8Array> = {};
   for (const file of files) archive[file.path] = enc.encode(file.text);
   archive["manifest.json"] = enc.encode(JSON.stringify(manifest, null, 2));
-  return zipSync(archive);
+  return { zip: zipSync(archive), renamed };
 }
 
 /** Turn an export manifest into the sourcePath -> id map applyImport wants for

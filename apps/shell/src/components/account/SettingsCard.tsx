@@ -87,7 +87,7 @@ export function SettingMessage(props: {
   return (
     <p
       role={props.tone === "error" ? "alert" : "status"}
-      class={`m-0 font-sans text-caption ${props.tone === "error" ? "text-danger" : "text-fg-secondary"}`}
+      class={`m-0 break-words font-sans text-caption ${props.tone === "error" ? "text-danger" : "text-fg-secondary"}`}
     >
       {props.children}
     </p>

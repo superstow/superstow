@@ -7,6 +7,7 @@ import {
   type ImportPlan,
   type PlannedNote,
 } from "@/lib/notes/markdown-import";
+import { nextFreePath, TakenPaths } from "@/lib/notes/paths";
 import type { CreateAttempt } from "@/lib/transport/types";
 
 /**
@@ -62,6 +63,13 @@ export type ImportApplyDeps = {
    * notes and the ones the manifest matched are known.
    */
   readonly listVault?: () => Promise<ReadonlyArray<LinkNote>>;
+  /**
+   * The paths of the live notes in the vault before the run, read once as it
+   * starts. A note whose path one of them has, compared ignoring case, is made
+   * under the next free name instead. Absent, or failing, only the clashes
+   * within this run are seen; the vault mends any other when it next opens.
+   */
+  readonly existingPaths?: () => Promise<Iterable<string | null>>;
   /** sourcePath -> existing note id, from a prior export manifest. */
   readonly manifest?: ReadonlyMap<string, string>;
   /**
@@ -122,7 +130,13 @@ export type ImportResult = {
   /** Files the plan left out before the run (a size or name that can't be
    *  stored), carried over so the result does not forget them. */
   readonly notImported: number;
+  /** Notes made under the next free name, because a note already had the
+   *  path: the file as it was named in the import, and where it went. */
+  readonly renamed: ReadonlyArray<ImportRename>;
 };
+
+/** A note this run made under another name than its file gave. */
+export type ImportRename = { readonly path: string; readonly as: string };
 
 /** The link targets under one frontmatter key on one note. */
 export type RefTargets = {
@@ -190,6 +204,26 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
     }
   }
 
+  // The paths already taken: the vault's live notes, then each note this run
+  // makes. Read inside the run so a wait for the network covers it too.
+  const taken = new TakenPaths();
+  if (deps.existingPaths) {
+    try {
+      const existing = deps.existingPaths;
+      for (const path of await persist(() => existing())) if (path) taken.add(path);
+    } catch (err) {
+      if (err instanceof StoppedMidway) brokeOff = true;
+      // Otherwise only this run's own clashes are seen; the vault mends the
+      // rest when it next opens.
+    }
+  }
+  // Every path the import names, held from the start: a note that has to take
+  // another name never takes one a later file has, which clashed with nothing.
+  const named = new TakenPaths(plan.notes.map((n) => n.path));
+  // Where each note this run made landed, by source path.
+  const landedAt = new Map<string, string>();
+  const renamed: ImportRename[] = [];
+
   // Write every note, filed, and record the id the store assigned.
   const createdHere = new Set<string>();
   for (const note of plan.notes) {
@@ -203,11 +237,14 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
       continue;
     }
     const attempt: CreateAttempt = {};
+    const path = taken.has(note.path)
+      ? nextFreePath(note.path, (p) => taken.has(p) || named.has(p))
+      : note.path;
     try {
       const noteId = await persist(() =>
         deps.createNote({
           body: note.body,
-          path: note.path,
+          path,
           frontmatter: note.frontmatter,
           attempt,
         }),
@@ -215,6 +252,9 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
       idBySource.set(note.sourcePath, noteId);
       createdHere.add(note.sourcePath);
       created++;
+      taken.add(path);
+      landedAt.set(note.sourcePath, path);
+      if (path !== note.path) renamed.push({ path: note.sourcePath, as: path });
     } catch (err) {
       if (err instanceof StoppedMidway) {
         failures.push({ path: note.sourcePath, message: UNCONFIRMED_MESSAGE });
@@ -234,8 +274,10 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
   const known = new Map<string, LinkNote>();
   for (const note of plan.notes) {
     const noteId = idBySource.get(note.sourcePath);
-    if (noteId !== undefined)
-      known.set(noteId, { note_id: noteId, path: note.path, deleted_at: null });
+    if (noteId !== undefined) {
+      const path = landedAt.get(note.sourcePath) ?? note.path;
+      known.set(noteId, { note_id: noteId, path, deleted_at: null });
+    }
   }
   if (deps.listVault && !deps.signal?.aborted) {
     try {
@@ -252,8 +294,9 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
     if (!createdHere.has(note.sourcePath)) continue;
     if (hasUnmodeledFrontmatter(note)) notesWithRaw++;
     const missing = new Map<string, string[]>();
+    const from = landedAt.get(note.sourcePath) ?? note.path;
     for (const { key, link } of frontmatterLinks(note.frontmatter)) {
-      if (resolveLink(link.target, note.path, index)) {
+      if (resolveLink(link.target, from, index)) {
         refsResolved++;
         continue;
       }
@@ -276,6 +319,7 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
     unresolvedRefs,
     notesWithRaw,
     notImported: plan.stats.notImported,
+    renamed,
   };
 }
 

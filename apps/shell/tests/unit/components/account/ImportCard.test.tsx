@@ -289,6 +289,29 @@ describe("ImportCard result advisory", () => {
    * A box that says "worth a glance" over an empty list is noise. With nothing
    * to flag, neither stage shows the advisory.
    */
+  it("names a note the vault already had the path of with the next free name, and says so", async () => {
+    await transport.notes.createNote({ body: "mine", path: "vault/Clash" });
+    const { container } = render(() => <ImportCard />);
+    const input = container.querySelector("input[type=file]") as HTMLInputElement;
+    Object.defineProperty(input, "files", {
+      value: [mdFile("vault/clash.md", "theirs"), mdFile("vault/fresh.md", "new")],
+      configurable: true,
+    });
+    fireEvent.change(input);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Import 2 notes$/ })).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Import 2 notes$/ }));
+    await waitFor(() => expect(screen.getByText("Import complete")).toBeInTheDocument(), {
+      timeout: 8000,
+    });
+    const renamed = screen.getByTestId("import-renamed");
+    expect(renamed).toHaveTextContent("vault/clash.md");
+    expect(renamed).toHaveTextContent('Imported as "vault/clash 2".');
+    const paths = (await transport.notes.list()).map((n) => n.path);
+    expect(paths).toEqual(expect.arrayContaining(["vault/Clash", "vault/clash 2", "vault/fresh"]));
+  }, 15000);
+
   it("shows no advisory when there is nothing to flag", async () => {
     const { container } = render(() => <ImportCard />);
     await toPreview(container, 2);
@@ -373,8 +396,14 @@ describe("ImportCard result advisory", () => {
    *  linked and has nothing to say about links. */
   it("says nothing about unset links when the import stops", async () => {
     const realCreate = transport.notes.createNote.bind(transport.notes);
+    // The first create waits for the stop, so the run is stopped mid-way
+    // however long it took to start.
+    let release = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
     const create = vi.spyOn(transport.notes, "createNote").mockImplementation(async (input) => {
-      await new Promise((r) => setTimeout(r, 30));
+      await held;
       return realCreate(input);
     });
 
@@ -397,6 +426,7 @@ describe("ImportCard result advisory", () => {
 
     await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    release();
 
     await waitFor(() => expect(screen.getByText("Import stopped")).toBeInTheDocument(), {
       timeout: 8000,

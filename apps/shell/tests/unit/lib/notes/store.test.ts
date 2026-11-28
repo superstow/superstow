@@ -294,6 +294,40 @@ describe("notes store - links by id become links by name", () => {
   });
 });
 
+describe("notes store - notes that share a path are mended on opening", () => {
+  it("renames the later of two notes at one path once the list lands, then stops", async () => {
+    const first = fakeStore.notes.get("note-002");
+    const later = fakeStore.notes.get("note-003");
+    if (!first?.path || !later) throw new Error("seed changed");
+    first.created_at = "2026-01-01T00:00:00Z";
+    later.created_at = "2026-02-01T00:00:00Z";
+    later.path = first.path.toUpperCase();
+    const repair = vi.spyOn(transport.notes, "repairDuplicatePaths");
+
+    const { store, dispose } = await loadedStore();
+    await vi.waitFor(
+      () =>
+        expect(store.allNotes().find((n) => n.note_id === "note-003")?.path).toBe(
+          `${first.path?.toUpperCase()} 2`,
+        ),
+      { timeout: 3000 },
+    );
+    expect(store.allNotes().find((n) => n.note_id === "note-002")?.path).toBe(first.path);
+    refetchNotes();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(repair).toHaveBeenCalledTimes(1);
+    dispose();
+  });
+
+  it("does nothing when every path is its own", async () => {
+    const repair = vi.spyOn(transport.notes, "repairDuplicatePaths");
+    const { dispose } = await loadedStore();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(repair).not.toHaveBeenCalled();
+    dispose();
+  });
+});
+
 describe("notes store - path changes keep links", () => {
   it("overlays the link rewrites a move causes, and takes them back on failure", async () => {
     const note = fakeStore.notes.get("note-002");

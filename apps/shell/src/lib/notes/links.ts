@@ -2,7 +2,7 @@ import type { Frontmatter, FrontmatterValue, NoteMetadata } from "@/lib/api/type
 import { type AccessRule, mayRead, resolveAccess } from "@/lib/folders/sharing";
 import { displayNameFromPath } from "@/lib/notes/display-name";
 import { IMPORT_RAW_KEY } from "@/lib/notes/frontmatter-yaml";
-import { parentFolder } from "@/lib/notes/paths";
+import { leafName, nextFreePath, parentFolder, TakenPaths } from "@/lib/notes/paths";
 
 /**
  * Links between notes, by name. A link is written `[[Name]]`, `[[folder/Name]]`,
@@ -238,6 +238,88 @@ export function takenPath(
 /** Why a note can't take `path`: another note is already there. */
 export function noteAlreadyThere(path: string): string {
   return `A note named "${displayNameFromPath(path) ?? path}" is already there.`;
+}
+
+/**
+ * Why a note named for it (by a person or an agent) can't be put at `path`:
+ * its name holds link syntax, or another live note in `notes` has the path,
+ * compared ignoring case. Null when it can. `noteId` is the note going there,
+ * which never clashes with itself.
+ */
+export function pathRefusal(
+  notes: ReadonlyArray<LinkNote>,
+  noteId: string,
+  path: string,
+): string | null {
+  const refused = nameRefusal(leafName(path));
+  if (refused) return refused;
+  const taken = takenPath(notes, new Map([[noteId, path]]));
+  return taken === null ? null : noteAlreadyThere(taken);
+}
+
+/**
+ * `path` if no live note in `notes` but `noteId` has it, else the next free
+ * name after it ("plan 2", "plan 3"), compared ignoring case. Never one in
+ * `also`: the paths a batch has handed out already.
+ */
+export function freePath(
+  notes: ReadonlyArray<LinkNote>,
+  path: string,
+  noteId: string | null = null,
+  also?: TakenPaths,
+): string {
+  const { byPath } = linkIndex(notes);
+  return nextFreePath(
+    path,
+    (p) =>
+      also?.has(p) === true ||
+      (byPath.get(p.toLowerCase())?.some((n) => n.note_id !== noteId) ?? false),
+  );
+}
+
+/** What the repair of shared paths needs to know of a note. */
+export type DatedNote = LinkNote & Pick<NoteMetadata, "created_at">;
+
+/**
+ * Where live notes that share a path (compared ignoring case) go so that none
+ * does: the oldest keeps it, by `created_at` then id, and each later one takes
+ * the next free name. Two tabs or devices can each pass the taken check and
+ * save one path; this mends it afterwards. Note id to new path; empty when no
+ * two share one.
+ */
+export function sharedPathRenames(notes: ReadonlyArray<DatedNote>): ReadonlyMap<string, string> {
+  const groups = new Map<string, Array<{ readonly note: DatedNote; readonly path: string }>>();
+  for (const note of notes) {
+    if (note.deleted_at !== null || !note.path) continue;
+    const key = note.path.toLowerCase();
+    const entry = { note, path: note.path };
+    const group = groups.get(key);
+    if (group) group.push(entry);
+    else groups.set(key, [entry]);
+  }
+  const out = new Map<string, string>();
+  const taken = new TakenPaths(groups.keys());
+  const isTaken = (p: string) => taken.has(p);
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const [, ...later] = [...group].sort(
+      (a, b) =>
+        a.note.created_at.localeCompare(b.note.created_at) ||
+        a.note.note_id.localeCompare(b.note.note_id),
+    );
+    for (const { note, path } of later) {
+      const next = nextFreePath(path, isTaken);
+      taken.add(next);
+      out.set(note.note_id, next);
+    }
+  }
+  return out;
+}
+
+/** Whether two live notes in `notes` share a path, compared ignoring case. */
+export function hasSharedPaths(notes: ReadonlyArray<LinkNote>): boolean {
+  for (const group of linkIndex(notes).byPath.values()) if (group.length > 1) return true;
+  return false;
 }
 
 /** Where a note sits for the tie-break: its path, or its name at the root. */

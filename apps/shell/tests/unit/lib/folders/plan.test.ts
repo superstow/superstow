@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Folder, FolderSetting } from "@/lib/api/types";
 import {
   accessChanges,
+  carryNoteRules,
   declareFolder,
   followNoteRename,
   moveRules,
@@ -425,5 +426,41 @@ describe("rulesForBridges", () => {
       rule("capture/journal", "private"),
       rule("work/plan", "shared", "file"),
     ]);
+  });
+});
+
+describe("carryNoteRules", () => {
+  it("copies the shared path's note rule to each renamed note, kept at the old path", () => {
+    const rules = [rule("work", "trusted"), rule("work/plan", "shared", "file")];
+    const notes = [note("a", "work/plan"), note("b", "work/plan")];
+    expect(carryNoteRules(rules, notes, new Map([["b", "work/plan 2"]]))).toEqual([
+      ...rules,
+      rule("work/plan 2", "shared", "file"),
+    ]);
+  });
+
+  it("moves the rule when no live note is left at the exact old path", () => {
+    // Rules match case exactly: the rule on "work/Plan" was only ever b's.
+    const rules = [rule("work", "trusted"), rule("work/Plan", "shared", "file")];
+    const notes = [note("a", "work/plan"), note("b", "work/Plan")];
+    expect(carryNoteRules(rules, notes, new Map([["b", "work/Plan 2"]]))).toEqual([
+      rule("work", "trusted"),
+      rule("work/Plan 2", "shared", "file"),
+    ]);
+  });
+
+  it("keeps a rule already at the new path, and leaves notes without a rule alone", () => {
+    const rules = [rule("work/plan", "shared", "file"), rule("work/plan 2", "private", "file")];
+    const notes = [note("a", "work/plan"), note("b", "work/plan"), note("c", "x")];
+    expect(
+      carryNoteRules(
+        rules,
+        notes,
+        new Map([
+          ["b", "work/plan 2"],
+          ["c", "x 2"],
+        ]),
+      ),
+    ).toEqual(rules);
   });
 });

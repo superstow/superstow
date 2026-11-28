@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   copyPath,
+  firstFreePath,
   isInSubtree,
   isUnderPath,
   leafName,
   moveNotePath,
   parentFolder,
   rewriteDescendantPath,
+  TakenPaths,
   withAncestors,
 } from "@/lib/notes/paths";
 
@@ -106,12 +108,29 @@ describe("isInSubtree", () => {
 
 describe("copyPath", () => {
   it("names the first copy plainly", () => {
-    expect(copyPath("a/plan", new Set(["a/plan"]))).toBe("a/plan copy");
+    expect(copyPath("a/plan", new TakenPaths(["a/plan"]))).toBe("a/plan copy");
   });
 
   it("numbers a copy whose plain name is taken, like a file manager", () => {
-    expect(copyPath("a/plan", new Set(["a/plan", "a/plan copy"]))).toBe("a/plan copy 2");
-    expect(copyPath("a/plan", new Set(["a/plan copy", "a/plan copy 2"]))).toBe("a/plan copy 3");
+    expect(copyPath("a/plan", new TakenPaths(["a/plan", "a/plan copy"]))).toBe("a/plan copy 2");
+    expect(copyPath("a/plan", new TakenPaths(["a/plan copy", "a/plan copy 2"]))).toBe(
+      "a/plan copy 3",
+    );
+  });
+});
+
+describe("firstFreePath", () => {
+  it("keeps a free path as it is", () => {
+    expect(firstFreePath("a/Plan", new TakenPaths(["a/other"]))).toBe("a/Plan");
+  });
+
+  it("counts a path taken whatever its case, the way links match it", () => {
+    expect(firstFreePath("a/Plan", new TakenPaths(["a/plan"]))).toBe("a/Plan 2");
+    expect(firstFreePath("a/Plan", new TakenPaths(["A/PLAN", "a/plan 2"]))).toBe("a/Plan 3");
+  });
+
+  it("names a copy past a taken copy of another case", () => {
+    expect(copyPath("a/plan", new TakenPaths(["a/plan", "a/Plan Copy"]))).toBe("a/plan copy 2");
   });
 });
 

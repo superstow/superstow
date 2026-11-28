@@ -67,4 +67,32 @@ describe("ExportCard", () => {
     await screen.findByText(/still loading/);
     expect(URL.createObjectURL).not.toHaveBeenCalled();
   });
+
+  it("says which notes it wrote under another name because they shared a path", async () => {
+    await transport.notes.createNote({ body: "one", path: "dupes/plan" });
+    await transport.notes.createNote({ body: "two", path: "dupes/Plan" });
+    render(() => <ExportCard />);
+    enableNotesOnClient();
+    refetchNotes();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    click();
+    await screen.findByText(
+      /One note had the same name as another note in the same place, so it was saved as "dupes\/Plan 2"\./,
+    );
+    expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+  });
+
+  it("names the first three it wrote under another name, and counts the rest", async () => {
+    for (const body of ["1", "2", "3", "4", "5"]) {
+      await transport.notes.createNote({ body, path: "plan" });
+    }
+    render(() => <ExportCard />);
+    enableNotesOnClient();
+    refetchNotes();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    click();
+    await screen.findByText(
+      /4 notes had the same name as another note in the same place, so they were saved as "plan 2", "plan 3", "plan 4" and 1 more\./,
+    );
+  });
 });
