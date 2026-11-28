@@ -1,6 +1,7 @@
 import { A, useNavigate } from "@solidjs/router";
 import { createSignal, Show } from "solid-js";
 import { NoteTabs } from "@/components/chrome/NoteTabs";
+import { NoticesButton } from "@/components/chrome/NoticesButton";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { BrandLockup } from "@/components/primitives/BrandLockup";
 import { createToastStack, ToastStack } from "@/components/primitives/Toast";
@@ -13,7 +14,7 @@ import { WORKSPACE_HOME } from "@/lib/routes";
  * The bar across the top of the workspace, above the explorer and the page.
  * Left to right: the wordmark and the explorer toggle (in a slot as wide as
  * the explorer while it is open), the open-note tabs and a new-note button,
- * then the command palette's box, the review queue entry, the note's save status
+ * then the command palette's box, the notices, the review queue entry, the note's save status
  * (portalled in by the editor) and the frontmatter toggle.
  */
 export function TopBar(props: {
@@ -96,6 +97,7 @@ export function TopBar(props: {
           <span class="topbar-cmdk__label">Search or run a command</span>
           <kbd>{displayCombo("Mod+k")}</kbd>
         </button>
+        <NoticesButton />
         {/* Always here once the count is known, so the queue has a steady
             place: a link while notes wait, a disabled button when none do. */}
         <Show when={pending() !== null}>

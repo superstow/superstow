@@ -9,7 +9,7 @@ import { subscribe as mockSubscribe } from "./bus";
 import type { Realtime, RealtimeBackend } from "./types";
 import { vaultChangesHeard, wsBackend } from "./websocket";
 
-export type { Realtime, RealtimeBackend, WsEventHandler } from "./types";
+export type { Delivery, Realtime, RealtimeBackend, WsEventHandler } from "./types";
 
 /** Compose a `Realtime` over a backend, and what it says of vault changes
  *  heard. One that cannot say answers null: whoever asks reads again. */

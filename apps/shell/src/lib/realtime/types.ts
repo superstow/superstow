@@ -11,7 +11,15 @@
 
 import type { WsEvent } from "@/lib/api/types";
 
-export type WsEventHandler = (event: WsEvent) => void;
+/** How an event reached this tab. */
+export interface Delivery {
+  /** True for an event the connection replayed on a fresh start: history this
+   *  tab is catching up on, not something that just happened. A reconnect's
+   *  replay is not history: it is what this tab missed while away. */
+  readonly history: boolean;
+}
+
+export type WsEventHandler = (event: WsEvent, delivery: Delivery) => void;
 
 /**
  * The swappable channel a `Realtime` composes: given a handler, it opens a

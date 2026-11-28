@@ -634,8 +634,14 @@ export type McpPairing = {
 /* ─────────────────────── WebSocket events ─────────────────────── */
 
 export type WsEvent =
-  | { readonly type: "proposal.created"; readonly proposal: Proposal }
-  | { readonly type: "proposal.resolved"; readonly proposal: Proposal }
+  // `bridge_id` is present when a bridge caused the event (a proposal it sent,
+  // or a change it saved to a trusted note), absent for a person's own accept,
+  // reject or undo. A bridge's event carries only the proposal's id and status.
+  | { readonly type: "proposal.created"; readonly proposal: Proposal; readonly bridge_id?: string }
+  | { readonly type: "proposal.resolved"; readonly proposal: Proposal; readonly bridge_id?: string }
+  // A bridge was approved or disconnected, from another tab or device.
+  | { readonly type: "bridge.connected"; readonly bridge_id: string }
+  | { readonly type: "bridge.disconnected"; readonly bridge_id: string }
   // `snapshot_id` is present for body/snapshot writes; absent for
   // metadata-only writes (frontmatter / structure / path / type), which now
   // also emit `note.updated`. No consumer reads it.
