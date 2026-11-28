@@ -293,11 +293,11 @@ export function Pricing() {
         <div class="flex flex-col">
           <For each={SELF ? [...FAQ, ...SELF_HOSTING_FAQ] : FAQ}>
             {(item) => (
-              <details class="border-t border-hairline-2 py-4 group">
-                <summary class="cursor-pointer font-sans text-body text-fg list-none flex justify-between gap-4 rounded-sm focus-ring">
-                  {item.q}
+              <details class="site-faq border-t border-hairline-2 py-4 group">
+                <summary class="cursor-pointer font-sans text-body text-fg list-none flex justify-between items-start gap-4 rounded-sm focus-ring">
+                  <span class="flex-1 min-w-0 text-left">{item.q}</span>
                   <span
-                    class="i-iconoir-nav-arrow-down icon-md text-fg-tertiary transition-transform group-open:rotate-180"
+                    class="i-iconoir-nav-arrow-down icon-md shrink-0 text-fg-tertiary transition-transform group-open:rotate-180"
                     aria-hidden="true"
                   />
                 </summary>
