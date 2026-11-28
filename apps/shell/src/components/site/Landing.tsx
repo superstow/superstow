@@ -3,15 +3,25 @@ import { For, Show } from "solid-js";
 import { ConnectAgentGuide } from "@/components/account/ConnectAgentGuide";
 import { LinkButton } from "@/components/primitives/Button";
 import { cheapestDuration, PLANS, perMonth, SELF_HOSTED } from "@/lib/billing/plans";
+import { BRIDGE_PUBLISHED } from "@/lib/bridges/setup";
 import { SITE } from "@/lib/site/config";
+import { SOURCE_PUBLIC } from "@/lib/site/source";
 import { LandingStory } from "./landing/LandingStory";
+import { PrivateBetaLine } from "./PrivateBeta";
 import { PointGrid, Section } from "./Section";
 import { WorksWith } from "./WorksWith";
+
+/** The plans beside each other; self-hosting only once the source is out. */
+const PLAN_CARDS = SOURCE_PUBLIC ? [PLANS.free, PLANS.paid, SELF_HOSTED] : [PLANS.free, PLANS.paid];
 
 const STEPS = [
   {
     title: "1. Add Superstow to your app",
-    body: "In Claude Desktop, paste a short setup into its settings. In a coding agent, paste one line. Either way, it starts a small bridge on your computer.",
+    // How it works, not a step to take now: until the bridge is on npm the
+    // setup goes to invited users, and the landing shows none.
+    body: BRIDGE_PUBLISHED
+      ? "In Claude Desktop, paste a short setup into its settings. In a coding agent, paste one line. Either way, it starts a small bridge on your computer."
+      : "Claude Desktop takes a short setup in its settings, a coding agent one line. Either way, the app starts a small bridge on your computer. Invited users get setup details by email.",
   },
   {
     title: "2. Approve the code",
@@ -34,7 +44,7 @@ const SIMPLE = [
   },
   {
     title: "Bring your vault",
-    body: "Import a folder of markdown notes as it is: YAML frontmatter and all, kept exactly. Export everything as markdown whenever you like.",
+    body: "Import a folder of markdown notes as it is, YAML frontmatter and links included. Frontmatter the app can't store as fields is kept aside and comes back when you export. Export everything as markdown whenever you like.",
   },
   {
     title: "Three levels, one control",
@@ -56,9 +66,11 @@ export function Landing() {
       >
         <PointGrid items={STEPS} />
         <WorksWith />
-        <div class="mt-12">
-          <ConnectAgentGuide layout="split" />
-        </div>
+        <Show when={BRIDGE_PUBLISHED}>
+          <div class="mt-12">
+            <ConnectAgentGuide layout="split" />
+          </div>
+        </Show>
       </Section>
 
       <Section
@@ -83,8 +95,10 @@ export function Landing() {
         eyebrow="Pricing"
         title="Free to use. Pay for room and for trusted agents, never for privacy."
       >
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
-          <For each={[PLANS.free, PLANS.paid, SELF_HOSTED]}>
+        <div
+          class={`grid grid-cols-1 gap-6 ${PLAN_CARDS.length === 3 ? "md:grid-cols-3" : "md:grid-cols-2"}`}
+        >
+          <For each={PLAN_CARDS}>
             {(plan) => (
               <div class="border border-hairline-2 rounded-lg p-6 flex flex-col gap-3">
                 <span class="font-sans text-h3 text-fg">{plan.name}</span>
@@ -102,10 +116,9 @@ export function Landing() {
       </Section>
 
       <Section title="Start with one folder.">
-        <div class="flex flex-wrap gap-3">
-          <LinkButton href="/signup" size="lg">
-            Start free
-          </LinkButton>
+        <div class="flex flex-wrap items-center gap-3">
+          <PrivateBetaLine />
+          {/* Null until the source is public (see `SOURCE_PUBLIC`). */}
           <Show when={SITE.sourceUrl}>
             {(url) => (
               <LinkButton href={url()} external size="lg" variant="ghost">

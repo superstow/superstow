@@ -1,8 +1,9 @@
 import { A } from "@solidjs/router";
 import { createSignal, For, lazy, onCleanup, onMount, Show, Suspense } from "solid-js";
-import { LinkButton } from "@/components/primitives/Button";
 import { createDemoVault, type DemoVault } from "@/components/site/demo/demo-store";
-import { clientSetups } from "@/lib/bridges/setup";
+import { BRIDGE_PUBLISHED, clientSetups } from "@/lib/bridges/setup";
+import { SOURCE_PUBLIC } from "@/lib/site/source";
+import { PrivateBetaLine } from "../PrivateBeta";
 import { HeroDrum } from "./HeroDrum";
 import { observeNear, observeScrollStep } from "./scroll-step";
 import { LANDING_STEPS, type LandingStep, prefersReducedMotion } from "./steps";
@@ -138,8 +139,12 @@ function Hero() {
         write.
       </p>
       <div class="flex flex-wrap items-center gap-x-6 gap-y-3 mt-8 md:mt-10">
-        <StartFree />
-        <span class="font-mono text-[11px] text-fg-tertiary">Open source. No email needed.</span>
+        <PrivateBetaLine />
+        <span class="font-mono text-[11px] text-fg-tertiary">
+          {SOURCE_PUBLIC
+            ? "Open source. No email needed."
+            : "No email needed. The code will be published under the AGPL at public launch."}
+        </span>
       </div>
       <p
         class="flex items-center gap-2 mt-auto lg:mt-16 pt-8 mb-0 eyebrow-label"
@@ -152,16 +157,7 @@ function Hero() {
   );
 }
 
-function StartFree() {
-  return (
-    <LinkButton href="/signup" size="lg" class="gap-2">
-      Start free
-      <span class="i-iconoir-arrow-right icon-sm" aria-hidden="true" />
-    </LinkButton>
-  );
-}
-
-/** A step's words. The last one carries the way in. */
+/** A step's words. The last one carries the way on, to the security page. */
 function StepCopy(props: { readonly step: LandingStep; readonly last: boolean }) {
   return (
     <div class="flex flex-col justify-center flex-1">
@@ -172,12 +168,12 @@ function StepCopy(props: { readonly step: LandingStep; readonly last: boolean })
       <p class="font-sans text-h3 md:text-[1.3125rem] leading-[1.5] text-fg m-0 max-w-[36rem]">
         {props.step.copy}
       </p>
-      <Show when={props.step.command}>
+      {/* No command to copy until the bridge is on npm. */}
+      <Show when={props.step.command && BRIDGE_PUBLISHED}>
         <ConnectLine />
       </Show>
       <Show when={props.last}>
         <div class="flex flex-wrap items-center gap-x-6 gap-y-3 mt-10">
-          <StartFree />
           <A href="/security" class="font-sans text-ui text-fg-secondary">
             What the server can and cannot see
           </A>

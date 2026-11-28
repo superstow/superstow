@@ -1,8 +1,9 @@
 import { A } from "@solidjs/router";
 import { SITE } from "@/lib/site/config";
+import { SOURCE_PUBLIC } from "@/lib/site/source";
 import { Prose, Section } from "./Section";
 
-export const TERMS_UPDATED = "10 October 2026";
+export const TERMS_UPDATED = "28 November 2026";
 
 export function Terms() {
   return (
@@ -11,8 +12,10 @@ export function Terms() {
         <p>Last updated {TERMS_UPDATED}.</p>
         <p>
           These terms are between you and {SITE.operator}, who runs this Superstow service. Using it
-          means you accept them. Superstow's software is open source under the AGPL; these terms
-          cover the hosted service, not your rights to the code.
+          means you accept them.{" "}
+          {SOURCE_PUBLIC
+            ? "Superstow's software is open source under the AGPL; these terms cover the hosted service, not your rights to the code."
+            : "Superstow's code will be published under the AGPL at public launch; these terms cover the hosted service, not rights to the code."}
         </p>
 
         <h2>Your account</h2>
@@ -21,7 +24,7 @@ export function Terms() {
             Your account number and passphrase are the only way in. Keep them safe. We cannot reset
             your passphrase or recover your notes without it, because we never hold your key.
           </li>
-          <li>You must be old enough to agree to these terms where you live.</li>
+          <li>You must be at least 16 years old to use Superstow.</li>
         </ul>
 
         <h2>Your content</h2>
@@ -45,13 +48,15 @@ export function Terms() {
             is bought up front, adds more room and agents, and does not renew by itself.
           </li>
           <li>
-            Payments are taken by Dodo Payments, our merchant of record, under their terms. Refunds
-            are made through Dodo Payments; where the law gives you a right to withdraw from a
-            purchase, you have it.
+            Payments are taken by Dodo Payments, our merchant of record, under their terms. You can
+            have a full refund of any purchase within 14 days of buying it, as the{" "}
+            <A href="/refunds">refund policy</A> sets out; where the law gives you a further right
+            to withdraw from a purchase, you have it.
           </li>
           <li>
-            When paid time ends, the account goes back to the free plan. Nothing is deleted because
-            time ran out.
+            When paid time ends, the account goes back to the free plan and its limits. Your notes
+            stay, but as on the free plan, earlier versions of a note older than 30 days are
+            removed; each note's latest version is kept.
           </li>
         </ul>
 

@@ -1,0 +1,225 @@
+/**
+ * The public site while Superstow is in private beta: accounts are by invite,
+ * the source is not published yet and the bridge is not on npm. Nothing on
+ * the site may offer what a visitor cannot have today, and every page a
+ * payment reviewer looks for is one click from the footer.
+ *
+ * The flags are constants, so a test that needs the other value mocks the
+ * module before loading the pages fresh.
+ */
+
+import { render, screen, within } from "@solidjs/testing-library";
+import type { Component } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const SOURCE = "https://example.com/superstow";
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.doUnmock("@/lib/site/source");
+  vi.doUnmock("@/lib/bridges/setup");
+  vi.resetModules();
+});
+
+type PageName = "Landing" | "Pricing" | "About" | "Security" | "Terms" | "Privacy" | "Refunds";
+
+/** Loads the router and the site fresh (after any env stub or mock), then
+ *  renders `page` inside the site's frame. */
+async function renderSite(page: PageName | null) {
+  const { createMemoryHistory, MemoryRouter, Route } = await import("@solidjs/router");
+  const { SiteLayout } = await import("@/components/site/SiteLayout");
+  const pages: Record<PageName, () => Promise<Component>> = {
+    Landing: async () => (await import("@/components/site/Landing")).Landing,
+    Pricing: async () => (await import("@/components/site/Pricing")).Pricing,
+    About: async () => (await import("@/components/site/About")).About,
+    Security: async () => (await import("@/components/site/Security")).Security,
+    Terms: async () => (await import("@/components/site/Terms")).Terms,
+    Privacy: async () => (await import("@/components/site/Privacy")).Privacy,
+    Refunds: async () => (await import("@/routes/(site)/refunds")).default,
+  };
+  const Page: Component = page ? await pages[page]() : () => null;
+  const history = createMemoryHistory();
+  history.set({ value: "/" });
+  render(() => (
+    <MemoryRouter history={history}>
+      <Route
+        path="*"
+        component={() => (
+          <SiteLayout>
+            <Page />
+          </SiteLayout>
+        )}
+      />
+    </MemoryRouter>
+  ));
+}
+
+const main = () => screen.getByRole("main");
+const footer = () => screen.getByRole("navigation", { name: "Footer" });
+
+describe("private beta", () => {
+  it("marks the header and offers only Sign in", async () => {
+    await renderSite(null);
+    expect(within(screen.getByRole("banner")).getByText("Private beta")).toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: "Sign in" })[0]).toHaveAttribute("href", "/signin");
+    expect(screen.queryByRole("link", { name: /Start free/ })).toBeNull();
+  });
+
+  it.each([
+    "Landing",
+    "Pricing",
+  ] as const)("%s has no way to sign up, only the beta line", async (page) => {
+    await renderSite(page);
+    expect(screen.queryByRole("link", { name: /Start free/ })).toBeNull();
+    const signups = screen
+      .queryAllByRole("link")
+      .filter((a) => a.getAttribute("href")?.startsWith("/signup"));
+    expect(signups).toEqual([]);
+    expect(within(main()).getAllByText("Superstow is in private beta.").length).toBeGreaterThan(0);
+  });
+});
+
+describe("the footer", () => {
+  it("links every page a careful reader or a payment reviewer looks for", async () => {
+    await renderSite(null);
+    for (const [name, href] of [
+      ["Pricing", "/pricing"],
+      ["Terms", "/terms"],
+      ["Privacy", "/privacy"],
+      ["Refunds", "/refunds"],
+      ["Contact", "mailto:support@superstow.com"],
+    ]) {
+      expect(within(footer()).getByRole("link", { name })).toHaveAttribute("href", href);
+    }
+  });
+});
+
+describe("refunds", () => {
+  it("the route states the policy", async () => {
+    await renderSite("Refunds");
+    const page = main();
+    expect(
+      within(page).getByRole("heading", { name: "Refund and cancellation policy" }),
+    ).toBeInTheDocument();
+    expect(page).toHaveTextContent(/within 14 days of buying it/);
+    expect(within(page).getAllByRole("link", { name: "support@superstow.com" })[0]).toHaveAttribute(
+      "href",
+      "mailto:support@superstow.com",
+    );
+    expect(page).toHaveTextContent(/Dodo Payments, the merchant of record/);
+    expect(page).toHaveTextContent(/3 to 15 business days/);
+    expect(page).toHaveTextContent(/where the law gives you a right to one/);
+    expect(page).toHaveTextContent(/nothing to cancel/);
+    expect(page).toHaveTextContent(/Partial refunds are not offered/);
+    expect(document.title).toBe("Refunds and cancellation");
+  });
+
+  it.each(["Terms", "Pricing"] as const)("%s links to the refund policy", async (page) => {
+    await renderSite(page);
+    const links = within(main())
+      .getAllByRole("link")
+      .filter((a) => a.getAttribute("href") === "/refunds");
+    expect(links.length).toBeGreaterThan(0);
+  });
+});
+
+describe("while the source is private", () => {
+  it("never links to it, even when the build names it", async () => {
+    vi.stubEnv("VITE_SOURCE_URL", SOURCE);
+    await renderSite("Landing");
+    expect(within(footer()).queryByRole("link", { name: "Source" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Read the source" })).toBeNull();
+    expect(screen.queryAllByRole("link").some((a) => a.getAttribute("href") === SOURCE)).toBe(
+      false,
+    );
+  });
+
+  it("says the code will be published at public launch, not that it is open source", async () => {
+    await renderSite("Landing");
+    expect(document.body).not.toHaveTextContent(/Open source/i);
+    expect(screen.getByRole("contentinfo")).toHaveTextContent(
+      /code will be published under the AGPL at public launch/i,
+    );
+  });
+
+  it.each([
+    "About",
+    "Security",
+    "Terms",
+    "Pricing",
+  ] as const)("%s makes no open-source or self-hosting claim", async (page) => {
+    vi.stubEnv("VITE_SOURCE_URL", SOURCE);
+    await renderSite(page);
+    expect(main()).not.toHaveTextContent(/open source|self-host|own server/i);
+    expect(main()).not.toHaveTextContent(/source repository/i);
+  });
+
+  it.each(["Landing", "Pricing"] as const)("%s leaves out the self-hosted plan", async (page) => {
+    await renderSite(page);
+    expect(screen.queryByText(/Self-hosted/)).toBeNull();
+  });
+
+  it("security reports go to the security address", async () => {
+    vi.stubEnv("VITE_SOURCE_URL", SOURCE);
+    await renderSite("Security");
+    expect(screen.getByRole("link", { name: "security@superstow.com" })).toHaveAttribute(
+      "href",
+      "mailto:security@superstow.com",
+    );
+  });
+
+  it("a security address set at build time still wins", async () => {
+    vi.stubEnv("VITE_SECURITY_URL", "https://example.com/report");
+    await renderSite("Security");
+    const report = screen
+      .getAllByRole("link")
+      .find((a) => a.getAttribute("href") === "https://example.com/report");
+    expect(report).toBeDefined();
+  });
+});
+
+describe("once the source is public", () => {
+  it("links it, offers self-hosting and the advisory form", async () => {
+    vi.doMock("@/lib/site/source", () => ({ SOURCE_PUBLIC: true }));
+    vi.stubEnv("VITE_SOURCE_URL", SOURCE);
+    await renderSite("Landing");
+    expect(within(footer()).getByRole("link", { name: "Source" })).toHaveAttribute("href", SOURCE);
+    expect(screen.getByRole("link", { name: "Read the source" })).toHaveAttribute("href", SOURCE);
+    expect(screen.getAllByText(/Self-hosted/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/Open source, AGPL/)).toBeInTheDocument();
+  });
+
+  it("security reports default to the repository's advisory form", async () => {
+    vi.doMock("@/lib/site/source", () => ({ SOURCE_PUBLIC: true }));
+    vi.stubEnv("VITE_SOURCE_URL", SOURCE);
+    await renderSite("Security");
+    expect(screen.getByRole("link", { name: "the advisory form" })).toHaveAttribute(
+      "href",
+      `${SOURCE}/security/advisories/new`,
+    );
+  });
+});
+
+describe("while the bridge is not on npm", () => {
+  it("the landing shows no setup to paste, and says invited users get it by email", async () => {
+    await renderSite("Landing");
+    expect(screen.queryByText(/claude mcp add superstow/)).toBeNull();
+    expect(screen.queryByTestId("connect-agent-snippet")).toBeNull();
+    expect(screen.queryByRole("radio", { name: "Codex" })).toBeNull();
+    // The connect steps say how it works, without telling anyone to paste now.
+    const agents = screen.getByRole("region", { name: "Connect the app you already use." });
+    const steps = within(agents).getAllByRole("list")[0] as HTMLElement;
+    expect(steps).not.toHaveTextContent(/\bpaste\b/i);
+    expect(steps).toHaveTextContent(/Invited users get setup details by email/);
+  });
+
+  it("once published, the landing shows the setup and the one line", async () => {
+    vi.doMock("@/lib/bridges/setup", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("@/lib/bridges/setup")>()),
+      BRIDGE_PUBLISHED: true,
+    }));
+    await renderSite("Landing");
+    expect(screen.getAllByText(/claude mcp add superstow/).length).toBeGreaterThan(0);
+    expect(screen.getByTestId("connect-agent-snippet")).toBeInTheDocument();
+  });
+});

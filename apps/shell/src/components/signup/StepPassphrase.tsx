@@ -31,9 +31,6 @@ export function StepPassphrase(props: Props) {
   // again (which would orphan it), and the passphrase is locked: the account's
   // login hash was made from it, so its key must be wrapped under the same one.
   const [pending, setPending] = createSignal<PendingAccount | null>(null);
-  // Shown once the server says sign-ups need an invite: someone who arrived
-  // without the invite link can still type its code.
-  const [askInvite, setAskInvite] = createSignal(false);
 
   async function onPassphraseInput(value: string) {
     setState("passphrase", value);
@@ -94,7 +91,7 @@ export function StepPassphrase(props: Props) {
           "Your account was created, but its key could not be saved. Check your connection and press Continue to try again.",
         );
       } else if (err instanceof ApiErrorResponse) {
-        if (err.code === "invite_required") setAskInvite(true);
+        if (err.code === "invite_required") inviteField?.focus();
         setError(err.message);
       } else {
         setError("Couldn't create your account. Check your connection and try again.");
@@ -105,6 +102,7 @@ export function StepPassphrase(props: Props) {
   }
 
   const mismatch = () => state.confirm.length > 0 && state.confirm !== state.passphrase;
+  let inviteField: HTMLInputElement | undefined;
 
   return (
     <form
@@ -117,6 +115,36 @@ export function StepPassphrase(props: Props) {
         It encrypts your vault and you'll need it at every sign-in. At least 12 characters, and
         "fair" strength or better.
       </StepHeader>
+
+      {/* Accounts are by invite in the private beta: say so before anything is
+          typed, with the code's field ready. An invite link fills it in. */}
+      <div class="flex flex-col gap-2.5">
+        <p
+          id="signup-invite-note"
+          class="font-sans text-[13px] leading-relaxed text-fg-secondary m-0"
+        >
+          Superstow is in private beta, so signing up is invite-only. Enter the invite code you were
+          sent.
+        </p>
+        <Input
+          ref={(el: HTMLInputElement) => {
+            inviteField = el;
+          }}
+          filled
+          mono
+          id="signup-invite"
+          type="text"
+          aria-label="Invite code"
+          aria-describedby="signup-invite-note"
+          placeholder="Invite code"
+          class="text-[13px]"
+          value={state.inviteCode}
+          onInput={(e) => setState("inviteCode", (e.currentTarget as HTMLInputElement).value)}
+          autocapitalize="off"
+          autocomplete="off"
+          spellcheck={false}
+        />
+      </div>
 
       <div class="flex flex-col gap-2.5">
         <AuthPassphraseField
@@ -144,22 +172,6 @@ export function StepPassphrase(props: Props) {
         />
         <Show when={mismatch()}>
           <span class="px-0.5 font-sans text-caption text-danger">Passphrases don't match.</span>
-        </Show>
-        <Show when={askInvite()}>
-          <Input
-            filled
-            mono
-            id="signup-invite"
-            type="text"
-            aria-label="Invite code"
-            placeholder="Invite code"
-            class="text-[13px]"
-            value={state.inviteCode}
-            onInput={(e) => setState("inviteCode", (e.currentTarget as HTMLInputElement).value)}
-            autocapitalize="off"
-            autocomplete="off"
-            spellcheck={false}
-          />
         </Show>
       </div>
 
