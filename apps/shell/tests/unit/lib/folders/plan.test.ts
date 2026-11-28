@@ -256,6 +256,14 @@ describe("planFileUnfiled", () => {
     expect(plan.rules).toEqual([rule("Open", "shared"), rule("Open/Note 1111", "private", "file")]);
   });
 
+  it("holds them private in a trusted folder beside a private note of the same name", () => {
+    const pair = [rule("work", "trusted"), rule("work", "private", "file")];
+    for (const rules of [pair, [...pair].reverse()]) {
+      const plan = planFileUnfiled(unfiled, [folder("work")], rules, "work");
+      expect(plan.rules).toContainEqual(rule("work/Note 1111", "private", "file"));
+    }
+  });
+
   it("refuses a bad name", () => {
     expect(code(() => planFileUnfiled([], [], [], "../escape"))).toBe("invalid");
   });
@@ -309,6 +317,15 @@ describe("planMoveRules", () => {
     const plan = moving(rules, "a", "box/closed/a");
     expect(plan.effect).toBe("now-private");
     expect(plan.rules).not.toContainEqual(rule("box/closed/a", "shared"));
+  });
+
+  it("judges the folder moved into by its own rule, not a note rule on its name", () => {
+    const pair = [rule("open", "shared"), rule("open", "private", "file"), rule("a", "shared")];
+    for (const rules of [pair, [...pair].reverse()]) {
+      const plan = moving(rules, "a", "open/a");
+      expect(plan.effect).toBeNull();
+      expect(plan.rules).toContainEqual(rule("open/a", "shared"));
+    }
   });
 
   it("a private item stays private moved into something agents can read", () => {

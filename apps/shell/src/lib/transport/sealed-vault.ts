@@ -1608,7 +1608,7 @@ export function createSealedVault({
       // exception, or trusted to shared.
       const before = rulesFrom(seen.rules.value);
       const tellsMore = rulesForBridges(nextRules).some((r) =>
-        raises(resolveAccess(r.folder_path, before), r.access),
+        raises(resolveAccess(r.folder_path, before, r.kind), r.access),
       );
       // Under the shared key, so a bridge can tell where a new note may land
       // without review. Only the rules on shared and trusted folders, and the

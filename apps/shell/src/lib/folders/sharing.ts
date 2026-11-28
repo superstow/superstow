@@ -79,10 +79,19 @@ export function nearestRule(path: string, rules: ReadonlyArray<AccessRule>): Acc
  * The level at `path`. **Nearest covering rule wins**, in either direction. No
  * covering rule means private, and so does an unfiled note: the absence of a
  * decision is a refusal, never a permission.
+ *
+ * `kind` says what is at `path`. A note (the default) is decided by every
+ * rule, so a folder rule on its own key counts. A folder ignores note rules,
+ * which never reach past their own note: a note rule on the folder's name says
+ * nothing about the folder.
  */
-export function resolveAccess(path: string | null, rules: ReadonlyArray<AccessRule>): Access {
+export function resolveAccess(
+  path: string | null,
+  rules: ReadonlyArray<AccessRule>,
+  kind: RuleKind = "file",
+): Access {
   if (path === null) return "private";
-  return nearestRule(path, rules)?.access ?? "private";
+  return nearestOf(path, rules, notForRow(kind))?.access ?? "private";
 }
 
 /** Whether agents may read at this level. */

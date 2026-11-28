@@ -44,6 +44,22 @@ const rule = (folderPath: string, access: Access, kind: RuleKind = "folder"): Ac
   kind,
 });
 
+describe("resolveAccess for a folder", () => {
+  it("ignores a note rule on the folder's own name, in either order", () => {
+    const pair = [rule("work", "trusted"), rule("work", "private", "file")];
+    for (const rules of [pair, [...pair].reverse()]) {
+      expect(resolveAccess("work", rules, "folder")).toBe("trusted");
+      // The note at that key is still decided by both, the more private first.
+      expect(resolveAccess("work", rules)).toBe("private");
+    }
+  });
+
+  it("falls back to the folder's parent when only a note rule is on its name", () => {
+    const rules = [rule("box", "shared"), rule("box/work", "private", "file")];
+    expect(resolveAccess("box/work", rules, "folder")).toBe("shared");
+  });
+});
+
 describe("accessStateOf", () => {
   it("reports a row's own rule", () => {
     expect(accessStateOf("work", [rule("work", "trusted")])).toEqual({
