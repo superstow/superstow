@@ -524,8 +524,8 @@ export function planMoveRules(
   // Any path change, a rename or a move to the top level included: the new key
   // can have an open rule of its own.
   // A note's level is the one it was sealed with, which a folder rule on its
-  // own path decides too. A folder's ignores a note's rule on the folder's
-  // name, which says nothing of the folder.
+  // own path decides too. A folder's level ignores a note's rule on the
+  // folder's name, which says nothing of the folder.
   const before = resolveAccess(
     from,
     rulesFrom(
