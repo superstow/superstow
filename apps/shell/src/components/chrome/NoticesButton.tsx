@@ -70,7 +70,7 @@ function Notices() {
         onClick={toggle}
         aria-label={label()}
         aria-expanded={open()}
-        aria-controls={panelId}
+        aria-controls={open() ? panelId : undefined}
         title="Notices"
         data-testid="notices-button"
       >
@@ -90,7 +90,11 @@ function Notices() {
               <button
                 type="button"
                 class="notices-panel__clear focus-ring"
-                onClick={() => view.clear()}
+                onClick={() => {
+                  view.clear();
+                  // This button goes with the list; keep focus in the bar.
+                  button?.focus();
+                }}
               >
                 Clear
               </button>

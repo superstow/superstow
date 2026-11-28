@@ -157,6 +157,39 @@ describe("history and news", () => {
     expect(seen.at(-1)).toEqual({ type: "bridge.connected", history: false });
   });
 
+  it("delivers an event once when the replay and the live stream both carry it", () => {
+    const seen = listen();
+    latest().frame({ type: "vault.changed", event_id: 4 });
+    dropAndReconnect();
+    // Committed while the server was between subscribing and replaying.
+    latest().frame({ type: "proposal.created", bridge_id: "pair_a", event_id: 5, replayed: true });
+    latest().frame({ type: "proposal.created", bridge_id: "pair_a", event_id: 5 });
+    latest().frame({ type: "proposal.created", bridge_id: "pair_a", event_id: 6 });
+    expect(seen.map((e) => e.type)).toEqual([
+      "vault.changed",
+      "proposal.created",
+      "proposal.created",
+    ]);
+  });
+
+  it("delivers a live event below the cursor that the replay did not carry", () => {
+    const seen = listen();
+    latest().frame({ type: "vault.changed", event_id: 7, replayed: true });
+    // Committed late with an earlier id: never replayed, so it is new.
+    latest().frame({ type: "vault.changed", event_id: 6 });
+    expect(seen).toEqual([
+      { type: "vault.changed", history: true },
+      { type: "vault.changed", history: false },
+    ]);
+  });
+
+  it("treats a reconnect's replay as news even when the first connection heard nothing", () => {
+    const seen = listen();
+    dropAndReconnect();
+    latest().frame({ type: "proposal.created", bridge_id: "pair_a", event_id: 1, replayed: true });
+    expect(seen).toEqual([{ type: "proposal.created", history: false }]);
+  });
+
   it("passes on the bridge events", () => {
     const seen = listen();
     latest().frame({ type: "bridge.connected", bridge_id: "pair_a", event_id: 1 });

@@ -18,6 +18,10 @@
  * tab's own writes are not echoed back, but their ids are, as `cursor`
  * frames, so the resume point keeps up when this tab is the only writer.
  *
+ * The server listens for live events before it reads the replay, so an event
+ * committed in between comes twice, replayed and then live. The second copy
+ * is dropped: a subscriber that counts events would otherwise count it twice.
+ *
  * Authenticates with the session cookie
  * the server sets at login: a browser WebSocket cannot carry an Authorization
  * header.
@@ -77,9 +81,17 @@ let lastEventId = 0;
 /** Whether `ws` is open and has said hello: what it is sent from then on
  *  reaches the subscribers. */
 let live = false;
-/** Whether `ws` said hello from the start (no resume point), so the events it
- *  replays are history rather than what this tab missed. */
+/** Whether `ws` is the first connection since the subscribers' state was
+ *  last reset, so the events it replays are history rather than what this tab
+ *  missed. Not read off `lastEventId`: a first connection that heard nothing
+ *  leaves it at 0, and what its successor replays was still missed. */
 let freshStart = false;
+/** Whether a connection has said hello since the subscribers' state was last
+ *  reset. Cleared wherever `lastEventId` goes back to 0. */
+let started = false;
+/** The ids `ws` has replayed, so the live copy of one is not delivered again.
+ *  At most one replay's worth; emptied as each connection opens. */
+const replayedIds = new Set<number>();
 /** How many changes to the vault as a whole this tab has been told of: each
  *  `vault.changed`, each `resync`, and each connection opened, since a
  *  reconnect may have missed some that its replay has not delivered yet. Only
@@ -117,7 +129,9 @@ function connect(): void {
     retryCount = 0;
     // The server's `recv_hello` requires this frame before it streams events.
     helloClientId = clientIdStore.get();
-    freshStart = lastEventId === 0;
+    freshStart = !started;
+    started = true;
+    replayedIds.clear();
     socket.send(
       JSON.stringify({ type: "hello", since_event_id: lastEventId, client_id: helloClientId }),
     );
@@ -131,6 +145,7 @@ function connect(): void {
       // new one, replaying from the start: that covers this frame.
       reannouncing = true;
       lastEventId = 0;
+      started = false;
       socket.close(1000);
       return;
     }
@@ -138,7 +153,10 @@ function connect(): void {
       const raw: unknown = JSON.parse(ev.data as string);
       const frame = raw as { type?: unknown; event_id?: unknown; replayed?: unknown } | null;
       const id = frame?.event_id;
-      if (typeof id === "number" && Number.isSafeInteger(id) && id >= 0) {
+      const hasId = typeof id === "number" && Number.isSafeInteger(id) && id >= 0;
+      if (hasId) {
+        if (frame?.replayed === true) replayedIds.add(id);
+        else if (replayedIds.delete(id)) return; // already delivered, replayed
         // A resync names where to resume, even below the old cursor (a reset
         // database). Otherwise live events can arrive slightly out of id
         // order, so the cursor only moves forward and no frame is dropped
@@ -198,6 +216,8 @@ export const wsBackend: RealtimeBackend = (handler) => {
     helloClientId = null;
     reannouncing = false;
     lastEventId = 0;
+    started = false;
+    replayedIds.clear();
     socket?.close(1000);
   };
 };

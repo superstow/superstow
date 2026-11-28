@@ -67,7 +67,8 @@ export function noticeOf(event: WsEvent): NoticeEvent | null {
 /**
  * The list with one more event in it, newest first. An event of the same kind
  * from the same bridge within a burst of the last one grows that notice,
- * which comes back to the top unread; anything else starts a new one.
+ * which comes back to the top; anything else starts a new one. A notice
+ * already read does not grow, so a count is only ever of what is new.
  */
 export function addNotice(
   list: ReadonlyArray<Notice>,
@@ -77,7 +78,7 @@ export function addNotice(
   makeId: () => string,
 ): ReadonlyArray<Notice> {
   const index = list.findIndex(
-    (n) => n.kind === kind && n.bridgeId === bridgeId && now - n.at <= BURST_MS,
+    (n) => n.unread && n.kind === kind && n.bridgeId === bridgeId && now - n.at <= BURST_MS,
   );
   const grown: Notice =
     index === -1

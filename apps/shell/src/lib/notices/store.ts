@@ -85,6 +85,7 @@ export function useNotices(): NoticesView {
         unsubscribe?.();
         unsubscribe = null;
         setNotices([]);
+        setNames(new Map());
       }
     });
   });

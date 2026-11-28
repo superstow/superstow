@@ -14,11 +14,13 @@ import { _resetNoticesForTests, setNoticesEnabled } from "@/lib/notices/store";
 import { _resetPendingCountForTests } from "@/lib/proposals/pending-count";
 import { publish } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
-import { seed } from "../../../support/fake-transport";
+import { type FakePairing, seed, store } from "../../../support/fake-transport";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 import { createWorkspaceUi } from "../../../support/workspace-ui";
 
 beforeEach(async () => {
+  // Following a notice link scrolls to its hash, which jsdom cannot do.
+  vi.spyOn(window, "scrollTo").mockImplementation(() => {});
   localStorage.clear();
   sessionStore.signOut();
   seed();
@@ -104,9 +106,29 @@ describe("Notices", () => {
 
   it("names a bridge it learns of after loading the names", async () => {
     renderBar();
-    publish({ type: "bridge.connected", bridge_id: "pair-001" });
+    // The names are loaded once at mount; this bridge is approved after it.
+    await waitFor(() => expect(button()).toBeInTheDocument());
+    await Promise.resolve();
+    store.pairings.set("pair-002", {
+      ...(store.pairings.get("pair-001") as FakePairing),
+      pairing_id: "pair-002",
+      label: "dev-vps",
+    });
+    publish(proposed("prop_1", "pair-002"));
+    await waitFor(() => expect(button()).toHaveAccessibleName("Notices, 1 new"));
+    // The list is opened only once the name has arrived: opening it re-reads
+    // the names itself, which this test is not about.
+    await waitFor(() =>
+      expect(screen.getByTestId("notices-announce")).toHaveTextContent("1 proposal from dev-vps"),
+    );
+  });
+
+  it("points the bell at its list only while the list is open", async () => {
+    renderBar();
+    expect(button()).not.toHaveAttribute("aria-controls");
     fireEvent.click(button());
-    expect(await screen.findByText("Claude Code (dev) connected")).toBeInTheDocument();
+    const panel = await screen.findByTestId("notices-panel");
+    expect(button()).toHaveAttribute("aria-controls", panel.id);
   });
 
   it("shows no notices while they are turned off", async () => {
@@ -127,5 +149,7 @@ describe("Notices", () => {
     await screen.findByText(/1 proposal from/);
     fireEvent.click(screen.getByRole("button", { name: "Clear" }));
     expect(await screen.findByText("Nothing new from your agents.")).toBeInTheDocument();
+    // The Clear button is gone with the list, so focus goes back to the bell.
+    expect(document.activeElement).toBe(button());
   });
 });

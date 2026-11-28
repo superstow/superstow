@@ -90,7 +90,7 @@ async fn handle_socket(mut socket: WebSocket, auth: AuthContext, state: AppState
         Err(_) => return,
     };
     for row in replay {
-        let payload = replayed(&row.payload, row.event_id);
+        let payload = superstow_engine::events::replayed_with_event_id(&row.payload, row.event_id);
         if let Some(text) = prepare_for_client(&payload, &client_id) {
             if socket.send(Message::Text(text)).await.is_err() {
                 return;
@@ -99,22 +99,6 @@ async fn handle_socket(mut socket: WebSocket, auth: AuthContext, state: AppState
     }
 
     stream_live(socket, rx, client_id, state.ws_ping_interval).await;
-}
-
-/// `payload` as the ring replays it: with its `event_id`, as a live event
-/// carries, and marked `"replayed": true`, since it was sent from the ring at
-/// connect and not as it happened. A client that connected from the start
-/// reads such events as history it is catching up on, and does not announce
-/// them as new. A payload that is not a JSON object goes out unchanged.
-fn replayed(payload: &str, event_id: i64) -> String {
-    match serde_json::from_str::<Value>(payload) {
-        Ok(Value::Object(mut map)) => {
-            map.insert("event_id".into(), event_id.into());
-            map.insert("replayed".into(), Value::Bool(true));
-            Value::Object(map).to_string()
-        }
-        _ => payload.to_owned(),
-    }
 }
 
 async fn stream_live(

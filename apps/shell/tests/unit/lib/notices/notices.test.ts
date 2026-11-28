@@ -78,14 +78,24 @@ describe("addNotice", () => {
     ]);
   });
 
-  it("brings a grown notice back to the top, unread", () => {
+  it("brings a grown notice back to the top", () => {
     let list: ReadonlyArray<Notice> = [];
     list = addNotice(list, "proposal", "pair_a", 0, nextId);
     list = addNotice(list, "connected", "pair_b", 10, nextId);
-    list = list.map((n) => ({ ...n, unread: false }));
     list = addNotice(list, "proposal", "pair_a", 20, nextId);
     expect(list[0]).toMatchObject({ bridgeId: "pair_a", count: 2, unread: true });
-    expect(list[1]).toMatchObject({ bridgeId: "pair_b", unread: false });
+    expect(list[1]).toMatchObject({ bridgeId: "pair_b", count: 1 });
+  });
+
+  it("starts a new notice once the last one was read, so its count is only what is new", () => {
+    let list: ReadonlyArray<Notice> = [];
+    list = addNotice(list, "proposal", "pair_a", 0, nextId);
+    list = list.map((n) => ({ ...n, unread: false }));
+    list = addNotice(list, "proposal", "pair_a", 20, nextId);
+    expect(list.map((n) => [n.count, n.unread])).toEqual([
+      [1, true],
+      [1, false],
+    ]);
   });
 
   it("keeps the list short", () => {
