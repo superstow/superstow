@@ -13,15 +13,8 @@ export type ImportFailure = { readonly path: string; readonly message: string };
 /** A cause and how many failures it covers. */
 export type FailureGroup = { readonly reason: string; readonly count: number };
 
-/**
- * One clause of the summary: a lead ("1,708 failed") and its causes. Failed
- * notes and notes imported without their links are separate clauses, so the
- * "failed" count matches the card's Failed tile.
- */
+/** One clause of the summary: a lead ("1,708 failed") and its causes. */
 export type FailureClause = { readonly lead: string; readonly groups: FailureGroup[] };
-
-/** How `applyImport` marks a note that imported but whose links did not. */
-const LINKS_NOT_SET = "links not set: ";
 
 /** What each browser's fetch says when the request never reached a server. */
 const NETWORK =
@@ -78,29 +71,12 @@ function groupReasons(messages: ReadonlyArray<string>): FailureGroup[] {
     .sort((a, b) => b.count - a.count);
 }
 
-/**
- * The summary, a clause for notes that failed and one for notes imported
- * without their links, each grouped by cause; a clause with nothing in it is
- * left out.
- */
+/** The summary: the notes that failed, grouped by cause. Nothing when none
+ *  did. */
 export function summariseFailures(failures: ReadonlyArray<ImportFailure>): FailureClause[] {
-  const failed: string[] = [];
-  const unlinked: string[] = [];
-  for (const f of failures) {
-    if (f.message.startsWith(LINKS_NOT_SET)) unlinked.push(f.message.slice(LINKS_NOT_SET.length));
-    else failed.push(f.message);
-  }
-  const clauses: FailureClause[] = [];
-  if (failed.length > 0) {
-    clauses.push({ lead: `${formatCount(failed.length)} failed`, groups: groupReasons(failed) });
-  }
-  if (unlinked.length > 0) {
-    clauses.push({
-      lead: `${formatCount(unlinked.length)} imported without links`,
-      groups: groupReasons(unlinked),
-    });
-  }
-  return clauses;
+  if (failures.length === 0) return [];
+  const messages = failures.map((f) => f.message);
+  return [{ lead: `${formatCount(messages.length)} failed`, groups: groupReasons(messages) }];
 }
 
 /** The whole list as plain text to keep: one line per note, path then message. */

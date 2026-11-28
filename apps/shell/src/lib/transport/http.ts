@@ -60,7 +60,6 @@ import {
 } from "@/lib/crypto";
 import {
   declareFolder,
-  holdNotesPrivate,
   PlanError,
   type PlanNote,
   planFileUnfiled,
@@ -68,11 +67,14 @@ import {
   planFolderPurge,
   planFolderRestore,
   planFolderTrash,
-  planMoveRules,
+  planNoteMoveRules,
   planNotesRestore,
   setRule,
 } from "@/lib/folders/plan";
+import { rulesFrom } from "@/lib/folders/sharing";
 import { displayNameFromPath } from "@/lib/notes/display-name";
+import { frontmatterError } from "@/lib/notes/frontmatter-yaml";
+import { type LinkSource, planIdLinkMigration, planLinkRewrites } from "@/lib/notes/links";
 import type { NoteMeta } from "@/lib/notes/sealed-meta";
 import { eachLimited, rankNotes, searchTerms } from "@/lib/notes/search";
 import {
@@ -209,6 +211,17 @@ function planNotes(s: VaultState): ReadonlyArray<PlanNote> {
     note_id: record.note_id,
     path: meta.path,
     deleted_at: record.deleted_at,
+    ...(meta.unfiled_name ? { unfiled_name: meta.unfiled_name } : {}),
+  }));
+}
+
+/** The notes as the link resolver sees them. */
+function linkSources(s: VaultState): ReadonlyArray<LinkSource> {
+  return [...s.notes.values()].map(({ record, meta }) => ({
+    note_id: record.note_id,
+    path: meta.path,
+    deleted_at: record.deleted_at,
+    frontmatter: meta.frontmatter,
     ...(meta.unfiled_name ? { unfiled_name: meta.unfiled_name } : {}),
   }));
 }
@@ -425,6 +438,80 @@ export function createHttpTransport({
     return under.ok && under.key === (record.seal_key ?? 0);
   };
 
+  /**
+   * A frontmatter rewrite for each live note in `rewrites` that can carry it,
+   * as note edits. A note that cannot take new metadata now, or whose
+   * rewritten frontmatter the upload would refuse, keeps what it has: a link
+   * left behind is better than a move refused for it.
+   */
+  function frontmatterEdits(
+    s: VaultState,
+    rewrites: ReadonlyMap<string, Frontmatter>,
+    over: ReadonlyMap<string, NoteEdit> = new Map(),
+  ): NoteEdit[] {
+    const out: NoteEdit[] = [];
+    for (const [noteId, frontmatter] of rewrites) {
+      if (frontmatterError(frontmatter)) continue;
+      const edit = over.get(noteId);
+      const current = s.notes.get(noteId);
+      if (!current) continue;
+      // An edit already sealing new metadata takes the rewrite with it; any
+      // other note has to be able to take new metadata now.
+      if (!edit?.meta && !canCarryMeta(current)) continue;
+      const liveAfter =
+        edit?.trashed !== undefined ? !edit.trashed : current.record.deleted_at === null;
+      if (!liveAfter) continue;
+      out.push({ ...edit, noteId, meta: { ...(edit?.meta ?? current.meta), frontmatter } });
+    }
+    return out;
+  }
+
+  /**
+   * `edits` with the frontmatter rewrites they call for, in the same batch: a
+   * link that resolved to a note before the edits and would not after them
+   * (a rename, a move, a restore that takes its name) is rewritten to point at
+   * it again. `rules` are the access rules the batch leaves, which decide
+   * which notes agents can read. Nothing is added when no path, name or trash
+   * state changes.
+   */
+  function withLinkRewrites(
+    s: VaultState,
+    edits: ReadonlyArray<NoteEdit>,
+    rules: ReadonlyArray<FolderSetting>,
+  ): NoteEdit[] {
+    const byId = new Map(edits.map((e) => [e.noteId, e]));
+    const before = linkSources(s);
+    let moved = false;
+    const after = before.map((note): LinkSource => {
+      const edit = byId.get(note.note_id);
+      if (!edit) return note;
+      const unfiledName = edit.meta ? edit.meta.unfiled_name : note.unfiled_name;
+      const next: LinkSource = {
+        note_id: note.note_id,
+        path: edit.meta ? edit.meta.path : note.path,
+        deleted_at: edit.trashed === undefined ? note.deleted_at : edit.trashed ? "trashed" : null,
+        frontmatter: edit.meta ? edit.meta.frontmatter : note.frontmatter,
+        ...(unfiledName ? { unfiled_name: unfiledName } : {}),
+      };
+      if (
+        next.path !== note.path ||
+        next.unfiled_name !== note.unfiled_name ||
+        next.deleted_at !== note.deleted_at
+      ) {
+        moved = true;
+      }
+      return next;
+    });
+    if (!moved) return [...edits];
+    const rewritten = frontmatterEdits(s, planLinkRewrites(before, after, rulesFrom(rules)), byId);
+    if (rewritten.length === 0) return [...edits];
+    const replaced = new Map(rewritten.map((e) => [e.noteId, e]));
+    return [
+      ...edits.map((e) => replaced.get(e.noteId) ?? e),
+      ...rewritten.filter((e) => !byId.has(e.noteId)),
+    ];
+  }
+
   // Opened bodies, for this session only: kept in memory, dropped on lock,
   // never written anywhere. Each is kept with the snapshot it was read from,
   // and served only while that snapshot is still the note's head as the vault
@@ -574,16 +661,17 @@ export function createHttpTransport({
         throw new PlanError("not_found", "note not found");
       }
       const meta = patchMeta(current.meta, patch);
-      const from = current.meta.path;
-      const rules =
-        from === meta.path
-          ? s.rules
-          : holdNotesPrivate(
-              s.rules,
-              planMoveRules(s.rules, from, meta.path, "file").rules,
-              planNotes(s).filter((n) => n.note_id !== noteId),
-            );
-      return { notes: [{ noteId, meta }], ...(rules !== s.rules ? { rules } : {}) };
+      const { rules } = planNoteMoveRules(
+        s.rules,
+        planNotes(s),
+        noteId,
+        current.meta.path,
+        meta.path,
+      );
+      return {
+        notes: withLinkRewrites(s, [{ noteId, meta }], rules),
+        ...(rules !== s.rules ? { rules } : {}),
+      };
     });
     return written(noteId);
   }
@@ -819,13 +907,32 @@ export function createHttpTransport({
 
     updateMetadata: updateMeta,
 
+    async migrateIdLinks(): Promise<boolean> {
+      let wrote = false;
+      await vault.mutate(
+        (s) => {
+          const notes = frontmatterEdits(
+            s,
+            planIdLinkMigration(linkSources(s), rulesFrom(s.rules)),
+          );
+          wrote = notes.length > 0;
+          return wrote ? { notes } : {};
+        },
+        { fresh: true },
+      );
+      return wrote;
+    },
+
     async restore(noteId: string): Promise<NoteMetadata> {
       await vault.mutate((s) => {
         if (!s.notes.get(noteId)?.record.deleted_at) {
           throw new PlanError("not_found", "note not found");
         }
         const { notes, rules } = restoreNoteEdits(s, [noteId], s.rules);
-        return { notes, ...(rules !== s.rules ? { rules } : {}) };
+        return {
+          notes: withLinkRewrites(s, notes, rules),
+          ...(rules !== s.rules ? { rules } : {}),
+        };
       });
       return written(noteId);
     },
@@ -1679,7 +1786,7 @@ export function createHttpTransport({
             const plan = planFolderRestore(planNotes(s), s.folders, s.rules, folderPath);
             const { notes, rules } = restoreNoteEdits(s, plan.restoreNotes, plan.rules);
             return {
-              notes,
+              notes: withLinkRewrites(s, notes, rules),
               folders: plan.folders,
               ...(rules !== s.rules ? { rules } : {}),
             };
@@ -1693,10 +1800,16 @@ export function createHttpTransport({
           (s) => {
             const plan = planFolderMove(planNotes(s), s.folders, s.rules, from, to);
             return {
-              notes: [...plan.notePaths].map(([noteId, path]) => {
-                const current = s.notes.get(noteId) as NonNullable<ReturnType<typeof s.notes.get>>;
-                return { noteId, meta: { ...current.meta, path } };
-              }),
+              notes: withLinkRewrites(
+                s,
+                [...plan.notePaths].map(([noteId, path]) => {
+                  const current = s.notes.get(noteId) as NonNullable<
+                    ReturnType<typeof s.notes.get>
+                  >;
+                  return { noteId, meta: { ...current.meta, path } };
+                }),
+                plan.rules,
+              ),
               folders: plan.folders,
               rules: plan.rules,
             };
@@ -1710,11 +1823,17 @@ export function createHttpTransport({
           (s) => {
             const plan = planFileUnfiled(planNotes(s), s.folders, s.rules, folderPath);
             return {
-              notes: [...plan.notePaths].map(([noteId, path]) => {
-                const current = s.notes.get(noteId) as NonNullable<ReturnType<typeof s.notes.get>>;
-                const { unfiled_name: _name, ...meta } = current.meta;
-                return { noteId, meta: { ...meta, path } };
-              }),
+              notes: withLinkRewrites(
+                s,
+                [...plan.notePaths].map(([noteId, path]) => {
+                  const current = s.notes.get(noteId) as NonNullable<
+                    ReturnType<typeof s.notes.get>
+                  >;
+                  const { unfiled_name: _name, ...meta } = current.meta;
+                  return { noteId, meta: { ...meta, path } };
+                }),
+                plan.rules,
+              ),
               folders: plan.folders,
               ...(plan.rules !== s.rules ? { rules: plan.rules } : {}),
             };

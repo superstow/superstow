@@ -175,6 +175,50 @@ describe("NoteReadView", () => {
     expect(update).toHaveBeenCalledWith("note-001", { path: "captures/Renamed" });
   });
 
+  it("overlays no link a rename rewrites until the agent access rules have loaded", async () => {
+    await unlockForTest();
+    await transport.folders.settings.set("captures", "shared");
+    const ref = store.notes.get("note-001");
+    if (!ref) throw new Error("seed changed");
+    ref.frontmatter = { project: "[[decisions/mock-layer]]" };
+    // The rules never arrive, so which notes agents can read is not known.
+    const rules = vi
+      .spyOn(transport.folders.settings, "list")
+      .mockReturnValue(new Promise(() => {}));
+    onTestFinished(() => rules.mockRestore());
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    const real = transport.notes.updateMetadata.bind(transport.notes);
+    const update = vi
+      .spyOn(transport.notes, "updateMetadata")
+      .mockImplementation(async (id, patch) => {
+        await held;
+        return real(id, patch);
+      });
+    onTestFinished(() => update.mockRestore());
+    renderView(() => <NoteReadView noteId="note-002" />);
+    await waitFor(() => expect(screen.getByTestId("note-breadcrumb").textContent).not.toBe(""), {
+      timeout: 3000,
+    });
+    const { createNotesStore } = await import("@/lib/notes/store");
+    const { createRoot } = await import("solid-js");
+    const view = createRoot(() => createNotesStore());
+
+    // From captures, "2026-05-16" names note-001 itself, so only the path
+    // would reach the renamed note, which agents cannot read.
+    const title = document.querySelector("input") as HTMLInputElement;
+    fireEvent.focus(title);
+    fireEvent.input(title, { target: { value: "2026-05-16" } });
+    fireEvent.blur(title);
+
+    const note = (id: string) => view.allNotes().find((n) => n.note_id === id);
+    await waitFor(() => expect(note("note-002")?.path).toBe("decisions/2026-05-16"));
+    expect(note("note-001")?.frontmatter).toEqual({ project: "[[decisions/mock-layer]]" });
+    release();
+  });
+
   it("does not rewrite a note's structure from nothing while the list has failed", async () => {
     await unlockForTest();
     const quiet = vi.spyOn(console, "error").mockImplementation(() => {});

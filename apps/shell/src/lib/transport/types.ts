@@ -125,7 +125,16 @@ export type SearchResult = {
 export interface NotesGateway {
   list(opts?: { include_deleted?: boolean }): Promise<ReadonlyArray<NoteMetadata>>;
   search(query: string, limit?: number): Promise<SearchResult>;
+  /** Change a note's metadata. A path change also rewrites, in the same
+   *  write, the frontmatter links it would otherwise break. */
   updateMetadata(noteId: string, patch: Record<string, unknown>): Promise<NoteMetadata>;
+  /**
+   * Turn every frontmatter value that is a live note's id into a link to it
+   * by name: the move from links by id. Idempotent, and planned against the
+   * notes as they are, so two tabs running it write once. Resolves to whether
+   * anything was written.
+   */
+  migrateIdLinks(): Promise<boolean>;
   restore(noteId: string): Promise<NoteMetadata>;
   delete(noteId: string): Promise<void>;
   /** Keep a note a bridge filed outside a trusted folder where it is, at the

@@ -30,7 +30,7 @@ import {
   levelInfo,
   moveNotice,
 } from "@/lib/folders/access-levels";
-import { type MoveEffect, planMoveRules } from "@/lib/folders/plan";
+import { type MoveEffect, planFolderMoveRules, planNoteMoveRules } from "@/lib/folders/plan";
 import {
   createFolderSettingsStore,
   enableFolderSettingsOnClient,
@@ -60,10 +60,11 @@ import {
   withLeaf,
 } from "@/lib/notes/paths";
 import {
-  applyNoteMetadata,
-  clearNoteOverlay,
+  applyPathChanges,
+  clearNoteOverlays,
   createNotesStore,
   enableNotesOnClient,
+  reconcileNotes,
   refetchNotes,
 } from "@/lib/notes/store";
 import {
@@ -89,7 +90,7 @@ import {
   getExpandedFolders,
 } from "@/lib/theme";
 import { ApiErrorResponse, transport } from "@/lib/transport";
-import { heldLatest } from "@/lib/ui/held-latest";
+import { heldLatest, loadedLatest } from "@/lib/ui/held-latest";
 import { isMenuKey } from "@/lib/ui/workspace-layout";
 import { DeleteFolderDialog } from "./DeleteFolderDialog";
 import { DeleteNoteDialog } from "./DeleteNoteDialog";
@@ -176,7 +177,11 @@ export function Sidebar(props: Props) {
   // and vice versa. Read through `heldLatest` (the explorer-reactivity
   // guardrail): a refetch never suspends the root <Suspense>, and a failed one
   // keeps the rules already held.
-  const folderRules = heldLatest(createFolderSettingsStore().resource, []);
+  const folderSettings = createFolderSettingsStore().resource;
+  const folderRules = heldLatest(folderSettings, []);
+  // The same, but null until they first load: a move shows no link rewrites
+  // before then, because which notes agents can read is not known.
+  const loadedRules = loadedLatest(folderSettings);
   // The rules as the client resolves them, for labelling. The engine resolves
   // its own copy for anything that guards data; a wrong answer here is a wrong
   // label, never a disclosure.
@@ -637,39 +642,48 @@ export function Sidebar(props: Props) {
         ? null
         : moveNotePath(note.path ?? noteDisplayName(note), targetFolder);
     if (next === note.path) return; // already there
-    const effect = moveEffect(note.path, next, "file");
-    if (effect === undefined) return;
+    const move = planMove((rules) =>
+      planNoteMoveRules(rules, store.allNotes(), noteId, note.path, next),
+    );
+    if (move === undefined) return;
     const errors = validatePath(next);
     if (errors.length > 0) {
       setMutationError(errors[0]?.reason ?? null);
       return;
     }
-    applyNoteMetadata(noteId, {
-      path: next,
-      ...(next === null ? { unfiled_name: noteDisplayName(note) } : {}),
-    });
+    // The links the move would break are rewritten with it, here as in the write.
+    const overlaid = applyPathChanges(
+      store.allNotes(),
+      new Map([
+        [noteId, { path: next, ...(next === null ? { unfiled_name: noteDisplayName(note) } : {}) }],
+      ]),
+      loadedRules() === null ? null : move.rules,
+    );
     revealFolder(targetFolder);
     try {
       await transport.notes.updateMetadata(noteId, { path: next });
-      // No refetchNotes on success — the overlay is authoritative and the
-      // realtime reconcile handles other tabs. Keeps the move flash-free.
-      announceMove(effect, next ?? noteDisplayName(note), targetFolder);
+      // No refetchNotes on success: the overlay stays until a fresh list of
+      // what was written lands, which keeps the move flash-free.
+      reconcileNotes(overlaid);
+      announceMove(move.effect, next ?? noteDisplayName(note), targetFolder);
     } catch (err) {
-      clearNoteOverlay(noteId);
+      clearNoteOverlays(overlaid);
       refetchNotes();
       setMutationError(messageFor(err, "Move failed."));
     }
   }
 
-  // What a move would do to the item's level, or undefined when it cannot be
-  // done (a folder and a note cannot hold a level on the same path).
-  function moveEffect(
-    from: string | null,
-    to: string | null,
-    kind: RuleKind,
-  ): MoveEffect | null | undefined {
+  // The rules a move would leave, as the write plans them, and what it would do
+  // to the item's level; undefined when it cannot be done (a folder and a note
+  // cannot hold a level on the same path).
+  function planMove(
+    plan: (rules: ReadonlyArray<FolderSetting>) => {
+      readonly rules: ReadonlyArray<FolderSetting>;
+      readonly effect: MoveEffect | null;
+    },
+  ) {
     try {
-      return planMoveRules(folderRules(), from, to, kind).effect;
+      return plan(folderRules());
     } catch (err) {
       setMutationError(messageFor(err, "Move failed."));
       return undefined;
@@ -723,8 +737,10 @@ export function Sidebar(props: Props) {
       setMutationError(errors[0]?.reason ?? null);
       return;
     }
-    const effect = moveEffect(srcPath, newFolderPath, "folder");
-    if (effect === undefined) return;
+    const move = planMove((rules) =>
+      planFolderMoveRules(rules, store.allNotes(), srcPath, newFolderPath),
+    );
+    if (move === undefined) return;
     // Capture descendant moves BEFORE applying the overlay (liveNotes merges
     // the overlay, so reading after would see the new paths).
     const moves = liveNotes()
@@ -735,7 +751,11 @@ export function Sidebar(props: Props) {
         to: rewriteDescendantPath(n.path, srcPath, newFolderPath),
       }))
       .filter((m) => m.to !== m.from);
-    for (const m of moves) applyNoteMetadata(m.noteId, { path: m.to });
+    const overlaid = applyPathChanges(
+      store.allNotes(),
+      new Map(moves.map((m) => [m.noteId, { path: m.to }])),
+      loadedRules() === null ? null : move.rules,
+    );
     // Show it where it landed: a drop into a closed folder otherwise looks
     // like the folder vanished.
     moveOpenFolders(srcPath, newFolderPath);
@@ -744,14 +764,15 @@ export function Sidebar(props: Props) {
     try {
       // Atomic on the server: one transaction moves the marker AND rewrites
       // every descendant note path — no partial-move window. The optimistic
-      // overlays above keep the tree current and stay authoritative for the
-      // notes; refetchFolders reflects the moved marker (flash-free via
-      // folderMarkers).
+      // overlays above keep the tree current until a fresh list of what was
+      // written replaces them; refetchFolders reflects the moved marker
+      // (flash-free via folderMarkers).
       await transport.folders.dirs.move(srcPath, newFolderPath);
+      reconcileNotes(overlaid);
       void refetchFolders();
-      announceMove(effect, newFolderPath, targetFolder);
+      announceMove(move.effect, newFolderPath, targetFolder);
     } catch (err) {
-      for (const m of moves) clearNoteOverlay(m.noteId);
+      clearNoteOverlays(overlaid);
       moveOpenFolders(newFolderPath, srcPath);
       moveFolderBookmarks(newFolderPath, srcPath);
       void refetchFolders();

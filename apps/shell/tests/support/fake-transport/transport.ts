@@ -22,6 +22,8 @@ import type { ApiErrorCode } from "@/lib/api/errors";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Access, Frontmatter, NoteMetadata, Proposal, RuleKind } from "@/lib/api/types";
 import { WrongPassphraseError } from "@/lib/crypto/key-wrap";
+import type { AccessRule } from "@/lib/folders/sharing";
+import { type LinkSource, planIdLinkMigration, planLinkRewrites } from "@/lib/notes/links";
 import { applyFrontmatterChanges } from "@/lib/proposals/frontmatter-changes";
 import { publish } from "@/lib/realtime/bus";
 import { TransportLockedError } from "@/lib/transport/errors";
@@ -285,6 +287,43 @@ function acceptProposal(
   return noteId;
 }
 
+/** The notes as the link resolver sees them, copied. */
+function linkSources(): LinkSource[] {
+  return [...store.notes.values()].map((n) => ({
+    note_id: n.note_id,
+    path: n.path,
+    deleted_at: n.deleted_at,
+    frontmatter: n.frontmatter as LinkSource["frontmatter"],
+    ...(n.unfiled_name ? { unfiled_name: n.unfiled_name } : {}),
+  }));
+}
+
+/** The store's access rules as the link planners take them. */
+function accessRules(): AccessRule[] {
+  return [...store.folderSettings.values()].map((r) => ({
+    folderPath: r.folder_path,
+    access: r.access,
+    kind: r.kind,
+  }));
+}
+
+/** Apply frontmatter rewrites to the store's notes. */
+function writeFrontmatter(rewrites: ReadonlyMap<string, LinkSource["frontmatter"]>): void {
+  for (const [noteId, frontmatter] of rewrites) {
+    const note = store.notes.get(noteId);
+    if (note) note.frontmatter = { ...frontmatter };
+  }
+}
+
+/** Run a change of paths, names or trash state, and rewrite the frontmatter
+ *  links it would break, as the web transport does in the same batch. */
+function keepingLinks<T>(change: () => T): T {
+  const before = linkSources();
+  const result = change();
+  writeFrontmatter(planLinkRewrites(before, linkSources(), accessRules()));
+  return result;
+}
+
 function moveFolder(from: string, to: string) {
   if (to.startsWith(`${from}/`)) {
     invalidInput("cannot move a folder into its own subtree");
@@ -373,28 +412,39 @@ export function createFakeTransport(): Transport {
           frontmatter?: Record<string, unknown>;
           structure?: unknown;
         };
+        if (input.frontmatter !== undefined) note.frontmatter = input.frontmatter;
         // Tri-state path: absent leaves it, null unfiles, a value moves.
         if ("path" in input) {
-          const from = note.path;
-          note.path = input.path ?? null;
-          if (note.path === null && from) note.unfiled_name = from.split("/").pop();
-          else if (note.path !== null) delete note.unfiled_name;
-          // A note's own sharing rule is keyed on its path, so a path change
-          // has to carry it. Left behind, a withheld note would be re-exposed.
-          moveFileRule(from, input.path ?? null);
+          keepingLinks(() => {
+            const from = note.path;
+            note.path = input.path ?? null;
+            if (note.path === null && from) note.unfiled_name = from.split("/").pop();
+            else if (note.path !== null) delete note.unfiled_name;
+            // A note's own sharing rule is keyed on its path, so a path change
+            // has to carry it. Left behind, a withheld note would be re-exposed.
+            moveFileRule(from, input.path ?? null);
+          });
         }
-        if (input.frontmatter !== undefined) note.frontmatter = input.frontmatter;
         if (input.structure !== undefined) note.structure = input.structure;
         note.updated_at = nowIso();
         publish({ type: "note.updated", note_id: note.note_id });
         return noteWire(note);
+      },
+      async migrateIdLinks() {
+        requireUnlocked();
+        const rewrites = planIdLinkMigration(linkSources(), accessRules());
+        writeFrontmatter(rewrites);
+        for (const noteId of rewrites.keys()) publish({ type: "note.updated", note_id: noteId });
+        return rewrites.size > 0;
       },
       async restore(noteId) {
         requireUnlocked();
         const note = store.notes.get(noteId);
         // Only a trashed note can be restored.
         if (!note?.deleted_at) return notFound("note not found");
-        note.deleted_at = null;
+        keepingLinks(() => {
+          note.deleted_at = null;
+        });
         note.updated_at = nowIso();
         publish({ type: "note.updated", note_id: note.note_id });
         return noteWire(note);
@@ -549,22 +599,27 @@ export function createFakeTransport(): Transport {
           const folder = store.folders.get(folderPath);
           if (!folder || folder.deleted_at === null) return notFound("folder not found");
           folder.deleted_at = null;
-          for (const note of store.notes.values()) {
-            if (isUnder(note.path, folderPath)) note.deleted_at = null;
-          }
+          keepingLinks(() => {
+            for (const note of store.notes.values()) {
+              if (isUnder(note.path, folderPath)) note.deleted_at = null;
+            }
+          });
           return folder;
         },
         async move(from, to) {
           requireUnlocked();
-          return moveFolder(from, to);
+          return keepingLinks(() => moveFolder(from, to));
         },
         async fileUnfiled(folderPath) {
           requireUnlocked();
-          for (const note of store.notes.values()) {
-            if (note.deleted_at === null && !note.path) {
-              note.path = `${folderPath}/Note ${note.note_id.slice(-4)}`;
+          keepingLinks(() => {
+            for (const note of store.notes.values()) {
+              if (note.deleted_at === null && !note.path) {
+                note.path = `${folderPath}/${note.unfiled_name ?? `Note ${note.note_id.slice(-4)}`}`;
+                delete note.unfiled_name;
+              }
             }
-          }
+          });
           const folder = { folder_path: folderPath, deleted_at: null };
           store.folders.set(folderPath, folder);
           return folder;

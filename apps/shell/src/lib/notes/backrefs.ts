@@ -1,43 +1,41 @@
 import type { NoteMetadata } from "@/lib/api/types";
+import { frontmatterLinks, linkIndex, resolveLink } from "@/lib/notes/links";
 
 /**
- * Reverse lookup ("Referenced by"). Refs live in plaintext frontmatter, which
- * the client already holds for every note, so this is a pure scan with no body
- * decryption and no network. The same set is what the agent reverse-lookup
- * tool returns server-side.
+ * Reverse lookup ("Referenced by"). Links live in frontmatter, which the
+ * client already holds for every note, so this is a pure scan with no body
+ * decryption and no network. A link counts when it resolves to the target
+ * (see `links.ts`), under any key.
  */
-
-/** The frontmatter keys whose values point at notes, usually by id. An imported
- *  link that never resolved stays the wikilink string it was written as and
- *  matches no id. The server's reverse lookup reads the same four. */
-const REF_KEYS: ReadonlyArray<string> = ["project", "parent", "supersedes", "related"];
 
 export type Backref = {
   /** The note that points at the target. */
   readonly note: NoteMetadata;
-  /** The frontmatter key on that note carrying the reference. */
+  /** The frontmatter key on that note carrying the link. */
   readonly key: string;
 };
 
 /**
- * Notes whose ref keys point at `targetId`. A note appears once per matching
- * key, so the caller can group by key. Self-references and deleted notes are
- * skipped. A value matches whether it is the id or a list holding it.
+ * Notes whose frontmatter links resolve to `targetId`. A note appears once per
+ * matching key, so the caller can group by key. Self-links and deleted notes
+ * are skipped.
  */
 export function referencedBy(
   targetId: string,
   notes: ReadonlyArray<NoteMetadata>,
 ): ReadonlyArray<Backref> {
   if (targetId.length === 0) return [];
+  const index = linkIndex(notes);
+  if (!index.byId.has(targetId)) return [];
   const out: Backref[] = [];
   for (const note of notes) {
     if (note.deleted_at !== null || note.note_id === targetId) continue;
-    for (const key of REF_KEYS) {
-      const value = note.frontmatter[key];
-      const hit = Array.isArray(value)
-        ? value.some((v) => String(v) === targetId)
-        : value != null && String(value) === targetId;
-      if (hit) out.push({ note, key });
+    let lastKey: string | null = null;
+    for (const { key, link } of frontmatterLinks(note.frontmatter)) {
+      if (key === lastKey) continue;
+      if (resolveLink(link.target, note.path, index)?.note_id !== targetId) continue;
+      out.push({ note, key });
+      lastKey = key;
     }
   }
   return out;

@@ -9,6 +9,7 @@ import {
   startImport,
   stopImport,
 } from "@/lib/notes/import-run";
+import { frontmatterLinks } from "@/lib/notes/links";
 import { type ExportManifest, manifestToImportMap } from "@/lib/notes/markdown-export";
 import {
   buildImportPlan,
@@ -16,7 +17,7 @@ import {
   type ImportWarning,
   SKIPPING_WARNINGS,
 } from "@/lib/notes/markdown-import";
-import type { ImportProgress, ImportResult, UnsetReason } from "@/lib/notes/markdown-import-apply";
+import type { ImportProgress, ImportResult } from "@/lib/notes/markdown-import-apply";
 import {
   failureListText,
   formatCount,
@@ -39,8 +40,6 @@ type AdvisoryCounts = {
   readonly unresolvedRefs: number;
   /** Notes carrying unmodeled frontmatter. */
   readonly complexNotes: number;
-  /** Post-run only: links that name a note but were not set, by reason. */
-  readonly unset?: Readonly<Record<UnsetReason, number>>;
   /** Files the plan leaves out; listed apart, but the header must not say
    *  nothing is rejected. */
   readonly notImported?: number;
@@ -89,9 +88,6 @@ type AdvisoryLine = { readonly count: number; readonly testid?: string; readonly
  *  is added here and nowhere else. */
 function advisoryLines(counts: AdvisoryCounts): AdvisoryLine[] {
   const links = (n: number) => `${formatCount(n)} frontmatter link${n === 1 ? "" : "s"}`;
-  const wasNotSet = (n: number) => `${links(n)} ${n === 1 ? "was" : "were"} not set`;
-  const stopped = counts.unset?.stopped ?? 0;
-  const failed = counts.unset?.failed ?? 0;
   const complex = counts.complexNotes;
   return [
     {
@@ -101,17 +97,8 @@ function advisoryLines(counts: AdvisoryCounts): AdvisoryLine[] {
     },
     {
       count: counts.unresolvedRefs,
+      testid: "import-links-unresolved",
       text: `${links(counts.unresolvedRefs)} did not resolve, kept as written.`,
-    },
-    {
-      count: stopped,
-      testid: "import-links-not-set",
-      text: `${wasNotSet(stopped)} because the import stopped, kept as written.`,
-    },
-    {
-      count: failed,
-      testid: "import-links-failed",
-      text: `${wasNotSet(failed)} because an import step failed, kept as written. The failures are listed below.`,
     },
     {
       count: complex,
@@ -459,8 +446,7 @@ function PreviewState(props: {
     return new Set(props.plan.notes.filter((n) => ids.has(n.sourcePath)).map((n) => n.sourcePath));
   });
   const toCreate = () => props.plan.notes.length - present().size;
-  const refTargets = (note: ImportPlan["notes"][number]) =>
-    note.pendingRefs.flatMap((r) => r.targets);
+  const refTargets = (note: ImportPlan["notes"][number]) => frontmatterLinks(note.frontmatter);
 
   return (
     <div class="flex flex-col gap-4">
@@ -566,9 +552,7 @@ function PreviewState(props: {
                   moving" and "how long is left" where a bar only answers the
                   first. */}
               <span class="font-mono text-[11px] text-fg-tertiary shrink-0 tabular-nums">
-                {p().phase === "linking"
-                  ? "linking refs"
-                  : `${formatCount(p().done)} of ${formatCount(p().total)}`}
+                {`${formatCount(p().done)} of ${formatCount(p().total)}`}
               </span>
             </div>
             <Show when={p().path}>
@@ -672,11 +656,6 @@ function ResultState(props: {
   const unresolvedRefs = createMemo(() =>
     props.result.unresolvedRefs.reduce((sum, r) => sum + r.targets.length, 0),
   );
-  const unset = createMemo(() => {
-    const counts: Record<UnsetReason, number> = { stopped: 0, failed: 0 };
-    for (const r of props.result.unsetRefs) counts[r.reason] += r.targets.length;
-    return counts;
-  });
   return (
     <div class="flex flex-col gap-4">
       <div>
@@ -700,8 +679,7 @@ function ResultState(props: {
             {props.locked
               ? "Your vault locked, so the import stopped. The notes imported before then stay in your vault"
               : "The notes imported before you stopped stay in your vault"}
-            <Show when={unset().stopped > 0}>, with the links not yet set kept as written</Show>.
-            Importing the same folder again would add them a second time.
+            . Importing the same folder again would add them a second time.
           </p>
         </Show>
       </div>
@@ -715,7 +693,6 @@ function ResultState(props: {
         hiddenSkipped={props.hidden}
         unresolvedRefs={unresolvedRefs()}
         complexNotes={props.result.notesWithRaw}
-        unset={unset()}
         notImported={props.result.notImported}
       />
       <Show when={props.result.failures.length > 0}>

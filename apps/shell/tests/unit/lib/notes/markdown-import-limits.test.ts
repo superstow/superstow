@@ -27,10 +27,12 @@ function upload(note: PlannedNote) {
 
 /** The frontmatter an export writes for a planned note, parsed. */
 function exported(note: PlannedNote): Record<string, unknown> {
-  const text = noteToMarkdown(
-    { id: "n1", path: note.path, frontmatter: note.frontmatter, body: note.body },
-    new Map(),
-  );
+  const text = noteToMarkdown({
+    id: "n1",
+    path: note.path,
+    frontmatter: note.frontmatter,
+    body: note.body,
+  });
   const { frontmatter } = splitFrontmatter(text);
   return (frontmatter === null ? {} : parseYaml(frontmatter)) as Record<string, unknown>;
 }
@@ -77,8 +79,6 @@ describe("frontmatter the upload refuses as a field", () => {
     expect(note.frontmatter.tags).toBeUndefined();
     expect(note.frontmatter.related).toBeUndefined();
     expect(note.keptAside.map((k) => k.key).sort()).toEqual(["related", "tags"]);
-    // A kept-aside link list is not linked: it is stored as written.
-    expect(note.pendingRefs).toEqual([]);
     expect(() => upload(note)).not.toThrow();
     expect(exported(note)).toEqual(parseYaml(fm));
   });
@@ -200,15 +200,12 @@ describe("notes too large for the engine", () => {
 
 describe("export of notes imported before", () => {
   it("still reads a raw value stored as JSON", () => {
-    const text = noteToMarkdown(
-      {
-        id: "n1",
-        path: "n",
-        frontmatter: { type: "x", [IMPORT_RAW_KEY]: JSON.stringify({ meta: { a: 1 } }) },
-        body: "b",
-      },
-      new Map(),
-    );
+    const text = noteToMarkdown({
+      id: "n1",
+      path: "n",
+      frontmatter: { type: "x", [IMPORT_RAW_KEY]: JSON.stringify({ meta: { a: 1 } }) },
+      body: "b",
+    });
     const { frontmatter } = splitFrontmatter(text);
     expect(parseYaml(frontmatter ?? "")).toEqual({ type: "x", meta: { a: 1 } });
   });

@@ -7,6 +7,12 @@ import type { Frontmatter, FrontmatterValue } from "@/lib/api/types";
  * typed is what is kept.
  */
 
+/** Reserved key holding the frontmatter entries an import can't store as
+ *  fields, as YAML text, so export can give them back. Text past the value cap
+ *  is split into a list of pieces, in order. Notes imported before this held
+ *  JSON here, which export still reads. */
+export const IMPORT_RAW_KEY = "_import_raw";
+
 /** Render frontmatter as YAML for the text area. Empty frontmatter is empty text. */
 export function frontmatterToYaml(frontmatter: Frontmatter): string {
   return Object.keys(frontmatter).length === 0 ? "" : stringifyYaml(frontmatter);

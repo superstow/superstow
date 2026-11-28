@@ -168,7 +168,6 @@ describe("re-importing an export", () => {
         created.push(path);
         return `new-${created.length}`;
       },
-      updateMetadata: async () => {},
     });
     return { result, created };
   }

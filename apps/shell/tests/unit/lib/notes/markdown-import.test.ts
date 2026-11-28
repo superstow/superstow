@@ -71,7 +71,7 @@ describe("buildImportPlan", () => {
     expect(plan.warnings.some((w) => w.kind === "complex_value")).toBe(true);
   });
 
-  it("keeps wikilink ref fields as written and reports resolvability", () => {
+  it("keeps frontmatter links as written, under any key, and reports resolvability", () => {
     // Build wikilinks without a literal double-open-bracket in source (the
     // leak-guard hook rejects that token); [ is the "[" character.
     const wl = (name: string) => `"[\u005b${name}]]"`;
@@ -79,26 +79,19 @@ describe("buildImportPlan", () => {
       { path: "Alpha.md", text: "---\ntype: project\n---\n" },
       {
         path: "decide.md",
-        text: `---\ntype: decision\nproject: ${wl("Alpha")}\nrelated:\n  - ${wl("Alpha")}\n  - ${wl("Ghost")}\n---\n`,
+        text: `---\ntype: decision\nproject: ${wl("Alpha")}\nclient: ${wl("Alpha|A")}\nrelated:\n  - ${wl("Alpha")}\n  - ${wl("Ghost")}\n---\n`,
       },
     ]);
     const decide = plan.notes.find((n) => n.path === "decide");
-    // The wikilink ref fields are kept as written; the apply step rewrites
-    // resolved ones to ids.
     expect(decide?.frontmatter.project).toBe(`[\u005bAlpha]]`);
+    expect(decide?.frontmatter.client).toBe(`[\u005bAlpha|A]]`);
     expect(decide?.frontmatter.related).toEqual([`[\u005bAlpha]]`, `[\u005bGhost]]`]);
-    const projectRef = decide?.pendingRefs.find((r) => r.field === "project");
-    expect(projectRef?.targets).toEqual(["Alpha"]);
-    expect(projectRef?.rawTargets).toEqual([`[\u005bAlpha]]`]);
-    const relatedRef = decide?.pendingRefs.find((r) => r.field === "related");
-    expect(relatedRef?.multi).toBe(true);
-    expect(relatedRef?.targets).toEqual(["Alpha", "Ghost"]);
     // Alpha resolves (in set), Ghost does not.
-    expect(
-      plan.warnings.some((w) => w.kind === "unresolved_ref" && w.message.includes("Ghost")),
-    ).toBe(true);
-    expect(plan.stats.refsDetected).toBe(3);
-    expect(plan.stats.refsResolvable).toBe(2);
+    expect(plan.warnings.filter((w) => w.kind === "unresolved_ref").map((w) => w.message)).toEqual([
+      `related -> "Ghost" matches no imported note; kept as written.`,
+    ]);
+    expect(plan.stats.refsDetected).toBe(4);
+    expect(plan.stats.refsResolvable).toBe(3);
   });
 
   it("counts notes with unmodeled frontmatter, not nested values", () => {
@@ -116,7 +109,6 @@ describe("buildImportPlan", () => {
       { path: "decide.md", text: `---\ntype: decision\nproject: ${empty}\n---\n` },
     ]);
     const decide = plan.notes[0];
-    expect(decide?.pendingRefs).toEqual([]);
     expect(decide?.frontmatter.project).toBe(`[[ ]]`);
     expect(plan.warnings.some((w) => w.kind === "unresolved_ref")).toBe(false);
     expect(plan.stats.refsDetected).toBe(0);

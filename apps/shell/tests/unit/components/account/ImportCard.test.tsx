@@ -2,7 +2,7 @@
  * Settings → Import, specifically that it says something while it works.
  *
  * A real vault is around a thousand notes and the apply is serial -- a create
- * and a patch per note, awaited -- so it takes about a minute of wall clock.
+ * per note, awaited -- so it takes about a minute of wall clock.
  * Measured on this machine at roughly 63ms a note. For that minute the card
  * previously showed a disabled button and nothing else, which reads as a hang
  * during the one operation where a user is already uneasy about what is
@@ -339,15 +339,15 @@ describe("ImportCard result advisory", () => {
     expect(screen.queryByText(/Nothing is rejected/)).not.toBeInTheDocument();
   }, 15000);
 
-  it("says which links were not set when linking failed, and lists the failure", async () => {
-    vi.spyOn(transport.notes, "updateMetadata").mockRejectedValue(new Error("offline"));
+  it("keeps links as written, patches nothing, and counts the ones to no note", async () => {
+    const update = vi.spyOn(transport.notes, "updateMetadata");
 
     const { container } = render(() => <ImportCard />);
     const input = container.querySelector("input[type=file]") as HTMLInputElement;
     Object.defineProperty(input, "files", {
       value: [
         mdFile("vault/Alpha.md", "---\ntype: project\n---\nBody"),
-        mdFile("vault/one.md", `---\ntype: decision\nproject: ${wl("Alpha")}\n---\nBody`),
+        mdFile("vault/one.md", `---\nproject: ${wl("Alpha")}\nclient: ${wl("Ghost")}\n---\nBody`),
       ],
       configurable: true,
     });
@@ -360,63 +360,49 @@ describe("ImportCard result advisory", () => {
     await waitFor(() => expect(screen.getByText("Import complete")).toBeInTheDocument(), {
       timeout: 8000,
     });
-    expect(screen.getByTestId("import-links-failed")).toHaveTextContent(
-      "1 frontmatter link was not set because an import step failed, kept as written. The failures are listed below.",
+    expect(update).not.toHaveBeenCalled();
+    const one = (await transport.notes.list()).find((n) => n.path === "vault/one");
+    expect(one?.frontmatter).toEqual({ project: "[\u005bAlpha]]", client: "[\u005bGhost]]" });
+    expect(screen.getByTestId("import-links-unresolved")).toHaveTextContent(
+      "1 frontmatter link did not resolve, kept as written.",
     );
-    // The note is in, so the summary does not call it failed, matching the tile.
-    expect(screen.getByTestId("import-failure-summary")).toHaveTextContent(
-      '1 imported without links: 1 with the error "offline"',
-    );
-    expect(screen.getByTestId("import-failure-summary")).not.toHaveTextContent(/failed/);
-    expect(screen.getByTestId("import-failure-row")).toHaveTextContent(
-      "vault/one.mdlinks not set: offline",
-    );
-    expect(screen.queryByText(/did not resolve/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("import-failure-summary")).not.toBeInTheDocument();
   }, 15000);
 
-  /**
-   * Stopped part way through linking: the links not yet set stay as written,
-   * and the result has to say so rather than report nothing unresolved.
-   */
-  it("says which links were not set when the import stopped", async () => {
-    const realUpdate = transport.notes.updateMetadata.bind(transport.notes);
-    const update = vi
-      .spyOn(transport.notes, "updateMetadata")
-      .mockImplementation(async (noteId, patch) => {
-        await new Promise((r) => setTimeout(r, 50));
-        return realUpdate(noteId, patch);
-      });
+  /** Nothing is linked after the notes are written, so a stop leaves none half
+   *  linked and has nothing to say about links. */
+  it("says nothing about unset links when the import stops", async () => {
+    const realCreate = transport.notes.createNote.bind(transport.notes);
+    const create = vi.spyOn(transport.notes, "createNote").mockImplementation(async (input) => {
+      await new Promise((r) => setTimeout(r, 30));
+      return realCreate(input);
+    });
 
     const { container } = render(() => <ImportCard />);
     const input = container.querySelector("input[type=file]") as HTMLInputElement;
     Object.defineProperty(input, "files", {
       value: [
+        mdFile("vault/one.md", `---\nproject: ${wl("Alpha")}\n---\nBody`),
+        mdFile("vault/two.md", "Body"),
+        mdFile("vault/three.md", "Body"),
         mdFile("vault/Alpha.md", "---\ntype: project\n---\nBody"),
-        mdFile("vault/one.md", `---\ntype: decision\nproject: ${wl("Alpha")}\n---\nBody`),
-        mdFile("vault/two.md", `---\ntype: decision\nproject: ${wl("Alpha")}\n---\nBody`),
       ],
       configurable: true,
     });
     fireEvent.change(input);
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /^Import 3 notes$/ })).toBeInTheDocument(),
+      expect(screen.getByRole("button", { name: /^Import 4 notes$/ })).toBeInTheDocument(),
     );
-    fireEvent.click(screen.getByRole("button", { name: /^Import 3 notes$/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Import 4 notes$/ }));
 
-    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));
 
     await waitFor(() => expect(screen.getByText("Import stopped")).toBeInTheDocument(), {
       timeout: 8000,
     });
-    expect(update).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId("import-links-not-set")).toHaveTextContent(
-      "1 frontmatter link was not set because the import stopped, kept as written",
-    );
-    expect(screen.getByTestId("import-stopped")).toHaveTextContent(
-      "with the links not yet set kept as written",
-    );
-    expect(screen.queryByText(/did not resolve/)).not.toBeInTheDocument();
+    expect(screen.getByTestId("import-stopped")).not.toHaveTextContent(/link/);
+    expect(screen.queryByText(/not set/)).not.toBeInTheDocument();
   }, 15000);
 });
 
