@@ -177,7 +177,7 @@ export function planFileUnfiled(
   requireFolderPath(folder, "folder");
   const notePaths = fileUnfiledPaths(notes, folder);
   refuseTakenPaths(notes, notePaths);
-  const opens = mayRead(resolveAccess(folder, rulesFrom(rules)));
+  const opens = mayRead(resolveAccess(folder, rulesFrom(rules), "folder"));
   return {
     notePaths,
     folders: declareFolder(folders, folder),
@@ -413,7 +413,7 @@ function holdPrivate(
   kind: RuleKind,
   before: Access,
 ): ReadonlyArray<FolderSetting> {
-  return before === "private" && mayRead(resolveAccess(key, rulesFrom(rules)))
+  return before === "private" && mayRead(resolveAccess(key, rulesFrom(rules), kind))
     ? holdLevel(rules, key, kind, "private")
     : rules;
 }
@@ -517,7 +517,7 @@ export function planMoveRules(
       : followNoteRename(rules, from, to);
   if (to === null) {
     // No path, no rule: a note with no folder is private.
-    const open = from !== null && mayRead(resolveAccess(from, rulesFrom(rules)));
+    const open = from !== null && mayRead(resolveAccess(from, rulesFrom(rules), kind));
     return { rules: moved, effect: open ? "now-private" : null };
   }
 
@@ -526,19 +526,14 @@ export function planMoveRules(
   // A note's level is the one it was sealed with, which a folder rule on its
   // own path decides too. A folder's level ignores a note's rule on the
   // folder's name, which says nothing of the folder.
-  const before = resolveAccess(
-    from,
-    rulesFrom(
-      kind === "file" ? rules : rules.filter((r) => r.folder_path !== from || r.kind === "folder"),
-    ),
-  );
+  const before = resolveAccess(from, rulesFrom(rules), kind);
   const held = holdPrivate(moved, to, kind, before);
   if (held !== moved) return { rules: held, effect: "stayed-private" };
 
   const fromParent = parentFolder(from);
   const toParent = parentFolder(to);
   if (fromParent === toParent) return { rules: moved, effect: null };
-  const parent = toParent === null ? null : resolveAccess(toParent, rulesFrom(moved));
+  const parent = toParent === null ? null : resolveAccess(toParent, rulesFrom(moved), "folder");
 
   // Private by its own rule, which came with it: worth saying all the same.
   if (before === "private" && parent !== null && mayRead(parent)) {
@@ -553,7 +548,7 @@ export function planMoveRules(
     return { rules: next, effect: open.length > 0 ? "inside-now-private" : null };
   }
 
-  const after = resolveAccess(to, rulesFrom(moved));
+  const after = resolveAccess(to, rulesFrom(moved), kind);
   if (after === "private" && mayRead(before)) return { rules: moved, effect: "now-private" };
   if (after === "trusted" && before !== "trusted") return { rules: moved, effect: "now-trusted" };
   return { rules: moved, effect: null };

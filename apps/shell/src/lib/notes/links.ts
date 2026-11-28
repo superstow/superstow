@@ -285,9 +285,14 @@ export type DatedNote = LinkNote & Pick<NoteMetadata, "created_at">;
  * does: the oldest keeps it, by `created_at` then id, and each later one takes
  * the next free name. Two tabs or devices can each pass the taken check and
  * save one path; this mends it afterwards. Note id to new path; empty when no
- * two share one.
+ * two share one. A path in `ruled` (the keys sharing rules are on) is never
+ * handed out: a note there would take a folder's level, or put a note rule and
+ * a folder rule on one key.
  */
-export function sharedPathRenames(notes: ReadonlyArray<DatedNote>): ReadonlyMap<string, string> {
+export function sharedPathRenames(
+  notes: ReadonlyArray<DatedNote>,
+  ruled: Iterable<string> = [],
+): ReadonlyMap<string, string> {
   const groups = new Map<string, Array<{ readonly note: DatedNote; readonly path: string }>>();
   for (const note of notes) {
     if (note.deleted_at !== null || !note.path) continue;
@@ -299,6 +304,7 @@ export function sharedPathRenames(notes: ReadonlyArray<DatedNote>): ReadonlyMap<
   }
   const out = new Map<string, string>();
   const taken = new TakenPaths(groups.keys());
+  for (const key of ruled) taken.add(key);
   const isTaken = (p: string) => taken.has(p);
   for (const group of groups.values()) {
     if (group.length < 2) continue;

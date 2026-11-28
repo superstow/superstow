@@ -181,6 +181,32 @@ describe("no two live notes at one path", () => {
       );
     });
 
+    it("never renames a note onto a folder with a level of its own", async () => {
+      // The next free name is a folder with its own rule. A note there would
+      // put a note rule and a folder rule on one key, or take the folder's level.
+      for (const [parent, note, folder] of [
+        ["shared", "private", "trusted"],
+        ["trusted", "shared", "trusted"],
+      ] as const) {
+        const root = `w-${parent}-${note}`;
+        await transport.folders.settings.set(root, parent);
+        const first = await transport.notes.createNote({ body: "1", path: `${root}/plan` });
+        const later = await transport.notes.createNote({ body: "2", path: `${root}/plan` });
+        await transport.notes.createNote({ body: "x", path: `${root}/plan 2/inside` });
+        await transport.folders.settings.set(`${root}/plan`, note, "file");
+        await transport.folders.settings.set(`${root}/plan 2`, folder);
+
+        await transport.notes.repairDuplicatePaths();
+
+        expect(await pathOf(first.note_id)).toBe(`${root}/plan`);
+        expect(await pathOf(later.note_id)).toBe(`${root}/plan 3`);
+        expect(server.notes.get(later.note_id)).toMatchObject({ access: note });
+        const rules = await transport.folders.settings.list();
+        const atFolder = rules.filter((r) => r.folder_path === `${root}/plan 2`);
+        expect(atFolder).toEqual([expect.objectContaining({ kind: "folder", access: folder })]);
+      }
+    });
+
     it("leaves notes in the trash and unfiled notes alone", async () => {
       const a = await transport.notes.createNote({ body: "a", path: "plan" });
       const b = await transport.notes.createNote({ body: "b", path: "plan" });

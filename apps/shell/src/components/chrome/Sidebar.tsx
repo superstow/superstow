@@ -590,7 +590,7 @@ export function Sidebar(props: Props) {
       setMutationError(taken);
       return;
     }
-    const held = mayRead(resolveAccess(name, accessRules()));
+    const held = mayRead(resolveAccess(name, accessRules(), "folder"));
     await transport.folders.dirs.fileUnfiled(name);
     openFolder(name);
     refetchNotes();
@@ -1040,7 +1040,7 @@ export function Sidebar(props: Props) {
         r.access === "private" &&
         !had.has(r.folder_path) &&
         isUnderPath(r.folder_path, scope) &&
-        mayRead(resolveAccess(parentFolder(r.folder_path), resolved)),
+        mayRead(resolveAccess(parentFolder(r.folder_path), resolved, "folder")),
     );
     const [only] = held;
     if (!only) return;

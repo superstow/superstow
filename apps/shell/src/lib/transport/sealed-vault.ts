@@ -56,7 +56,7 @@ import {
   sharedKeyFor,
 } from "@/lib/crypto";
 import { accessChanges, PlanError, pruneExpiredFolders, rulesForBridges } from "@/lib/folders/plan";
-import { nearestRule, resolveAccess, rulesFrom } from "@/lib/folders/sharing";
+import { ACCESS_RANK, nearestRule, resolveAccess, rulesFrom } from "@/lib/folders/sharing";
 import {
   type BridgePin,
   type BridgesDoc,
@@ -180,10 +180,9 @@ function awaitsConfirm(record: NoteRecord): boolean {
 const livesShared = (record: NoteRecord) =>
   record.deleted_at === null && (record.seal_key ?? 0) > 0;
 
-const RANK: Readonly<Record<Access, number>> = { private: 0, shared: 1, trusted: 2 };
-
 /** Whether `to` opens a note to agents more than `from` (unknown: private). */
-const raises = (from: Access | undefined, to: Access) => RANK[to] > RANK[from ?? "private"];
+const raises = (from: Access | undefined, to: Access) =>
+  ACCESS_RANK[to] > ACCESS_RANK[from ?? "private"];
 
 /** How many times a refused batch is re-planned before giving up. Each retry
  *  means another writer landed in between; three in a row is not contention
@@ -1609,7 +1608,7 @@ export function createSealedVault({
       // exception, or trusted to shared.
       const before = rulesFrom(seen.rules.value);
       const tellsMore = rulesForBridges(nextRules).some((r) =>
-        raises(resolveAccess(r.folder_path, before), r.access),
+        raises(resolveAccess(r.folder_path, before, r.kind), r.access),
       );
       // Under the shared key, so a bridge can tell where a new note may land
       // without review. Only the rules on shared and trusted folders, and the

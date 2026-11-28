@@ -44,6 +44,22 @@ const rule = (folderPath: string, access: Access, kind: RuleKind = "folder"): Ac
   kind,
 });
 
+describe("resolveAccess for a folder", () => {
+  it("ignores a note rule on the folder's own name, in either order", () => {
+    const pair = [rule("work", "trusted"), rule("work", "private", "file")];
+    for (const rules of [pair, [...pair].reverse()]) {
+      expect(resolveAccess("work", rules, "folder")).toBe("trusted");
+      // The note at that key is still decided by both, the more private first.
+      expect(resolveAccess("work", rules)).toBe("private");
+    }
+  });
+
+  it("falls back to the folder's parent when only a note rule is on its name", () => {
+    const rules = [rule("box", "shared"), rule("box/work", "private", "file")];
+    expect(resolveAccess("box/work", rules, "folder")).toBe("shared");
+  });
+});
+
 describe("accessStateOf", () => {
   it("reports a row's own rule", () => {
     expect(accessStateOf("work", [rule("work", "trusted")])).toEqual({
@@ -69,6 +85,29 @@ describe("accessStateOf", () => {
     const rules = [rule("work/report", "trusted")];
     expect(accessStateOf("work/report", rules, "file").own).toBe(false);
     expect(accessStateOf("work/report", rules, "folder").own).toBe(true);
+  });
+
+  it("shows a note no more open than a more private folder rule at its key seals it", () => {
+    for (const rules of [
+      [rule("work/x", "trusted", "file"), rule("work/x", "private")],
+      [rule("work/x", "private"), rule("work/x", "trusted", "file")],
+    ]) {
+      expect(accessStateOf("work/x", rules, "file")).toEqual({
+        level: "private",
+        own: true,
+        from: null,
+      });
+    }
+  });
+
+  it("never lets a note's rule decide the folder of the same name", () => {
+    const rules = [rule("work", "shared"), rule("work/x", "trusted", "file")];
+    expect(accessStateOf("work/x", rules, "folder")).toEqual({
+      level: "shared",
+      own: false,
+      from: "work",
+    });
+    expect(parentLevelOf("work/x", [...rules, rule("work/x", "private")], "folder")).toBe("shared");
   });
 });
 
