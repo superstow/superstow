@@ -4,7 +4,7 @@ import { DocumentSurface } from "@/components/notes/DocumentSurface";
 import { EditorHeader } from "@/components/notes/EditorHeader";
 import { createToolbarBinding } from "@/components/notes/EditorToolbar";
 import { createLinkSuggest, editorSuggest } from "@/components/notes/LinkSuggest";
-import { editorLinks, type NoteLinks } from "@/components/notes/note-links";
+import { editorEmbeds, editorLinks, type NoteLinks } from "@/components/notes/note-links";
 import { PaperSheet } from "@/components/notes/PaperSheet";
 import { loadMarkdown, spliceMarkdown } from "@/lib/editor/splice";
 import { createEditor, type EditorHandle } from "@/lib/editor/view";
@@ -51,6 +51,7 @@ export function ReviewEditor(props: Props) {
     let sourceMap = loaded.map;
     const links = editorLinks(() => props.links);
     const suggestHandlers = suggest ? editorSuggest(suggest) : undefined;
+    const embeds = editorEmbeds(() => props.links);
     editor = createEditor({
       container: containerRef,
       initialDoc: loaded.doc,
@@ -65,6 +66,7 @@ export function ReviewEditor(props: Props) {
       onSaveShortcut: () => true,
       ...(links ? { links } : {}),
       ...(suggestHandlers ? { suggest: suggestHandlers } : {}),
+      ...(embeds ? { embeds } : {}),
     });
     toolbar.attach(editor);
   });
@@ -74,6 +76,16 @@ export function ReviewEditor(props: Props) {
     on(
       () => props.links?.resolves(),
       () => editor?.refreshLinks(),
+      { defer: true },
+    ),
+  );
+
+  // The notes changed, or text an embed waits for landed: draw again the
+  // embeds that show something else now.
+  createEffect(
+    on(
+      () => props.links?.embeds.changed(),
+      () => editor?.refreshEmbeds(),
       { defer: true },
     ),
   );

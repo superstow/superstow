@@ -2,6 +2,7 @@ import { createEffect, createMemo, createResource, createSignal, type Resource }
 import { isServer } from "solid-js/web";
 import type { FolderSetting, NoteMetadata } from "@/lib/api/types";
 import { rulesFrom } from "@/lib/folders/sharing";
+import { resetEmbedTexts } from "@/lib/notes/embed-texts";
 import { planIdLinkMigration, planLinkRewrites } from "@/lib/notes/links";
 import { resetTextLinks } from "@/lib/notes/text-link-index";
 import { realtime } from "@/lib/realtime";
@@ -373,6 +374,7 @@ export function resetNotesStore(): void {
   realtimeUnsub?.();
   realtimeUnsub = null;
   resetTextLinks();
+  resetEmbedTexts();
 }
 
 /** Test-only alias: reset module state so each test starts cold. */

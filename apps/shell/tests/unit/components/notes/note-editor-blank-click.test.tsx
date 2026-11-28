@@ -12,7 +12,17 @@ import { fireEvent, render, screen } from "@solidjs/testing-library";
 import { EditorView } from "prosemirror-view";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NoteEditor } from "@/components/notes/NoteEditor";
+import type { NoteEmbeds } from "@/components/notes/note-links";
 import type { DecryptedSnapshot } from "@/lib/transport";
+
+const noEmbeds: NoteEmbeds = {
+  hostId: () => null,
+  resolve: () => null,
+  text: () => ({ kind: "none" }),
+  load: () => {},
+  open: () => {},
+  changed: () => 0,
+};
 
 const TEXT_BOX = { left: 100, right: 500, top: 300, bottom: 340 };
 
@@ -156,7 +166,7 @@ describe("NoteEditor link clicks", () => {
       <NoteEditor
         initialSnapshot={makeSnapshot("See [[Launch plan|the plan]] here")}
         structure={null}
-        links={{ resolves: () => () => true, open: () => {} }}
+        links={{ resolves: () => () => true, open: () => {}, embeds: noEmbeds }}
       />
     ));
     const surface = screen.getByTestId("note-editor-surface");
