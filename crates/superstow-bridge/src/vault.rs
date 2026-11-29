@@ -63,6 +63,14 @@ pub enum VaultError {
     Invalid(String),
 }
 
+/// What an agent reads for a new note proposed where it may not go: the same
+/// for every such place, so it never tells a private folder it can see from a
+/// place the person has not shared. One proposed into a private folder this
+/// bridge cannot see queues, and the browser declines it.
+pub const PROPOSAL_REFUSED: &str = "You can only propose new notes inside folders the user \
+    shared with you. Ask them to share a folder, or to allow proposals at the root in \
+    Settings > Agent access.";
+
 /// What a batch of bodies came to.
 pub struct Bodies {
     /// The bodies read, by note id.
@@ -159,6 +167,12 @@ pub struct Vault {
     /// about (an older server) is not here at all.
     heads: HashMap<String, Option<String>>,
     rules: Vec<Rule>,
+    /// Whether the person blocks new notes where no rule covers the path, as
+    /// the rules last read said. Missing means allowed.
+    root_blocked: bool,
+    /// Whether the rules last read can be gone on: not an older copy served
+    /// again, which may leave out a folder the person has shared since.
+    rules_known: bool,
     rules_at: Option<Instant>,
     /// The highest rules version opened, here or by an earlier run.
     rules_floor: u32,
@@ -228,6 +242,8 @@ impl Vault {
             listed_at: None,
             heads: HashMap::new(),
             rules: Vec::new(),
+            root_blocked: false,
+            rules_known: true,
             rules_at: None,
             rules_floor: 0,
             bodies: HashMap::new(),
@@ -522,6 +538,8 @@ impl Vault {
     fn rules(&mut self) -> Result<&[Rule], VaultError> {
         let stale = self.rules_at.is_none_or(|t| t.elapsed() > LIST_TTL);
         if stale {
+            self.root_blocked = false;
+            self.rules_known = true;
             self.rules = match self.client.shared_rules()? {
                 None => Vec::new(),
                 Some(doc) => {
@@ -542,10 +560,12 @@ impl Vault {
                             "superstow-bridge: the server sent older sharing rules (version \
                              {version}) than this bridge has read; sending everything for review"
                         );
+                        self.rules_known = false;
                         Vec::new()
                     } else {
                         self.rules_floor = version;
                         let parsed: Value = serde_json::from_slice(&plain).unwrap_or(Value::Null);
+                        self.root_blocked = parsed["root_proposals"] == "block";
                         serde_json::from_value(parsed["rules"].clone()).unwrap_or_default()
                     }
                 }
@@ -567,17 +587,40 @@ impl Vault {
         ))
     }
 
-    /// The level the browser's rules give `path`, read fresh: it decides
-    /// whether a new note lands unreviewed, and a cached copy could still
-    /// trust a folder the person has just taken off trusted. With no covering
-    /// rule, private.
+    /// The level the browser's rules give `path`, read fresh as `placement`
+    /// reads them: a cached copy could still trust a folder the person has
+    /// just taken off trusted. With no covering rule, private.
+    #[cfg(test)]
     pub fn level_at(&mut self, path: &str) -> Result<String, VaultError> {
         self.rules_at = None;
         Ok(resolve(path, self.rules()?))
     }
 
+    /// Where a new note at `path` would go, on the rules read fresh. A private
+    /// rule this bridge can see refuses it, and so does a place no rule covers
+    /// while the person blocks those. Private folders outside the shared ones
+    /// are never in the rules a bridge holds: a note proposed into one queues,
+    /// and the browser declines it.
+    fn placement(&mut self, path: &str) -> Result<Placement, VaultError> {
+        self.rules_at = None;
+        self.rules()?;
+        if !self.rules_known {
+            return Ok(Placement::Review);
+        }
+        match covering(path, &self.rules) {
+            None if self.root_blocked => Err(VaultError::Invalid(PROPOSAL_REFUSED.into())),
+            None => Ok(Placement::Unshared),
+            Some(rule) => match openness(&rule.access) {
+                2 => Ok(Placement::Trusted),
+                1 => Ok(Placement::Review),
+                _ => Err(VaultError::Invalid(PROPOSAL_REFUSED.into())),
+            },
+        }
+    }
+
     /// Propose a new note. Lands at once (as a trusted note) when the rules put
-    /// its path in a trusted folder; otherwise it waits for review.
+    /// its path in a trusted folder; otherwise it waits for review, unless
+    /// `placement` refuses the place.
     pub fn propose_note(
         &mut self,
         path: &str,
@@ -604,6 +647,7 @@ impl Vault {
                 leaf_name(path)
             )));
         }
+        let placement = self.placement(path)?;
         let proposal_id = new_proposal_id();
         let mut request = self.proposal(
             &proposal_id,
@@ -616,7 +660,7 @@ impl Vault {
             summary,
             provenance,
         )?;
-        if self.level_at(path)? == "trusted" {
+        if placement == Placement::Trusted {
             let note_id = new_note_id();
             let snapshot_id = uuid::Uuid::new_v4().to_string();
             request["apply"] = json!({
@@ -633,7 +677,11 @@ impl Vault {
             });
         }
         self.listed_at = None;
-        Ok(self.client.propose(&request)?)
+        let mut res = self.client.propose(&request)?;
+        if placement == Placement::Unshared {
+            res["outside_shared"] = json!(true);
+        }
+        Ok(res)
     }
 
     /// Propose a replacement body for a shared note, naming the head the agent
@@ -816,11 +864,23 @@ fn openness(access: &str) -> u8 {
     }
 }
 
-/// The nearest covering rule's level, as the browser resolves it: a folder
-/// rule covers its subtree, a note rule only its own path. When a folder rule
-/// and a note rule share the nearest key, the more private wins, whatever
-/// order they come in.
-fn resolve(path: &str, rules: &[Rule]) -> String {
+/// Where a new note would go, as the rules say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Placement {
+    /// A trusted folder: it lands at once.
+    Trusted,
+    /// It waits for review: a shared folder, or rules this bridge cannot go on.
+    Review,
+    /// No rule covers it, and the person allows that: it waits for review,
+    /// and once accepted it is private unless they share it.
+    Unshared,
+}
+
+/// The nearest covering rule, as the browser finds it: a folder rule covers
+/// its subtree, a note rule only its own path. When a folder rule and a note
+/// rule share the nearest key, the more private wins, whatever order they
+/// come in. None when no rule covers `path`.
+fn covering<'a>(path: &str, rules: &'a [Rule]) -> Option<&'a Rule> {
     rules
         .iter()
         .filter(|r| {
@@ -831,7 +891,11 @@ fn resolve(path: &str, rules: &[Rule]) -> String {
             }
         })
         .min_by_key(|r| (Reverse(r.folder_path.len()), openness(&r.access)))
-        .map_or_else(|| "private".to_string(), |r| r.access.clone())
+}
+
+/// The nearest covering rule's level (see [`covering`]), or private with none.
+fn resolve(path: &str, rules: &[Rule]) -> String {
+    covering(path, rules).map_or_else(|| "private".to_string(), |r| r.access.clone())
 }
 
 /// The folder rules a bridge holds (note rules left out: they cover one note,
@@ -1462,14 +1526,20 @@ pub(crate) mod tests {
                     json!({ "folder_path": path, "kind": "folder", "access": access })
                 })
                 .collect();
-            let plain = json!({ "v": 1, "rules": rules }).to_string();
+            self.serve_rules(&json!({ "v": 1, "rules": rules }), 1);
+        }
+
+        /// Serve `doc` as the rules for bridges at `version`, sealed as the
+        /// browser seals them.
+        pub(crate) fn serve_rules(&self, doc: &Value, version: u32) {
             let payload = encrypt_envelope(
-                plain.as_bytes(),
+                doc.to_string().as_bytes(),
                 &[7; 32],
-                &ad_for_vault_doc("shared_rules", 1),
+                &ad_for_vault_doc("shared_rules", version),
             )
             .expect("seals");
-            *self.rules.lock().expect("not poisoned") = json!({ "payload": payload, "version": 1 });
+            *self.rules.lock().expect("not poisoned") =
+                json!({ "payload": payload, "version": version });
         }
 
         /// From now on, answer as a server older than the batch read.
@@ -1924,5 +1994,123 @@ pub(crate) mod tests {
         for bad in ["", "/a", "a/", "a//b", "../x", "a/./b", " a", "a\u{7}"] {
             assert!(check_path(bad).is_err(), "{bad:?}");
         }
+    }
+
+    /// The rules for bridges: folder rules `(path, level)`, and the root
+    /// proposals setting when given.
+    fn rules_doc(folders: &[(&str, &str)], root: Option<&str>) -> Value {
+        let rules: Vec<Value> = folders
+            .iter()
+            .map(
+                |(path, access)| json!({ "folder_path": path, "kind": "folder", "access": access }),
+            )
+            .collect();
+        let mut doc = json!({ "v": 1, "rules": rules });
+        if let Some(root) = root {
+            doc["root_proposals"] = json!(root);
+        }
+        doc
+    }
+
+    /// Whether `sent` is the one refusal every refused place gets.
+    fn is_refused(sent: &Result<Value, VaultError>) -> bool {
+        matches!(sent, Err(VaultError::Invalid(why)) if why == PROPOSAL_REFUSED)
+    }
+
+    fn proposals_sent(server: &NoteServer, from: usize) -> usize {
+        server
+            .lines_since(from)
+            .iter()
+            .filter(|l| *l == "POST /api/v1/bridge/proposals")
+            .count()
+    }
+
+    /// A private folder inside a shared one is a rule this bridge can see: a
+    /// new note there is refused at once, with the one refusal, and nothing
+    /// is sent.
+    #[test]
+    fn a_proposal_under_a_private_rule_it_can_see_is_refused() {
+        let server = NoteServer::new(0, usize::MAX);
+        server.serve_rules(
+            &rules_doc(&[("work", "shared"), ("work/hr", "private")], None),
+            1,
+        );
+        let mut vault = server.open();
+        let from = server.asked();
+        let sent = vault.propose_note("work/hr/x", "t", Map::new(), None, &Provenance::default());
+        assert!(is_refused(&sent), "{sent:?}");
+        assert_eq!(proposals_sent(&server, from), 0);
+        assert!(!PROPOSAL_REFUSED.contains("private"));
+    }
+
+    /// Under Block, a place no rule covers is refused: the root and a folder
+    /// with no level alike. A shared folder still takes proposals.
+    #[test]
+    fn under_block_a_place_with_no_covering_rule_is_refused() {
+        let server = NoteServer::new(0, usize::MAX);
+        server.serve_rules(&rules_doc(&[("work", "shared")], Some("block")), 1);
+        let mut vault = server.open();
+        let from = server.asked();
+        for place in ["idea", "elsewhere/idea"] {
+            let sent = vault.propose_note(place, "t", Map::new(), None, &Provenance::default());
+            assert!(is_refused(&sent), "{place}: {sent:?}");
+        }
+        assert_eq!(proposals_sent(&server, from), 0);
+        let sent = vault.propose_note("work/idea", "t", Map::new(), None, &Provenance::default());
+        let res = sent.expect("queued");
+        assert_eq!(res["outside_shared"], Value::Null, "{res}");
+        assert_eq!(proposals_sent(&server, from), 1);
+    }
+
+    /// Under Allow, the default when the setting is missing, a place no rule
+    /// covers queues, and the answer says so for the agent to be told.
+    #[test]
+    fn under_allow_a_place_with_no_covering_rule_queues_and_says_so() {
+        for root in [None, Some("allow")] {
+            let server = NoteServer::new(0, usize::MAX);
+            server.serve_rules(&rules_doc(&[("work", "shared")], root), 1);
+            let mut vault = server.open();
+            let res = vault
+                .propose_note("idea", "t", Map::new(), None, &Provenance::default())
+                .expect("queued");
+            assert_eq!(res["outside_shared"], true, "{root:?}: {res}");
+            let res = vault
+                .propose_note("work/idea", "t", Map::new(), None, &Provenance::default())
+                .expect("queued");
+            assert_eq!(res["outside_shared"], Value::Null, "{root:?}: {res}");
+        }
+    }
+
+    /// An older copy of the rules served again says nothing this bridge can
+    /// go on: everything waits for review, and nothing is refused or called
+    /// private, since a shared folder may be among what it left out.
+    #[test]
+    fn rules_below_the_floor_refuse_nothing() {
+        let server = NoteServer::new(0, usize::MAX);
+        server.serve_rules(&rules_doc(&[("work", "shared")], Some("block")), 1);
+        let mut vault = server.open().with_rules_floor(2);
+        let res = vault
+            .propose_note("work/idea", "t", Map::new(), None, &Provenance::default())
+            .expect("queued");
+        assert_eq!(res["outside_shared"], Value::Null, "{res}");
+        let res = vault
+            .propose_note("idea", "t", Map::new(), None, &Provenance::default())
+            .expect("queued");
+        assert_eq!(res["outside_shared"], Value::Null, "{res}");
+    }
+
+    /// The setting is read fresh for each new note, as the level is: a
+    /// cached Allow does not outlive the person choosing Block.
+    #[test]
+    fn root_proposals_are_read_fresh() {
+        let server = NoteServer::new(0, usize::MAX);
+        server.serve_rules(&rules_doc(&[("work", "shared")], None), 1);
+        let mut vault = server.open();
+        vault
+            .propose_note("idea", "t", Map::new(), None, &Provenance::default())
+            .expect("queued");
+        server.serve_rules(&rules_doc(&[("work", "shared")], Some("block")), 2);
+        let sent = vault.propose_note("idea2", "t", Map::new(), None, &Provenance::default());
+        assert!(is_refused(&sent), "{sent:?}");
     }
 }

@@ -89,7 +89,7 @@ fn tools() -> Value {
         },
         {
             "name": "propose_note",
-            "description": "Propose a new note. In a trusted folder it can be created at once, depending on the user's plan; otherwise it waits for review.",
+            "description": "Propose a new note. In a trusted folder it can be created at once, depending on the user's plan; otherwise it waits for review. Outside the folders shared with you it may be refused, or be private once accepted.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -466,7 +466,10 @@ fn describe(res: &Value, path: &str) -> String {
     if res["status"] == "applied" {
         return format!("Saved to {path}. It is in a trusted place, so it landed at once; the user can undo it.");
     }
-    let queued = format!("Proposed for {path}. It waits in the user's review queue.");
+    let mut queued = format!("Proposed for {path}. It waits in the user's review queue.");
+    if res["outside_shared"] == true {
+        queued.push_str(" This note will be private once accepted, unless the user shares it.");
+    }
     match res["frontmatter_moved"].as_array() {
         Some(keys) if !keys.is_empty() => {
             let keys: Vec<&str> = keys.iter().filter_map(Value::as_str).collect();
@@ -535,6 +538,26 @@ pub fn serve(backend: &mut dyn Backend) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use crate::vault::tests::NoteServer;
+
+    /// A new note queued where no rule shares it: the agent is told it will
+    /// not be able to read it back once accepted.
+    #[test]
+    fn a_proposal_outside_shared_folders_says_it_will_be_private() {
+        let told = describe(
+            &json!({ "status": "pending", "outside_shared": true }),
+            "idea",
+        );
+        assert_eq!(
+            told,
+            "Proposed for idea. It waits in the user's review queue. This note will be private \
+             once accepted, unless the user shares it."
+        );
+        let told = describe(&json!({ "status": "pending" }), "work/idea");
+        assert_eq!(
+            told,
+            "Proposed for work/idea. It waits in the user's review queue."
+        );
+    }
 
     struct NotConnected;
     impl Backend for NotConnected {

@@ -96,7 +96,7 @@ updated yet, you will not see the notice.
 | `list_notes` | Paths and ids of the notes you shared, optionally under a folder, a page at a time: a reply that was cut off says so and ends with a `next_cursor` for the next page |
 | `read_note` | One note's body and frontmatter, by id or path |
 | `search_notes` | Searches the shared notes, on your machine; a search that stopped at its limit says so and ends with a `next_cursor` to search on from |
-| `propose_note` | A new note at a path |
+| `propose_note` | A new note at a path. One in a private folder is turned away, and so is one at the top level or in a folder with no level when Root proposals, under Settings, Agent access, is set to Block |
 | `propose_edit` | A replacement body for a note, naming the snapshot it read, and optionally its new frontmatter. Only the frontmatter keys the agent changed are applied, and never one you changed after the agent read the note: on a trusted note such an edit waits for your review instead of landing at once |
 
 ### Where it keeps its key
