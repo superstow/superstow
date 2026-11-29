@@ -30,6 +30,6 @@ describe("AccessLineView", () => {
 
   it("leaves a shared note's wording alone", () => {
     render(() => <AccessLineView mark={mark("shared")} lapsed />);
-    expect(screen.getByTestId("note-access").title).toMatch(/suggest changes/);
+    expect(screen.getByTestId("note-access").title).toMatch(/propose changes/);
   });
 });

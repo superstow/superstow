@@ -698,6 +698,14 @@ export function createFakeTransport(): Transport {
           requireUnlocked();
           store.folderSettings.delete(key);
         },
+        async rootProposals() {
+          requireUnlocked();
+          return store.rootProposals;
+        },
+        async setRootProposals(value) {
+          requireUnlocked();
+          store.rootProposals = value;
+        },
       },
     },
 

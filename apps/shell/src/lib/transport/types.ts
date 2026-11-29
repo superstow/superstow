@@ -31,6 +31,7 @@ import type {
   NoteMetadata,
   Op,
   Proposal,
+  RootProposals,
   RuleKind,
   Session,
 } from "@/lib/api/types";
@@ -375,6 +376,9 @@ export interface FolderSettingsGateway {
    *  inherits again. Answers with the rule as it now stands, or `null`. */
   set(key: string, access: Access | null, kind?: RuleKind): Promise<FolderSetting | null>;
   delete(key: string): Promise<void>;
+  /** Whether an agent may propose a new note where no rule covers its path. */
+  rootProposals(): Promise<RootProposals>;
+  setRootProposals(value: RootProposals): Promise<void>;
 }
 
 export interface FoldersGateway {

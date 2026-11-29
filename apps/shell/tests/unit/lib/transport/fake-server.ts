@@ -400,7 +400,22 @@ export function installFakeServer(initialKdf: KdfParams) {
       return json(200, status === "pending" ? waiting : resolved);
     }
     const proposalId = path.match(/^\/proposals\/([^/]+)\/(accept|undo|reject)$/);
-    if (proposalId && method === "POST" && proposalId[2] === "reject") return json(200, {});
+    if (proposalId && method === "POST" && proposalId[2] === "reject") {
+      // One a test filed is settled once, as on the server: a second reject, from
+      // another tab say, is refused. One it did not file is taken as it comes.
+      const id = proposalId[1];
+      const at = waiting.findIndex((p) => p.proposal_id === id);
+      if (at >= 0) {
+        const [row] = waiting.splice(at, 1);
+        const settled = { ...row, status: "rejected", resolved_at: STAMP };
+        resolved.push(settled);
+        return json(200, settled);
+      }
+      if (resolved.some((p) => p.proposal_id === id)) {
+        return json(400, { code: "invalid_input", message: "proposal is not pending" });
+      }
+      return json(200, {});
+    }
     if (/^\/proposals\/[^/]+$/.test(path) && method === "DELETE") {
       return new Response(null, { status: 204 });
     }
