@@ -429,65 +429,34 @@ function needsHold(
 /**
  * `holdPrivate` for a folder moved from `from` to `to`, where the note of the
  * same name may have brought its own rule to `to`. One key holds one rule, and
- * a folder rule decides the note on its key too, so:
- *
- * - a private note rule becomes a private folder rule, which keeps both as
- *   they were;
- * - an open note rule stays, and the folder cannot be held: it takes its new
- *   parent's level (`opened`), and the caller holds what is inside.
+ * a folder rule decides the note on its key too, so the note's rule gives way
+ * to one private folder rule. The folder and everything inside stay private,
+ * and nothing inside is named to bridges. A shared or trusted note narrows to
+ * private with it (`narrowed`): nothing opens wider than the person set it.
  *
  * A note rule at `to` that did not come from `from` is left to `holdLevel`,
- * which refuses: opening the folder there would widen a level set on purpose.
+ * which refuses: it was set about that place on purpose.
  */
 function holdMovedFolder(
   before: ReadonlyArray<FolderSetting>,
   rules: ReadonlyArray<FolderSetting>,
   from: string,
   to: string,
-): { readonly rules: ReadonlyArray<FolderSetting>; readonly opened: boolean } {
+): { readonly rules: ReadonlyArray<FolderSetting>; readonly narrowed: boolean } {
   const was = resolveAccess(from, rulesFrom(before), "folder");
-  if (!needsHold(rules, to, "folder", was)) return { rules, opened: false };
+  if (!needsHold(rules, to, "folder", was)) return { rules, narrowed: false };
   const carried =
     !before.some((r) => r.folder_path === to) &&
     before.some((r) => r.folder_path === from && r.kind === "file");
   const note = carried ? rules.find((r) => r.folder_path === to && r.kind === "file") : undefined;
   if (note === undefined) {
-    return { rules: holdLevel(rules, to, "folder", "private"), opened: false };
+    return { rules: holdLevel(rules, to, "folder", "private"), narrowed: false };
   }
-  if (note.access !== "private") return { rules, opened: true };
   const held: FolderSetting = { folder_path: to, kind: "folder", access: "private" };
-  return { rules: [...rules.filter((r) => r !== note), held], opened: false };
-}
-
-/**
- * Hold each subfolder of a moved folder that could not be held itself, as
- * `holdMovedFolder` does, going deeper only where one opened too. Holding the
- * nearest subfolders rather than every note in them keeps the private paths a
- * bridge is shown (`rulesForBridges`) to the fewest. The notes directly inside
- * are left to `holdNotesPrivate`.
- */
-function holdSubfoldersPrivate(
-  before: ReadonlyArray<FolderSetting>,
-  rules: ReadonlyArray<FolderSetting>,
-  notes: ReadonlyArray<PlanNote>,
-  from: string,
-  to: string,
-): ReadonlyArray<FolderSetting> {
-  const children = new Set<string>();
-  for (const n of notes) {
-    if (!live(n) || n.path === null || !n.path.startsWith(`${from}/`)) continue;
-    const rest = n.path.slice(from.length + 1);
-    const slash = rest.indexOf("/");
-    if (slash > 0) children.add(rest.slice(0, slash));
-  }
-  let next = rules;
-  for (const name of children) {
-    const hold = holdMovedFolder(before, next, `${from}/${name}`, `${to}/${name}`);
-    next = hold.opened
-      ? holdSubfoldersPrivate(before, hold.rules, notes, `${from}/${name}`, `${to}/${name}`)
-      : hold.rules;
-  }
-  return next;
+  return {
+    rules: [...rules.filter((r) => r !== note), held],
+    narrowed: note.access !== "private",
+  };
 }
 
 /**
@@ -565,8 +534,7 @@ export type MoveEffect =
   | "now-private"
   | "inside-now-private"
   | "now-trusted"
-  | "now-shared-inside-private"
-  | "now-trusted-inside-private";
+  | "note-now-private";
 
 /**
  * The rules after moving a folder or note, which respect Private so that a
@@ -574,10 +542,8 @@ export type MoveEffect =
  *
  * - A private item moved into something agents can read stays private, with a
  *   rule of its own. A folder whose same-named note brought a shared or
- *   trusted rule to its new key cannot have one there: it takes its new
- *   parent's level, says so (`now-shared-inside-private`,
- *   `now-trusted-inside-private`), and `planFolderMoveRules` holds what is
- *   inside.
+ *   trusted rule to its new key keeps that key private too, and the note
+ *   narrows to private with it (`note-now-private`).
  * - Anything moved into a private folder becomes private, along with what is
  *   inside it: rules on shared or trusted items in there are dropped.
  * - Otherwise an item's own rule follows it, and without one it takes its new
@@ -611,14 +577,9 @@ export function planMoveRules(
   const before = resolveAccess(from, rulesFrom(rules), kind);
   if (kind === "folder" && from !== null) {
     const hold = holdMovedFolder(rules, moved, from, to);
-    if (hold.opened) {
-      const now = resolveAccess(to, rulesFrom(moved), "folder");
-      return {
-        rules: moved,
-        effect: now === "trusted" ? "now-trusted-inside-private" : "now-shared-inside-private",
-      };
+    if (hold.rules !== moved) {
+      return { rules: hold.rules, effect: hold.narrowed ? "note-now-private" : "stayed-private" };
     }
-    if (hold.rules !== moved) return { rules: hold.rules, effect: "stayed-private" };
   } else {
     const held = holdPrivate(moved, to, kind, before);
     if (held !== moved) return { rules: held, effect: "stayed-private" };
@@ -685,11 +646,8 @@ export function planFolderMoveRules(
   to: string,
 ): { readonly rules: ReadonlyArray<FolderSetting>; readonly effect: MoveEffect | null } {
   const move = planMoveRules(rules, from, to, "folder");
-  const opened =
-    move.effect === "now-shared-inside-private" || move.effect === "now-trusted-inside-private";
-  const sub = opened ? holdSubfoldersPrivate(rules, move.rules, notes, from, to) : move.rules;
   return {
-    rules: holdNotesPrivate(rules, sub, notes, (n) =>
+    rules: holdNotesPrivate(rules, move.rules, notes, (n) =>
       live(n) && isUnderPath(n.path, from) ? rewriteDescendantPath(n.path, from, to) : n.path,
     ),
     effect: move.effect,

@@ -5,8 +5,16 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApiClient } from "@/lib/api/client";
-import type { KdfParams } from "@/lib/api/types";
+import type { FolderSetting, KdfParams } from "@/lib/api/types";
 import { clientIdStore } from "@/lib/client-id";
+import {
+  adForVaultDoc,
+  decryptEnvelope,
+  deriveKek,
+  sharedKeyFor,
+  unwrapContentKey,
+} from "@/lib/crypto";
+import { decodeRules } from "@/lib/folders/vault-docs";
 import { createTestSessionStore } from "@/lib/session/store";
 import { createHttpTransport } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
@@ -48,6 +56,27 @@ describe("agent access through moves and the trash", () => {
 
   const rulePaths = async () =>
     (await transport.folders.settings.list()).map((r) => `${r.folder_path}:${r.access}`).sort();
+
+  /** The rules as sealed for bridges, under the current shared key. */
+  async function bridgeRules(): Promise<ReadonlyArray<FolderSetting>> {
+    const doc = server.docs.get("shared_rules");
+    if (!doc) throw new Error("no shared rules");
+    const door = server.wraps[0];
+    if (!door) throw new Error("the account has no door");
+    const kek = await deriveKek("correct horse battery staple", door.kdf_params);
+    const key = await unwrapContentKey(door.wrapped_key, kek, "ACRN-TEST-0001");
+    try {
+      return decodeRules(
+        decryptEnvelope(
+          doc.payload,
+          sharedKeyFor(key, server.sharedKeyVersion()),
+          adForVaultDoc("shared_rules", doc.version),
+        ),
+      );
+    } finally {
+      key.fill(0);
+    }
+  }
 
   describe("the trash", () => {
     it("clears a note's level, so a new note at the path cannot pick it up", async () => {
@@ -493,7 +522,7 @@ describe("agent access through moves and the trash", () => {
       expect(server.notes.get(note.note_id)).toMatchObject({ access: "private", seal_key: 0 });
     });
 
-    it("a folder moved beside its same-named shared note keeps both their levels", async () => {
+    it("a folder moved beside its same-named shared note narrows the note to private", async () => {
       await transport.folders.settings.set("open", "shared");
       const named = await transport.notes.createNote({ body: "x", path: "x" });
       await transport.folders.settings.set("x", "shared", "file");
@@ -502,15 +531,15 @@ describe("agent access through moves and the trash", () => {
 
       await transport.folders.dirs.move("x", "open/x");
 
-      expect(server.notes.get(named.note_id)).toMatchObject({ access: "shared", seal_key: 1 });
+      expect(server.notes.get(named.note_id)).toMatchObject({ access: "private", seal_key: 0 });
       expect(server.notes.get(inner.note_id)).toMatchObject({ access: "private", seal_key: 0 });
       expect(server.notes.get(deep.note_id)).toMatchObject({ access: "private", seal_key: 0 });
-      expect(await rulePaths()).toEqual([
-        "open/x/a:private",
-        "open/x/sub:private",
-        "open/x:shared",
-        "open:shared",
-      ]);
+      expect(await transport.folders.settings.list()).toEqual(
+        expect.arrayContaining([{ folder_path: "open/x", access: "private", kind: "folder" }]),
+      );
+      expect(await rulePaths()).toEqual(["open/x:private", "open:shared"]);
+      // Bridges learn no name inside the folder.
+      expect((await bridgeRules()).map((r) => r.folder_path).sort()).toEqual(["open", "open/x"]);
     });
 
     it("a folder moved beside its same-named private note stays private under one rule", async () => {

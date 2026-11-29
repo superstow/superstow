@@ -897,7 +897,7 @@ describe("Sidebar", () => {
     );
   });
 
-  it("moves a folder beside its same-named note's own level, and says the folder opened up", async () => {
+  it("moves a folder beside its same-named shared note, and says the note is now private", async () => {
     await transport.folders.settings.set("captures", "shared");
     await transport.notes.createNote({ body: "", path: "decisions" });
     await transport.folders.settings.set("decisions", "shared", "file");
@@ -916,67 +916,8 @@ describe("Sidebar", () => {
     fireEvent.drop(rowButton("captures"));
 
     expect(await screen.findByTestId("toast")).toHaveTextContent(
-      /The folder "decisions" is now shared, like "captures": agents can read new notes in it\. What was private inside stayed private\./,
+      'The note "decisions" is now private, because the folder "decisions" kept its private level in "captures". Rename one of them to share the note again.',
     );
-    const rules = await transport.folders.settings.list();
-    expect(rules).toContainEqual({
-      folder_path: "captures/decisions",
-      access: "shared",
-      kind: "file",
-    });
-  });
-
-  describe("a folder opened up by its same-named note, moved into a trusted folder", () => {
-    async function moveBesideTrusted() {
-      await transport.folders.settings.set("captures", "trusted");
-      await transport.notes.createNote({ body: "", path: "decisions" });
-      await transport.folders.settings.set("decisions", "shared", "file");
-      applyExpandedFolders(new Set(["decisions"]));
-      renderAt("/welcome", () => <Sidebar />);
-      await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-        timeout: 3000,
-      });
-      const folderRow = screen
-        .getAllByText("decisions")
-        .map((el) => el.closest("button"))
-        .find((b) => b?.hasAttribute("aria-expanded")) as HTMLButtonElement;
-      fireEvent.dragStart(folderRow);
-      fireEvent.dragOver(rowButton("captures"));
-      fireEvent.drop(rowButton("captures"));
-    }
-
-    it("says agents' new notes in it land without review", async () => {
-      await moveBesideTrusted();
-      expect(await screen.findByTestId("toast")).toHaveTextContent(
-        /The folder "decisions" is now trusted, like "captures": agents' new notes in it land without review\./,
-      );
-    });
-
-    it("reads as shared when paid time has lapsed, since changes still wait", async () => {
-      // The fake does not model billing: stand in a free account with no paid time.
-      const real = transport.billing;
-      Object.assign(transport, {
-        billing: {
-          summary: async () => ({
-            enabled: true,
-            plan: "free",
-            paid_through_at: null,
-            storage_used: 0,
-            storage_limit: 1,
-            bridges_used: 0,
-            bridge_limit: 1,
-            payments: [],
-          }),
-        },
-      });
-      onTestFinished(() => {
-        Object.assign(transport, { billing: real });
-      });
-      await moveBesideTrusted();
-      expect(await screen.findByTestId("toast")).toHaveTextContent(
-        /The folder "decisions" is now shared, like "captures": agents can read new notes in it\./,
-      );
-    });
   });
 
   it("renaming Unfiled files its notes in a folder of that name", async () => {

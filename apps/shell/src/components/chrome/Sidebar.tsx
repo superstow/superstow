@@ -743,17 +743,13 @@ export function Sidebar(props: Props) {
 
   // A move can change what agents may do with the item, so refresh the marks
   // and say so. Trusted is not news when paid time has lapsed: changes still
-  // wait for review, so a folder that opened up reads as shared.
+  // wait for review.
   function announceMove(effect: MoveEffect | null, path: string, dest: string | null) {
     refreshFolderSettings();
     if (effect === null || (effect === "now-trusted" && !mayMarkTrusted(billing()))) return;
-    const said =
-      effect === "now-trusted-inside-private" && !mayMarkTrusted(billing())
-        ? "now-shared-inside-private"
-        : effect;
     moveToasts.push({
       message: moveNotice(
-        said,
+        effect,
         displayNameFromPath(path) ?? path,
         dest === null ? null : (displayNameFromPath(dest) ?? dest),
       ),
