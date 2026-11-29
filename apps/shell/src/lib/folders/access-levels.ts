@@ -44,7 +44,7 @@ export function levelInfo(access: Access): AccessLevelInfo {
   return BY_ACCESS.get(access) as AccessLevelInfo;
 }
 
-/** What to tell the person after a move changed or held an item's level. */
+/** What to tell the person after a move or restore changed or held an item's level. */
 export function moveNotice(effect: MoveEffect, name: string, dest: string | null): string {
   switch (effect) {
     case "stayed-private":
@@ -62,6 +62,9 @@ export function moveNotice(effect: MoveEffect, name: string, dest: string | null
     // A folder and its same-named note share one key, and the folder kept it.
     case "note-now-private":
       return `The note "${name}" is now private, because the folder "${name}" kept its private level${dest === null ? "" : ` in "${dest}"`}. Rename one of them to share the note again.`;
+    // The same key, where the note was the private one.
+    case "folder-now-private":
+      return `The folder "${name}" is now private, because the note "${name}"${dest === null ? "" : ` in "${dest}"`} is private. Rename one of them to share the folder again.`;
   }
 }
 
