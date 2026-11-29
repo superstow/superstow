@@ -61,7 +61,7 @@ for (const { os, cpu } of PLATFORMS) {
         version,
         description: `The superstow-bridge binary for ${os} ${cpu}.`,
         license: "AGPL-3.0-or-later",
-        repository: { type: "git", url: "https://github.com/dparksy/superstow" },
+        repository: { type: "git", url: "https://github.com/superstow/superstow" },
         os: [os],
         cpu: [cpu],
         files: [`superstow-bridge${exe}`],

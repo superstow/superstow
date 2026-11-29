@@ -6,7 +6,7 @@ resolver = "2"
 version = "0.0.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
-repository = "https://github.com/dparksy/superstow"
+repository = "https://github.com/superstow/superstow"
 authors = ["superstow contributors"]
 # Verified, not aspirational: CI builds and tests at exactly this version, so a
 # dependency that raises the floor fails there rather than silently making this

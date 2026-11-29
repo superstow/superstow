@@ -2,7 +2,7 @@
 
 Thanks for considering a contribution. superstow is solo-founder maintained today, so the workflow is small and explicit.
 
-Canonical repository: [github.com/dparksy/superstow](https://github.com/dparksy/superstow).
+Canonical repository: [github.com/superstow/superstow](https://github.com/superstow/superstow).
 
 ## Before you start
 
