@@ -27,3 +27,7 @@ time = { version = "0.3", features = ["formatting"] }
 tokio = { version = "1", features = ["full"] }
 sqlx = { version = "0.8", features = ["sqlite", "runtime-tokio"] }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[dev-dependencies]
+superstow-db = { version = "0.0.0", path = "../superstow-db", features = ["test-support"] }
+tempfile = "3"
