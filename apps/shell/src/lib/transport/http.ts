@@ -68,6 +68,7 @@ import {
   occupiedBy,
   previewStamps,
   type StampContext,
+  type StampOptions,
   type StampPlace,
 } from "@/lib/folders/default-stamp";
 import {
@@ -102,7 +103,7 @@ import {
   textRelinker,
 } from "@/lib/notes/links";
 import { relinkOpenEditor } from "@/lib/notes/open-editors";
-import { leafName, TakenPaths } from "@/lib/notes/paths";
+import { firstFreePath, leafName, TakenPaths, withAncestors } from "@/lib/notes/paths";
 import type { NoteMeta } from "@/lib/notes/sealed-meta";
 import { eachLimited, rankNotes, searchTerms } from "@/lib/notes/search";
 import { relinkText } from "@/lib/notes/text-links";
@@ -828,8 +829,8 @@ export function createHttpTransport({
 
   /** The default level's rule for `place`, planned in the write, at the setting
    *  as the write read it: nothing when that is private now. */
-  function stampPlan(s: VaultState, place: StampPlace, made?: string) {
-    const stamp = defaultStamp(place, s.settings.defaultAccess, stampContext(s, made));
+  function stampPlan(s: VaultState, place: StampPlace, made?: string, opts?: StampOptions) {
+    const stamp = defaultStamp(place, s.settings.defaultAccess, stampContext(s, made), opts);
     if (!stamp) return {};
     return {
       rules: [...s.rules, stamp],
@@ -843,19 +844,46 @@ export function createHttpTransport({
    * rule. Never fails the write: anything that stops it leaves the note private,
    * which the explorer shows, and the person can share it by hand.
    */
-  async function stampMade(w: Writer, place: StampPlace, made: string): Promise<void> {
+  async function stampMade(
+    w: Writer,
+    place: StampPlace,
+    made: string,
+    opts: StampOptions = {},
+  ): Promise<void> {
     try {
       const s = vault.peekState();
       if (isCovered(place, s.rules)) return;
       const level = await defaultLevelOf(s.settings);
       if (level === "private") return;
-      const first = defaultStamp(place, level, stampContext(s, made));
+      const first = defaultStamp(place, level, stampContext(s, made), opts);
       if (!first) return;
       // A folder is new only if no note is in it, which another device may have
       // changed since the notes were read.
-      await w.mutate((now) => stampPlan(now, place, made), { fresh: first.kind === "folder" });
+      await w.mutate((now) => stampPlan(now, place, made, opts), {
+        fresh: first.kind === "folder",
+      });
     } catch {
       // Stays private.
+    }
+  }
+
+  /**
+   * Where a note made with no folder goes when it asks for the default: at the
+   * top level as `name`, or `name` numbered when a live note or folder has it,
+   * while the default would share it. Null otherwise, and whenever that cannot be
+   * worked out: it stays unfiled and private, as it would have.
+   */
+  async function topLevelPlace(name: string): Promise<string | null> {
+    try {
+      if ((await defaultLevelOf(await vault.readRuleSettings())) === "private") return null;
+      const [notes, folders] = await Promise.all([vault.listNotes(), vault.listFolders()]);
+      const live = notes.flatMap((n) => (n.path === null ? [] : [n.path]));
+      return firstFreePath(
+        name,
+        new TakenPaths([...withAncestors(live), ...folders.map((f) => f.folder_path)]),
+      );
+    } catch {
+      return null;
     }
   }
 
@@ -1297,14 +1325,20 @@ export function createHttpTransport({
     },
 
     async createNote(input: CreateNoteInput): Promise<NoteMetadata> {
-      // One request: the note, its sealed path and its access level land
-      // together, so it is never briefly unfiled or briefly mis-shared.
+      // One request: the note, its sealed path and the level the rules give it
+      // land together, so it is never briefly unfiled or briefly mis-shared. The
+      // default level, when asked for, is a second write that only raises it.
       // A later try of one attempt goes out under the id its first try minted.
       const again = input.attempt?.noteId !== undefined;
       const noteId = input.attempt?.noteId ?? newNoteId();
       if (input.attempt) input.attempt.noteId = noteId;
+      const path =
+        input.path ??
+        (input.stampDefault && input.topLevelName !== undefined
+          ? await topLevelPlace(input.topLevelName)
+          : null);
       const meta: NoteMeta = {
-        path: input.path ?? null,
+        path,
         frontmatter: input.frontmatter ?? {},
         structure: null,
         ...(input.imported ? { imported: true } : {}),
@@ -1321,7 +1355,7 @@ export function createHttpTransport({
           await w.refreshNotes();
           if (!vault.peek(noteId)) throw err;
         }
-        if (input.stampDefault && meta.path !== null) {
+        if (input.stampDefault && meta.path !== null && !input.signal?.aborted) {
           await stampMade(w, { path: meta.path, kind: "file" }, noteId);
         }
         return written(noteId);
@@ -1801,9 +1835,13 @@ export function createHttpTransport({
           throw acceptRefused(ALREADY_SETTLED);
         }
         // Made where no rule covers it, it takes the default level, as any new note.
+        // Only the note: a folder rule here would let the agent that proposed it
+        // land later writes in a folder it named, at a level it never asked for.
         const stampWhereItIs = async () => {
           const at = vault.peek(noteId)?.path ?? null;
-          if (at !== null) await stampMade(w, { path: at, kind: "file" }, noteId);
+          if (at !== null) {
+            await stampMade(w, { path: at, kind: "file" }, noteId, { noteOnly: true });
+          }
         };
         if (made) {
           await stampWhereItIs();
@@ -2098,8 +2136,10 @@ export function createHttpTransport({
         const declare = (s: VaultState) => ({ folders: declareFolder(s.folders, folderPath) });
         const stamping =
           opts?.stampDefault === true &&
-          (await defaultLevelOf(await vault.readRuleSettings()).catch(() => "private")) !==
-            "private";
+          (await vault
+            .readRuleSettings()
+            .then(defaultLevelOf)
+            .catch((): Access => "private")) !== "private";
         // With its rule in the same write, read afresh: a folder is new only if
         // no note is in it. A stamp that cannot land does not stop the folder.
         const landed =

@@ -670,6 +670,8 @@ describe("Sidebar", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "New note" }));
     await waitFor(() => expect(notes).toHaveBeenCalled());
     expect(notes.mock.calls[0]?.[0].stampDefault).toBe(true);
+    // Made at the top level, it has a name to go to if the default would share it.
+    expect(notes.mock.calls[0]?.[0].topLevelName).toBe("untitled");
     dirs.mockRestore();
     notes.mockRestore();
   });

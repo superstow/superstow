@@ -95,6 +95,13 @@ export interface CreateNoteInput {
   readonly signal?: AbortSignal;
   /** See `StampDefault`. */
   readonly stampDefault?: true;
+  /**
+   * With `stampDefault` and no `path`: the name the note takes at the top level
+   * while the default level would share it, numbered when a live note or folder
+   * has it. A note with no folder is always private, so left unfiled the default
+   * could never reach it. Otherwise it stays unfiled.
+   */
+  readonly topLevelName?: string;
 }
 
 /** One create's tries: see `CreateNoteInput.attempt`. Written by the store. */

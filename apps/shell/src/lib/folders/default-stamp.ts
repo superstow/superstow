@@ -28,6 +28,9 @@ export type StampContext = {
 /** A note or folder just made, by its path. */
 export type StampPlace = { readonly path: string; readonly kind: RuleKind };
 
+/** `noteOnly`: a note gets a rule of its own, never one on a folder it brings. */
+export type StampOptions = { readonly noteOnly?: boolean };
+
 const within = (path: string, folder: string) => path === folder || path.startsWith(`${folder}/`);
 
 /** The folders above `path`, top first, and `path` itself when it is a folder. */
@@ -69,15 +72,17 @@ export function isCovered(place: StampPlace, rules: ReadonlyArray<FolderSetting>
  * The rule to stamp for `place` at `level`, or null for none: the level is
  * private, or a rule already covers the place. The topmost folder above it (or
  * it, for a folder) that is new gets the rule; otherwise a note gets one of its
- * own, and a folder that was already there gets none.
+ * own, and a folder that was already there gets none. With `noteOnly`, a note
+ * always gets one of its own.
  */
 export function defaultStamp(
   place: StampPlace,
   level: Access,
   ctx: StampContext,
+  opts: StampOptions = {},
 ): FolderSetting | null {
   if (level === "private" || isCovered(place, ctx.rules)) return null;
-  const folder = foldersOf(place).find((f) => isNew(f, ctx));
+  const folder = opts.noteOnly ? undefined : foldersOf(place).find((f) => isNew(f, ctx));
   if (folder !== undefined) return { folder_path: folder, kind: "folder", access: level };
   return place.kind === "file" ? { folder_path: place.path, kind: "file", access: level } : null;
 }

@@ -468,7 +468,9 @@ fn describe(res: &Value, path: &str) -> String {
     }
     let mut queued = format!("Proposed for {path}. It waits in the user's review queue.");
     if res["outside_shared"] == true {
-        queued.push_str(" This note will be private once accepted, unless the user shares it.");
+        queued.push_str(
+            " Once accepted it takes the user's default level for new notes, so it may be private to you.",
+        );
     }
     match res["frontmatter_moved"].as_array() {
         Some(keys) if !keys.is_empty() => {
@@ -539,18 +541,19 @@ mod tests {
     use super::*;
     use crate::vault::tests::NoteServer;
 
-    /// A new note queued where no rule shares it: the agent is told it will
-    /// not be able to read it back once accepted.
+    /// A new note queued where no rule shares it: the agent is told it may
+    /// not be able to read it back once accepted, since that turns on the
+    /// user's default level for new notes and their plan, which it cannot see.
     #[test]
-    fn a_proposal_outside_shared_folders_says_it_will_be_private() {
+    fn a_proposal_outside_shared_folders_says_it_may_be_private() {
         let told = describe(
             &json!({ "status": "pending", "outside_shared": true }),
             "idea",
         );
         assert_eq!(
             told,
-            "Proposed for idea. It waits in the user's review queue. This note will be private \
-             once accepted, unless the user shares it."
+            "Proposed for idea. It waits in the user's review queue. Once accepted it takes \
+             the user's default level for new notes, so it may be private to you."
         );
         let told = describe(&json!({ "status": "pending" }), "work/idea");
         assert_eq!(

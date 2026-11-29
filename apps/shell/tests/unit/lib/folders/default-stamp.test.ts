@@ -62,6 +62,22 @@ describe("defaultStamp", () => {
     });
   });
 
+  it("with noteOnly, gives the note its own rule rather than the new folder's", () => {
+    expect(
+      defaultStamp({ path: "agent/idea", kind: "file" }, "trusted", ctx(), { noteOnly: true }),
+    ).toEqual(rule("agent/idea", "trusted", "file"));
+    expect(
+      defaultStamp(
+        { path: "work/idea", kind: "file" },
+        "trusted",
+        ctx({ rules: [rule("work", "private")] }),
+        {
+          noteOnly: true,
+        },
+      ),
+    ).toBeNull();
+  });
+
   it("never stamps a folder that already holds notes, live or trashed, or was made before", () => {
     const place = { path: "old/new", kind: "file" } as const;
     const own = { folder_path: "old/new", kind: "file", access: "shared" };

@@ -174,6 +174,45 @@ describe("the default level in the web transport", () => {
       ]);
     });
 
+    it("gives a note made with no folder a top-level name, so the default reaches it", async () => {
+      const first = await transport.notes.createNote({
+        body: "",
+        stampDefault: true,
+        topLevelName: "untitled",
+      });
+      const second = await transport.notes.createNote({
+        body: "",
+        stampDefault: true,
+        topLevelName: "untitled",
+      });
+      expect(first.path).toBe("untitled");
+      expect(second.path).toBe("untitled 2");
+      const all = await rules();
+      expect(all).toContainEqual(["untitled", "file", "shared"]);
+      expect(all).toContainEqual(["untitled 2", "file", "shared"]);
+      expect(held(first.note_id)).toEqual({ access: "shared", shared: true });
+    });
+
+    it("leaves a note made with no folder unfiled when the default would not share it", async () => {
+      server.setPlan("free");
+      const lapsed = await transport.notes.createNote({
+        body: "",
+        stampDefault: true,
+        topLevelName: "untitled",
+      });
+      expect(lapsed.path).toBeNull();
+      await transport.folders.settings.setDefaultAccess("private");
+      const other = await tab();
+      server.setPlan("paid");
+      const plain = await other.notes.createNote({
+        body: "",
+        stampDefault: true,
+        topLevelName: "untitled",
+      });
+      expect(plain.path).toBeNull();
+      expect(await rules()).toHaveLength(2);
+    });
+
     it("stamps nothing inside a covered folder, and a private folder keeps its note", async () => {
       await transport.notes.createNote({ body: "x", path: "work/plan", stampDefault: true });
       const secret = await transport.notes.createNote({
@@ -249,6 +288,35 @@ describe("the default level in the web transport", () => {
         body: "agent text",
       } as unknown as DecryptedProposal);
       expect(await rules()).toContainEqual(["from-agent", "file", "shared"]);
+      expect(held(noteId)).toEqual({ access: "shared", shared: true });
+    });
+
+    it("stamps only the note an accepted proposal makes, never the folder it brings", async () => {
+      const key = await contentKey();
+      const p = {
+        proposal_id: "prop_2",
+        target_note_id: null,
+        pairing_id: "pair_1",
+        nonce: "",
+        associated_data: "",
+        status: "pending",
+        created_at: "2026-11-29T00:00:00Z",
+        resolved_at: null,
+        resolution_reason_ciphertext: null,
+        path: "agent-dir/idea",
+        body_ciphertext: encryptEnvelope(
+          new TextEncoder().encode("agent text"),
+          key,
+          adForProposal("prop_2", "pair_1"),
+        ),
+      } as unknown as Proposal;
+      const noteId = await transport.proposals.accept({
+        proposal: p,
+        body: "agent text",
+      } as unknown as DecryptedProposal);
+      const all = await rules();
+      expect(all).toContainEqual(["agent-dir/idea", "file", "shared"]);
+      expect(all.some(([path]) => path === "agent-dir")).toBe(false);
       expect(held(noteId)).toEqual({ access: "shared", shared: true });
     });
 

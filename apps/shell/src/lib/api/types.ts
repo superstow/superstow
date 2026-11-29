@@ -596,8 +596,8 @@ export type Access = "private" | "shared" | "trusted";
 
 /**
  * Whether an agent may propose a new note where no rule covers its path: the
- * vault root, or a folder with no level. Allowed, it waits for review and is
- * private once accepted. Blocked, the bridge refuses it.
+ * vault root, or a folder with no level. Allowed, it waits for review and once
+ * accepted takes the default level for new notes. Blocked, the bridge refuses it.
  */
 export type RootProposals = "allow" | "block";
 
