@@ -51,6 +51,10 @@ export function moveNotice(effect: MoveEffect, name: string, dest: string | null
       return dest === null
         ? `"${name}" stayed private.`
         : `"${name}" stayed private. It's now in "${dest}", which agents can read.`;
+    case "contents-stayed-private":
+      return dest === null
+        ? `The private notes in "${name}" stayed private.`
+        : `The private notes in "${name}" stayed private. It's now in "${dest}", which agents can read.`;
     case "now-private":
       return dest === null
         ? `"${name}" is now private. It was shared by the folder it left.`

@@ -493,6 +493,19 @@ describe("agent access through moves and the trash", () => {
       expect(server.notes.get(note.note_id)).toMatchObject({ access: "private", seal_key: 0 });
     });
 
+    it("a folder moved beside its same-named shared note keeps both their levels", async () => {
+      await transport.folders.settings.set("open", "shared");
+      const named = await transport.notes.createNote({ body: "x", path: "x" });
+      await transport.folders.settings.set("x", "shared", "file");
+      const inner = await transport.notes.createNote({ body: "y", path: "x/a" });
+
+      await transport.folders.dirs.move("x", "open/x");
+
+      expect(server.notes.get(named.note_id)).toMatchObject({ access: "shared", seal_key: 1 });
+      expect(server.notes.get(inner.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+      expect(await rulePaths()).toEqual(["open/x/a:private", "open/x:shared", "open:shared"]);
+    });
+
     it("a shared note moved into a private folder is taken back from agents", async () => {
       const note = await transport.notes.createNote({ body: "x", path: "n" });
       await transport.folders.settings.set("n", "shared", "file");
