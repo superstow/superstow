@@ -44,6 +44,9 @@ export function levelInfo(access: Access): AccessLevelInfo {
   return BY_ACCESS.get(access) as AccessLevelInfo;
 }
 
+const HELD_INSIDE = "What was private inside stayed private.";
+const like = (dest: string | null) => (dest === null ? "" : `, like "${dest}"`);
+
 /** What to tell the person after a move changed or held an item's level. */
 export function moveNotice(effect: MoveEffect, name: string, dest: string | null): string {
   switch (effect) {
@@ -51,10 +54,6 @@ export function moveNotice(effect: MoveEffect, name: string, dest: string | null
       return dest === null
         ? `"${name}" stayed private.`
         : `"${name}" stayed private. It's now in "${dest}", which agents can read.`;
-    case "contents-stayed-private":
-      return dest === null
-        ? `The private notes in "${name}" stayed private.`
-        : `The private notes in "${name}" stayed private. It's now in "${dest}", which agents can read.`;
     case "now-private":
       return dest === null
         ? `"${name}" is now private. It was shared by the folder it left.`
@@ -63,6 +62,11 @@ export function moveNotice(effect: MoveEffect, name: string, dest: string | null
       return `Everything in "${name}" is now private, because "${dest}" is private.`;
     case "now-trusted":
       return `"${name}" is now trusted, like "${dest}". Agents' changes to it land without review.`;
+    // A folder whose same-named note kept an open level: one key, one level.
+    case "now-shared-inside-private":
+      return `The folder "${name}" is now shared${like(dest)}: agents can read new notes in it. ${HELD_INSIDE}`;
+    case "now-trusted-inside-private":
+      return `The folder "${name}" is now trusted${like(dest)}: agents' new notes in it land without review. ${HELD_INSIDE}`;
   }
 }
 

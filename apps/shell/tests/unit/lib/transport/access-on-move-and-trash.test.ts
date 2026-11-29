@@ -498,12 +498,35 @@ describe("agent access through moves and the trash", () => {
       const named = await transport.notes.createNote({ body: "x", path: "x" });
       await transport.folders.settings.set("x", "shared", "file");
       const inner = await transport.notes.createNote({ body: "y", path: "x/a" });
+      const deep = await transport.notes.createNote({ body: "z", path: "x/sub/b" });
 
       await transport.folders.dirs.move("x", "open/x");
 
       expect(server.notes.get(named.note_id)).toMatchObject({ access: "shared", seal_key: 1 });
       expect(server.notes.get(inner.note_id)).toMatchObject({ access: "private", seal_key: 0 });
-      expect(await rulePaths()).toEqual(["open/x/a:private", "open/x:shared", "open:shared"]);
+      expect(server.notes.get(deep.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+      expect(await rulePaths()).toEqual([
+        "open/x/a:private",
+        "open/x/sub:private",
+        "open/x:shared",
+        "open:shared",
+      ]);
+    });
+
+    it("a folder moved beside its same-named private note stays private under one rule", async () => {
+      await transport.folders.settings.set("open", "shared");
+      const named = await transport.notes.createNote({ body: "x", path: "x" });
+      await transport.folders.settings.set("x", "private", "file");
+      const inner = await transport.notes.createNote({ body: "y", path: "x/a" });
+
+      await transport.folders.dirs.move("x", "open/x");
+
+      expect(server.notes.get(named.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+      expect(server.notes.get(inner.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+      expect(await transport.folders.settings.list()).toEqual(
+        expect.arrayContaining([{ folder_path: "open/x", access: "private", kind: "folder" }]),
+      );
+      expect(await rulePaths()).toEqual(["open/x:private", "open:shared"]);
     });
 
     it("a shared note moved into a private folder is taken back from agents", async () => {

@@ -403,11 +403,6 @@ function holdLevel(
   return [...rules.filter((r) => r !== existing), { folder_path: key, kind, access }];
 }
 
-/** Whether a note's rule sits on `key`. */
-function noteRuleAt(rules: ReadonlyArray<FolderSetting>, key: string): boolean {
-  return rules.some((r) => r.folder_path === key && r.kind === "file");
-}
-
 /**
  * The one rule behind every move and restore: what was private before does not
  * become readable because of where it ended up.
@@ -429,6 +424,70 @@ function needsHold(
   before: Access,
 ): boolean {
   return before === "private" && mayRead(resolveAccess(key, rulesFrom(rules), kind));
+}
+
+/**
+ * `holdPrivate` for a folder moved from `from` to `to`, where the note of the
+ * same name may have brought its own rule to `to`. One key holds one rule, and
+ * a folder rule decides the note on its key too, so:
+ *
+ * - a private note rule becomes a private folder rule, which keeps both as
+ *   they were;
+ * - an open note rule stays, and the folder cannot be held: it takes its new
+ *   parent's level (`opened`), and the caller holds what is inside.
+ *
+ * A note rule at `to` that did not come from `from` is left to `holdLevel`,
+ * which refuses: opening the folder there would widen a level set on purpose.
+ */
+function holdMovedFolder(
+  before: ReadonlyArray<FolderSetting>,
+  rules: ReadonlyArray<FolderSetting>,
+  from: string,
+  to: string,
+): { readonly rules: ReadonlyArray<FolderSetting>; readonly opened: boolean } {
+  const was = resolveAccess(from, rulesFrom(before), "folder");
+  if (!needsHold(rules, to, "folder", was)) return { rules, opened: false };
+  const carried =
+    !before.some((r) => r.folder_path === to) &&
+    before.some((r) => r.folder_path === from && r.kind === "file");
+  const note = carried ? rules.find((r) => r.folder_path === to && r.kind === "file") : undefined;
+  if (note === undefined) {
+    return { rules: holdLevel(rules, to, "folder", "private"), opened: false };
+  }
+  if (note.access !== "private") return { rules, opened: true };
+  const held: FolderSetting = { folder_path: to, kind: "folder", access: "private" };
+  return { rules: [...rules.filter((r) => r !== note), held], opened: false };
+}
+
+/**
+ * Hold each subfolder of a moved folder that could not be held itself, as
+ * `holdMovedFolder` does, going deeper only where one opened too. Holding the
+ * nearest subfolders rather than every note in them keeps the private paths a
+ * bridge is shown (`rulesForBridges`) to the fewest. The notes directly inside
+ * are left to `holdNotesPrivate`.
+ */
+function holdSubfoldersPrivate(
+  before: ReadonlyArray<FolderSetting>,
+  rules: ReadonlyArray<FolderSetting>,
+  notes: ReadonlyArray<PlanNote>,
+  from: string,
+  to: string,
+): ReadonlyArray<FolderSetting> {
+  const children = new Set<string>();
+  for (const n of notes) {
+    if (!live(n) || n.path === null || !n.path.startsWith(`${from}/`)) continue;
+    const rest = n.path.slice(from.length + 1);
+    const slash = rest.indexOf("/");
+    if (slash > 0) children.add(rest.slice(0, slash));
+  }
+  let next = rules;
+  for (const name of children) {
+    const hold = holdMovedFolder(before, next, `${from}/${name}`, `${to}/${name}`);
+    next = hold.opened
+      ? holdSubfoldersPrivate(before, hold.rules, notes, `${from}/${name}`, `${to}/${name}`)
+      : hold.rules;
+  }
+  return next;
 }
 
 /**
@@ -503,19 +562,22 @@ export function restoreRules(
  *  did nothing they need to hear about. */
 export type MoveEffect =
   | "stayed-private"
-  | "contents-stayed-private"
   | "now-private"
   | "inside-now-private"
-  | "now-trusted";
+  | "now-trusted"
+  | "now-shared-inside-private"
+  | "now-trusted-inside-private";
 
 /**
  * The rules after moving a folder or note, which respect Private so that a
  * move cannot leak:
  *
  * - A private item moved into something agents can read stays private, with a
- *   rule of its own. A folder whose new key already has a note's rule cannot
- *   have one there; it says so with `contents-stayed-private`, and
- *   `planFolderMoveRules` holds the notes inside instead.
+ *   rule of its own. A folder whose same-named note brought a shared or
+ *   trusted rule to its new key cannot have one there: it takes its new
+ *   parent's level, says so (`now-shared-inside-private`,
+ *   `now-trusted-inside-private`), and `planFolderMoveRules` holds what is
+ *   inside.
  * - Anything moved into a private folder becomes private, along with what is
  *   inside it: rules on shared or trusted items in there are dropped.
  * - Otherwise an item's own rule follows it, and without one it takes its new
@@ -547,15 +609,20 @@ export function planMoveRules(
   // own path decides too. A folder's level ignores a note's rule on the
   // folder's name, which says nothing of the folder.
   const before = resolveAccess(from, rulesFrom(rules), kind);
-  // One key holds one rule, so a folder cannot be held where a note's rule
-  // already is: the rule of the note of the same name, which moves with it.
-  // That note keeps its level; the folder takes its new parent's, and the
-  // notes inside are held one by one (`planFolderMoveRules`).
-  if (kind === "folder" && noteRuleAt(moved, to) && needsHold(moved, to, kind, before)) {
-    return { rules: moved, effect: "contents-stayed-private" };
+  if (kind === "folder" && from !== null) {
+    const hold = holdMovedFolder(rules, moved, from, to);
+    if (hold.opened) {
+      const now = resolveAccess(to, rulesFrom(moved), "folder");
+      return {
+        rules: moved,
+        effect: now === "trusted" ? "now-trusted-inside-private" : "now-shared-inside-private",
+      };
+    }
+    if (hold.rules !== moved) return { rules: hold.rules, effect: "stayed-private" };
+  } else {
+    const held = holdPrivate(moved, to, kind, before);
+    if (held !== moved) return { rules: held, effect: "stayed-private" };
   }
-  const held = holdPrivate(moved, to, kind, before);
-  if (held !== moved) return { rules: held, effect: "stayed-private" };
 
   const fromParent = parentFolder(from);
   const toParent = parentFolder(to);
@@ -618,12 +685,15 @@ export function planFolderMoveRules(
   to: string,
 ): { readonly rules: ReadonlyArray<FolderSetting>; readonly effect: MoveEffect | null } {
   const move = planMoveRules(rules, from, to, "folder");
-  const held = holdNotesPrivate(rules, move.rules, notes, (n) =>
-    live(n) && isUnderPath(n.path, from) ? rewriteDescendantPath(n.path, from, to) : n.path,
-  );
-  // Held note by note: only news when a note needed holding.
-  const quiet = move.effect === "contents-stayed-private" && held === move.rules;
-  return { rules: held, effect: quiet ? null : move.effect };
+  const opened =
+    move.effect === "now-shared-inside-private" || move.effect === "now-trusted-inside-private";
+  const sub = opened ? holdSubfoldersPrivate(rules, move.rules, notes, from, to) : move.rules;
+  return {
+    rules: holdNotesPrivate(rules, sub, notes, (n) =>
+      live(n) && isUnderPath(n.path, from) ? rewriteDescendantPath(n.path, from, to) : n.path,
+    ),
+    effect: move.effect,
+  };
 }
 
 /**

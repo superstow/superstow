@@ -17,6 +17,7 @@ import {
   planMoveRules,
   planNoteMoveRules,
   pruneExpiredFolders,
+  rulesForBridges,
   setRule,
 } from "@/lib/folders/plan";
 import { resolveAccess, rulesFrom } from "@/lib/folders/sharing";
@@ -459,12 +460,26 @@ describe("a folder moved beside a same-named note with its own level", () => {
   // moves with the folder, so its rule lands on the folder's new key.
   const levelOf = (next: ReadonlyArray<FolderSetting>, path: string, kind?: "folder") =>
     resolveAccess(path, rulesFrom(next), kind);
+  const bridgePaths = (next: ReadonlyArray<FolderSetting>) =>
+    rulesForBridges(next)
+      .map((r) => r.folder_path)
+      .sort();
+  const inside = [note("named", "x"), note("inner", "x/a"), note("deep", "x/sub/b")];
 
-  it("moves both into a shared folder, keeping the note's level and its contents private", () => {
-    for (const level of ["shared", "trusted", "private"] as const) {
+  it("keeps a private note and the folder private with one folder rule, naming nothing inside", () => {
+    const rules = [rule("open", "shared"), rule("x", "private", "file")];
+    const plan = planFolderMoveRules(rules, inside, "x", "open/x");
+    expect(plan.rules).toEqual([rule("open", "shared"), rule("open/x", "private")]);
+    expect(levelOf(plan.rules, "open/x")).toBe("private");
+    expect(levelOf(plan.rules, "open/x", "folder")).toBe("private");
+    expect(plan.effect).toBe("stayed-private");
+    expect(bridgePaths(plan.rules)).toEqual(["open", "open/x"]);
+  });
+
+  it("keeps a shared or trusted note's level, and holds what is inside by its nearest name", () => {
+    for (const level of ["shared", "trusted"] as const) {
       const rules = [rule("open", "shared"), rule("x", level, "file")];
-      const notes = [note("named", "x"), note("inner", "x/a"), note("deep", "x/sub/b")];
-      const plan = planFolderMoveRules(rules, notes, "x", "open/x");
+      const plan = planFolderMoveRules(rules, inside, "x", "open/x");
       expect(levelOf(plan.rules, "open/x")).toBe(level);
       expect(levelOf(plan.rules, "open/x/a")).toBe("private");
       expect(levelOf(plan.rules, "open/x/sub/b")).toBe("private");
@@ -472,17 +487,45 @@ describe("a folder moved beside a same-named note with its own level", () => {
       expect(plan.rules.filter((r) => r.folder_path === "open/x")).toEqual([
         rule("open/x", level, "file"),
       ]);
-      expect(plan.effect).toBe("contents-stayed-private");
+      // The subfolder is held, not every note deep in it.
+      expect(plan.rules).toContainEqual(rule("open/x/sub", "private"));
+      expect(bridgePaths(plan.rules)).toEqual(["open", "open/x", "open/x/a", "open/x/sub"]);
+      expect(plan.effect).toBe("now-shared-inside-private");
     }
   });
 
-  it("has nothing to say when nothing inside needed holding", () => {
-    const rules = [rule("open", "shared"), rule("x", "shared", "file")];
-    const plan = planFolderMoveRules(rules, [note("named", "x")], "x", "open/x");
-    expect(plan).toEqual({
+  it("says the folder took its new parent's level even when nothing inside needed holding", () => {
+    const shared = planFolderMoveRules(
+      [rule("open", "shared"), rule("x", "shared", "file")],
+      [note("named", "x")],
+      "x",
+      "open/x",
+    );
+    expect(shared).toEqual({
       rules: [rule("open", "shared"), rule("open/x", "shared", "file")],
-      effect: null,
+      effect: "now-shared-inside-private",
     });
+
+    const trusted = planFolderMoveRules(
+      [rule("open", "trusted"), rule("x", "shared", "file")],
+      [note("named", "x")],
+      "x",
+      "open/x",
+    );
+    expect(levelOf(trusted.rules, "open/x", "folder")).toBe("trusted");
+    expect(trusted.effect).toBe("now-trusted-inside-private");
+  });
+
+  it("does the same for a subfolder beside its own same-named note", () => {
+    const rules = [
+      rule("open", "shared"),
+      rule("x", "shared", "file"),
+      rule("x/s", "shared", "file"),
+    ];
+    const notes = [note("named", "x"), note("sub", "x/s"), note("in", "x/s/c")];
+    const plan = planFolderMoveRules(rules, notes, "x", "open/x");
+    expect(levelOf(plan.rules, "open/x/s")).toBe("shared");
+    expect(levelOf(plan.rules, "open/x/s/c")).toBe("private");
   });
 
   it("leaves what is open inside open", () => {
@@ -517,6 +560,13 @@ describe("a folder moved beside a same-named note with its own level", () => {
     );
     expect(plan.effect).toBe("stayed-private");
     expect(plan.rules).toEqual([rule("open", "shared"), rule("open/x", "private")]);
+  });
+
+  it("still refuses when the note rule at the new key did not come with the folder", () => {
+    // A folder with its own private level, onto a key a stale note rule holds:
+    // letting the folder open up there would widen a level the person set.
+    const rules = [rule("p", "shared"), rule("p/x", "private"), rule("p/y", "shared", "file")];
+    expect(code(() => planFolderMoveRules(rules, [], "p/x", "p/y"))).toBe("conflict");
   });
 });
 
