@@ -20,8 +20,16 @@
 import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
 import type { ApiErrorCode } from "@/lib/api/errors";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import type { Access, Frontmatter, NoteMetadata, Proposal, RuleKind } from "@/lib/api/types";
+import type {
+  Access,
+  FolderSetting,
+  Frontmatter,
+  NoteMetadata,
+  Proposal,
+  RuleKind,
+} from "@/lib/api/types";
 import { WrongPassphraseError } from "@/lib/crypto/key-wrap";
+import { occupiedBy, previewStamps } from "@/lib/folders/default-stamp";
 import type { AccessRule } from "@/lib/folders/sharing";
 import {
   freePath,
@@ -705,6 +713,28 @@ export function createFakeTransport(): Transport {
         async setRootProposals(value) {
           requireUnlocked();
           store.rootProposals = value;
+        },
+        async defaultAccess() {
+          requireUnlocked();
+          return store.defaultAccess;
+        },
+        async setDefaultAccess(value) {
+          requireUnlocked();
+          store.defaultAccess = value;
+        },
+        // Stamps nothing itself: says what the web transport would, with paid time.
+        async previewDefaultLevel(paths) {
+          requireUnlocked();
+          const level = store.defaultAccess;
+          const occupied = occupiedBy([
+            ...[...store.notes.values()].map((n) => n.path),
+            ...store.folders.keys(),
+          ]);
+          const rules = [...store.folderSettings.values()] as ReadonlyArray<FolderSetting>;
+          return {
+            level,
+            ...previewStamps(paths, level, { rules, occupied, placesUnknown: false }),
+          };
         },
       },
     },

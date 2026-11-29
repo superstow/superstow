@@ -1,6 +1,6 @@
 import { createResource, createSignal, type Resource } from "solid-js";
 import { isServer } from "solid-js/web";
-import type { FolderSetting, RootProposals } from "@/lib/api/types";
+import type { FolderSetting } from "@/lib/api/types";
 import { realtime } from "@/lib/realtime";
 import { transport } from "@/lib/transport";
 
@@ -38,19 +38,21 @@ export function createFolderSettingsStore(): FolderSettingsStore {
 }
 
 /**
- * The root proposals setting, which lives in the rules document: refetched with
- * the rules, on the same signals. `saved` sets the value just written, so it
- * shows while the read after the write is still on its way.
+ * One setting that lives in the rules document (root proposals, the default
+ * level): refetched with the rules, on the same signals. `saved` sets the value
+ * just written, so it shows while the read after the write is still on its way.
  */
-export function createRootProposalsResource(): {
-  readonly resource: Resource<RootProposals>;
-  readonly saved: (value: RootProposals) => void;
+export function createRuleSettingResource<T extends string>(
+  read: () => Promise<T>,
+): {
+  readonly resource: Resource<T>;
+  readonly saved: (value: T) => void;
 } {
   const [resource, { mutate }] = createResource(
     () => (!isServer && enabled() ? refetchTrigger() : null),
-    () => transport.folders.settings.rootProposals(),
+    () => read(),
   );
-  return { resource, saved: (value) => void mutate(value) };
+  return { resource, saved: (value) => void mutate(() => value) };
 }
 
 /**

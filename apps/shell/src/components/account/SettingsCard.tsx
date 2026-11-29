@@ -55,8 +55,10 @@ export function SettingsCard(props: {
  * last, so a stack of them reads as one list.
  */
 export function SettingRow(props: { readonly label: JSX.Element; readonly children: JSX.Element }) {
+  // Wraps rather than overflows: on a narrow screen a wide control (three
+  // choices beside a long label) drops under its label.
   return (
-    <div class="flex items-center justify-between gap-4 min-h-9 py-3 first:pt-0 last:pb-0 border-b border-hairline-3 last:border-b-0">
+    <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 min-h-9 py-3 first:pt-0 last:pb-0 border-b border-hairline-3 last:border-b-0">
       <span class="font-sans text-ui text-fg-secondary shrink-0">{props.label}</span>
       <div class="flex items-center justify-end gap-3 min-w-0">{props.children}</div>
     </div>

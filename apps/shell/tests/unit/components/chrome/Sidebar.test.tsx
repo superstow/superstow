@@ -649,6 +649,33 @@ describe("Sidebar", () => {
     promptSpy.mockRestore();
   });
 
+  it("asks for the default level on a folder or note made from the create menu", async () => {
+    const dirs = vi.spyOn(transport.folders.dirs, "create");
+    const notes = vi.spyOn(transport.notes, "createNote");
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByTestId("create-button")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    fireEvent.click(screen.getByTestId("create-button"));
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("menuitem", { name: "New folder" }));
+    const input = await screen.findByTestId("new-folder-input");
+    fireEvent.input(input, { target: { value: "stamped" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(dirs).toHaveBeenCalledWith("stamped", { stampDefault: true }));
+
+    fireEvent.click(screen.getByTestId("create-button"));
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("menuitem", { name: "New note" }));
+    await waitFor(() => expect(notes).toHaveBeenCalled());
+    expect(notes.mock.calls[0]?.[0].stampDefault).toBe(true);
+    // Made at the top level, it has a name to go to if the default would share it.
+    expect(notes.mock.calls[0]?.[0].topLevelName).toBe("untitled");
+    dirs.mockRestore();
+    notes.mockRestore();
+  });
+
   it("Escape cancels inline folder creation and creates nothing", async () => {
     const before = (await transport.folders.dirs.list()).length;
     renderAt("/welcome", () => <Sidebar />);

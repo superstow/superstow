@@ -872,7 +872,8 @@ enum Placement {
     /// It waits for review: a shared folder, or rules this bridge cannot go on.
     Review,
     /// No rule covers it, and the person allows that: it waits for review,
-    /// and once accepted it is private unless they share it.
+    /// and once accepted it takes their default level for new notes (private
+    /// unless they chose another and have paid time).
     Unshared,
 }
 

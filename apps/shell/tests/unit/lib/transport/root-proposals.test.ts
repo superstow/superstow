@@ -44,12 +44,14 @@ const PAIRING = "pair_1";
 describe("the rules document's root proposals", () => {
   it("reads a document without the field as allowing them", () => {
     const old = new TextEncoder().encode(JSON.stringify({ v: 1, rules: [] }));
-    expect(decodeRulesDoc(old)).toEqual({ rules: [], rootProposals: "allow" });
+    expect(decodeRulesDoc(old).settings.rootProposals).toBe("allow");
   });
 
   it("keeps block through a write and a read", () => {
     const rules = [{ folder_path: "work", kind: "folder", access: "shared" }] as const;
-    expect(decodeRulesDoc(encodeRules(rules, "block"))).toEqual({ rules, rootProposals: "block" });
+    const doc = decodeRulesDoc(encodeRules(rules, { rootProposals: "block" }));
+    expect(doc.rules).toEqual(rules);
+    expect(doc.settings.rootProposals).toBe("block");
   });
 
   it("refuses a value it does not know rather than read it as either", () => {

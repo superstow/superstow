@@ -5,6 +5,9 @@ import { refetchNotes } from "@/lib/notes/store";
 import { UNFILED } from "@/lib/notes/tree";
 import { transport } from "@/lib/transport";
 
+/** What a new note is called until the person names it. */
+const UNTITLED = "untitled";
+
 /**
  * Make an empty note with no frontmatter in a folder, or at the top level,
  * and mark it as new so its view focuses the title. Returns the new id; the
@@ -26,7 +29,12 @@ export async function createEmptyNote(
   // The transport mints the id, seals the empty body, and folds in the path.
   const created = await transport.notes.createNote({
     body: "",
-    path: folder ? firstFreePath(`${folder}/untitled`, taken) : undefined,
+    path: folder ? firstFreePath(`${folder}/${UNTITLED}`, taken) : undefined,
+    // Where no rule covers it, it takes the default level for new notes. With no
+    // folder it would be unfiled, and so private: while the default would share
+    // it, the transport makes it "untitled" at the top level instead.
+    stampDefault: true,
+    ...(folder ? {} : { topLevelName: UNTITLED }),
   });
   refetchNotes();
   markNewNote(created.note_id);

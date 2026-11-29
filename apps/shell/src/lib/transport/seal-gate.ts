@@ -33,7 +33,11 @@
  */
 
 import type { Access } from "@/lib/api/types";
-import type { BridgePin, VaultDocName } from "@/lib/folders/vault-docs";
+import {
+  type BridgePin,
+  DEFAULT_RULES_SETTINGS,
+  type VaultDocName,
+} from "@/lib/folders/vault-docs";
 import { type DeviceRecord, EMPTY_RECORD, mergeRecords, type RevokeMarks } from "./device-record";
 
 export type Refusal =
@@ -124,7 +128,7 @@ type AccountState = {
   notes: Map<string, { up: number; down: number; key: number; path: string | null }>;
   pins: DeviceRecord["pins"];
   rules: DeviceRecord["rules"];
-  rootProposals: DeviceRecord["rootProposals"];
+  ruleSettings: DeviceRecord["ruleSettings"];
   folders: DeviceRecord["folders"];
   /** Changed since it last reached the record. */
   dirty: boolean;
@@ -164,7 +168,7 @@ function fromRecord(
     notes: new Map(r.notes),
     pins: r.pins,
     rules: r.rules,
-    rootProposals: r.rootProposals,
+    ruleSettings: r.ruleSettings,
     folders: r.folders,
   };
 }
@@ -372,7 +376,7 @@ export function createSealGate({ getAccountId, levelOf = () => null }: SealGateD
     notes: state.notes,
     pins: state.pins,
     rules: state.rules,
-    rootProposals: state.rootProposals,
+    ruleSettings: state.ruleSettings,
     folders: state.folders,
   });
 
@@ -521,12 +525,12 @@ export function createSealGate({ getAccountId, levelOf = () => null }: SealGateD
       rules: {
         at: number;
         value: DeviceRecord["rules"]["value"];
-        rootProposals?: DeviceRecord["rootProposals"]["value"];
+        settings?: DeviceRecord["ruleSettings"]["value"];
       } | null,
       folders: { at: number; value: DeviceRecord["folders"]["value"] } | null = null,
     ): void {
       const state = account();
-      const take = <K extends "pins" | "rules" | "rootProposals" | "folders">(
+      const take = <K extends "pins" | "rules" | "ruleSettings" | "folders">(
         k: K,
         next: AccountState[K] | null,
       ) => {
@@ -537,14 +541,17 @@ export function createSealGate({ getAccountId, levelOf = () => null }: SealGateD
       };
       take("pins", pins);
       take("rules", rules && { at: rules.at, value: rules.value });
-      // The setting travels in the rules document, at its version.
-      take("rootProposals", rules && { at: rules.at, value: rules.rootProposals ?? "allow" });
+      // The settings travel in the rules document, at its version.
+      take(
+        "ruleSettings",
+        rules && { at: rules.at, value: rules.settings ?? DEFAULT_RULES_SETTINGS },
+      );
       take("folders", folders);
     },
     recordedPins: () => account().pins.value,
     recordedRules: () => account().rules,
-    /** The root proposals setting from the same rules document. */
-    recordedRootProposals: () => account().rootProposals,
+    /** The settings from the same rules document. */
+    recordedRuleSettings: () => account().ruleSettings,
 
     /** The folders' newest copy too. */
     recordedFolders: () => account().folders,

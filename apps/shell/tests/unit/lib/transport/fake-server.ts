@@ -88,6 +88,8 @@ export function installFakeServer(initialKdf: KdfParams) {
   // real server. The bridge tests turn it on for every test; off here because
   // the other suites connect no bridges.
   let exactBridges = false;
+  // The account's plan, as `GET /billing` answers it; null answers an error.
+  let plan: "free" | "paid" | "no plans" | null = "paid";
   const bridges: Array<{
     bridge_id: string;
     label: string;
@@ -587,6 +589,19 @@ export function installFakeServer(initialKdf: KdfParams) {
       });
       return json(200, { revoked_sessions: 2 });
     }
+    if (path === "/billing" && method === "GET") {
+      if (plan === null) return json(500, { code: "internal", message: "billing is down" });
+      return json(200, {
+        enabled: plan !== "no plans",
+        plan: plan === "paid" ? "paid" : "free",
+        paid_through_at: plan === "paid" ? "2027-01-01T00:00:00Z" : null,
+        storage_used: 0,
+        storage_limit: null,
+        bridges_used: 0,
+        bridge_limit: null,
+        payments: [],
+      });
+    }
     return json(404, { code: "not_found", message: `unrouted ${method} ${path}` });
   });
 
@@ -678,6 +693,10 @@ export function installFakeServer(initialKdf: KdfParams) {
         wrapped: "",
         revoked_at: null,
       });
+    },
+    /** The account's plan from now on; null makes reading it fail. */
+    setPlan(next: typeof plan) {
+      plan = next;
     },
     /** Proposals waiting for review. */
     waiting,

@@ -4,6 +4,8 @@ export type SegmentedOption<T extends string> = {
   readonly value: T;
   readonly label: string;
   readonly icon?: string;
+  /** Shown but not choosable. */
+  readonly disabled?: boolean;
 };
 
 type Props<T extends string> = {
@@ -46,17 +48,21 @@ export function SegmentedControl<T extends string>(props: Props<T>) {
           return (
             <label
               data-selected={selected() ? "" : undefined}
-              class={`inline-flex items-center gap-1.5 ${optionClass()} font-sans rounded-sm cursor-pointer transition-colors duration-fast ease-superstow select-none focus-within:focus-ring ${
+              data-disabled={opt.disabled ? "" : undefined}
+              class={`inline-flex items-center gap-1.5 ${optionClass()} font-sans rounded-sm transition-colors duration-fast ease-superstow select-none focus-within:focus-ring ${
                 selected()
                   ? "bg-surface-raised text-fg shadow-seg-on"
-                  : "text-fg-secondary hover:text-fg"
-              }`}
+                  : opt.disabled
+                    ? "text-fg-tertiary opacity-60"
+                    : "text-fg-secondary hover:text-fg"
+              } ${opt.disabled ? "cursor-not-allowed" : "cursor-pointer"}`}
             >
               <input
                 type="radio"
                 name={groupName}
                 value={opt.value}
                 checked={selected()}
+                disabled={opt.disabled}
                 onChange={() => props.onChange(opt.value)}
                 class="sr-only"
               />

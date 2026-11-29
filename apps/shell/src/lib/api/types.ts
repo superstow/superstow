@@ -596,10 +596,21 @@ export type Access = "private" | "shared" | "trusted";
 
 /**
  * Whether an agent may propose a new note where no rule covers its path: the
- * vault root, or a folder with no level. Allowed, it waits for review and is
- * private once accepted. Blocked, the bridge refuses it.
+ * vault root, or a folder with no level. Allowed, it waits for review and once
+ * accepted takes the default level for new notes. Blocked, the bridge refuses it.
  */
 export type RootProposals = "allow" | "block";
+
+/**
+ * The settings sealed beside the rules, in the person's copy and the bridges'.
+ * `defaultAccess` is the level this browser gives a note or folder it makes
+ * where no rule covers the place: a visible rule, stamped while the account has
+ * paid time. Private, the default, stamps nothing.
+ */
+export type RulesSettings = {
+  readonly rootProposals: RootProposals;
+  readonly defaultAccess: Access;
+};
 
 /**
  * One agent access rule.

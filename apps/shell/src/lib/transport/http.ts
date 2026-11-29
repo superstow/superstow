@@ -28,6 +28,7 @@ import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
 import type { createApiClient } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type {
+  Access,
   Bridge,
   BridgeRequest,
   Folder,
@@ -40,7 +41,9 @@ import type {
   NoteStructure,
   Proposal,
   RootProposals,
+  RulesSettings,
 } from "@/lib/api/types";
+import { mayMarkTrusted } from "@/lib/billing/plans";
 import { isApprovalSecret, normaliseCode } from "@/lib/bridge-approval";
 import {
   adForOpUnderProposal,
@@ -59,6 +62,15 @@ import {
   noteIdForProposal,
   wrapContentKey,
 } from "@/lib/crypto";
+import {
+  defaultStamp,
+  isCovered,
+  occupiedBy,
+  previewStamps,
+  type StampContext,
+  type StampOptions,
+  type StampPlace,
+} from "@/lib/folders/default-stamp";
 import {
   carryNoteRules,
   declareFolder,
@@ -91,7 +103,7 @@ import {
   textRelinker,
 } from "@/lib/notes/links";
 import { relinkOpenEditor } from "@/lib/notes/open-editors";
-import { leafName, TakenPaths } from "@/lib/notes/paths";
+import { firstFreePath, leafName, TakenPaths, withAncestors } from "@/lib/notes/paths";
 import type { NoteMeta } from "@/lib/notes/sealed-meta";
 import { eachLimited, rankNotes, searchTerms } from "@/lib/notes/search";
 import { relinkText } from "@/lib/notes/text-links";
@@ -131,10 +143,14 @@ import type {
   PatchBodyInput,
   ProposalBodyResult,
   SearchResult,
+  StampDefault,
   Transport,
   UnlockSecret,
 } from "./types";
 import { openContentKey } from "./web-key";
+
+/** How long a read of the plan answers whether a new note takes the default. */
+const PAID_REUSE_MS = 60_000;
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -775,6 +791,102 @@ export function createHttpTransport({
     return note;
   }
 
+  // Whether the account has paid time, for the default level: read once in a
+  // while, not for every note of an import. A failed read is no, and is asked
+  // again next time: a note that stays private shows as private, where one shared
+  // without paid time would not show what it was.
+  let paidRead: { readonly at: number; readonly paid: Promise<boolean> } | null = null;
+  function paidNow(): Promise<boolean> {
+    const now = Date.now();
+    if (paidRead && now - paidRead.at < PAID_REUSE_MS) return paidRead.paid;
+    const read: { at: number; paid: Promise<boolean> } = { at: now, paid: Promise.resolve(false) };
+    read.paid = api.billing.summary().then(mayMarkTrusted, () => {
+      if (paidRead === read) paidRead = null;
+      return false;
+    });
+    paidRead = read;
+    return read.paid;
+  }
+
+  /** The level the default gives what is made now: private without paid time. */
+  async function defaultLevelOf(settings: RulesSettings): Promise<Access> {
+    if (settings.defaultAccess === "private") return "private";
+    return (await paidNow()) ? settings.defaultAccess : "private";
+  }
+
+  /** What a stamp is planned from. `made` is the note being stamped, which says
+   *  nothing about whether its folders are new. */
+  function stampContext(s: VaultState, made?: string): StampContext {
+    let placesUnknown = false;
+    const paths: Array<string | null> = s.folders.map((f) => f.folder_path);
+    for (const [id, note] of s.notes) {
+      if (id === made) continue;
+      if (note.undecodable || note.unopened) placesUnknown = true;
+      paths.push(note.meta.path);
+    }
+    return { rules: s.rules, occupied: occupiedBy(paths), placesUnknown };
+  }
+
+  /** The default level's rule for `place`, planned in the write, at the setting
+   *  as the write read it: nothing when that is private now. */
+  function stampPlan(s: VaultState, place: StampPlace, made?: string, opts?: StampOptions) {
+    const stamp = defaultStamp(place, s.settings.defaultAccess, stampContext(s, made), opts);
+    if (!stamp) return {};
+    return {
+      rules: [...s.rules, stamp],
+      shares: { key: stamp.folder_path, kind: stamp.kind },
+    };
+  }
+
+  /**
+   * Give a note just made the default level, as a rule of its own or its new
+   * folder's, inside the write that made it. It goes to the shared key with that
+   * rule. Never fails the write: anything that stops it leaves the note private,
+   * which the explorer shows, and the person can share it by hand.
+   */
+  async function stampMade(
+    w: Writer,
+    place: StampPlace,
+    made: string,
+    opts: StampOptions = {},
+  ): Promise<void> {
+    try {
+      const s = vault.peekState();
+      if (isCovered(place, s.rules)) return;
+      const level = await defaultLevelOf(s.settings);
+      if (level === "private") return;
+      const first = defaultStamp(place, level, stampContext(s, made), opts);
+      if (!first) return;
+      // A folder is new only if no note is in it, which another device may have
+      // changed since the notes were read.
+      await w.mutate((now) => stampPlan(now, place, made, opts), {
+        fresh: first.kind === "folder",
+      });
+    } catch {
+      // Stays private.
+    }
+  }
+
+  /**
+   * Where a note made with no folder goes when it asks for the default: at the
+   * top level as `name`, or `name` numbered when a live note or folder has it,
+   * while the default would share it. Null otherwise, and whenever that cannot be
+   * worked out: it stays unfiled and private, as it would have.
+   */
+  async function topLevelPlace(name: string): Promise<string | null> {
+    try {
+      if ((await defaultLevelOf(await vault.readRuleSettings())) === "private") return null;
+      const [notes, folders] = await Promise.all([vault.listNotes(), vault.listFolders()]);
+      const live = notes.flatMap((n) => (n.path === null ? [] : [n.path]));
+      return firstFreePath(
+        name,
+        new TakenPaths([...withAncestors(live), ...folders.map((f) => f.folder_path)]),
+      );
+    } catch {
+      return null;
+    }
+  }
+
   /** Change one note's metadata: its own rule follows a path change. */
   async function updateMeta(noteId: string, patch: Record<string, unknown>): Promise<NoteMetadata> {
     const track: MoveTrack = { move: null };
@@ -1213,21 +1325,27 @@ export function createHttpTransport({
     },
 
     async createNote(input: CreateNoteInput): Promise<NoteMetadata> {
-      // One request: the note, its sealed path and its access level land
-      // together, so it is never briefly unfiled or briefly mis-shared.
+      // One request: the note, its sealed path and the level the rules give it
+      // land together, so it is never briefly unfiled or briefly mis-shared. The
+      // default level, when asked for, is a second write that only raises it.
       // A later try of one attempt goes out under the id its first try minted.
       const again = input.attempt?.noteId !== undefined;
       const noteId = input.attempt?.noteId ?? newNoteId();
       if (input.attempt) input.attempt.noteId = noteId;
+      const path =
+        input.path ??
+        (input.stampDefault && input.topLevelName !== undefined
+          ? await topLevelPlace(input.topLevelName)
+          : null);
       const meta: NoteMeta = {
-        path: input.path ?? null,
+        path,
         frontmatter: input.frontmatter ?? {},
         structure: null,
         ...(input.imported ? { imported: true } : {}),
       };
       return vault.writing(async (w) => {
         try {
-          return await createHeld(w, noteId, input.body, meta, undefined, input.signal);
+          await createHeld(w, noteId, input.body, meta, undefined, input.signal);
         } catch (err) {
           // Refused for its id, with no details: an earlier try of this create
           // landed although its answer never came. That note is the answer.
@@ -1236,8 +1354,11 @@ export function createHttpTransport({
           }
           await w.refreshNotes();
           if (!vault.peek(noteId)) throw err;
-          return written(noteId);
         }
+        if (input.stampDefault && meta.path !== null && !input.signal?.aborted) {
+          await stampMade(w, { path: meta.path, kind: "file" }, noteId);
+        }
+        return written(noteId);
       });
     },
 
@@ -1713,7 +1834,19 @@ export function createHttpTransport({
           if (!settled) throw err;
           throw acceptRefused(ALREADY_SETTLED);
         }
-        if (made) return noteId;
+        // Made where no rule covers it, it takes the default level, as any new note.
+        // Only the note: a folder rule here would let the agent that proposed it
+        // land later writes in a folder it named, at a level it never asked for.
+        const stampWhereItIs = async () => {
+          const at = vault.peek(noteId)?.path ?? null;
+          if (at !== null) {
+            await stampMade(w, { path: at, kind: "file" }, noteId, { noteOnly: true });
+          }
+        };
+        if (made) {
+          await stampWhereItIs();
+          return noteId;
+        }
         let settledKept: Awaited<ReturnType<typeof settleKept>>;
         try {
           settledKept = await settleKept(w, noteId, meta, body);
@@ -1722,6 +1855,7 @@ export function createHttpTransport({
             "Accepted, but your changes could not be saved. Open the note to set them again.",
           );
         }
+        await stampWhereItIs();
         if (settledKept === "moved only") {
           throw new Error(
             "Accepted. The note moved where you asked, but its text was changed in the meantime, so the text here was not applied. Open the note to make that change.",
@@ -1775,6 +1909,7 @@ export function createHttpTransport({
     openedMade.clear();
     headKeys.clear();
     unanswered.clear();
+    paidRead = null;
     warming = null;
     keyAccountId = null;
     setUnlocked(false);
@@ -1985,14 +2120,40 @@ export function createHttpTransport({
     },
   };
 
+  /** Change settings beside the rules, written with the rules as they are: both
+   *  copies carry them, the bridges' too. */
+  async function writeSetting(settings: Partial<RulesSettings>, reduces: boolean): Promise<void> {
+    await vault.mutate((s) => ({ rules: s.rules, settings }), { fresh: true, reduces });
+  }
+
   // Folders and rules live in sealed documents. Every change that reaches
   // beyond one note re-reads first (`fresh`): a move must see a note another
   // tab just filed in the folder, which no version check would catch.
   const folders: FoldersGateway = {
     dirs: {
       list: (opts) => vault.listFolders(opts),
-      async create(folderPath: string): Promise<Folder> {
-        await vault.mutate((s) => ({ folders: declareFolder(s.folders, folderPath) }));
+      async create(folderPath: string, opts?: StampDefault): Promise<Folder> {
+        const declare = (s: VaultState) => ({ folders: declareFolder(s.folders, folderPath) });
+        const stamping =
+          opts?.stampDefault === true &&
+          (await vault
+            .readRuleSettings()
+            .then(defaultLevelOf)
+            .catch((): Access => "private")) !== "private";
+        // With its rule in the same write, read afresh: a folder is new only if
+        // no note is in it. A stamp that cannot land does not stop the folder.
+        const landed =
+          stamping &&
+          (await vault
+            .mutate(
+              (s) => ({ ...declare(s), ...stampPlan(s, { path: folderPath, kind: "folder" }) }),
+              { fresh: true },
+            )
+            .then(
+              () => true,
+              () => false,
+            ));
+        if (!landed) await vault.mutate(declare);
         return { folder_path: folderPath, deleted_at: null };
       },
       async delete(folderPath: string): Promise<void> {
@@ -2120,13 +2281,19 @@ export function createHttpTransport({
           reduces: true,
         });
       },
-      rootProposals: () => vault.readRootProposals(),
-      async setRootProposals(value: RootProposals): Promise<void> {
-        // Written with the rules as they are: both copies carry it, the bridges' too.
-        await vault.mutate((s) => ({ rules: s.rules, rootProposals: value }), {
-          fresh: true,
-          reduces: value === "block",
-        });
+      rootProposals: async () => (await vault.readRuleSettings()).rootProposals,
+      setRootProposals: (value: RootProposals) =>
+        writeSetting({ rootProposals: value }, value === "block"),
+      defaultAccess: async () => (await vault.readRuleSettings()).defaultAccess,
+      // Only what is made afterwards takes it: no rule changes now.
+      setDefaultAccess: (value: Access) =>
+        writeSetting({ defaultAccess: value }, value === "private"),
+      async previewDefaultLevel(paths) {
+        const settings = await vault.readRuleSettings();
+        await vault.listNotes();
+        const level = await defaultLevelOf(settings);
+        if (level === "private") return { level, notes: 0, folders: 0 };
+        return { level, ...previewStamps(paths, level, stampContext(vault.peekState())) };
       },
     },
   };
