@@ -4,24 +4,12 @@
  * renders the workspace normally.
  */
 
-import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
-import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
-import type { JSX } from "solid-js";
+import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkspaceShell } from "@/components/chrome/WorkspaceShell";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
+import { renderRouted } from "../../../support/router";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
-
-function renderAt(path: string, component: () => JSX.Element) {
-  const history = createMemoryHistory();
-  history.set({ value: path });
-  const result = render(() => (
-    <MemoryRouter history={history}>
-      <Route path="*" component={component} />
-    </MemoryRouter>
-  ));
-  return { ...result, history };
-}
 
 beforeEach(() => {
   (globalThis as { window?: object }).window ??= {};
@@ -32,11 +20,14 @@ afterEach(() => lockForTest());
 
 describe("WorkspaceShell lock guard", () => {
   it("redirects to /unlock (preserving the return path) when there is no content key", async () => {
-    const { history } = renderAt("/welcome", () => (
-      <WorkspaceShell>
-        <div>WORKSPACE CONTENT</div>
-      </WorkspaceShell>
-    ));
+    const { history } = renderRouted(
+      () => (
+        <WorkspaceShell>
+          <div>WORKSPACE CONTENT</div>
+        </WorkspaceShell>
+      ),
+      "/welcome",
+    );
     await waitFor(() => expect(history.get()).toContain("/unlock"));
     expect(history.get()).toContain("return=");
     expect(screen.queryByText("WORKSPACE CONTENT")).toBeNull();
@@ -44,11 +35,14 @@ describe("WorkspaceShell lock guard", () => {
 
   it("renders the workspace when unlocked", async () => {
     await unlockForTest();
-    const { history } = renderAt("/welcome", () => (
-      <WorkspaceShell>
-        <div>WORKSPACE CONTENT</div>
-      </WorkspaceShell>
-    ));
+    const { history } = renderRouted(
+      () => (
+        <WorkspaceShell>
+          <div>WORKSPACE CONTENT</div>
+        </WorkspaceShell>
+      ),
+      "/welcome",
+    );
     expect(screen.getByText("WORKSPACE CONTENT")).toBeInTheDocument();
     expect(history.get()).toBe("/welcome");
   });
@@ -65,11 +59,14 @@ describe("WorkspaceShell on a narrow screen", () => {
     }));
     localStorage.removeItem("mv-ui");
     await unlockForTest();
-    const { container } = renderAt("/welcome", () => (
-      <WorkspaceShell sidebar={<button type="button">EXPLORER</button>}>
-        <div>WORKSPACE CONTENT</div>
-      </WorkspaceShell>
-    ));
+    const { container } = renderRouted(
+      () => (
+        <WorkspaceShell sidebar={<button type="button">EXPLORER</button>}>
+          <div>WORKSPACE CONTENT</div>
+        </WorkspaceShell>
+      ),
+      "/welcome",
+    );
     const drawer = container.querySelector("#app-explorer") as HTMLElement;
     expect(drawer.hasAttribute("data-open")).toBe(false);
 
@@ -126,11 +123,14 @@ describe("WorkspaceShell keys behind an open dialog", () => {
   async function renderShell() {
     localStorage.removeItem("mv-ui");
     await unlockForTest();
-    const { container } = renderAt("/welcome", () => (
-      <WorkspaceShell sidebar={<button type="button">EXPLORER</button>}>
-        <HasFrontmatter />
-      </WorkspaceShell>
-    ));
+    const { container } = renderRouted(
+      () => (
+        <WorkspaceShell sidebar={<button type="button">EXPLORER</button>}>
+          <HasFrontmatter />
+        </WorkspaceShell>
+      ),
+      "/welcome",
+    );
     return container.querySelector(".app-frame") as HTMLElement;
   }
 

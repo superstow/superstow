@@ -6,12 +6,10 @@
  * create/rename/delete flows.
  */
 
-import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
-import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
-import type { JSX } from "solid-js";
+import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Sidebar } from "@/components/chrome/Sidebar";
-import { WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
+import { type WorkspaceUi, WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
 import { _resetFolderSettingsStoreForTests } from "@/lib/folders/settings-store";
 import { takeNewNote } from "@/lib/notes/new-note";
 import { _resetNotesStoreForTests, refetchNotes } from "@/lib/notes/store";
@@ -21,19 +19,9 @@ import { sessionStore } from "@/lib/session";
 import { applyBookmarks, applyExpandedFolders, getExpandedFolders } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 import { seed, store } from "../../../support/fake-transport";
+import { renderRouted } from "../../../support/router";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 import { createWorkspaceUi } from "../../../support/workspace-ui";
-
-function renderAt(path: string, component: () => JSX.Element) {
-  const history = createMemoryHistory();
-  history.set({ value: path });
-  const result = render(() => (
-    <MemoryRouter history={history}>
-      <Route path="*" component={component} />
-    </MemoryRouter>
-  ));
-  return { ...result, history };
-}
 
 beforeEach(async () => {
   sessionStore.signOut();
@@ -59,11 +47,43 @@ function rowButton(label: string): HTMLButtonElement {
   return screen.getByText(label).closest("button") as HTMLButtonElement;
 }
 
+/**
+ * Render the explorer at `at` (the welcome page unless given), inside `ui`
+ * when given. With `showing`, wait for a row with that label first.
+ */
+async function renderSidebar({
+  at = "/welcome",
+  showing,
+  ui,
+}: {
+  at?: string;
+  showing?: string;
+  ui?: WorkspaceUi;
+} = {}) {
+  const view = renderRouted(
+    () =>
+      ui ? (
+        <WorkspaceUiProvider value={ui}>
+          <Sidebar />
+        </WorkspaceUiProvider>
+      ) : (
+        <Sidebar />
+      ),
+    at,
+  );
+  if (showing !== undefined) await screen.findByText(showing);
+  return view;
+}
+
+/** Right-click a row and choose `item` from its menu. */
+async function chooseRowMenu(row: string, item: string | RegExp) {
+  fireEvent.contextMenu(rowButton(row), { clientX: 100, clientY: 100 });
+  fireEvent.click(await screen.findByRole("menuitem", { name: item }));
+}
+
 /** Open a row's Agent access level menu: the row menu, then its one entry. */
 async function openAccessMenu(rowText: string) {
-  fireEvent.contextMenu(screen.getByText(rowText), { clientX: 50, clientY: 50 });
-  await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-  fireEvent.click(screen.getByRole("menuitem", { name: /^Agent access/ }));
+  await chooseRowMenu(rowText, /^Agent access/);
   await waitFor(() =>
     expect(screen.getByRole("menuitemradio", { name: "Trusted" })).toBeInTheDocument(),
   );
@@ -77,11 +97,8 @@ async function chooseLevel(rowText: string, level: RegExp) {
 
 describe("Sidebar", () => {
   it("renders the real folder tree (folders-first, the only spatial view)", async () => {
-    renderAt("/welcome", () => <Sidebar />);
     // Top-level folders derived from the seed note paths.
-    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "decisions" });
     expect(screen.getByText("captures")).toBeInTheDocument();
     expect(screen.getByText("projects")).toBeInTheDocument();
     // Folders seeded open → leaves are visible without a click.
@@ -92,10 +109,7 @@ describe("Sidebar", () => {
   });
 
   it("collapses a folder on click, hiding its notes, then re-expands", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "mock-layer" });
     // Collapse the decisions folder → its leaf disappears.
     fireEvent.click(screen.getByText("decisions"));
     await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull());
@@ -105,43 +119,32 @@ describe("Sidebar", () => {
   });
 
   it("offers no type filter: notes have no types", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "mock-layer" });
     expect(screen.queryByLabelText("Filter by type")).toBeNull();
   });
 
   it("navigates to /notes/[id] when a note row is clicked", async () => {
-    const { history } = renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+    const { history } = await renderSidebar({ showing: "mock-layer" });
     fireEvent.click(screen.getByText("mock-layer"));
     await waitFor(() => expect(history.get()).toBe("/notes/note-002"));
   });
 
   it("marks the row matching the current /notes/[id] as active", async () => {
-    renderAt("/notes/note-002", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+    await renderSidebar({ at: "/notes/note-002", showing: "mock-layer" });
     expect(rowButton("mock-layer").getAttribute("data-active")).toBe("");
   });
 
   it("renames a note via right-click → Rename → inline edit → Enter", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+    await renderSidebar({ showing: "mock-layer" });
 
-    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
-    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-
-    fireEvent.click(screen.getByRole("menuitem", { name: /Rename/i }));
+    await chooseRowMenu("mock-layer", /Rename/i);
     const input = await screen.findByTestId("rename-input");
     // The box holds the name alone, not the folder path.
     expect(input).toHaveValue("mock-layer");
     fireEvent.input(input, { target: { value: "renamed-row" } });
     fireEvent.keyDown(input, { key: "Enter" });
 
-    await waitFor(() => expect(screen.getByText("renamed-row")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await waitFor(() => expect(screen.getByText("renamed-row")).toBeInTheDocument());
     expect(screen.queryByText("mock-layer")).toBeNull();
   });
 
@@ -149,39 +152,31 @@ describe("Sidebar", () => {
     const before = store.notes.get("note-002")?.path ?? "";
     const folder = before.slice(0, before.lastIndexOf("/"));
     expect(folder.length).toBeGreaterThan(0);
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+    await renderSidebar({ showing: "mock-layer" });
 
-    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
-    fireEvent.click(await screen.findByRole("menuitem", { name: /Rename/i }));
+    await chooseRowMenu("mock-layer", /Rename/i);
     const input = await screen.findByTestId("rename-input");
     fireEvent.input(input, { target: { value: "d" } });
     fireEvent.keyDown(input, { key: "Enter" });
 
-    await waitFor(() => expect(store.notes.get("note-002")?.path).toBe(`${folder}/d`), {
-      timeout: 3000,
-    });
+    await waitFor(() => expect(store.notes.get("note-002")?.path).toBe(`${folder}/d`));
   });
 
   it("keeps a link to a renamed note pointing at it", async () => {
     const ref = store.notes.get("note-001");
     if (!ref) throw new Error("seed changed");
     ref.frontmatter = { project: "[\u005bmock-layer#Why|the pattern]]" };
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+    await renderSidebar({ showing: "mock-layer" });
 
-    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
-    fireEvent.click(await screen.findByRole("menuitem", { name: /Rename/i }));
+    await chooseRowMenu("mock-layer", /Rename/i);
     const input = await screen.findByTestId("rename-input");
     fireEvent.input(input, { target: { value: "layered mocks" } });
     fireEvent.keyDown(input, { key: "Enter" });
 
-    await waitFor(
-      () =>
-        expect(store.notes.get("note-001")?.frontmatter).toEqual({
-          project: "[\u005blayered mocks#Why|the pattern]]",
-        }),
-      { timeout: 3000 },
+    await waitFor(() =>
+      expect(store.notes.get("note-001")?.frontmatter).toEqual({
+        project: "[\u005blayered mocks#Why|the pattern]]",
+      }),
     );
   });
 
@@ -189,8 +184,7 @@ describe("Sidebar", () => {
     const ref = store.notes.get("note-001");
     if (!ref) throw new Error("seed changed");
     ref.frontmatter = { project: "[\u005bdecisions/mock-layer]]" };
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+    await renderSidebar({ showing: "mock-layer" });
     // The write is held, so what the store shows is the overlay.
     let release: () => void = () => {};
     const held = new Promise<void>((r) => {
@@ -205,8 +199,7 @@ describe("Sidebar", () => {
     const { createRoot } = await import("solid-js");
     const view = createRoot(() => createNotesStore());
 
-    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Move to…" }));
+    await chooseRowMenu("mock-layer", "Move to…");
     fireEvent.click(await screen.findByTestId("move-to-option-captures"));
 
     await waitFor(() =>
@@ -241,10 +234,8 @@ describe("Sidebar", () => {
       return real(from, to);
     });
     onTestFinished(() => move.mockRestore());
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getAllByText("mock-layer").length).toBe(2), {
-      timeout: 3000,
-    });
+    await renderSidebar();
+    await waitFor(() => expect(screen.getAllByText("mock-layer").length).toBe(2));
     const { createNotesStore } = await import("@/lib/notes/store");
     const { createRoot } = await import("solid-js");
     const view = createRoot(() => createNotesStore());
@@ -273,10 +264,7 @@ describe("Sidebar", () => {
       return out;
     });
     onTestFinished(() => move.mockRestore());
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "mock-layer" });
     const { createNotesStore } = await import("@/lib/notes/store");
     const { createRoot } = await import("solid-js");
     const view = createRoot(() => createNotesStore());
@@ -287,19 +275,15 @@ describe("Sidebar", () => {
 
     const note = (id: string) => view.allNotes().find((n) => n.note_id === id);
     await waitFor(() => expect(move).toHaveBeenCalled());
-    await waitFor(() => expect(note("note-001")?.frontmatter).toEqual({ project: "[[written]]" }), {
-      timeout: 3000,
-    });
+    await waitFor(() => expect(note("note-001")?.frontmatter).toEqual({ project: "[[written]]" }));
     expect(note("note-002")?.path).toBe("captures/decisions/mock-layer");
   });
 
   it("refuses a / typed into the rename box, and one pasted in", async () => {
     const before = store.notes.get("note-002")?.path;
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+    await renderSidebar({ showing: "mock-layer" });
 
-    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
-    fireEvent.click(await screen.findByRole("menuitem", { name: /Rename/i }));
+    await chooseRowMenu("mock-layer", /Rename/i);
     const input = await screen.findByTestId("rename-input");
     const typed = fireEvent.keyDown(input, { key: "/" });
     expect(typed).toBe(false); // default prevented: the character never lands
@@ -312,42 +296,33 @@ describe("Sidebar", () => {
   });
 
   it("one-click 'Move to trash' soft-deletes an unreferenced note", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+    await renderSidebar({ showing: "mock-layer" });
 
     // mock-layer has no inbound refs, so a single click trashes it (no confirm).
-    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
-    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("menuitem", { name: /Move to trash/i }));
+    await chooseRowMenu("mock-layer", /Move to trash/i);
 
-    await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull(), { timeout: 3000 });
+    await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull());
   });
 
   it("returns to the workspace, not the public site, when the open note is deleted", async () => {
     // Viewing the note that is about to be trashed. Leaving the user here
     // leaves a live editor over a file in the trash: still typeable, and the
     // next save targets a deleted note.
-    const { history } = renderAt("/notes/note-002", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+    const { history } = await renderSidebar({ at: "/notes/note-002", showing: "mock-layer" });
 
-    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
-    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("menuitem", { name: /Move to trash/i }));
+    await chooseRowMenu("mock-layer", /Move to trash/i);
 
-    await waitFor(() => expect(history.get()).toBe(WORKSPACE_HOME), { timeout: 3000 });
+    await waitFor(() => expect(history.get()).toBe(WORKSPACE_HOME));
   });
 
   it("stays put when a note you are not viewing is deleted", async () => {
     // The counterpart: navigating away from an unrelated delete would be its
     // own bug, yanking the user out of what they were reading.
-    const { history } = renderAt("/notes/note-001", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+    const { history } = await renderSidebar({ at: "/notes/note-001", showing: "mock-layer" });
 
-    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
-    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("menuitem", { name: /Move to trash/i }));
+    await chooseRowMenu("mock-layer", /Move to trash/i);
 
-    await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull(), { timeout: 3000 });
+    await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull());
     expect(history.get()).toBe("/notes/note-001");
   });
 
@@ -360,12 +335,9 @@ describe("Sidebar", () => {
         frontmatter: { ...ref.frontmatter, supersedes: "[\u005bmock-layer]]" },
       });
     }
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+    await renderSidebar({ showing: "mock-layer" });
 
-    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
-    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("menuitem", { name: /Move to trash/i }));
+    await chooseRowMenu("mock-layer", /Move to trash/i);
 
     // A referenced note opens the confirm dialog naming the dangler, rather
     // than going straight to trash.
@@ -373,12 +345,11 @@ describe("Sidebar", () => {
 
     // Confirming moves the note to Trash.
     fireEvent.click(screen.getByRole("button", { name: /Move to Trash/i }));
-    await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull(), { timeout: 3000 });
+    await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull());
   });
 
   it("opens the context menu via Shift+F10 on a note row", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+    await renderSidebar({ showing: "mock-layer" });
     const btn = rowButton("mock-layer");
     btn.focus();
     fireEvent.keyDown(btn, { key: "F10", shiftKey: true });
@@ -391,10 +362,8 @@ describe("Sidebar", () => {
     const n = store.notes.get("note-002");
     if (n) store.notes.set("note-002", { ...n, deleted_at: "2026-06-20T00:00:00Z" });
 
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByTestId("trash-toggle")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar();
+    await waitFor(() => expect(screen.getByTestId("trash-toggle")).toBeInTheDocument());
     // Trashed note is gone from the live tree.
     expect(screen.queryByText("mock-layer")).toBeNull();
 
@@ -405,7 +374,7 @@ describe("Sidebar", () => {
 
     // Restore → it leaves the bin and the note is live again.
     fireEvent.click(screen.getByRole("button", { name: /Restore mock-layer/i }));
-    await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull(), { timeout: 3000 });
+    await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull());
     const after = (await transport.notes.list()).find((x) => x.note_id === "note-002");
     expect(after?.deleted_at ?? null).toBeNull();
   });
@@ -415,10 +384,8 @@ describe("Sidebar", () => {
     // trashes the folder marker and cascades mock-layer to the bin.
     await transport.folders.dirs.delete("decisions");
 
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByTestId("trash-toggle")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar();
+    await waitFor(() => expect(screen.getByTestId("trash-toggle")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("trash-toggle"));
     await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
 
@@ -441,10 +408,8 @@ describe("Sidebar", () => {
     await transport.folders.dirs.delete("decisions");
     await transport.notes.createNote({ body: "", path: "Mock-Layer" });
 
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByTestId("trash-toggle")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar();
+    await waitFor(() => expect(screen.getByTestId("trash-toggle")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("trash-toggle"));
     await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
 
@@ -462,10 +427,7 @@ describe("Sidebar", () => {
   /* ── 04c: right-click create ── */
 
   it("right-clicking a folder offers New note/folder and creates inside it", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "decisions" });
 
     fireEvent.contextMenu(screen.getByText("decisions"), { clientX: 50, clientY: 50 });
     await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
@@ -476,27 +438,20 @@ describe("Sidebar", () => {
 
     // New note from a folder creates INSIDE it (path prefixed by the folder).
     fireEvent.click(screen.getByRole("menuitem", { name: "New note" }));
-    await waitFor(
-      async () => {
-        const all = await transport.notes.list();
-        const created = all.find(
-          (n) => n.path?.startsWith("decisions/") && n.path !== "decisions/mock-layer",
-        );
-        expect(created).toBeDefined();
-      },
-      { timeout: 3000 },
-    );
+    await waitFor(async () => {
+      const all = await transport.notes.list();
+      const created = all.find(
+        (n) => n.path?.startsWith("decisions/") && n.path !== "decisions/mock-layer",
+      );
+      expect(created).toBeDefined();
+    });
   });
 
   it("names a second new note in a folder 'untitled 2', not the first one's name", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "decisions" });
     const newNoteIn = async (folder: string, name: string) => {
-      fireEvent.contextMenu(screen.getByText(folder), { clientX: 50, clientY: 50 });
-      fireEvent.click(await screen.findByRole("menuitem", { name: "New note" }));
-      await waitFor(() => expect(screen.getByText(name)).toBeInTheDocument(), { timeout: 3000 });
+      await chooseRowMenu(folder, "New note");
+      await waitFor(() => expect(screen.getByText(name)).toBeInTheDocument());
     };
 
     await newNoteIn("decisions", "untitled");
@@ -510,10 +465,7 @@ describe("Sidebar", () => {
   });
 
   it("Agent access → Trusted persists in one step, and the row is marked", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "decisions" });
 
     await chooseLevel("decisions", /^Trusted$/);
 
@@ -531,10 +483,7 @@ describe("Sidebar", () => {
 
   it("the level menu says what applies when the row has no rule of its own", async () => {
     await transport.folders.settings.set("decisions", "shared");
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "mock-layer" });
     await openAccessMenu("mock-layer");
     const current = screen.getByRole("menuitemradio", { name: "Inherited: shared" });
     expect(current).toBeDisabled();
@@ -551,10 +500,7 @@ describe("Sidebar", () => {
     // The old trust toggle deleted the whole rule, so "untrust" made a shared
     // folder private.
     await transport.folders.settings.set("decisions", "trusted");
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "decisions" });
 
     await chooseLevel("decisions", /^Shared$/);
 
@@ -567,10 +513,7 @@ describe("Sidebar", () => {
 
   it("Inherit drops the row's own rule", async () => {
     await transport.folders.settings.set("decisions", "shared");
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "decisions" });
 
     await chooseLevel("decisions", /^Inherit/);
 
@@ -578,10 +521,7 @@ describe("Sidebar", () => {
   });
 
   it("right-clicking a note offers create items that create as a sibling", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "mock-layer" });
 
     fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
     await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
@@ -590,23 +530,17 @@ describe("Sidebar", () => {
 
     // New note from a note row creates as a SIBLING (same parent: decisions).
     fireEvent.click(screen.getByRole("menuitem", { name: "New note" }));
-    await waitFor(
-      async () => {
-        const all = await transport.notes.list();
-        const created = all.find(
-          (n) => n.path?.startsWith("decisions/") && n.path !== "decisions/mock-layer",
-        );
-        expect(created).toBeDefined();
-      },
-      { timeout: 3000 },
-    );
+    await waitFor(async () => {
+      const all = await transport.notes.list();
+      const created = all.find(
+        (n) => n.path?.startsWith("decisions/") && n.path !== "decisions/mock-layer",
+      );
+      expect(created).toBeDefined();
+    });
   });
 
   it("right-clicking empty explorer space opens the create menu at root", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "mock-layer" });
 
     // Right-click the scroll container background (target = currentTarget).
     const scroll = screen.getByTestId("sidebar-scroll");
@@ -623,10 +557,8 @@ describe("Sidebar", () => {
 
   it("creates a folder inline: type a name + Enter commits, no browser prompt", async () => {
     const promptSpy = vi.spyOn(window, "prompt");
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByTestId("create-button")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar();
+    await waitFor(() => expect(screen.getByTestId("create-button")).toBeInTheDocument());
 
     fireEvent.click(screen.getByTestId("create-button"));
     await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
@@ -638,13 +570,10 @@ describe("Sidebar", () => {
     fireEvent.input(input, { target: { value: "from-inline" } });
     fireEvent.keyDown(input, { key: "Enter" });
 
-    await waitFor(
-      async () => {
-        const folders = await transport.folders.dirs.list();
-        expect(folders.find((f) => f.folder_path === "from-inline")).toBeDefined();
-      },
-      { timeout: 3000 },
-    );
+    await waitFor(async () => {
+      const folders = await transport.folders.dirs.list();
+      expect(folders.find((f) => f.folder_path === "from-inline")).toBeDefined();
+    });
     expect(promptSpy).not.toHaveBeenCalled();
     promptSpy.mockRestore();
   });
@@ -652,10 +581,8 @@ describe("Sidebar", () => {
   it("asks for the default level on a folder or note made from the create menu", async () => {
     const dirs = vi.spyOn(transport.folders.dirs, "create");
     const notes = vi.spyOn(transport.notes, "createNote");
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByTestId("create-button")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar();
+    await waitFor(() => expect(screen.getByTestId("create-button")).toBeInTheDocument());
 
     fireEvent.click(screen.getByTestId("create-button"));
     await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
@@ -678,10 +605,8 @@ describe("Sidebar", () => {
 
   it("Escape cancels inline folder creation and creates nothing", async () => {
     const before = (await transport.folders.dirs.list()).length;
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByTestId("create-button")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar();
+    await waitFor(() => expect(screen.getByTestId("create-button")).toBeInTheDocument());
 
     fireEvent.click(screen.getByTestId("create-button"));
     await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
@@ -698,8 +623,7 @@ describe("Sidebar", () => {
 
   /** Rename a note row through its menu, typing `value` and pressing Enter. */
   const renameNote = async (row: string, value: string) => {
-    fireEvent.contextMenu(rowButton(row), { clientX: 100, clientY: 100 });
-    fireEvent.click(await screen.findByRole("menuitem", { name: /Rename/i }));
+    await chooseRowMenu(row, /Rename/i);
     const input = await screen.findByTestId("rename-input");
     fireEvent.input(input, { target: { value } });
     fireEvent.keyDown(input, { key: "Enter" });
@@ -708,8 +632,7 @@ describe("Sidebar", () => {
 
   it("refuses a name holding a character links use, saying why beside the box", async () => {
     const before = store.notes.get("note-002")?.path;
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+    await renderSidebar({ showing: "mock-layer" });
 
     const input = await renameNote("mock-layer", "Plan #2");
 
@@ -721,8 +644,7 @@ describe("Sidebar", () => {
   it("refuses a rename onto a name another note has in the folder, ignoring case", async () => {
     await transport.notes.createNote({ body: "", path: "decisions/Other" });
     refetchNotes();
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("Other")).toBeInTheDocument(), { timeout: 3000 });
+    await renderSidebar({ showing: "Other" });
 
     await renameNote("mock-layer", "other");
 
@@ -735,13 +657,9 @@ describe("Sidebar", () => {
   it("refuses a move onto a path another note has, ignoring case", async () => {
     await transport.notes.createNote({ body: "", path: "captures/Mock-Layer" });
     refetchNotes();
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("Mock-Layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "Mock-Layer" });
 
-    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Move to…" }));
+    await chooseRowMenu("mock-layer", "Move to…");
     fireEvent.click(await screen.findByTestId("move-to-option-captures"));
 
     expect(
@@ -753,10 +671,7 @@ describe("Sidebar", () => {
   it("refuses a folder rename that lands a note on another's path, ignoring case", async () => {
     await transport.notes.createNote({ body: "", path: "Choices/mock-layer" });
     refetchNotes();
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "decisions" });
 
     await renameFolder("decisions", "choices");
 
@@ -770,10 +685,7 @@ describe("Sidebar", () => {
     onTestFinished(() => held.mockRestore());
     const twin = await transport.notes.createNote({ body: "", path: "decisions/Mock-Layer" });
     refetchNotes();
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("Mock-Layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "Mock-Layer" });
 
     await renameFolder("decisions", "choices");
 
@@ -789,9 +701,8 @@ describe("Sidebar", () => {
     kept.unfiled_name = "Plan";
     await transport.notes.createNote({ body: "", path: "Inbox/plan" });
     refetchNotes();
-    renderAt("/welcome", () => <Sidebar />);
-    fireEvent.contextMenu(await waitFor(() => rowButton("Unfiled"), { timeout: 3000 }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
+    await renderSidebar({ showing: "Unfiled" });
+    await chooseRowMenu("Unfiled", "Rename");
     const input = await screen.findByRole("textbox");
     fireEvent.input(input, { target: { value: "Inbox" } });
     fireEvent.keyDown(input, { key: "Enter" });
@@ -808,77 +719,51 @@ describe("Sidebar", () => {
    */
 
   it("moves a note into a folder through the picker", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "mock-layer" });
 
-    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
-    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("menuitem", { name: "Move to…" }));
+    await chooseRowMenu("mock-layer", "Move to…");
 
     await waitFor(() => expect(screen.getByTestId("move-to-query")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("move-to-option-captures"));
 
-    await waitFor(
-      async () => {
-        const n = (await transport.notes.list()).find((x) => x.note_id === "note-002");
-        expect(n?.path).toBe("captures/mock-layer");
-      },
-      { timeout: 3000 },
-    );
+    await waitFor(async () => {
+      const n = (await transport.notes.list()).find((x) => x.note_id === "note-002");
+      expect(n?.path).toBe("captures/mock-layer");
+    });
   });
 
   it("unfiles a note by picking the vault root", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "mock-layer" });
 
-    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
-    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("menuitem", { name: "Move to…" }));
+    await chooseRowMenu("mock-layer", "Move to…");
 
     await waitFor(() => expect(screen.getByTestId("move-to-query")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("move-to-option-__root__"));
 
-    await waitFor(
-      async () => {
-        const n = (await transport.notes.list()).find((x) => x.note_id === "note-002");
-        expect(n?.path).toBe("mock-layer");
-      },
-      { timeout: 3000 },
-    );
+    await waitFor(async () => {
+      const n = (await transport.notes.list()).find((x) => x.note_id === "note-002");
+      expect(n?.path).toBe("mock-layer");
+    });
   });
 
   it("moving a folder rewrites descendant note paths and moves the marker", async () => {
     const extra = await transport.notes.createNote({ body: null });
     await transport.notes.updateMetadata(extra.note_id, { path: "decisions/child-note" });
 
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "decisions" });
 
-    fireEvent.contextMenu(screen.getByText("decisions"), { clientX: 50, clientY: 50 });
-    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("menuitem", { name: "Move to…" }));
+    await chooseRowMenu("decisions", "Move to…");
 
     await waitFor(() => expect(screen.getByTestId("move-to-query")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("move-to-option-captures"));
 
-    await waitFor(
-      async () => {
-        const all = await transport.notes.list();
-        expect(all.find((n) => n.note_id === "note-002")?.path).toBe(
-          "captures/decisions/mock-layer",
-        );
-        expect(all.find((n) => n.note_id === extra.note_id)?.path).toBe(
-          "captures/decisions/child-note",
-        );
-      },
-      { timeout: 3000 },
-    );
+    await waitFor(async () => {
+      const all = await transport.notes.list();
+      expect(all.find((n) => n.note_id === "note-002")?.path).toBe("captures/decisions/mock-layer");
+      expect(all.find((n) => n.note_id === extra.note_id)?.path).toBe(
+        "captures/decisions/child-note",
+      );
+    });
 
     const folders = await transport.folders.dirs.list();
     expect(folders.find((f) => f.folder_path === "captures/decisions")).toBeDefined();
@@ -888,10 +773,7 @@ describe("Sidebar", () => {
   it("shows a folder dropped on a closed folder where it landed", async () => {
     // "captures" closed, "decisions" open, as the user left them.
     applyExpandedFolders(new Set(["decisions"]));
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "mock-layer" });
 
     fireEvent.dragStart(rowButton("decisions"));
     fireEvent.dragOver(rowButton("captures"));
@@ -910,10 +792,7 @@ describe("Sidebar", () => {
   it("says so when a move keeps a private folder private", async () => {
     await transport.folders.settings.set("captures", "shared");
     applyExpandedFolders(new Set(["decisions"]));
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "mock-layer" });
 
     fireEvent.dragStart(rowButton("decisions"));
     fireEvent.dragOver(rowButton("captures"));
@@ -929,10 +808,7 @@ describe("Sidebar", () => {
     await transport.notes.createNote({ body: "", path: "decisions" });
     await transport.folders.settings.set("decisions", "shared", "file");
     applyExpandedFolders(new Set(["decisions"]));
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "mock-layer" });
     const folderRow = screen
       .getAllByText("decisions")
       .map((el) => el.closest("button"))
@@ -949,9 +825,8 @@ describe("Sidebar", () => {
 
   it("renaming Unfiled files its notes in a folder of that name", async () => {
     const note = await transport.notes.createNote({ body: "x" });
-    renderAt("/welcome", () => <Sidebar />);
-    fireEvent.contextMenu(await waitFor(() => rowButton("Unfiled"), { timeout: 3000 }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
+    await renderSidebar({ showing: "Unfiled" });
+    await chooseRowMenu("Unfiled", "Rename");
 
     const input = await screen.findByRole("textbox");
     fireEvent.input(input, { target: { value: "Inbox" } });
@@ -966,8 +841,7 @@ describe("Sidebar", () => {
   });
 
   const renameFolder = async (row: string, value: string) => {
-    fireEvent.contextMenu(rowButton(row));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
+    await chooseRowMenu(row, "Rename");
     const input = (await screen.findByTestId("rename-input")) as HTMLInputElement;
     expect(input.value).toBe(row);
     fireEvent.input(input, { target: { value } });
@@ -977,10 +851,7 @@ describe("Sidebar", () => {
   it("renames a folder, taking its notes, open state and level with it", async () => {
     await transport.folders.settings.set("decisions", "shared");
     applyExpandedFolders(new Set(["decisions"]));
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "mock-layer" });
 
     await renameFolder("decisions", "choices");
 
@@ -998,8 +869,7 @@ describe("Sidebar", () => {
   it("renames a nested folder within its parent", async () => {
     await transport.folders.dirs.create("decisions/old");
     applyExpandedFolders(new Set(["decisions"]));
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("old")).toBeInTheDocument(), { timeout: 3000 });
+    await renderSidebar({ showing: "old" });
 
     await renameFolder("old", "new");
 
@@ -1012,10 +882,8 @@ describe("Sidebar", () => {
 
   it("keeps a folder's bookmark pointing at it through a rename", async () => {
     applyBookmarks([{ kind: "folder", folderPath: "decisions" }]);
-    renderAt("/welcome", () => <Sidebar />);
-    const row = await waitFor(() => screen.getByTestId("bookmark-folder:decisions"), {
-      timeout: 3000,
-    });
+    await renderSidebar();
+    const row = await waitFor(() => screen.getByTestId("bookmark-folder:decisions"));
     expect(row).toBeInTheDocument();
     const tree = within(screen.getByTestId("sidebar"));
     const folderRow = tree
@@ -1033,10 +901,7 @@ describe("Sidebar", () => {
   });
 
   it("says why a folder can't take the name of one that exists", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("captures")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "captures" });
 
     await renameFolder("captures", "decisions");
 
@@ -1045,10 +910,7 @@ describe("Sidebar", () => {
   });
 
   it("does not let a folder take the name Unfiled", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("captures")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "captures" });
 
     await renameFolder("captures", "Unfiled");
 
@@ -1056,10 +918,7 @@ describe("Sidebar", () => {
   });
 
   it("says so when a restore keeps a note private", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "mock-layer" });
     await transport.notes.delete("note-002");
     await transport.folders.settings.set("decisions", "shared");
     // The real transport adds this rule; the fake one restores plainly.
@@ -1088,10 +947,8 @@ describe("Sidebar", () => {
       ...(await restore(path)),
       narrowed: [{ path: "decisions", effect: "folder-now-private" }],
     }));
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByTestId("trash-toggle")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar();
+    await waitFor(() => expect(screen.getByTestId("trash-toggle")).toBeInTheDocument());
 
     fireEvent.click(screen.getByTestId("trash-toggle"));
     fireEvent.click(await screen.findByRole("button", { name: /Restore decisions/i }));
@@ -1121,10 +978,8 @@ describe("Sidebar", () => {
         ...(await restore(path)),
         narrowed: [{ path: "decisions", effect }],
       }));
-      renderAt("/welcome", () => <Sidebar />);
-      await waitFor(() => expect(screen.getByTestId("trash-toggle")).toBeInTheDocument(), {
-        timeout: 3000,
-      });
+      await renderSidebar();
+      await waitFor(() => expect(screen.getByTestId("trash-toggle")).toBeInTheDocument());
 
       fireEvent.click(screen.getByTestId("trash-toggle"));
       fireEvent.click(await screen.findByRole("button", { name: /Restore decisions/i }));
@@ -1148,10 +1003,7 @@ describe("Sidebar", () => {
     },
   ] as const) {
     it(`says which one gave way when a restored note meets a folder of its name: ${gave}`, async () => {
-      renderAt("/welcome", () => <Sidebar />);
-      await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-        timeout: 3000,
-      });
+      await renderSidebar({ showing: "mock-layer" });
       await transport.notes.delete("note-002");
       const restore = transport.notes.restore;
       vi.spyOn(transport.notes, "restore").mockImplementation(async (id) => ({
@@ -1169,10 +1021,7 @@ describe("Sidebar", () => {
   }
 
   it("says nothing when a restore has nothing to hold", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "mock-layer" });
     await transport.notes.delete("note-002");
     refetchNotes();
 
@@ -1190,10 +1039,7 @@ describe("Sidebar", () => {
   it("dragging a note to Unfiled unfiles it and keeps its name, and it can come back", async () => {
     await transport.notes.createNote({ body: "x" });
     applyExpandedFolders(new Set(["decisions", "Unfiled"]));
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "mock-layer" });
 
     fireEvent.dragStart(rowButton("mock-layer"));
     fireEvent.dragOver(rowButton("Unfiled"));
@@ -1222,10 +1068,7 @@ describe("Sidebar", () => {
     await transport.notes.createNote({ body: "x" });
     await transport.folders.settings.set("decisions", "shared");
     applyExpandedFolders(new Set(["decisions"]));
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "mock-layer" });
 
     fireEvent.dragStart(rowButton("mock-layer"));
     fireEvent.dragOver(rowButton("Unfiled"));
@@ -1238,10 +1081,7 @@ describe("Sidebar", () => {
 
   it("refuses a folder dropped on Unfiled", async () => {
     await transport.notes.createNote({ body: "x" });
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("captures")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "captures" });
 
     fireEvent.dragStart(rowButton("captures"));
     fireEvent.dragOver(rowButton("Unfiled"));
@@ -1253,8 +1093,8 @@ describe("Sidebar", () => {
 
   it("offers no agent access on Unfiled, which no rule can cover", async () => {
     await transport.notes.createNote({ body: "x" });
-    renderAt("/welcome", () => <Sidebar />);
-    const row = await waitFor(() => rowButton("Unfiled"), { timeout: 3000 });
+    await renderSidebar({ showing: "Unfiled" });
+    const row = rowButton("Unfiled");
     fireEvent.contextMenu(row);
     await screen.findByRole("menu");
     for (const name of [/Agent access/, /Move to…/, /Make a copy/, /Copy path/, /Move to trash/]) {
@@ -1276,10 +1116,7 @@ describe("Sidebar", () => {
     const move = vi
       .spyOn(transport.folders.dirs, "move")
       .mockRejectedValueOnce(new Error("offline"));
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "mock-layer" });
 
     fireEvent.dragStart(rowButton("decisions"));
     fireEvent.dragOver(rowButton("captures"));
@@ -1297,14 +1134,9 @@ describe("Sidebar", () => {
   it("does not offer a folder its own subtree as a destination", async () => {
     await transport.folders.dirs.create("decisions/sub");
 
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "decisions" });
 
-    fireEvent.contextMenu(screen.getByText("decisions"), { clientX: 50, clientY: 50 });
-    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("menuitem", { name: "Move to…" }));
+    await chooseRowMenu("decisions", "Move to…");
 
     await waitFor(() => expect(screen.getByTestId("move-to-query")).toBeInTheDocument());
     // A folder moved inside itself would contain its own parent, so neither it
@@ -1316,15 +1148,10 @@ describe("Sidebar", () => {
   });
 
   it("bookmarks a note, lists it, and removes it again", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "mock-layer" });
     expect(screen.queryByTestId("bookmarks-section")).not.toBeInTheDocument();
 
-    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
-    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("menuitem", { name: "Bookmark" }));
+    await chooseRowMenu("mock-layer", "Bookmark");
 
     await waitFor(() => expect(screen.getByTestId("bookmarks-section")).toBeInTheDocument());
     expect(screen.getByTestId("bookmark-note:note-002")).toBeInTheDocument();
@@ -1338,18 +1165,12 @@ describe("Sidebar", () => {
   it("searches one folder by opening the palette narrowed to it", async () => {
     const ui = createWorkspaceUi();
     const opened: Array<string | null | undefined> = [];
-    renderAt("/welcome", () => (
-      <WorkspaceUiProvider value={{ ...ui, openPalette: (scope) => opened.push(scope) }}>
-        <Sidebar />
-      </WorkspaceUiProvider>
-    ));
-    await waitFor(() => expect(screen.getByText("captures")).toBeInTheDocument(), {
-      timeout: 3000,
+    await renderSidebar({
+      showing: "captures",
+      ui: { ...ui, openPalette: (scope) => opened.push(scope) },
     });
 
-    fireEvent.contextMenu(screen.getByText("captures"), { clientX: 50, clientY: 50 });
-    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("menuitem", { name: "Search in folder" }));
+    await chooseRowMenu("captures", "Search in folder");
 
     expect(opened).toEqual(["captures"]);
   });
@@ -1363,10 +1184,7 @@ describe("Sidebar", () => {
     process.on("unhandledRejection", onRejection);
     window.addEventListener("error", onError);
     try {
-      renderAt("/welcome", () => <Sidebar />);
-      await waitFor(() => expect(screen.getByText("kept-empty")).toBeInTheDocument(), {
-        timeout: 3000,
-      });
+      await renderSidebar({ showing: "kept-empty" });
       await waitFor(() =>
         expect(screen.getByRole("img", { name: "Trusted, set here" })).toBeInTheDocument(),
       );
@@ -1401,15 +1219,13 @@ describe("Sidebar", () => {
     store.folders.clear();
     const list = vi.spyOn(transport.notes, "list").mockRejectedValueOnce(new Error("502"));
     try {
-      renderAt("/welcome", () => <Sidebar />);
+      await renderSidebar();
       await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
       expect(await screen.findByText(/could not load your notes/i)).toBeInTheDocument();
       expect(screen.queryByText("No notes yet")).toBeNull();
 
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-      await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
-        timeout: 3000,
-      });
+      await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument());
       expect(screen.queryByText(/could not load your notes/i)).toBeNull();
       expect(screen.queryByText("No notes yet")).toBeNull();
     } finally {
@@ -1419,14 +1235,7 @@ describe("Sidebar", () => {
 
   it("lets the palette open the move dialog for a note", async () => {
     const ui = createWorkspaceUi();
-    renderAt("/welcome", () => (
-      <WorkspaceUiProvider value={ui}>
-        <Sidebar />
-      </WorkspaceUiProvider>
-    ));
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "mock-layer", ui });
     const actions = ui.explorerActions();
     if (!actions) throw new Error("explorer did not register its actions");
 
@@ -1450,10 +1259,7 @@ describe("Sidebar — folder expansion default + persistence", () => {
   }
 
   it("opens with every folder collapsed (the calm default)", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "decisions" });
     // The folders render; their leaves stay hidden until opened.
     expect(screen.getByText("captures")).toBeInTheDocument();
     expect(screen.queryByText("mock-layer")).toBeNull();
@@ -1461,10 +1267,7 @@ describe("Sidebar — folder expansion default + persistence", () => {
   });
 
   it("opening a folder persists it; the set survives a fresh render", async () => {
-    const { unmount } = renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    const { unmount } = await renderSidebar({ showing: "decisions" });
     expect(persistedOpen()).toEqual([]);
 
     fireEvent.click(screen.getByText("decisions"));
@@ -1473,20 +1276,14 @@ describe("Sidebar — folder expansion default + persistence", () => {
 
     // A fresh mount (an app relaunch) restores the open folder.
     unmount();
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "mock-layer" });
     // The other folders stay collapsed.
     expect(screen.queryByText("2026-05-16")).toBeNull();
   });
 
   it("opening a note reveals its folder chain (launch never hides where you are)", async () => {
     // Route straight at a note the way a restored session does.
-    renderAt("/notes/note-002", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ at: "/notes/note-002", showing: "mock-layer" });
     // The revealed chain was persisted too.
     expect(persistedOpen()).toContain("decisions");
   });
@@ -1502,10 +1299,7 @@ describe("Sidebar — folder expansion default + persistence", () => {
  */
 describe("Sidebar per-note access", () => {
   it("shares one note without sharing its folder, and marks only that row", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "mock-layer" });
 
     await chooseLevel("mock-layer", /^Shared$/);
 
@@ -1522,10 +1316,7 @@ describe("Sidebar per-note access", () => {
 
   it("holds one note back inside a shared folder, and the exception is visible", async () => {
     await transport.folders.settings.set("decisions", "shared");
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "mock-layer" });
 
     await chooseLevel("mock-layer", /^Private$/);
 
@@ -1544,10 +1335,7 @@ describe("Sidebar per-note access", () => {
 
   it("marks what a note inherits, dimmed, so it never looks private", async () => {
     await transport.folders.settings.set("decisions", "shared");
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "mock-layer" });
     const inherited = await screen.findByRole("img", {
       name: /^Shared, inherited, from decisions$/,
     });
@@ -1560,10 +1348,7 @@ describe("Sidebar per-note access", () => {
   });
 
   it("trusts a single note", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "mock-layer" });
 
     await chooseLevel("mock-layer", /^Trusted$/);
 
@@ -1584,7 +1369,7 @@ describe("Sidebar Unfiled", () => {
     if (!seeded) throw new Error("seed changed");
     store.notes.set("note-loose", { ...seeded, note_id: "note-loose", path: null });
     const create = vi.spyOn(transport.notes, "createNote");
-    renderAt("/notes/note-001", () => <Sidebar />);
+    await renderSidebar({ at: "/notes/note-001" });
     fireEvent.click(await screen.findByRole("button", { name: "New in Unfiled" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "New note" }));
     await waitFor(() => expect(create).toHaveBeenCalled());
@@ -1596,7 +1381,7 @@ describe("Sidebar Unfiled", () => {
     const seeded = store.notes.get("note-001");
     if (!seeded) throw new Error("seed changed");
     store.notes.set("note-loose", { ...seeded, note_id: "note-loose", path: null });
-    const { history } = renderAt("/welcome", () => <Sidebar />);
+    const { history } = await renderSidebar();
     fireEvent.click(await screen.findByRole("button", { name: "New in Unfiled" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "New note" }));
     await waitFor(() => expect(history.get()).toMatch(/^\/notes\//));
@@ -1608,18 +1393,12 @@ describe("Sidebar Unfiled", () => {
 describe("Sidebar Make a copy", () => {
   /** Choose "Make a copy" on a row, then wait for the copy to show. */
   async function copyRow(rowText: string, copyName: string) {
-    fireEvent.contextMenu(screen.getByText(rowText), { clientX: 50, clientY: 50 });
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Make a copy" }));
-    await waitFor(() => expect(screen.getByText(copyName)).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await chooseRowMenu(rowText, "Make a copy");
+    await waitFor(() => expect(screen.getByText(copyName)).toBeInTheDocument());
   }
 
   it("names a second copy of a note 'copy 2', not the first copy's name", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "mock-layer" });
 
     await copyRow("mock-layer", "mock-layer copy");
     await copyRow("mock-layer", "mock-layer copy 2");
@@ -1633,10 +1412,7 @@ describe("Sidebar Make a copy", () => {
   });
 
   it("names a second copy of a folder 'copy 2', and copies its notes into it", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "decisions" });
 
     await copyRow("decisions", "decisions copy");
     await copyRow("decisions", "decisions copy 2");
@@ -1658,10 +1434,7 @@ describe("Sidebar Make a copy", () => {
     ["a folder only its notes name", () => noteAt("decisions copy/loose")],
   ])("skips a name %s already holds", async (_label, holdName) => {
     holdName();
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "mock-layer" });
 
     await copyRow("decisions", "decisions copy 2");
 
@@ -1702,10 +1475,7 @@ describe("Sidebar sharing a folder whose notes did not load", () => {
   it("asks before opening a large folder when its notes are listed", async () => {
     await seedLargeFolder();
     const set = vi.spyOn(transport.folders.settings, "set");
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("archive")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "archive" });
 
     await chooseLevel("archive", /^Shared$/);
 
@@ -1724,10 +1494,7 @@ describe("Sidebar sharing a folder whose notes did not load", () => {
     await seedLargeFolder();
     vi.spyOn(transport.notes, "list").mockRejectedValue(new Error("502"));
     const set = vi.spyOn(transport.folders.settings, "set");
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("archive")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "archive" });
 
     await chooseLevel("archive", /^Shared$/);
 
@@ -1749,10 +1516,7 @@ describe("Sidebar sharing a folder whose notes did not load", () => {
     await seedLargeFolder();
     const list = vi.spyOn(transport.notes, "list").mockRejectedValueOnce(new Error("502"));
     const set = vi.spyOn(transport.folders.settings, "set");
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("archive")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "archive" });
     await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
     list.mockReturnValue(new Promise(() => {}));
     refetchNotes();
@@ -1773,10 +1537,7 @@ describe("Sidebar sharing a folder whose notes did not load", () => {
     await seedLargeFolder();
     const list = vi.spyOn(transport.notes, "list");
     const set = vi.spyOn(transport.folders.settings, "set");
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await renderSidebar({ showing: "mock-layer" });
     list.mockReturnValue(new Promise(() => {}));
     refetchNotes();
 

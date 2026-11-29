@@ -5,10 +5,11 @@
  * the transport (covered there); this is the screen around them.
  */
 
-import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
-import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { Route } from "@solidjs/router";
+import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { BridgeRequest } from "@/lib/api/types";
+import { renderRoutes } from "../../../support/router";
 
 const request: BridgeRequest = {
   request_id: "breq_1",
@@ -56,13 +57,7 @@ function openedByLink(code: string) {
 }
 
 function renderAt(url: string) {
-  const history = createMemoryHistory();
-  history.set({ value: url });
-  return render(() => (
-    <MemoryRouter history={history}>
-      <Route path="/connect" component={ApproveBridge} />
-    </MemoryRouter>
-  ));
+  return renderRoutes(url, () => <Route path="/connect" component={ApproveBridge} />);
 }
 
 beforeEach(() => {

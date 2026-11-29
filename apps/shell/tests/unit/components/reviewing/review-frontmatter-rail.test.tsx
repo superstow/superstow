@@ -3,7 +3,7 @@
  * as plain YAML, and committed with the accept.
  */
 
-import { createMemoryHistory, MemoryRouter, Route, useParams } from "@solidjs/router";
+import { MemoryRouter, Route, useParams } from "@solidjs/router";
 import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
 import { createGenerator } from "unocss";
@@ -15,6 +15,7 @@ import { transport } from "@/lib/transport";
 import unoConfig from "../../../../uno.config";
 import { seed } from "../../../support/fake-transport";
 import { store } from "../../../support/fake-transport/store";
+import { memoryHistoryAt } from "../../../support/router";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 import { createWorkspaceUi, layoutParent, renderWithUi } from "../../../support/workspace-ui";
 
@@ -25,8 +26,7 @@ function PanelAtParam(): JSX.Element {
 
 function renderAtInShell(proposalId: string) {
   const ui = createWorkspaceUi();
-  const history = createMemoryHistory();
-  history.set({ value: `/reviewing/edit/${proposalId}` });
+  const history = memoryHistoryAt(`/reviewing/edit/${proposalId}`);
   const utils = renderWithUi(ui, () => (
     <MemoryRouter history={history}>
       <Route

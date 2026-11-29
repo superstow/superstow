@@ -4,8 +4,7 @@
  * self-hosting, the bridge's setup) is covered in `private-beta.test.tsx`.
  */
 
-import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
-import { render, screen, within } from "@solidjs/testing-library";
+import { screen, within } from "@solidjs/testing-library";
 import type { Component } from "solid-js";
 import { describe, expect, it } from "vitest";
 import { About } from "@/components/site/About";
@@ -16,22 +15,17 @@ import { Security } from "@/components/site/Security";
 import { SiteLayout } from "@/components/site/SiteLayout";
 import { Terms } from "@/components/site/Terms";
 import { DURATIONS } from "@/lib/billing/plans";
+import { renderRouted } from "../../../support/router";
 
 function renderPage(Page: Component) {
-  const history = createMemoryHistory();
-  history.set({ value: "/" });
-  return render(() => (
-    <MemoryRouter history={history}>
-      <Route
-        path="*"
-        component={() => (
-          <SiteLayout>
-            <Page />
-          </SiteLayout>
-        )}
-      />
-    </MemoryRouter>
-  ));
+  return renderRouted(
+    () => (
+      <SiteLayout>
+        <Page />
+      </SiteLayout>
+    ),
+    "/",
+  );
 }
 
 describe("public pages", () => {

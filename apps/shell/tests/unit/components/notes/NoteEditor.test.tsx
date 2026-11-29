@@ -6,7 +6,6 @@
  * seam test; here we only assert the editor hands over the right plaintext.)
  */
 
-import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { createSignal, type JSX, Show } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -17,6 +16,7 @@ import { forgetUnsavedEdits, unsavedEdit } from "@/lib/notes/unsaved-edits";
 import { beginSession, sessionStore } from "@/lib/session";
 import { useSessionNav } from "@/lib/session-nav";
 import { type DecryptedSnapshot, type PatchBodyInput, transport } from "@/lib/transport";
+import { renderRouted } from "../../../support/router";
 
 const NOTE_ID = "note-test";
 const INITIAL_SNAPSHOT_ID = "snap-initial";
@@ -55,20 +55,11 @@ function holdSaves(spy: { mockImplementation: (fn: unknown) => unknown }): Held[
 
 /** Render `children` under a router and hand back the session nav. */
 function renderWithNav(children: () => JSX.Element) {
-  const history = createMemoryHistory();
-  history.set({ value: "/notes/note-test" });
   let nav!: ReturnType<typeof useSessionNav>;
-  render(() => (
-    <MemoryRouter history={history}>
-      <Route
-        path="*"
-        component={() => {
-          nav = useSessionNav();
-          return children();
-        }}
-      />
-    </MemoryRouter>
-  ));
+  renderRouted(() => {
+    nav = useSessionNav();
+    return children();
+  }, "/notes/note-test");
   return nav;
 }
 
@@ -690,19 +681,8 @@ describe("NoteEditor", () => {
       }),
     );
     const lockSpy = vi.spyOn(transport, "lock");
-    const history = createMemoryHistory();
-    history.set({ value: "/notes/note-test" });
-    let nav!: ReturnType<typeof useSessionNav>;
-    render(() => (
-      <MemoryRouter history={history}>
-        <Route
-          path="*"
-          component={() => {
-            nav = useSessionNav();
-            return <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />;
-          }}
-        />
-      </MemoryRouter>
+    const nav = renderWithNav(() => (
+      <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />
     ));
 
     typeInEditor(" before lock");

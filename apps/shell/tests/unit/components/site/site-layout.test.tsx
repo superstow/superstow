@@ -3,12 +3,12 @@
  * vault, without loading the transport and its crypto.
  */
 
-import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
-import { render, screen } from "@solidjs/testing-library";
+import { screen } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { SiteLayout } from "@/components/site/SiteLayout";
 import { mirrorOpenState } from "@/lib/transport/open-flag";
+import { renderRouted } from "../../../support/router";
 
 // If the frame imports either of these, the import itself fails the file.
 vi.mock("@/lib/transport", () => {
@@ -25,13 +25,7 @@ afterEach(() => setUnlocked(false));
 afterAll(() => stopMirror());
 
 function renderFrame() {
-  const history = createMemoryHistory();
-  history.set({ value: "/" });
-  render(() => (
-    <MemoryRouter history={history}>
-      <Route path="*" component={() => <SiteLayout>page</SiteLayout>} />
-    </MemoryRouter>
-  ));
+  renderRouted(() => <SiteLayout>page</SiteLayout>, "/");
 }
 
 describe("SiteLayout", () => {

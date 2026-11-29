@@ -3,12 +3,12 @@
  * always offered because a web account always has a passphrase.
  */
 
-import { MemoryRouter, Route } from "@solidjs/router";
-import { render, screen, waitFor } from "@solidjs/testing-library";
+import { screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SettingsPanel } from "@/components/account/SettingsPanel";
 import { sessionStore } from "@/lib/session";
 import { seed } from "../../../support/fake-transport";
+import { renderRouted } from "../../../support/router";
 import { unlockForTest } from "../../../support/unlock";
 
 // The account panel is covered by its own suite.
@@ -27,36 +27,20 @@ afterEach(() => {
 
 describe("SettingsPanel", () => {
   it("offers agent access and the bridge set-up", async () => {
-    render(() => (
-      <MemoryRouter>
-        <Route path="*" component={() => <SettingsPanel />} />
-      </MemoryRouter>
-    ));
-    await waitFor(() => expect(screen.getByTestId("connect-agent-guide")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    renderRouted(() => <SettingsPanel />);
+    await waitFor(() => expect(screen.getByTestId("connect-agent-guide")).toBeInTheDocument());
     expect(screen.getAllByText("Agent access").length).toBeGreaterThan(0);
     expect(screen.getByTestId("connect-agent-snippet").textContent).toContain("@superstow/bridge");
   });
 
   it("offers Forget this device", async () => {
-    render(() => (
-      <MemoryRouter>
-        <Route path="*" component={() => <SettingsPanel />} />
-      </MemoryRouter>
-    ));
+    renderRouted(() => <SettingsPanel />);
     await waitFor(() => expect(screen.getByTestId("forget-device")).toBeInTheDocument());
   });
 
   it("offers the idle lock", async () => {
-    render(() => (
-      <MemoryRouter>
-        <Route path="*" component={() => <SettingsPanel />} />
-      </MemoryRouter>
-    ));
-    await waitFor(() => expect(screen.getByText("Locking")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    renderRouted(() => <SettingsPanel />);
+    await waitFor(() => expect(screen.getByText("Locking")).toBeInTheDocument());
     expect(screen.getByText(/setting for this browser/)).toBeInTheDocument();
   });
 });

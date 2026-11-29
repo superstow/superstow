@@ -4,8 +4,7 @@
  * folder search narrows to that folder.
  */
 
-import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
-import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Sidebar } from "@/components/chrome/Sidebar";
 import { WorkspaceShell } from "@/components/chrome/WorkspaceShell";
@@ -15,6 +14,7 @@ import { sessionStore } from "@/lib/session";
 import { applyExpandedFolders } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 import { seed, store } from "../../../support/fake-transport";
+import { renderRouted } from "../../../support/router";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 beforeEach(async () => {
@@ -32,21 +32,14 @@ afterEach(() => {
 });
 
 function renderShell(path = "/welcome", withExplorer = false) {
-  const history = createMemoryHistory();
-  history.set({ value: path });
-  render(() => (
-    <MemoryRouter history={history}>
-      <Route
-        path="*"
-        component={() => (
-          <WorkspaceShell sidebar={withExplorer ? <Sidebar /> : undefined}>
-            <button type="button">PAGE BUTTON</button>
-          </WorkspaceShell>
-        )}
-      />
-    </MemoryRouter>
-  ));
-  return history;
+  return renderRouted(
+    () => (
+      <WorkspaceShell sidebar={withExplorer ? <Sidebar /> : undefined}>
+        <button type="button">PAGE BUTTON</button>
+      </WorkspaceShell>
+    ),
+    path,
+  ).history;
 }
 
 const field = () => screen.getByRole("combobox");
@@ -100,7 +93,7 @@ describe("CommandPalette", () => {
     const history = renderShell();
     openWithKeys();
     fireEvent.input(field(), { target: { value: "mock" } });
-    const note = await screen.findByRole("option", { name: /mock-layer/ }, { timeout: 3000 });
+    const note = await screen.findByRole("option", { name: /mock-layer/ });
     fireEvent.click(note);
     await waitFor(() => expect(history.get()).toBe("/notes/note-002"));
   });
@@ -113,14 +106,12 @@ describe("CommandPalette", () => {
     renderShell();
     openWithKeys();
     fireEvent.input(field(), { target: { value: "quince" } });
-    await screen.findByText(/Some notes could not be searched just now/, undefined, {
-      timeout: 3000,
-    });
+    await screen.findByText(/Some notes could not be searched just now/);
     expect(screen.queryByText("Nothing matches.")).toBeNull();
 
     search.mockResolvedValue({ notes: [], complete: true });
     fireEvent.input(field(), { target: { value: "quinces" } });
-    await waitFor(() => expect(search).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    await waitFor(() => expect(search).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.queryByText(/Some notes could not be searched/)).toBeNull());
   });
 
@@ -132,7 +123,7 @@ describe("CommandPalette", () => {
     openWithKeys();
     // "Import or export notes" only mentions the word; the note is named it.
     fireEvent.input(field(), { target: { value: "notes" } });
-    await screen.findByRole("option", { name: /^notes/ }, { timeout: 3000 });
+    await screen.findByRole("option", { name: /^notes/ });
     fireEvent.keyDown(field(), { key: "Enter" });
     await waitFor(() => expect(history.get()).toBe("/notes/note-notes"));
   });
@@ -148,9 +139,7 @@ describe("CommandPalette", () => {
   it("searches one folder from the explorer, and widens again with Backspace", async () => {
     applyExpandedFolders(new Set(["captures", "decisions", "projects"]));
     renderShell("/welcome", true);
-    await waitFor(() => expect(screen.getByText("captures")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await waitFor(() => expect(screen.getByText("captures")).toBeInTheDocument());
     fireEvent.contextMenu(screen.getByText("captures"), { clientX: 50, clientY: 50 });
     fireEvent.click(await screen.findByRole("menuitem", { name: "Search in folder" }));
 
