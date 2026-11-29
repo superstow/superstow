@@ -943,7 +943,7 @@ describe("Sidebar", () => {
     fireEvent.drop(rowButton("captures"));
 
     expect(await screen.findByTestId("toast")).toHaveTextContent(
-      'The note "decisions" is now private, because the folder "decisions" kept its private level in "captures". Rename one of them to share the note again.',
+      'The note "decisions" is now private, because the folder "decisions" kept its private level in "captures". Rename one of them, then share the note again.',
     );
   });
 
@@ -1097,22 +1097,54 @@ describe("Sidebar", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Restore decisions/i }));
 
     expect(await screen.findByTestId("toast")).toHaveTextContent(
-      'The folder "decisions" is now private, because the note "decisions" is private. Rename one of them to share the folder again.',
+      'The folder "decisions" is now private, because the note "decisions" is private. Rename one of them, then share the folder again.',
     );
     vi.restoreAllMocks();
   });
+
+  // Two open levels on one name: the stricter one wins, and the toast says
+  // which item changed to which level.
+  for (const { effect, text } of [
+    {
+      effect: "folder-now-shared",
+      text: 'The folder "decisions" is now shared, because the note "decisions" is shared. Rename one of them, then make the folder trusted again.',
+    },
+    {
+      effect: "note-now-shared",
+      text: 'The note "decisions" is now shared, because the folder "decisions" kept its shared level. Rename one of them, then make the note trusted again.',
+    },
+  ] as const) {
+    it(`says which one narrowed when a restored folder meets a note of its name: ${effect}`, async () => {
+      await transport.folders.dirs.delete("decisions");
+      const restore = transport.folders.dirs.restore;
+      vi.spyOn(transport.folders.dirs, "restore").mockImplementation(async (path) => ({
+        ...(await restore(path)),
+        narrowed: [{ path: "decisions", effect }],
+      }));
+      renderAt("/welcome", () => <Sidebar />);
+      await waitFor(() => expect(screen.getByTestId("trash-toggle")).toBeInTheDocument(), {
+        timeout: 3000,
+      });
+
+      fireEvent.click(screen.getByTestId("trash-toggle"));
+      fireEvent.click(await screen.findByRole("button", { name: /Restore decisions/i }));
+
+      expect(await screen.findByTestId("toast")).toHaveTextContent(text);
+      vi.restoreAllMocks();
+    });
+  }
 
   // A note coming back meets a folder of its name: either one can give way.
   for (const { effect, text, gave } of [
     {
       gave: "the folder, when the note is private",
       effect: "folder-now-private",
-      text: 'The folder "mock-layer" is now private, because the note "mock-layer" in "decisions" is private. Rename one of them to share the folder again.',
+      text: 'The folder "mock-layer" is now private, because the note "mock-layer" in "decisions" is private. Rename one of them, then share the folder again.',
     },
     {
       gave: "the note, when the folder is private",
       effect: "note-now-private",
-      text: 'The note "mock-layer" is now private, because the folder "mock-layer" kept its private level in "decisions". Rename one of them to share the note again.',
+      text: 'The note "mock-layer" is now private, because the folder "mock-layer" kept its private level in "decisions". Rename one of them, then share the note again.',
     },
   ] as const) {
     it(`says which one gave way when a restored note meets a folder of its name: ${gave}`, async () => {

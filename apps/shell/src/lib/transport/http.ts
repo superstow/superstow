@@ -75,6 +75,7 @@ import {
   carryNoteRules,
   declareFolder,
   holdNotesPrivate,
+  mergeNarrowings,
   PlanError,
   type PlanNote,
   planFileUnfiled,
@@ -2216,10 +2217,7 @@ export function createHttpTransport({
             const { notes, rules } = edits;
             // One message per path: the folder's rules and the notes coming
             // back with it can both meet the same note.
-            narrowed = [
-              ...plan.narrowed,
-              ...edits.narrowed.filter((n) => !plan.narrowed.some((p) => p.path === n.path)),
-            ];
+            narrowed = mergeNarrowings(plan.narrowed, edits.narrowed);
             return {
               notes: withLinkRewrites(s, notes, rules, track),
               folders: plan.folders,

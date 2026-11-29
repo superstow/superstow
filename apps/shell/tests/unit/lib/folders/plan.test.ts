@@ -643,15 +643,20 @@ describe("a restore where a folder and a note of one name meet", () => {
     });
 
     it("narrows nothing when both are open at the same level", () => {
-      const rules = [rule("p", "shared"), rule("p/x", "shared", "file")];
-      const plan = planFolderRestore(
-        [note("named", "p/x")],
-        [trashed("p/x", [rule("p/x", "shared")])],
-        rules,
-        "p/x",
-      );
-      expect(plan.rules).toEqual(rules);
-      expect(plan.narrowed).toEqual([]);
+      // One folder rule at the level they share: each keeps the level it had.
+      for (const parent of ["shared", "trusted"] as const) {
+        const plan = planFolderRestore(
+          [note("named", "p/x"), note("inner", "p/x/a", now)],
+          [trashed("p/x", [rule("p/x", "shared")])],
+          [rule("p", parent), rule("p/x", "shared", "file")],
+          "p/x",
+        );
+        expect(plan.rules).toEqual([rule("p", parent), rule("p/x", "shared")]);
+        expect(levelOf(plan.rules, "p/x")).toBe("shared");
+        expect(levelOf(plan.rules, "p/x", "folder")).toBe("shared");
+        expect(levelOf(plan.rules, "p/x/a")).toBe("shared");
+        expect(plan.narrowed).toEqual([]);
+      }
     });
 
     it("narrows nothing on a plain restore", () => {
@@ -723,6 +728,202 @@ describe("a restore where a folder and a note of one name meet", () => {
       expect(shut).toEqual({ rules: [rule("x", "private")], narrowed: [] });
       const open = planNotesRestore([rule("x", "shared")], notes, restoring("shared", "shared"));
       expect(open).toEqual({ rules: [rule("x", "shared")], narrowed: [] });
+    });
+  });
+});
+
+describe("a restore where a folder and a note of one name meet at two open levels", () => {
+  // Shared and Trusted both let agents read, but Trusted lets their changes
+  // land without review. Where the two meet on one key the stricter one wins,
+  // under one folder rule, and the wider one is named so the screen can say so.
+  const now = "2026-10-10T00:00:00Z";
+  const levelOf = (next: ReadonlyArray<FolderSetting>, path: string, kind?: "folder") =>
+    resolveAccess(path, rulesFrom(next), kind);
+  const bridgePaths = (next: ReadonlyArray<FolderSetting>) =>
+    rulesForBridges(next)
+      .map((r) => r.folder_path)
+      .sort();
+  const trashed = (path: string, kept: ReadonlyArray<FolderSetting>): Folder => ({
+    folder_path: path,
+    deleted_at: now,
+    trashed_rules: kept,
+  });
+
+  describe("restoring a folder", () => {
+    it("keeps a shared folder shared beside a trusted note of its name, which narrows", () => {
+      // The issue's first case: the folder used to take its trusted parent's level.
+      const plan = planFolderRestore(
+        [note("named", "p/x"), note("inner", "p/x/a", now)],
+        [trashed("p/x", [rule("p/x", "shared")])],
+        [rule("p", "trusted"), rule("p/x", "trusted", "file")],
+        "p/x",
+      );
+      expect(plan.rules).toEqual([rule("p", "trusted"), rule("p/x", "shared")]);
+      expect(levelOf(plan.rules, "p/x", "folder")).toBe("shared");
+      expect(levelOf(plan.rules, "p/x")).toBe("shared");
+      expect(levelOf(plan.rules, "p/x/a")).toBe("shared");
+      expect(plan.narrowed).toEqual([{ path: "p/x", effect: "note-now-shared" }]);
+      expect(bridgePaths(plan.rules)).toEqual(["p", "p/x"]);
+    });
+
+    it("narrows a trusted folder to shared beside a note with its own shared level", () => {
+      // The issue's second case: the note keeps shared, and so does the folder.
+      for (const parent of ["shared", "trusted"] as const) {
+        const plan = planFolderRestore(
+          [note("named", "p/x"), note("inner", "p/x/a", now)],
+          [trashed("p/x", [rule("p/x", "trusted")])],
+          [rule("p", parent), rule("p/x", "shared", "file")],
+          "p/x",
+        );
+        expect(plan.rules).toEqual([rule("p", parent), rule("p/x", "shared")]);
+        expect(levelOf(plan.rules, "p/x")).toBe("shared");
+        expect(levelOf(plan.rules, "p/x", "folder")).toBe("shared");
+        expect(levelOf(plan.rules, "p/x/a")).toBe("shared");
+        expect(plan.narrowed).toEqual([{ path: "p/x", effect: "folder-now-shared" }]);
+        expect(bridgePaths(plan.rules)).toEqual(["p", "p/x"]);
+      }
+    });
+
+    it("narrows a trusted folder to shared beside a live note shared by its parent", () => {
+      // No rule on the note's key: the folder's rule would decide it, so the
+      // note would become trusted while live.
+      const plan = planFolderRestore(
+        [note("named", "p/x"), note("inner", "p/x/a", now)],
+        [trashed("p/x", [rule("p/x", "trusted")])],
+        [rule("p", "shared")],
+        "p/x",
+      );
+      expect(plan.rules).toEqual([rule("p", "shared"), rule("p/x", "shared")]);
+      expect(levelOf(plan.rules, "p/x")).toBe("shared");
+      expect(levelOf(plan.rules, "p/x", "folder")).toBe("shared");
+      expect(plan.narrowed).toEqual([{ path: "p/x", effect: "folder-now-shared" }]);
+      expect(bridgePaths(plan.rules)).toEqual(["p", "p/x"]);
+    });
+
+    it("holds a live note made inside since the trash at the level it had", () => {
+      // p/x/new took shared from p while p/x was in the trash. The folder's
+      // kept trusted rule comes back, but the live note does not widen.
+      const plan = planFolderRestore(
+        [note("new", "p/x/new"), note("inner", "p/x/a", now)],
+        [trashed("p/x", [rule("p/x", "trusted")])],
+        [rule("p", "shared")],
+        "p/x",
+      );
+      expect(levelOf(plan.rules, "p/x", "folder")).toBe("trusted");
+      expect(levelOf(plan.rules, "p/x/a")).toBe("trusted");
+      expect(levelOf(plan.rules, "p/x/new")).toBe("shared");
+      expect(plan.rules).toEqual([
+        rule("p", "shared"),
+        rule("p/x", "trusted"),
+        rule("p/x/new", "shared", "file"),
+      ]);
+      expect(plan.narrowed).toEqual([]);
+    });
+
+    it("says so when a live note of the folder's name narrows to the folder's level", () => {
+      // No rule on the note's key: it took its level from its parent, and the
+      // folder's kept rule now decides it.
+      for (const [kept, parent] of [
+        ["shared", "trusted"],
+        ["private", "shared"],
+      ] as const) {
+        const plan = planFolderRestore(
+          [note("named", "p/x")],
+          [trashed("p/x", [rule("p/x", kept)])],
+          [rule("p", parent)],
+          "p/x",
+        );
+        expect(plan.rules).toEqual([rule("p", parent), rule("p/x", kept)]);
+        expect(levelOf(plan.rules, "p/x")).toBe(kept);
+        expect(plan.narrowed).toEqual([{ path: "p/x", effect: `note-now-${kept}` }]);
+      }
+    });
+
+    it("names a note that narrowed once, not again for the live note", () => {
+      const plan = planFolderRestore(
+        [note("named", "p/x")],
+        [trashed("p/x", [rule("p/x", "shared")])],
+        [rule("p", "trusted"), rule("p/x", "trusted", "file")],
+        "p/x",
+      );
+      expect(plan.narrowed).toEqual([{ path: "p/x", effect: "note-now-shared" }]);
+    });
+
+    it("leaves a trusted folder trusted when the note of its name was trusted already", () => {
+      const plan = planFolderRestore(
+        [note("named", "p/x")],
+        [trashed("p/x", [rule("p/x", "trusted")])],
+        [rule("p", "trusted")],
+        "p/x",
+      );
+      expect(plan.rules).toEqual([rule("p", "trusted"), rule("p/x", "trusted")]);
+      expect(plan.narrowed).toEqual([]);
+    });
+  });
+
+  describe("restoring a note", () => {
+    it("narrows a trusted folder to shared when a shared note of its name comes back", () => {
+      for (const own of [undefined, "shared"] as const) {
+        const plan = planNotesRestore(
+          [rule("p", "shared"), rule("p/x", "trusted")],
+          [note("named", "p/x", now), note("inner", "p/x/a")],
+          [{ note_id: "named", path: "p/x", before: "shared", ...(own ? { own } : {}) }],
+        );
+        expect(plan.rules).toEqual([rule("p", "shared"), rule("p/x", "shared")]);
+        expect(levelOf(plan.rules, "p/x")).toBe("shared");
+        expect(levelOf(plan.rules, "p/x/a")).toBe("shared");
+        expect(plan.narrowed).toEqual([{ path: "p/x", effect: "folder-now-shared" }]);
+        expect(bridgePaths(plan.rules)).toEqual(["p", "p/x"]);
+      }
+    });
+
+    it("narrows a trusted note to shared when a shared folder of its name holds the key", () => {
+      for (const own of [undefined, "trusted"] as const) {
+        const plan = planNotesRestore(
+          [rule("p", "trusted"), rule("p/x", "shared")],
+          [note("named", "p/x", now), note("inner", "p/x/a")],
+          [{ note_id: "named", path: "p/x", before: "trusted", ...(own ? { own } : {}) }],
+        );
+        expect(plan.rules).toEqual([rule("p", "trusted"), rule("p/x", "shared")]);
+        expect(levelOf(plan.rules, "p/x")).toBe("shared");
+        expect(plan.narrowed).toEqual([{ path: "p/x", effect: "note-now-shared" }]);
+      }
+    });
+
+    it("narrows nothing when the note and the folder of its name share a level", () => {
+      for (const level of ["shared", "trusted"] as const) {
+        const rules = [rule("p", "shared"), rule("p/x", level)];
+        const plan = planNotesRestore(
+          rules,
+          [note("named", "p/x", now)],
+          [{ note_id: "named", path: "p/x", before: level }],
+        );
+        expect(plan).toEqual({ rules, narrowed: [] });
+      }
+    });
+
+    it("names one path once, at the stricter level, when two notes there come back", () => {
+      const plan = planNotesRestore(
+        [rule("x", "trusted")],
+        [note("a", "x", now), note("b", "x", now)],
+        [
+          { note_id: "a", path: "x", before: "shared" },
+          { note_id: "b", path: "x", before: "private" },
+        ],
+      );
+      expect(plan.rules).toEqual([rule("x", "private")]);
+      expect(plan.narrowed).toEqual([{ path: "x", effect: "folder-now-private" }]);
+    });
+
+    it("narrows nothing when a shared note comes back under a trusted parent", () => {
+      // Only a folder of the note's own name is a clash; a parent is not.
+      const rules = [rule("p", "trusted")];
+      const plan = planNotesRestore(
+        rules,
+        [note("named", "p/x", now)],
+        [{ note_id: "named", path: "p/x", before: "shared" }],
+      );
+      expect(plan).toEqual({ rules, narrowed: [] });
     });
   });
 });

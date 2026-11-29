@@ -40,8 +40,8 @@ import type { EnvelopeErrorCode } from "./errors";
 
 /**
  * What a restore brought back. Where a folder and a note of one name meet on
- * it and one of them is private, both end up private under one rule, and
- * `narrowed` says which of them gave way, so the screen can say so.
+ * it at different levels, both end up at the stricter one under one rule,
+ * and `narrowed` says which of them gave way, so the screen can say so.
  */
 export type Restored<T> = T & { readonly narrowed?: ReadonlyArray<SamePathNarrowing> };
 
