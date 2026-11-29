@@ -3,7 +3,7 @@
  */
 
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentAccessCard } from "@/components/account/AgentAccessCard";
 import { _resetFolderSettingsStoreForTests } from "@/lib/folders/settings-store";
 import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
@@ -24,6 +24,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   sessionStore.signOut();
+  vi.restoreAllMocks();
 });
 
 describe("AgentAccessCard", () => {
@@ -60,6 +61,44 @@ describe("AgentAccessCard", () => {
     render(() => <AgentAccessCard />);
     const block = await screen.findByRole("radio", { name: "Block" });
     await waitFor(() => expect(block).toBeChecked());
+  });
+
+  it("keeps the new choice shown while the stored one is read again", async () => {
+    render(() => <AgentAccessCard />);
+    const allow = await screen.findByRole("radio", { name: "Allow" });
+    await waitFor(() => expect(allow).toBeChecked());
+
+    // The read after the save is slow to answer.
+    let answer: (v: "block") => void = () => {};
+    vi.spyOn(transport.folders.settings, "rootProposals").mockImplementation(
+      () => new Promise((resolve) => (answer = resolve)),
+    );
+    const saved = vi.spyOn(transport.folders.settings, "setRootProposals");
+    fireEvent.click(screen.getByRole("radio", { name: "Block" }));
+    await waitFor(() => expect(saved).toHaveBeenCalled());
+    await saved.mock.results[0]?.value;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByRole("radio", { name: "Block" })).toBeChecked();
+    expect(allow).not.toBeChecked();
+    answer("block");
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Block" })).toBeChecked());
+  });
+
+  it("shows neither choice, and says so, when the setting cannot be read", async () => {
+    vi.spyOn(transport.folders.settings, "rootProposals").mockRejectedValue(
+      new Error("the rules document's root proposals setting is malformed"),
+    );
+    render(() => <AgentAccessCard />);
+    expect(await screen.findByText(/could not read this setting/i)).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Allow" })).not.toBeChecked();
+    expect(screen.getByRole("radio", { name: "Block" })).not.toBeChecked();
+  });
+
+  it("describes the control by what it covers: outside the folders shared with agents", async () => {
+    render(() => <AgentAccessCard />);
+    const group = await screen.findByRole("radiogroup", { name: "Root proposals" });
+    expect(group).toHaveAccessibleDescription(/outside the folders you share with them/);
+    expect(screen.queryByText(/no level set/)).toBeNull();
   });
 
   it("does not list what has a level: the explorer shows that", async () => {

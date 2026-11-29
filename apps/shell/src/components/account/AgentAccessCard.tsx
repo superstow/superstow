@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onMount, Show } from "solid-js";
+import { createMemo, createSignal, createUniqueId, For, onMount, Show } from "solid-js";
 import { AccessIcon } from "@/components/primitives/AccessIcon";
 import { SegmentedControl } from "@/components/primitives/SegmentedControl";
 import type { FolderSetting, RootProposals } from "@/lib/api/types";
@@ -42,18 +42,22 @@ export function AgentAccessCard() {
   );
   const hasTrusted = () => rulesFrom(held()).some((r) => r.access === "trusted");
 
-  const stored = createRootProposalsResource();
-  // The choice just made, shown while it is written; then the stored one again.
+  const { resource: stored, saved } = createRootProposalsResource();
+  // The choice just made, shown while it is written; then the stored one.
   const [choosing, setChoosing] = createSignal<RootProposals | null>(null);
   const [rootError, setRootError] = createSignal<string | null>(null);
-  const root = (): RootProposals =>
-    choosing() ?? (stored.error ? "allow" : (stored.latest ?? "allow"));
+  // Neither, while the stored value is not known: a guess could show Allow over Block.
+  const root = (): RootProposals | null =>
+    choosing() ?? (stored.error ? null : (stored.latest ?? null));
+  const unreadable = () => choosing() === null && !!stored.error;
   async function chooseRoot(value: RootProposals) {
     if (value === root()) return;
     setRootError(null);
     setChoosing(value);
     try {
       await transport.folders.settings.setRootProposals(value);
+      // Shown as saved now, not as the read the refresh starts finds it later.
+      saved(value);
       refreshFolderSettings();
     } catch (err) {
       setRootError(err instanceof Error ? err.message : "That did not save. Try again.");
@@ -61,6 +65,7 @@ export function AgentAccessCard() {
       setChoosing(null);
     }
   }
+  const rootHelpId = createUniqueId();
 
   return (
     <SettingsCard
@@ -102,17 +107,23 @@ export function AgentAccessCard() {
         <SettingRow label="Root proposals">
           <SegmentedControl
             ariaLabel="Root proposals"
+            ariaDescribedBy={rootHelpId}
             value={root()}
             onChange={(v) => void chooseRoot(v)}
             options={ROOT_OPTIONS}
             size="sm"
           />
         </SettingRow>
-        <p class="m-0 font-sans text-caption text-fg-tertiary">
-          Whether agents may propose new notes at the top level, or in a folder with no level set.
-          Allowed, they come to you for review and stay private once you accept them. Agents can
-          never propose new notes in a private folder.
+        <p id={rootHelpId} class="m-0 font-sans text-caption text-fg-tertiary">
+          Whether agents may propose new notes outside the folders you share with them: at the top
+          level, or in a folder no level covers. Allowed, they come to you for review and stay
+          private once you accept them. Agents can never propose new notes in a private folder.
         </p>
+        <Show when={unreadable()}>
+          <p role="alert" class="m-0 font-sans text-caption text-danger">
+            Superstow could not read this setting, so neither choice is shown.
+          </p>
+        </Show>
         <Show when={rootError()}>
           {(why) => (
             <p role="alert" class="m-0 font-sans text-caption text-danger">

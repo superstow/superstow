@@ -1472,13 +1472,14 @@ export function createHttpTransport({
         openProposal(row),
       );
       if (status !== "pending") return rows;
-      const shown = rows
-        .filter((p) => !refusedPlace(p, isPrivate))
-        .map((p) => (vault.keptBehind(p) === "yes" ? { ...p, kept_behind: true as const } : p));
+      const shown: Proposal[] = [];
+      const refused: string[] = [];
+      for (const p of rows) {
+        if (refusedPlace(p, isPrivate)) refused.push(p.proposal_id);
+        else shown.push(vault.keptBehind(p) === "yes" ? { ...p, kept_behind: true as const } : p);
+      }
       // After the check above: a decline can read the vault again.
-      await Promise.all(
-        rows.filter((p) => refusedPlace(p, isPrivate)).map((p) => decline(p.proposal_id)),
-      );
+      await Promise.all(refused.map(decline));
       return shown;
     },
     // The reason stays client-side: sending it would mean sealing a field no

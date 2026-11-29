@@ -286,6 +286,21 @@ describe("root proposals in the web transport", () => {
       expect(await other.proposals.list("pending")).toEqual([]);
     });
 
+    it("is not declined from a replayed copy that still calls a shared folder private", async () => {
+      const before = new Map([...server.docs].map(([k, v]) => [k, { ...v }]));
+      await transport.folders.settings.set("diary", "shared");
+      transport.lock();
+      // The server restored the rules from before the person shared the folder.
+      server.docs.clear();
+      for (const [k, v] of before) server.docs.set(k, v);
+
+      const after = await tab();
+      await file("prop_diary", "diary/today");
+      const listed = (await after.proposals.list("pending")).map((p) => p.proposal_id);
+      expect(listed).toEqual(["prop_diary"]);
+      expect(rejects("prop_diary")).toBe(0);
+    });
+
     it("an edit to a note is not declined: only new notes are", async () => {
       const note = await transport.notes.createNote({ body: "x", path: "work/hr/old" });
       await file("prop_edit", "work/hr/old", note.note_id);
