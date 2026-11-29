@@ -1075,27 +1075,39 @@ describe("Sidebar", () => {
     vi.restoreAllMocks();
   });
 
-  it("says which one gave way when a restored note meets a private folder of its name", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
+  // A note coming back meets a folder of its name: either one can give way.
+  for (const { effect, text, gave } of [
+    {
+      gave: "the folder, when the note is private",
+      effect: "folder-now-private",
+      text: 'The folder "mock-layer" is now private, because the note "mock-layer" in "decisions" is private. Rename one of them to share the folder again.',
+    },
+    {
+      gave: "the note, when the folder is private",
+      effect: "note-now-private",
+      text: 'The note "mock-layer" is now private, because the folder "mock-layer" kept its private level in "decisions". Rename one of them to share the note again.',
+    },
+  ] as const) {
+    it(`says which one gave way when a restored note meets a folder of its name: ${gave}`, async () => {
+      renderAt("/welcome", () => <Sidebar />);
+      await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+        timeout: 3000,
+      });
+      await transport.notes.delete("note-002");
+      const restore = transport.notes.restore;
+      vi.spyOn(transport.notes, "restore").mockImplementation(async (id) => ({
+        ...(await restore(id)),
+        narrowed: [{ path: "decisions/mock-layer", effect }],
+      }));
+      refetchNotes();
+
+      fireEvent.click(await screen.findByTestId("trash-toggle"));
+      fireEvent.click(await screen.findByRole("button", { name: /Restore mock-layer/i }));
+
+      expect(await screen.findByTestId("toast")).toHaveTextContent(text);
+      vi.restoreAllMocks();
     });
-    await transport.notes.delete("note-002");
-    const restore = transport.notes.restore;
-    vi.spyOn(transport.notes, "restore").mockImplementation(async (id) => ({
-      ...(await restore(id)),
-      narrowed: [{ path: "decisions/mock-layer", effect: "note-now-private" }],
-    }));
-    refetchNotes();
-
-    fireEvent.click(await screen.findByTestId("trash-toggle"));
-    fireEvent.click(await screen.findByRole("button", { name: /Restore mock-layer/i }));
-
-    expect(await screen.findByTestId("toast")).toHaveTextContent(
-      'The note "mock-layer" is now private, because the folder "mock-layer" kept its private level in "decisions". Rename one of them to share the note again.',
-    );
-    vi.restoreAllMocks();
-  });
+  }
 
   it("says nothing when a restore has nothing to hold", async () => {
     renderAt("/welcome", () => <Sidebar />);

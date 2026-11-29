@@ -2011,7 +2011,12 @@ export function createHttpTransport({
             const plan = planFolderRestore(planNotes(s), s.folders, s.rules, folderPath);
             const edits = restoreNoteEdits(s, plan.restoreNotes, plan.rules);
             const { notes, rules } = edits;
-            narrowed = [...plan.narrowed, ...edits.narrowed];
+            // One message per path: the folder's rules and the notes coming
+            // back with it can both meet the same note.
+            narrowed = [
+              ...plan.narrowed,
+              ...edits.narrowed.filter((n) => !plan.narrowed.some((p) => p.path === n.path)),
+            ];
             return {
               notes: withLinkRewrites(s, notes, rules, track),
               folders: plan.folders,

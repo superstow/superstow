@@ -309,7 +309,9 @@ export function planFolderRestore(
  * judged once all of them are in place. A note gets its own rule back only if
  * no other note is at its path, since a rule keyed on a path cannot tell two
  * notes apart. A note that was private when trashed stays private, and a
- * folder of its name with an open rule narrows to private with it (`narrowed`).
+ * folder of its name with an open rule narrows to private with it. An open
+ * note that comes back onto a private folder of its name narrows instead.
+ * `narrowed` says which gave way.
  */
 export function planNotesRestore(
   rules: ReadonlyArray<FolderSetting>,
@@ -337,7 +339,17 @@ export function planNotesRestore(
   }
   const narrowed: SamePathNarrowing[] = [];
   for (const { path, before } of restoring) {
-    if (path !== null) next = holdRestoredNote(next, path, before, narrowed);
+    if (path === null) continue;
+    next = holdRestoredNote(next, path, before, narrowed);
+    // The other way round: an open note comes back onto a private folder of
+    // its name, whose rule holds the key, so the note gives way.
+    if (
+      mayRead(before) &&
+      next.some((r) => r.folder_path === path && r.kind === "folder" && r.access === "private") &&
+      !narrowed.some((n) => n.path === path)
+    ) {
+      narrowed.push({ path, effect: "note-now-private" });
+    }
   }
   return { rules: holdNotesPrivate(rules, next, notes), narrowed };
 }

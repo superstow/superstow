@@ -391,6 +391,22 @@ describe("agent access through moves and the trash", () => {
         expect(await bridgePaths()).toEqual(["p", "p/x"]);
       });
 
+      it("a shared note restored beside a private folder of its name narrows, and says so", async () => {
+        await transport.folders.settings.set("p", "shared");
+        const named = await transport.notes.createNote({ body: "n", path: "p/x" });
+        await transport.folders.settings.set("p/x", "shared", "file");
+        await transport.notes.delete(named.note_id);
+        const inner = await transport.notes.createNote({ body: "a", path: "p/x/a" });
+        await transport.folders.settings.set("p/x", "private");
+
+        const restored = await transport.notes.restore(named.note_id);
+
+        expect(restored.narrowed).toEqual([{ path: "p/x", effect: "note-now-private" }]);
+        expect(server.notes.get(named.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+        expect(server.notes.get(inner.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+        expect(await rulePaths()).toEqual(["p/x:private", "p:shared"]);
+      });
+
       it("narrows nothing when both are private", async () => {
         const named = await transport.notes.createNote({ body: "n", path: "x" });
         await transport.notes.delete(named.note_id);

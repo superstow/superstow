@@ -683,6 +683,41 @@ describe("a restore where a folder and a note of one name meet", () => {
       }
     });
 
+    it("narrows a shared note to private when a private folder of its name holds the key", () => {
+      for (const own of [undefined, "shared"] as const) {
+        const plan = planNotesRestore(
+          [rule("p", "shared"), rule("p/x", "private")],
+          [note("named", "p/x", now), note("inner", "p/x/a")],
+          [{ note_id: "named", path: "p/x", before: "shared", ...(own ? { own } : {}) }],
+        );
+        expect(plan.rules).toEqual([rule("p", "shared"), rule("p/x", "private")]);
+        expect(levelOf(plan.rules, "p/x")).toBe("private");
+        expect(plan.narrowed).toEqual([{ path: "p/x", effect: "note-now-private" }]);
+      }
+    });
+
+    it("says it once when two open notes of one name come back onto a private folder", () => {
+      const plan = planNotesRestore(
+        [rule("x", "private")],
+        [note("a", "x", now), note("b", "x", now)],
+        [
+          { note_id: "a", path: "x", before: "shared" },
+          { note_id: "b", path: "x", before: "shared" },
+        ],
+      );
+      expect(plan.narrowed).toEqual([{ path: "x", effect: "note-now-private" }]);
+    });
+
+    it("narrows nothing when an open note comes back under a private parent", () => {
+      // Only a folder of the note's own name is a clash; a parent is not.
+      const plan = planNotesRestore(
+        [rule("p", "private")],
+        [note("named", "p/x", now)],
+        [{ note_id: "named", path: "p/x", before: "shared" }],
+      );
+      expect(plan.narrowed).toEqual([]);
+    });
+
     it("narrows nothing when both are private, or both open", () => {
       const shut = planNotesRestore([rule("x", "private")], notes, restoring("private"));
       expect(shut).toEqual({ rules: [rule("x", "private")], narrowed: [] });
