@@ -2,6 +2,7 @@ import { defaultMarkdownParser } from "prosemirror-markdown";
 // Extends the shared tokenizer in place: links are read here exactly as the
 // editor reads them, by the same rule.
 import "@/lib/editor/markdown-extensions";
+import { lineStarts } from "@/lib/editor/line-starts";
 
 /**
  * Links in a note's text, as the editor reads them: a `wikilink` token from
@@ -40,6 +41,8 @@ const tokenizer = defaultMarkdownParser.tokenizer as unknown as {
 export function textLinks(body: string): ReadonlyArray<TextLink> {
   // Most notes hold no link at all: no tokenizing for them.
   if (!body.includes("[[")) return [];
+  // Each line's start, as the tokenizer counts lines. Past the last line,
+  // readers take `body.length + 1`, so the last line ends where the text does.
   const starts = lineStarts(body);
   const out: TextLink[] = [];
   let table: { map: [number, number]; inners: string[] } | null = null;
@@ -86,14 +89,6 @@ export function relinkText(body: string, relink: (inner: string) => string | nul
   return from === 0 ? null : out + body.slice(from);
 }
 
-/** The offset each line of `body` starts at, and its length past the end. */
-function lineStarts(body: string): number[] {
-  const starts = [0];
-  for (let i = body.indexOf("\n"); i !== -1; i = body.indexOf("\n", i + 1)) starts.push(i + 1);
-  starts.push(body.length + 1);
-  return starts;
-}
-
 /** Push `inners`, the links of the block on lines `map`, pinned to where the
  *  scan of those lines finds them, or unpinned when it finds others. */
 function place(
@@ -110,23 +105,26 @@ function place(
   const read = (raw: string) => (cell ? raw.replace(/\\\|/g, "|") : raw);
   const same = found.length === inners.length && found.every((f, i) => read(f.inner) === inners[i]);
   if (!same) {
-    const line = tidyLine(body.slice(from, lineEnd(body, from, to)));
+    const line = tidyLine(lineText(body, starts, map[0], to));
     for (const inner of inners) out.push({ inner, line, at: null });
     return;
   }
+  // The links come in order, so the line each sits on only moves forward.
+  let k = map[0];
   for (const [i, f] of found.entries()) {
-    const start = body.lastIndexOf("\n", f.start - 1) + 1;
+    while ((starts[k + 1] ?? Number.POSITIVE_INFINITY) <= f.start) k++;
     out.push({
       inner: inners[i] ?? read(f.inner),
-      line: tidyLine(body.slice(start, lineEnd(body, f.start, to))),
+      line: tidyLine(lineText(body, starts, k, to)),
       at: { start: f.start, end: f.end, cell },
     });
   }
 }
 
-function lineEnd(body: string, at: number, limit: number): number {
-  const end = body.indexOf("\n", at);
-  return end === -1 || end > limit ? limit : end;
+/** Line `k` of `body` without its line ending, cut at `limit`. */
+function lineText(body: string, starts: ReadonlyArray<number>, k: number, limit: number): string {
+  const end = (starts[k + 1] ?? body.length + 1) - 1;
+  return body.slice(starts[k] ?? body.length, Math.min(limit, end));
 }
 
 /**
@@ -184,7 +182,7 @@ function closingRun(body: string, ticks: string, from: number, to: number): numb
 function linkEnd(body: string, start: number, to: number): number {
   for (let i = start; i < to - 1; i++) {
     const c = body.charCodeAt(i);
-    if (c === 0x0a) return -1;
+    if (c === 0x0a || c === 0x0d) return -1;
     if (c === 0x5d && body.charCodeAt(i + 1) === 0x5d) return i === start ? -1 : i;
   }
   return -1;
