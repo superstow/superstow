@@ -1,6 +1,6 @@
 # @superstow/bridge
 
-Serves the notes you shared in [superstow](https://github.com/dparksy/superstow) to
+Serves the notes you shared in [superstow](https://github.com/superstow/superstow) to
 your AI agents over MCP, decrypting them on your own machine. It holds only the
 key to the notes you shared; your private notes never reach it.
 
