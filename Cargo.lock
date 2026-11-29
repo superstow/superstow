@@ -2212,6 +2212,7 @@ dependencies = [
  "superstow-core",
  "superstow-db",
  "superstow-server",
+ "tempfile",
  "time",
  "tokio",
  "tracing-subscriber",
