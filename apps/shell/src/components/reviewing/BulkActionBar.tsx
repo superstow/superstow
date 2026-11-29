@@ -19,8 +19,10 @@ export function BulkActionBar(props: Props) {
   return (
     <Show when={props.count > 0}>
       <Portal>
+        {/* Above any toast's room, so a toast never covers Discard. */}
         <section
-          class="fixed bottom-6 left-1/2 -translate-x-1/2 z-toast flex items-center gap-3 rounded-full border border-hairline-1 bg-surface-raised pl-5 pr-2 py-2 shadow-popover"
+          style={{ bottom: "calc(1.5rem + var(--toast-room, 0px))" }}
+          class="fixed left-1/2 -translate-x-1/2 z-toast flex items-center gap-3 rounded-full border border-hairline-1 bg-surface-raised pl-5 pr-2 py-2 shadow-popover"
           aria-label="Bulk actions"
           data-testid="bulk-action-bar"
         >

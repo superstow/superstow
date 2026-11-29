@@ -24,6 +24,22 @@ describe("SettingsCard", () => {
     expect(screen.getAllByText("probe")).toHaveLength(3);
   });
 
+  it("runs the description under the title row, not beside the actions", () => {
+    render(() => (
+      <SettingsCard
+        title="Plan"
+        description="Free, with paid time added in blocks."
+        actions={<button type="button">Add time</button>}
+      />
+    ));
+    const description = screen.getByText("Free, with paid time added in blocks.");
+    const action = screen.getByRole("button", { name: "Add time" });
+    // Beside a button the text wraps short of the card's right edge.
+    let row = action.parentElement;
+    while (row && !row.contains(screen.getByRole("heading", { level: 3 }))) row = row.parentElement;
+    expect(row?.contains(description)).toBe(false);
+  });
+
   it("draws no empty wrappers for slots left out", () => {
     const { container } = render(() => <SettingsCard title="Sessions" />);
     expect(container.querySelector("p")).toBeNull();

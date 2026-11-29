@@ -179,11 +179,13 @@ pub struct BridgeRow {
     pub last_used_at: Option<String>,
     pub revoked_at: Option<String>,
     pub auto_accept_hourly_cap: Option<i64>,
+    /// The version the bridge last reported; `None` until it reports one.
+    pub client_version: Option<String>,
 }
 
 const BRIDGE_COLUMNS: &str = "pairing_id, account_id, label, public_key, wrapped_content_key, \
      shared_key_version, bearer_token_hash, created_at, last_used_at, revoked_at, \
-     auto_accept_hourly_cap";
+     auto_accept_hourly_cap, client_version";
 
 /// A bridge being recorded at approval.
 pub struct NewBridge<'a> {
@@ -296,9 +298,30 @@ pub async fn replace_wrap(
     Ok(result.rows_affected() > 0)
 }
 
+/// Rename one of the account's connected bridges. False if it has no such
+/// bridge, or that bridge is disconnected.
+pub async fn rename_bridge(
+    pool: &DbPool,
+    account_id: &str,
+    pairing_id: &str,
+    label: &str,
+) -> Result<bool, DbError> {
+    let result = sqlx::query(
+        "UPDATE mcp_pairings SET label = ? \
+         WHERE account_id = ? AND pairing_id = ? AND public_key IS NOT NULL \
+           AND revoked_at IS NULL",
+    )
+    .bind(label)
+    .bind(account_id)
+    .bind(pairing_id)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
 /// Revoke a bridge: its token and its wrap go, now.
 pub async fn revoke_bridge(
-    pool: &DbPool,
+    executor: impl Executor<'_, Database = Sqlite>,
     account_id: &str,
     pairing_id: &str,
     now: &str,
@@ -312,7 +335,7 @@ pub async fn revoke_bridge(
     .bind(now)
     .bind(account_id)
     .bind(pairing_id)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(result.rows_affected() > 0)
 }

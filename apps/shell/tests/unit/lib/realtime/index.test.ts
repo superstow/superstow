@@ -13,7 +13,7 @@ describe("subscribeToEvents (mock transport)", () => {
     const handler = vi.fn();
     realtime.subscribeToEvents(handler);
     publish(sample);
-    expect(handler).toHaveBeenCalledWith(sample);
+    expect(handler).toHaveBeenCalledWith(sample, { history: false });
   });
 
   it("returned unsubscribe stops delivery", () => {

@@ -33,12 +33,43 @@ keep running.
 2. The first time the agent uses superstow, the bridge opens your browser on
    **Approve a bridge** and prints a ten-character code. Check that the code on
    the page is the one the bridge printed, then approve.
+
+   If an agent runs `superstow-bridge connect` for you, it sees the short code
+   and the page's address, but not the full approval address: that is shown
+   only in a terminal, because whoever holds it can approve the bridge onto
+   their own account. Approve in the browser window that opened, or run
+   `superstow-bridge connect` in your own terminal to see the full address.
 3. Ask the agent again. It can now read what you shared.
 
 Until the npm package is published, build it from source instead:
 `cargo build --release -p superstow-bridge`, then use
 `target/release/superstow-bridge --server https://your-superstow-address` as the
 command.
+
+### Updating the bridge
+
+The connect line pins an exact version (`@superstow/bridge@0.1.0`), on
+purpose: the bridge holds your shared key, so it never changes under you
+without your say. That also means it never updates by itself.
+
+When a newer bridge is out, you are told in two places:
+
+- **Settings**, **Agents**, **Bridges** shows, under each older bridge, its
+  version and the one available.
+- **The agent** is told once each time it starts, ahead of its first answer
+  from superstow, with the step that fits how the bridge was installed.
+
+To update:
+
+- **Installed with npx:** in the agent's MCP config, change
+  `@superstow/bridge@<old>` to `@superstow/bridge@<new>`, then restart the
+  agent.
+- **Built from source:** pull the latest source, run
+  `cargo build --release -p superstow-bridge`, then restart the agent.
+
+The bridge keeps its connection across the update; there is nothing to
+approve again. If you run your own Superstow server and it has not been
+updated yet, you will not see the notice.
 
 ### What the bridge can and cannot do
 
@@ -67,11 +98,12 @@ command.
 
 | Tool | Does |
 |---|---|
-| `list_notes` | Paths and ids of the notes you shared, optionally under a folder |
+| `list_folders` | The folders you shared, one level at a time, optionally below a folder: each one's level (trusted or shared), how many shared notes it holds and how many shared folders sit below it. Private folders are never listed. Paged with a `next_cursor` like `list_notes` |
+| `list_notes` | Paths and ids of the notes you shared, optionally under a folder, a page at a time: a reply that was cut off says so and ends with a `next_cursor` for the next page |
 | `read_note` | One note's body and frontmatter, by id or path |
-| `search_notes` | Searches the shared notes, on your machine |
-| `propose_note` | A new note at a path |
-| `propose_edit` | A replacement body for a note, naming the snapshot it read |
+| `search_notes` | Searches the shared notes, on your machine; a search that stopped at its limit says so and ends with a `next_cursor` to search on from |
+| `propose_note` | A new note at a path. One in a private folder is turned away, and so is one at the top level or in a folder with no level when Root proposals, under Settings, Agent access, is set to Block |
+| `propose_edit` | A replacement body for a note, naming the snapshot it read, and optionally its new frontmatter. Only the frontmatter keys the agent changed are applied, and never one you changed after the agent read the note: on a trusted note such an edit waits for your review instead of landing at once |
 
 ### Where it keeps its key
 

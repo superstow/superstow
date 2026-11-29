@@ -98,4 +98,28 @@ describe("startIdleLock", () => {
     vi.advanceTimersByTime(10 * MINUTE);
     expect(onIdle).not.toHaveBeenCalled();
   });
+  /** A long import is work the person started and is waiting on: the vault
+   *  must not lock under it, however long it runs without a click. */
+  it("does not fire while something holds it off, and counts from when it lets go", () => {
+    const onIdle = vi.fn();
+    let held = true;
+    const lock = startIdleLock({
+      timeoutMs: () => 5 * MINUTE,
+      onIdle,
+      checkEveryMs: CHECK,
+      held: () => held,
+    });
+
+    vi.advanceTimersByTime(60 * MINUTE);
+    expect(onIdle).not.toHaveBeenCalled();
+
+    // Let go: the period starts again from the last look, not from the
+    // last click an hour ago, so it does not lock the instant the import ends.
+    held = false;
+    vi.advanceTimersByTime(4 * MINUTE);
+    expect(onIdle).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(MINUTE + CHECK);
+    expect(onIdle).toHaveBeenCalledTimes(1);
+    lock.stop();
+  });
 });

@@ -9,14 +9,19 @@ import {
   Show,
   Switch,
 } from "solid-js";
-import { Portal } from "solid-js/web";
+import { RightDrawerPortal } from "@/components/chrome/RightDrawerPortal";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
+import { createNoteLinks } from "@/components/notes/note-links";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import type { Frontmatter } from "@/lib/api/types";
+import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
 import { diffInline } from "@/lib/diff/inline";
 import { relativeTime } from "@/lib/format/datetime";
+import { displayCombo } from "@/lib/keyboard/registry";
+import { createNotesStore, refetchNotes } from "@/lib/notes/store";
 import { ApiErrorResponse, transport } from "@/lib/transport";
+import { FrontmatterChanges } from "./FrontmatterChanges";
 import { KeptBehindNotice } from "./KeptBehindNotice";
 import { carryToQueue, leftNoteMessage } from "./left-note";
 import { bridgeName, type DecryptedProposal, projectProposals } from "./proposal-data";
@@ -48,6 +53,9 @@ type Loaded = {
   /** The body the suggestion-mark diff is computed against: the target note's
    *  current body. Null = no diff available. */
   readonly targetBody: string | null;
+  /** The target note's frontmatter now, to show an agent's changes against.
+   *  Null when it has none to show, or the note could not be read. */
+  readonly targetFrontmatter: Frontmatter | null;
   readonly index: number; // 0-based position in the pending queue
   readonly total: number;
   readonly prevId: string | null;
@@ -99,6 +107,9 @@ async function loadForReview(proposalId: string): Promise<LoadState> {
     initialFrontmatter,
     draftUnread,
     targetBody: await loadSnapshot(item.proposal.target_note_id).then((s) => s?.body ?? null),
+    targetFrontmatter: item.proposal.frontmatter_changes?.length
+      ? await loadFrontmatter(item.proposal.target_note_id)
+      : null,
     ...position,
   };
 }
@@ -113,6 +124,17 @@ async function loadWorkingCopy(wcKey: string) {
   } catch (err) {
     console.warn("[superstow] review working copy could not be read", err);
     return { wc: null, unread: true };
+  }
+}
+
+/** A note's frontmatter now, or null when it cannot be read. */
+async function loadFrontmatter(noteId: string | null): Promise<Frontmatter | null> {
+  if (noteId === null) return null;
+  try {
+    const notes = await transport.notes.list();
+    return notes.find((n) => n.note_id === noteId)?.frontmatter ?? null;
+  } catch {
+    return null;
   }
 }
 
@@ -211,7 +233,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   // diffs it against the target body, so it's a signal (reactive).
   const [body, setBody] = createSignal(props.loaded.initialBody);
   // Frontmatter under review — seeded from the working copy / proposal, persisted
-  // alongside the body, and materialised on accept. Changed in the Edit rail.
+  // alongside the body, and materialised on accept. Changed in the frontmatter rail.
   const [frontmatter, setFrontmatter] = createSignal<Frontmatter>(props.loaded.initialFrontmatter);
   // Where the note would land. Seeded from the proposal and editable: a
   // correct note in the wrong folder is still wrong, and the only moves were
@@ -222,6 +244,17 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   // frontmatter toggle and enables the Mod+Shift+\ shortcut, exactly like the
   // note surface.
   const isNewNote = props.loaded.item.proposal.target_note_id === null;
+
+  // Links in the text open their note, resolved from where this note would
+  // land; leaving keeps the working copy (see the cleanup below). One naming
+  // no note is marked but makes nothing: reviewing should not add notes.
+  const notesStore = createNotesStore();
+  const links = createNoteLinks({
+    noteId: () => props.loaded.item.proposal.target_note_id,
+    path: () => notePath().trim() || null,
+    notes: notesStore.liveNotes,
+    create: false,
+  });
   onMount(() => {
     if (isNewNote) ui?.setHasFrontmatter(true);
   });
@@ -362,20 +395,30 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
       // Frontmatter and path are a new note's alone. An edit shows no rail,
       // so sending the proposal's frontmatter would overwrite the target's
       // with something the reviewer never saw (an empty map on most edits).
-      await transport.proposals.accept(
-        props.loaded.item,
-        isNewNote
-          ? {
-              body: body(),
-              frontmatter: frontmatter(),
-              // Sent only when the reviewer actually retargeted, so an
-              // untouched accept still files it exactly where the proposal said.
-              ...(notePath().trim() !== (props.loaded.item.proposal.path ?? "")
-                ? { path: notePath().trim() }
-                : {}),
-            }
-          : { body: body() },
-      );
+      // An agent's own changes to an edit's frontmatter, shown above the
+      // editor, land key by key with the accept.
+      try {
+        await transport.proposals.accept(
+          props.loaded.item,
+          isNewNote
+            ? {
+                body: body(),
+                frontmatter: frontmatter(),
+                // Sent only when the reviewer actually retargeted, so an
+                // untouched accept still files it exactly where the proposal said.
+                ...(notePath().trim() !== (props.loaded.item.proposal.path ?? "")
+                  ? { path: notePath().trim() }
+                  : {}),
+              }
+            : { body: body() },
+        );
+      } finally {
+        // The server does not send this tab the events for its own writes, so
+        // the explorer learns of the new note (or the edit) only from here.
+        // Also on a throw: some failures come after the accept committed.
+        refetchNotes();
+        refreshBillingSummary();
+      }
     };
     void resolveWith(action).catch((err) => {
       setError(
@@ -410,7 +453,9 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   return (
     <div class="flex flex-col h-full min-h-0">
       {/* ── Review ribbon ── */}
-      <div class="flex items-center gap-3 px-4 py-2.5 bg-accent-soft-2 border-b border-hairline-2">
+      {/* A phone wraps it: what does not fit moves to a line of its own,
+          kept to the right, with Discard and Accept always side by side. */}
+      <div class="flex items-center gap-3 px-4 py-2.5 bg-accent-soft-2 border-b border-hairline-2 max-md:flex-wrap max-md:justify-end max-md:gap-y-2">
         <Button
           variant="secondary"
           size="sm"
@@ -470,31 +515,56 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
             size="sm"
             disabled={busy()}
             aria-pressed={ui?.infoOpen()}
+            aria-label="Frontmatter"
             onClick={() => ui?.toggleInfo()}
+            title={`${ui?.infoOpen() ? "Hide" : "Show"} frontmatter (${displayCombo("Shift+Mod+\\")})`}
+            class="review-fm-toggle aria-pressed:bg-accent-soft aria-pressed:text-accent-ink aria-pressed:hover:bg-accent-soft aria-pressed:hover:text-accent-ink"
             data-testid="edit-frontmatter"
           >
-            Edit
+            {/* It toggles the frontmatter pane; the body is editable in place.
+                A narrow screen shows only the top bar toggle's icon (shell.css),
+                so the label keeps the name. Pressed, it takes the Changes and
+                Result toggles' look (the class above), held through hover
+                since a phone keeps :hover on a tapped button; so on a desktop,
+                hovering a pressed toggle shows no hover change, as with those. */}
+            <span
+              aria-hidden="true"
+              class={`review-fm-toggle__icon ${ui?.infoOpen() ? "i-iconoir-fast-arrow-right" : "i-iconoir-fast-arrow-left"} icon-md`}
+            />
+            <span class="review-fm-toggle__word">Frontmatter</span>
           </Button>
         </Show>
-        <Button variant="ghost" size="sm" disabled={busy()} onClick={() => void onDiscard()}>
-          Discard
-        </Button>
-        <Button
-          variant="primary"
-          size="sm"
-          disabled={busy() || !!props.loaded.item.proposal.kept_behind}
-          onClick={() => void onAccept()}
-          data-testid="review-accept"
-        >
-          <span aria-hidden="true" class="icon-sm mr-1.5 i-iconoir-check" />
-          Accept
-        </Button>
+        <div class="flex items-center gap-3">
+          <Button variant="ghost" size="sm" disabled={busy()} onClick={() => void onDiscard()}>
+            Discard
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={busy() || !!props.loaded.item.proposal.kept_behind}
+            onClick={() => void onAccept()}
+            data-testid="review-accept"
+          >
+            <span aria-hidden="true" class="icon-sm mr-1.5 i-iconoir-check" />
+            Accept
+          </Button>
+        </div>
       </div>
 
       <Show when={props.loaded.item.proposal.kept_behind}>
         <div class="px-4 py-2 border-b border-hairline-2">
           <KeptBehindNotice item={props.loaded.item} />
         </div>
+      </Show>
+
+      {/* An edit's frontmatter changes are part of what it proposes, shown in
+          both views: accepting applies them with the body. */}
+      <Show when={props.loaded.item.proposal.frontmatter_changes}>
+        {(changes) => (
+          <div class="px-4 py-2 border-b border-hairline-2">
+            <FrontmatterChanges changes={changes()} current={props.loaded.targetFrontmatter} />
+          </div>
+        )}
       </Show>
 
       <Show when={draftKept()}>
@@ -518,27 +588,21 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
         </p>
       </Show>
 
-      {/* The frontmatter rail lives in the shell's right column (the shell
-          owns showing and hiding it), portal'd in like the note panes so it
-          stays in this surface's reactive scope. */}
-      <Show when={ui?.rightDrawerMount()}>
-        {(mount) => (
-          <Portal mount={mount()}>
-            <Show when={ui?.infoOpen() && isNewNote}>
-              <ReviewFrontmatterRail
-                frontmatter={frontmatter()}
-                path={notePath() === "" ? null : notePath()}
-                onChange={onFrontmatterChange}
-                onPathChange={(next) => {
-                  setNotePath(next);
-                  scheduleSave();
-                }}
-                onClose={() => ui?.setInfoOpen(false)}
-              />
-            </Show>
-          </Portal>
-        )}
-      </Show>
+      {/* The frontmatter rail lives in the shell's right column, like the note pane. */}
+      <RightDrawerPortal>
+        <Show when={ui?.infoOpen() && isNewNote}>
+          <ReviewFrontmatterRail
+            frontmatter={frontmatter()}
+            path={notePath() === "" ? null : notePath()}
+            onChange={onFrontmatterChange}
+            links={links.suggest}
+            onPathChange={(next) => {
+              setNotePath(next);
+              scheduleSave();
+            }}
+          />
+        </Show>
+      </RightDrawerPortal>
 
       {/* The editor stays mounted across the toggle (hidden, not unmounted) so
           switching to Changes and back never loses in-progress edits or editor
@@ -549,6 +613,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
             initialBody={props.loaded.initialBody}
             onChange={onBodyChange}
             meta={meta()}
+            links={links}
           />
         </div>
         <Show when={view() === "changes"}>

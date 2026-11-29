@@ -30,6 +30,13 @@ pub use state::AppState;
 /// The largest batch body accepted: the engine's own per-record caps bound
 /// what is inside it.
 const BATCH_BODY_LIMIT: usize = 32 * 1024 * 1024;
+/// One note write: its sealed body, the ops that produced it (a large paste is
+/// about as big again) and its sealed metadata, each held to the engine's own
+/// caps, plus room for the JSON around them. Without this the notes routes
+/// keep axum's 2 MB default, far below the 8 MB body the engine stores.
+const NOTE_BODY_LIMIT: usize = 2 * superstow_engine::sealed::MAX_SNAPSHOT_BYTES
+    + superstow_engine::sealed::MAX_META_BYTES
+    + 256 * 1024;
 /// A login body is an account number, a 64 character hash and a flag; a few
 /// KB is plenty, and a bigger body is refused before it is read.
 const LOGIN_BODY_LIMIT: usize = 4 * 1024;
@@ -59,7 +66,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/sessions", get(routes::sessions::list))
         .route("/api/v1/sessions/:id", delete(routes::sessions::delete))
         .route("/api/v1/vault-docs", get(routes::sealed::list_docs))
-        .route("/api/v1/notes", post(routes::notes::create))
+        .route(
+            "/api/v1/notes",
+            post(routes::notes::create).layer(DefaultBodyLimit::max(NOTE_BODY_LIMIT)),
+        )
         .route(
             "/api/v1/notes/batch",
             // A folder move carries one sealed record per note, which passes axum's 2 MB default on a large folder.
@@ -68,7 +78,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/notes/heads", post(routes::notes::get_snapshots))
         .route(
             "/api/v1/notes/:id",
-            get(routes::notes::get_snapshot).patch(routes::notes::patch),
+            get(routes::notes::get_snapshot)
+                .patch(routes::notes::patch)
+                .layer(DefaultBodyLimit::max(NOTE_BODY_LIMIT)),
         )
         .route("/api/v1/notes/:id/ops", get(routes::notes::list_ops))
         .route(
@@ -83,7 +95,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/proposals/:id/undo", post(routes::proposals::undo))
         .route("/api/v1/ws", get(ws::handler))
         .route("/api/v1/bridges", get(routes::bridge::list))
-        .route("/api/v1/bridges/:id", delete(routes::bridge::revoke))
+        .route(
+            "/api/v1/bridges/:id",
+            delete(routes::bridge::revoke).patch(routes::bridge::rename),
+        )
         .route(
             "/api/v1/bridges/requests",
             get(routes::bridge::find_requests),
@@ -101,6 +116,7 @@ pub fn build_router(state: AppState) -> Router {
     let bridge = Router::new()
         .route("/api/v1/bridge/session", get(routes::bridge::session))
         .route("/api/v1/bridge/notes", get(routes::bridge::notes))
+        .route("/api/v1/bridge/notes/heads", post(routes::bridge::heads))
         .route("/api/v1/bridge/notes/:id", get(routes::bridge::note))
         .route("/api/v1/bridge/rules", get(routes::bridge::rules))
         .route(

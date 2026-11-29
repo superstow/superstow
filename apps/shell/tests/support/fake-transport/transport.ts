@@ -20,8 +20,31 @@
 import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
 import type { ApiErrorCode } from "@/lib/api/errors";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import type { Access, NoteMetadata, Proposal, RuleKind } from "@/lib/api/types";
+import type {
+  Access,
+  FolderSetting,
+  Frontmatter,
+  NoteMetadata,
+  Proposal,
+  RuleKind,
+} from "@/lib/api/types";
 import { WrongPassphraseError } from "@/lib/crypto/key-wrap";
+import { occupiedBy, previewStamps } from "@/lib/folders/default-stamp";
+import type { AccessRule } from "@/lib/folders/sharing";
+import {
+  freePath,
+  type LinkSource,
+  noteAlreadyThere,
+  planIdLinkMigration,
+  planLinkRewrites,
+  sharedPathRenames,
+  takenPath,
+  textRelinker,
+} from "@/lib/notes/links";
+import { relinkOpenEditor } from "@/lib/notes/open-editors";
+import { leafName } from "@/lib/notes/paths";
+import { relinkText } from "@/lib/notes/text-links";
+import { applyFrontmatterChanges } from "@/lib/proposals/frontmatter-changes";
 import { publish } from "@/lib/realtime/bus";
 import { TransportLockedError } from "@/lib/transport/errors";
 import { createLocalSealer } from "@/lib/transport/local-sealer";
@@ -91,6 +114,8 @@ function noteWire(note: FakeNote): NoteMetadata {
     updated_at: note.updated_at,
     deleted_at: note.deleted_at,
     ...(note.unfiled_name ? { unfiled_name: note.unfiled_name } : {}),
+    ...(note.imported ? { imported: true } : {}),
+    ...(note.origin ? { origin: note.origin } : {}),
   } as NoteMetadata;
 }
 
@@ -136,6 +161,9 @@ function proposalWire(proposal: FakeProposal): Proposal {
     ...(proposal.path ? { path: proposal.path } : {}),
     ...(proposal.frontmatter !== undefined ? { frontmatter: proposal.frontmatter } : {}),
     ...(proposal.hints !== undefined ? { hints: proposal.hints } : {}),
+    ...(proposal.frontmatter_changes?.length
+      ? { frontmatter_changes: proposal.frontmatter_changes }
+      : {}),
     ...(proposal.base_snapshot_id ? { base_snapshot_id: proposal.base_snapshot_id } : {}),
   } as Proposal;
 }
@@ -236,6 +264,14 @@ function acceptProposal(
     if (reviewerFm) {
       note.frontmatter = { ...note.frontmatter, ...reviewerFm };
       publish({ type: "note.updated", note_id: note.note_id, snapshot_id: note.snapshot_id });
+    } else if (proposal.frontmatter_changes?.length) {
+      // As the web transport lands an agent's changes: key by key, never over
+      // one the person changed since the agent read the note.
+      note.frontmatter = applyFrontmatterChanges(
+        note.frontmatter as Frontmatter,
+        proposal.frontmatter_changes,
+      ).frontmatter;
+      publish({ type: "note.updated", note_id: note.note_id, snapshot_id: note.snapshot_id });
     }
     noteId = note.note_id;
   } else {
@@ -260,12 +296,63 @@ function acceptProposal(
       body,
       snapshot_id: `snap-${noteId}-1`,
       op_count: 0,
+      // As the server records it on the note the accept names.
+      origin: { pairing_id: proposal.pairing_id },
     };
     store.notes.set(noteId, note);
+    proposal.made_note_id = noteId;
     publish({ type: "note.updated", note_id: noteId, snapshot_id: note.snapshot_id });
   }
   resolveProposal(proposal, "accepted");
   return noteId;
+}
+
+/** The notes as the link resolver sees them, copied. */
+function linkSources(): LinkSource[] {
+  return [...store.notes.values()].map((n) => ({
+    note_id: n.note_id,
+    path: n.path,
+    deleted_at: n.deleted_at,
+    frontmatter: n.frontmatter as LinkSource["frontmatter"],
+    ...(n.unfiled_name ? { unfiled_name: n.unfiled_name } : {}),
+  }));
+}
+
+/** The store's access rules as the link planners take them. */
+function accessRules(): AccessRule[] {
+  return [...store.folderSettings.values()].map((r) => ({
+    folderPath: r.folder_path,
+    access: r.access,
+    kind: r.kind,
+  }));
+}
+
+/** Apply frontmatter rewrites to the store's notes. */
+function writeFrontmatter(rewrites: ReadonlyMap<string, LinkSource["frontmatter"]>): void {
+  for (const [noteId, frontmatter] of rewrites) {
+    const note = store.notes.get(noteId);
+    if (note) note.frontmatter = { ...frontmatter };
+  }
+}
+
+/** Run a change of paths, names or trash state, and rewrite the links it
+ *  would break, as the web transport does: frontmatter in the same batch, then
+ *  the text of each note (an open editor's doc for a note open in one). */
+function keepingLinks<T>(change: () => T): T {
+  const before = linkSources();
+  const result = change();
+  const after = linkSources();
+  const rules = accessRules();
+  writeFrontmatter(planLinkRewrites(before, after, rules));
+  const relinker = textRelinker({ before, after, rules });
+  for (const source of after) {
+    const relink = relinker(source);
+    if (!relink || relinkOpenEditor(source.note_id, relink)) continue;
+    const note = store.notes.get(source.note_id);
+    const body = note && relinkText(note.body, relink);
+    if (note && body) writeBody(note, body);
+  }
+  return result;
 }
 
 function moveFolder(from: string, to: string) {
@@ -331,6 +418,15 @@ export function createFakeTransport(): Transport {
           .map(noteWire);
       },
       prepareSearch() {},
+      async textsForLinks(noteIds) {
+        requireUnlocked();
+        const bodies = new Map<string, string>();
+        for (const noteId of noteIds) {
+          const n = store.notes.get(noteId);
+          if (n && n.deleted_at === null) bodies.set(noteId, n.body);
+        }
+        return { bodies, complete: true };
+      },
       async search(query, limit = 20) {
         const q = query.trim().toLowerCase();
         if (q === "") return { notes: [], complete: true };
@@ -356,28 +452,61 @@ export function createFakeTransport(): Transport {
           frontmatter?: Record<string, unknown>;
           structure?: unknown;
         };
-        // Tri-state path: absent leaves it, null unfiles, a value moves.
-        if ("path" in input) {
-          const from = note.path;
-          note.path = input.path ?? null;
-          if (note.path === null && from) note.unfiled_name = from.split("/").pop();
-          else if (note.path !== null) delete note.unfiled_name;
-          // A note's own sharing rule is keyed on its path, so a path change
-          // has to carry it. Left behind, a withheld note would be re-exposed.
-          moveFileRule(from, input.path ?? null);
+        // As the web transport: a path another live note has is refused.
+        if (typeof input.path === "string" && input.path !== note.path) {
+          const taken = takenPath(linkSources(), new Map([[noteId, input.path]]));
+          if (taken !== null) fail(409, "conflict", noteAlreadyThere(taken));
         }
         if (input.frontmatter !== undefined) note.frontmatter = input.frontmatter;
+        // Tri-state path: absent leaves it, null unfiles, a value moves.
+        if ("path" in input) {
+          keepingLinks(() => {
+            const from = note.path;
+            note.path = input.path ?? null;
+            if (note.path === null && from) note.unfiled_name = from.split("/").pop();
+            else if (note.path !== null) delete note.unfiled_name;
+            // A note's own sharing rule is keyed on its path, so a path change
+            // has to carry it. Left behind, a withheld note would be re-exposed.
+            moveFileRule(from, input.path ?? null);
+          });
+        }
         if (input.structure !== undefined) note.structure = input.structure;
         note.updated_at = nowIso();
         publish({ type: "note.updated", note_id: note.note_id });
         return noteWire(note);
       },
-      async restore(noteId) {
+      async migrateIdLinks() {
+        requireUnlocked();
+        const rewrites = planIdLinkMigration(linkSources(), accessRules());
+        writeFrontmatter(rewrites);
+        for (const noteId of rewrites.keys()) publish({ type: "note.updated", note_id: noteId });
+        return rewrites.size > 0;
+      },
+      async repairDuplicatePaths() {
+        requireUnlocked();
+        const renames = sharedPathRenames([...store.notes.values()]);
+        keepingLinks(() => {
+          for (const [noteId, path] of renames) {
+            const note = store.notes.get(noteId);
+            if (note) note.path = path;
+          }
+        });
+        for (const noteId of renames.keys()) publish({ type: "note.updated", note_id: noteId });
+        return renames.size > 0;
+      },
+      async restore(noteId, opts) {
         requireUnlocked();
         const note = store.notes.get(noteId);
         // Only a trashed note can be restored.
         if (!note?.deleted_at) return notFound("note not found");
-        note.deleted_at = null;
+        // As the web transport: at its path or its top-level name, or the next
+        // free name after it when a live note took that meanwhile.
+        const wanted = opts?.unfile && note.path !== null ? leafName(note.path) : note.path;
+        const path = wanted === null ? null : freePath(linkSources(), wanted, noteId);
+        keepingLinks(() => {
+          note.deleted_at = null;
+          note.path = path;
+        });
         note.updated_at = nowIso();
         publish({ type: "note.updated", note_id: note.note_id });
         return noteWire(note);
@@ -405,7 +534,12 @@ export function createFakeTransport(): Transport {
       },
       async createNote(input: CreateNoteInput) {
         requireUnlocked();
-        const noteId = mintId("note");
+        // As the web transport: a later try of one attempt reuses its id, and
+        // finding that note already made answers with it, not with a second.
+        const noteId = input.attempt?.noteId ?? mintId("note");
+        if (input.attempt) input.attempt.noteId = noteId;
+        const made = store.notes.get(noteId);
+        if (made) return noteWire(made);
         const now = nowIso();
         const note: FakeNote = {
           note_id: noteId,
@@ -418,6 +552,7 @@ export function createFakeTransport(): Transport {
           body: input.body ?? "",
           snapshot_id: `snap-${noteId}-1`,
           op_count: 0,
+          ...(input.imported ? { imported: true as const } : {}),
         };
         store.notes.set(noteId, note);
         publish({ type: "note.updated", note_id: noteId, snapshot_id: note.snapshot_id });
@@ -456,6 +591,8 @@ export function createFakeTransport(): Transport {
         if (proposal.status === "pending") return;
         proposal.status = "pending";
         proposal.resolved_at = null;
+        const made = proposal.made_note_id ? store.notes.get(proposal.made_note_id) : undefined;
+        if (made) delete made.origin;
         publish({ type: "proposal.created", proposal: proposalWire(proposal) });
       },
       async readBody(proposal): Promise<ProposalBodyResult> {
@@ -524,22 +661,27 @@ export function createFakeTransport(): Transport {
           const folder = store.folders.get(folderPath);
           if (!folder || folder.deleted_at === null) return notFound("folder not found");
           folder.deleted_at = null;
-          for (const note of store.notes.values()) {
-            if (isUnder(note.path, folderPath)) note.deleted_at = null;
-          }
+          keepingLinks(() => {
+            for (const note of store.notes.values()) {
+              if (isUnder(note.path, folderPath)) note.deleted_at = null;
+            }
+          });
           return folder;
         },
         async move(from, to) {
           requireUnlocked();
-          return moveFolder(from, to);
+          return keepingLinks(() => moveFolder(from, to));
         },
         async fileUnfiled(folderPath) {
           requireUnlocked();
-          for (const note of store.notes.values()) {
-            if (note.deleted_at === null && !note.path) {
-              note.path = `${folderPath}/Note ${note.note_id.slice(-4)}`;
+          keepingLinks(() => {
+            for (const note of store.notes.values()) {
+              if (note.deleted_at === null && !note.path) {
+                note.path = `${folderPath}/${note.unfiled_name ?? `Note ${note.note_id.slice(-4)}`}`;
+                delete note.unfiled_name;
+              }
             }
-          }
+          });
           const folder = { folder_path: folderPath, deleted_at: null };
           store.folders.set(folderPath, folder);
           return folder;
@@ -563,6 +705,36 @@ export function createFakeTransport(): Transport {
         async delete(key) {
           requireUnlocked();
           store.folderSettings.delete(key);
+        },
+        async rootProposals() {
+          requireUnlocked();
+          return store.rootProposals;
+        },
+        async setRootProposals(value) {
+          requireUnlocked();
+          store.rootProposals = value;
+        },
+        async defaultAccess() {
+          requireUnlocked();
+          return store.defaultAccess;
+        },
+        async setDefaultAccess(value) {
+          requireUnlocked();
+          store.defaultAccess = value;
+        },
+        // Stamps nothing itself: says what the web transport would, with paid time.
+        async previewDefaultLevel(paths) {
+          requireUnlocked();
+          const level = store.defaultAccess;
+          const occupied = occupiedBy([
+            ...[...store.notes.values()].map((n) => n.path),
+            ...store.folders.keys(),
+          ]);
+          const rules = [...store.folderSettings.values()] as ReadonlyArray<FolderSetting>;
+          return {
+            level,
+            ...previewStamps(paths, level, { rules, occupied, placesUnknown: false }),
+          };
         },
       },
     },

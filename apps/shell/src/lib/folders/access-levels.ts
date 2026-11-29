@@ -1,6 +1,6 @@
 import type { Access } from "@/lib/api/types";
 import { type AccessState, mayRead } from "@/lib/folders/sharing";
-import type { MoveEffect } from "./plan";
+import type { MoveEffect, NarrowerLevel } from "./plan";
 
 /**
  * How each agent access level is named and explained, wherever a person picks
@@ -24,7 +24,7 @@ export const ACCESS_LEVELS: ReadonlyArray<AccessLevelInfo> = [
   {
     access: "shared",
     label: "Shared",
-    description: "Agents read it and suggest changes for you to review.",
+    description: "Agents read it and propose changes for you to review.",
   },
   {
     access: "trusted",
@@ -44,7 +44,7 @@ export function levelInfo(access: Access): AccessLevelInfo {
   return BY_ACCESS.get(access) as AccessLevelInfo;
 }
 
-/** What to tell the person after a move changed or held an item's level. */
+/** What to tell the person after a move or restore changed or held an item's level. */
 export function moveNotice(effect: MoveEffect, name: string, dest: string | null): string {
   switch (effect) {
     case "stayed-private":
@@ -59,7 +59,37 @@ export function moveNotice(effect: MoveEffect, name: string, dest: string | null
       return `Everything in "${name}" is now private, because "${dest}" is private.`;
     case "now-trusted":
       return `"${name}" is now trusted, like "${dest}". Agents' changes to it land without review.`;
+    // A folder and its same-named note share one key, and the folder kept it.
+    case "note-now-private":
+      return noteGaveWay(name, dest, "private");
+    case "note-now-shared":
+      return noteGaveWay(name, dest, "shared");
+    // The same key, where the note was the stricter one.
+    case "folder-now-private":
+      return folderGaveWay(name, dest, "private");
+    case "folder-now-shared":
+      return folderGaveWay(name, dest, "shared");
   }
+}
+
+/**
+ * How to change a same-path narrowing back. One key holds one level, and the
+ * narrowed one keeps it after a rename, so a rename alone is not enough: the
+ * item has to be set again under its own name.
+ */
+function undoNarrowing(item: "note" | "folder", level: NarrowerLevel): string {
+  const again = level === "private" ? `share the ${item} again` : `make the ${item} trusted again`;
+  return `Rename one of them, then ${again}.`;
+}
+
+/** A note narrowed to the level of the folder of its name. */
+function noteGaveWay(name: string, dest: string | null, level: NarrowerLevel): string {
+  return `The note "${name}" is now ${level}, because the folder "${name}" kept its ${level} level${dest === null ? "" : ` in "${dest}"`}. ${undoNarrowing("note", level)}`;
+}
+
+/** A folder narrowed to the level of the note of its name. */
+function folderGaveWay(name: string, dest: string | null, level: NarrowerLevel): string {
+  return `The folder "${name}" is now ${level}, because the note "${name}"${dest === null ? "" : ` in "${dest}"`} is ${level}. ${undoNarrowing("folder", level)}`;
 }
 
 /** What a row shows for its access: the mark's level, whether it is

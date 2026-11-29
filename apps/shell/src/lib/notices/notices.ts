@@ -1,0 +1,126 @@
+/**
+ * Notices: short lines telling the person what their agents did while they
+ * were elsewhere in the app. Built from the realtime event stream alone, so
+ * they can say which bridge did something and how many times, and never
+ * anything from a note: the events carry ids, and the server cannot read
+ * notes anyway.
+ *
+ * Pure: the store (`store.ts`) feeds it events and holds the list.
+ */
+
+import type { WsEvent } from "@/lib/api/types";
+
+/** What a notice says happened. */
+export type NoticeKind =
+  /** A bridge sent proposals that wait in the review queue. */
+  | "proposal"
+  /** A bridge's changes were saved to trusted notes without review. */
+  | "landed"
+  /** A bridge was approved, from another tab or device. */
+  | "connected"
+  /** A bridge was disconnected, from another tab or device. */
+  | "disconnected";
+
+export interface Notice {
+  readonly id: string;
+  readonly kind: NoticeKind;
+  /** The bridge it names, by id; its name is looked up when shown. */
+  readonly bridgeId: string;
+  /** How many events this notice stands for. */
+  readonly count: number;
+  /** When it last grew, epoch ms. */
+  readonly at: number;
+  readonly unread: boolean;
+}
+
+/** Events of one kind from one bridge this close together are one burst. */
+export const BURST_MS = 2 * 60_000;
+
+/** The most notices kept: a short list, not a log. */
+export const MAX_NOTICES = 20;
+
+/** What an event is news of: its kind and the bridge it names. */
+export interface NoticeEvent {
+  readonly kind: NoticeKind;
+  readonly bridgeId: string;
+}
+
+/** The notice an event makes, or null for one that makes none. Only events a
+ *  bridge is named on count: a person's own accept or undo is not news. */
+export function noticeOf(event: WsEvent): NoticeEvent | null {
+  switch (event.type) {
+    case "proposal.created":
+      return event.bridge_id ? { kind: "proposal", bridgeId: event.bridge_id } : null;
+    case "proposal.resolved":
+      return event.bridge_id && event.proposal?.status === "accepted"
+        ? { kind: "landed", bridgeId: event.bridge_id }
+        : null;
+    case "bridge.connected":
+      return { kind: "connected", bridgeId: event.bridge_id };
+    case "bridge.disconnected":
+      return { kind: "disconnected", bridgeId: event.bridge_id };
+    default:
+      return null;
+  }
+}
+
+/**
+ * The list with one more event in it, newest first. An event of the same kind
+ * from the same bridge within a burst of the last one grows that notice,
+ * which comes back to the top; anything else starts a new one. A notice
+ * already read does not grow, so a count is only ever of what is new.
+ */
+export function addNotice(
+  list: ReadonlyArray<Notice>,
+  kind: NoticeKind,
+  bridgeId: string,
+  now: number,
+  makeId: () => string,
+): ReadonlyArray<Notice> {
+  const index = list.findIndex(
+    (n) => n.unread && n.kind === kind && n.bridgeId === bridgeId && now - n.at <= BURST_MS,
+  );
+  const grown: Notice =
+    index === -1
+      ? { id: makeId(), kind, bridgeId, count: 1, at: now, unread: true }
+      : {
+          ...(list[index] as Notice),
+          count: (list[index] as Notice).count + 1,
+          at: now,
+          unread: true,
+        };
+  const rest = index === -1 ? list : list.filter((_, i) => i !== index);
+  return [grown, ...rest].slice(0, MAX_NOTICES);
+}
+
+const plural = (count: number, one: string, many: string) => (count === 1 ? one : many);
+
+/** The notice as a line of text, with the bridge's name, or null while the
+ *  name is not known (a bridge from another device, before the list loads). */
+export function noticeText(notice: Notice, bridge: string | null): string {
+  const n = notice.count;
+  const from = bridge ?? "a bridge";
+  switch (notice.kind) {
+    case "proposal":
+      return `${n} ${plural(n, "proposal", "proposals")} from ${from}`;
+    case "landed":
+      return `${n} ${plural(n, "change", "changes")} from ${from} saved to ${plural(n, "a trusted note", "trusted notes")}`;
+    case "connected":
+      return `${bridge ?? "A bridge"} connected`;
+    case "disconnected":
+      return `${bridge ?? "A bridge"} disconnected`;
+  }
+}
+
+/** Where a notice leads: the queue, its history, or the bridges in Settings. */
+export function noticeHref(notice: Notice): string {
+  switch (notice.kind) {
+    case "proposal":
+      return "/reviewing";
+    case "landed":
+      return "/reviewing/history";
+    case "connected":
+    case "disconnected":
+      return "/settings#agents";
+  }
+}

@@ -1,21 +1,121 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createResource,
+  createSignal,
+  createUniqueId,
+  For,
+  on,
+  Show,
+} from "solid-js";
 import { Button } from "@/components/primitives/Button";
+import { ACCESS_LEVELS } from "@/lib/folders/access-levels";
+import {
+  activeImport,
+  clearFinishedImport,
+  finishedImport,
+  type ImportSource,
+  importRunning,
+  startImport,
+  stopImport,
+} from "@/lib/notes/import-run";
+import { frontmatterLinks } from "@/lib/notes/links";
 import { type ExportManifest, manifestToImportMap } from "@/lib/notes/markdown-export";
-import { buildImportPlan, type ImportPlan } from "@/lib/notes/markdown-import";
 import {
-  applyImport,
-  type ImportApplyDeps,
-  type ImportProgress,
-  type ImportResult,
-} from "@/lib/notes/markdown-import-apply";
+  buildImportPlan,
+  type ImportPlan,
+  type ImportWarning,
+  SKIPPING_WARNINGS,
+} from "@/lib/notes/markdown-import";
+import type { ImportProgress, ImportResult } from "@/lib/notes/markdown-import-apply";
 import {
-  filesFromEntries,
+  failureListText,
+  formatCount,
+  type ImportFailure,
+  summariseFailures,
+} from "@/lib/notes/markdown-import-failures";
+import {
   type ImportSelection,
   readImportArchive,
+  readPickedFolder,
 } from "@/lib/notes/markdown-import-files";
-import { refetchNotes } from "@/lib/notes/store";
 import { transport } from "@/lib/transport";
+import { createCopy } from "@/lib/ui/copy";
 import { SettingMessage, SettingsCard } from "./SettingsCard";
+
+/** What the advisory counts. */
+type AdvisoryCounts = {
+  readonly hiddenSkipped: number;
+  /** Frontmatter links that did not resolve (plan-time or post-run). */
+  readonly unresolvedRefs: number;
+  /** Notes carrying unmodeled frontmatter. */
+  readonly complexNotes: number;
+  /** Files the plan leaves out; listed apart, but the header must not say
+   *  nothing is rejected. */
+  readonly notImported?: number;
+};
+
+/** The pre- and post-import advisory: information only, nothing is rejected.
+ *  The preview shows plan-time estimates; the result stage shows post-run
+ *  actuals. Same copy, same styling, same testid. Absent when it has nothing
+ *  to list. */
+function AdvisoryPanel(props: AdvisoryCounts) {
+  // One entry per line the panel can show, in display order; a line shows
+  // when its count is above zero, and the panel when any line does.
+  const lines = createMemo(() => advisoryLines(props).filter((line) => line.count > 0));
+  return (
+    <Show when={lines().length > 0}>
+      <div class="border border-warning/20 bg-warning-soft rounded-md px-4 py-3 flex flex-col gap-2">
+        <Show
+          when={(props.notImported ?? 0) === 0}
+          fallback={
+            <p class="m-0 font-sans text-caption text-fg-secondary">
+              <span class="text-fg font-medium">Advisory.</span> These import; they are worth a
+              glance afterwards.
+            </p>
+          }
+        >
+          <p class="m-0 font-sans text-caption text-fg-secondary">
+            <span class="text-fg font-medium">Advisory. Nothing is rejected.</span> Everything
+            imports; these are worth a glance afterwards.
+          </p>
+        </Show>
+        <For each={lines()}>
+          {(line) => (
+            <p class="m-0 font-sans text-caption text-fg-secondary" data-testid={line.testid}>
+              {line.text}
+            </p>
+          )}
+        </For>
+      </div>
+    </Show>
+  );
+}
+
+type AdvisoryLine = { readonly count: number; readonly testid?: string; readonly text: string };
+
+/** Every advisory line with its count, whether or not it applies. A new line
+ *  is added here and nowhere else. */
+function advisoryLines(counts: AdvisoryCounts): AdvisoryLine[] {
+  const links = (n: number) => `${formatCount(n)} frontmatter link${n === 1 ? "" : "s"}`;
+  const complex = counts.complexNotes;
+  return [
+    {
+      count: counts.hiddenSkipped,
+      testid: "import-hidden-skipped",
+      text: `${skippedHidden(counts.hiddenSkipped)}, as other markdown editors hide them (app settings, trash and the like).`,
+    },
+    {
+      count: counts.unresolvedRefs,
+      testid: "import-links-unresolved",
+      text: `${links(counts.unresolvedRefs)} did not resolve, kept as written.`,
+    },
+    {
+      count: complex,
+      text: `${formatCount(complex)} note${complex === 1 ? "" : "s"} ${complex === 1 ? "carries" : "carry"} unmodeled frontmatter, preserved verbatim and round-tripped on export.`,
+    },
+  ];
+}
 
 /** The three stages an import goes through, named for the step indicator. */
 const STEPS = ["Choose folder", "Review", "Import"] as const;
@@ -23,7 +123,7 @@ type Step = 1 | 2 | 3;
 
 /** "11 files in hidden folders skipped", for the preview and the error. */
 function skippedHidden(count: number): string {
-  return `${count} file${count === 1 ? "" : "s"} in hidden folders skipped`;
+  return `${formatCount(count)} file${count === 1 ? "" : "s"} in hidden folders skipped`;
 }
 
 type Stage =
@@ -36,7 +136,13 @@ type Stage =
       /** Markdown files left out for being in a hidden folder. */
       hidden: number;
     }
-  | { kind: "result"; result: ImportResult }
+  | {
+      kind: "result";
+      result: ImportResult;
+      hidden: number;
+      /** The vault locked under it, which is what stopped it. */
+      locked: boolean;
+    }
   | { kind: "error"; message: string };
 
 /**
@@ -46,15 +152,36 @@ type Stage =
  * importer first; rich-markdown vaults are the best-supported case, not the boundary.
  */
 export function ImportCard() {
-  const [stage, setStage] = createSignal<Stage>({ kind: "resting" });
-  const [busy, setBusy] = createSignal(false);
+  // The run itself lives in `import-run`, so it outlasts this card: locking
+  // the vault leaves the page, and its result is still here after unlocking.
+  // A card mounted mid-run shows that run.
+  const running = activeImport();
+  const [stage, setStage] = createSignal<Stage>(
+    running
+      ? {
+          kind: "preview",
+          plan: running.plan,
+          sourceName: running.sourceName,
+          manifest: running.manifest,
+          hidden: running.hidden,
+        }
+      : { kind: "resting" },
+  );
+  const busy = importRunning;
   // How far the serial apply has got. A real vault is around a thousand notes
   // and a minute of wall clock, and an import is the one operation where a user
   // is already uneasy about what is happening to their notes -- silence there
   // reads as a hang rather than as work.
-  const [progress, setProgress] = createSignal<ImportProgress | null>(null);
-  // Set while an import runs; Stop aborts it.
-  let running: AbortController | null = null;
+  const progress = (): ImportProgress | null => activeImport()?.progress ?? null;
+  const waiting = () => activeImport()?.waiting === true;
+  // A run that ended, here or before this card mounted, shows its result.
+  createEffect(
+    on(finishedImport, (done) => {
+      if (done) {
+        setStage({ kind: "result", result: done.result, hidden: done.hidden, locked: done.locked });
+      }
+    }),
+  );
   let folderInput: HTMLInputElement | undefined;
   let zipInput: HTMLInputElement | undefined;
 
@@ -87,14 +214,11 @@ export function ImportCard() {
     const list = Array.from(input.files ?? []);
     input.value = "";
     if (list.length === 0) return;
-    const entries = await Promise.all(
-      list.map(async (f) => ({
-        relativePath: f.webkitRelativePath || f.name,
-        text: await f.text(),
-      })),
+    const selection = await readPickedFolder(
+      list.map((f) => ({ relativePath: f.webkitRelativePath || f.name, read: () => f.text() })),
     );
     const root = list[0]?.webkitRelativePath.split("/")[0] ?? "folder";
-    toPreview(filesFromEntries(entries), root, null);
+    toPreview(selection, root, null);
   }
 
   async function onZipChange(e: Event) {
@@ -112,7 +236,7 @@ export function ImportCard() {
     }
   }
 
-  async function runImport(plan: ImportPlan, manifest: ExportManifest | null) {
+  async function runImport(source: ImportSource) {
     if (!transport.isUnlocked()) {
       setStage({
         kind: "error",
@@ -120,38 +244,12 @@ export function ImportCard() {
       });
       return;
     }
-    setBusy(true);
-    const deps: ImportApplyDeps = {
-      manifest: manifest ? manifestToImportMap(manifest) : undefined,
-      // Path and frontmatter go in with the create, so a note is filed the
-      // moment it exists rather than by a follow-up patch that can not happen.
-      createNote: async ({ body, path, frontmatter }) => {
-        const meta = await transport.notes.createNote({ body, path, frontmatter });
-        return meta.note_id;
-      },
-      updateMetadata: (noteId, patch) =>
-        transport.notes.updateMetadata(noteId, patch).then(() => {}),
-    };
-    setProgress({ done: 0, total: plan.notes.length, phase: "writing", path: "" });
-    running = new AbortController();
-    try {
-      const result = await applyImport(plan, {
-        ...deps,
-        onProgress: setProgress,
-        signal: running.signal,
-      });
-      refetchNotes();
-      setStage({ kind: "result", result });
-    } finally {
-      running = null;
-      setBusy(false);
-      setProgress(null);
-    }
+    await startImport(source);
   }
 
   /** Cancel before it starts; stop it while it runs. */
   function cancel() {
-    if (running) running.abort();
+    if (importRunning()) stopImport();
     else setStage({ kind: "resting" });
   }
 
@@ -181,11 +279,16 @@ export function ImportCard() {
           <PreviewState
             plan={s().plan}
             sourceName={s().sourceName}
+            manifest={s().manifest}
             hiddenSkipped={s().hidden}
             busy={busy()}
             progress={progress()}
+            waiting={waiting()}
             onCancel={cancel}
-            onImport={() => void runImport(s().plan, s().manifest)}
+            onImport={() => {
+              const { plan, sourceName, manifest, hidden } = s();
+              void runImport({ plan, sourceName, manifest, hidden });
+            }}
           />
         )}
       </Show>
@@ -193,7 +296,17 @@ export function ImportCard() {
       <Show
         when={stage().kind === "result" ? (stage() as Extract<Stage, { kind: "result" }>) : null}
       >
-        {(s) => <ResultState result={s().result} onDone={() => setStage({ kind: "resting" })} />}
+        {(s) => (
+          <ResultState
+            result={s().result}
+            hidden={s().hidden}
+            locked={s().locked}
+            onDone={() => {
+              clearFinishedImport();
+              setStage({ kind: "resting" });
+            }}
+          />
+        )}
       </Show>
 
       <Show when={stage().kind === "error" ? (stage() as Extract<Stage, { kind: "error" }>) : null}>
@@ -263,7 +376,7 @@ function ImportSteps(props: { current: Step }) {
 function RestingState(props: { onPickFolder: () => void; onPickZip: () => void }) {
   return (
     <div class="flex flex-col gap-4">
-      <p class="m-0 font-sans text-caption text-fg-tertiary max-w-prose">
+      <p class="m-0 font-sans text-caption text-fg-tertiary">
         Vaults from rich-markdown apps get the deepest treatment: wikilink refs, callouts and plugin
         frontmatter are kept intact.
       </p>
@@ -293,7 +406,7 @@ function Metric(props: { label: string; value: number; warn?: boolean }) {
         class="font-sans text-h3 font-medium mt-0.5 tabular-nums"
         classList={{ "text-warning": props.warn }}
       >
-        {props.value}
+        {formatCount(props.value)}
       </div>
     </div>
   );
@@ -302,11 +415,15 @@ function Metric(props: { label: string; value: number; warn?: boolean }) {
 function PreviewState(props: {
   plan: ImportPlan;
   sourceName: string;
+  /** The export manifest that came with it, if any. */
+  manifest: ExportManifest | null;
   /** Markdown files left out for being in a hidden folder. */
   hiddenSkipped: number;
   busy: boolean;
   /** How far the serial apply has got, or null when it is not running. */
   progress: ImportProgress | null;
+  /** Paused until the network answers again. */
+  waiting: boolean;
   onCancel: () => void;
   onImport: () => void;
 }) {
@@ -321,12 +438,31 @@ function PreviewState(props: {
   const needsLook = createMemo(
     () => props.plan.warnings.filter((w) => w.kind === "unresolved_ref").length,
   );
-  // Hidden-folder files plus any whose path could not become a note.
-  const skipped = createMemo(
-    () => props.hiddenSkipped + props.plan.warnings.filter((w) => w.kind === "invalid_path").length,
+  // Files the plan leaves out (a path or size the upload refuses), and the
+  // notes it changes on the way in, listed before anything is sent.
+  const notImported = createMemo(() => props.plan.warnings.filter(isSkipping));
+  const renamed = createMemo(() => props.plan.warnings.filter((w) => w.kind === "trimmed_path"));
+  const keptAside = createMemo(() =>
+    props.plan.notes.flatMap((n) => n.keptAside.map((k) => ({ path: n.path, text: k.reason }))),
   );
-  const refTargets = (note: ImportPlan["notes"][number]) =>
-    note.pendingRefs.flatMap((r) => r.targets);
+  // Hidden-folder files plus any the plan leaves out.
+  const skipped = createMemo(() => props.hiddenSkipped + notImported().length);
+  // Notes the manifest names, by source path: the run matches them by id and
+  // creates none of them, so they are not counted as to import. Matched
+  // exactly as the run does.
+  const present = createMemo((): ReadonlySet<string> => {
+    if (props.manifest === null) return new Set();
+    const ids = manifestToImportMap(props.manifest);
+    return new Set(props.plan.notes.filter((n) => ids.has(n.sourcePath)).map((n) => n.sourcePath));
+  });
+  const toCreate = () => props.plan.notes.length - present().size;
+  // What the default level for new notes shares of the notes this run makes, in
+  // the order it makes them. Not known, or nothing: no line.
+  const [shares] = createResource(
+    () => props.plan.notes.filter((n) => !present().has(n.sourcePath)).map((n) => n.path),
+    (paths) => transport.folders.settings.previewDefaultLevel(paths).catch(() => null),
+  );
+  const refTargets = (note: ImportPlan["notes"][number]) => frontmatterLinks(note.frontmatter);
 
   return (
     <div class="flex flex-col gap-4">
@@ -345,24 +481,34 @@ function PreviewState(props: {
 
       <div>
         <div class="flex items-baseline gap-2 mb-2">
-          <p class="eyebrow-label m-0">Notes to create</p>
+          <p class="eyebrow-label m-0">Notes</p>
           <span class="flex-1" />
           <span
             class="font-mono text-[11px] text-fg-tertiary tabular-nums"
             data-testid="import-counts"
           >
-            {props.plan.notes.length + skipped()} found, {skipped()} skipped,{" "}
-            {props.plan.notes.length} to import
+            {formatCount(props.plan.notes.length + skipped())} found, {formatCount(skipped())}{" "}
+            skipped
+            <Show when={present().size > 0}>, {formatCount(present().size)} already present</Show>,{" "}
+            {formatCount(toCreate())} to import
           </span>
         </div>
         {/* Every note, in a box that scrolls rather than growing the page. */}
         <div class="border border-hairline-3 rounded-md max-h-[280px] overflow-y-auto">
           <For each={props.plan.notes}>
             {(note) => (
-              <div class="flex items-center gap-2.5 px-3 py-2 border-b border-hairline-3 last:border-b-0">
+              <div
+                class="flex items-center gap-2.5 px-3 py-2 border-b border-hairline-3 last:border-b-0"
+                data-testid="import-note-row"
+              >
                 <span class="font-mono text-caption text-fg flex-1 min-w-0 truncate">
                   {note.path}
                 </span>
+                <Show when={present().has(note.sourcePath)}>
+                  <span class="font-mono text-[11px] text-fg-tertiary shrink-0">
+                    already present
+                  </span>
+                </Show>
                 <Show when={refTargets(note).length > 0}>
                   <span class="font-mono text-[11px] text-fg-tertiary shrink-0">
                     {refTargets(note).length} ref{refTargets(note).length === 1 ? "" : "s"}
@@ -374,34 +520,46 @@ function PreviewState(props: {
         </div>
       </div>
 
-      <div class="border border-warning/20 bg-warning-soft rounded-md px-4 py-3 flex flex-col gap-2">
-        <p class="m-0 font-sans text-caption text-fg-secondary">
-          <span class="text-fg font-medium">Advisory. Nothing is rejected.</span> Everything
-          imports; these are worth a glance afterwards.
-        </p>
-        <Show when={props.hiddenSkipped > 0}>
-          <p
-            class="m-0 font-sans text-caption text-fg-secondary"
-            data-testid="import-hidden-skipped"
-          >
-            {skippedHidden(props.hiddenSkipped)}, as other markdown editors hide them (app settings,
-            trash and the like).
-          </p>
-        </Show>
-        <Show when={needsLook() > 0}>
-          <p class="m-0 font-sans text-caption text-fg-secondary">
-            {needsLook()} frontmatter link{needsLook() === 1 ? "" : "s"} did not resolve, kept as
-            written and flagged <span class="font-mono">unknown_ref</span>.
-          </p>
-        </Show>
-        <Show when={props.plan.stats.complexValues > 0}>
-          <p class="m-0 font-sans text-caption text-fg-secondary">
-            {props.plan.stats.complexValues} note
-            {props.plan.stats.complexValues === 1 ? "" : "s"} carry unmodeled frontmatter, preserved
-            verbatim and round-tripped on export.
-          </p>
-        </Show>
-      </div>
+      <Show when={shares.latest}>
+        {(s) => (
+          <Show when={s().notes > 0}>
+            <p class="m-0 font-sans text-ui text-fg-secondary" data-testid="import-default-level">
+              Your default level for new notes is{" "}
+              {ACCESS_LEVELS.find((l) => l.access === s().level)?.label ?? s().level}, so{" "}
+              {countOf(s().notes, "note")}
+              <Show when={s().folders > 0}> and {countOf(s().folders, "folder")}</Show> will be
+              shared with agents. Change it under Agent access before you import to keep them
+              private.
+            </p>
+          </Show>
+        )}
+      </Show>
+
+      <NoticeList
+        title="Not imported"
+        note="These can't be stored, so nothing is sent for them."
+        testid="import-not-imported"
+        items={notImported().map(warningItem)}
+      />
+      <NoticeList
+        title="Kept aside"
+        note="Not usable as fields, so kept as written and given back on export."
+        testid="import-kept-aside"
+        items={keptAside()}
+      />
+      <NoticeList
+        title="Renamed"
+        note="A name can't start or end with a space."
+        testid="import-renamed"
+        items={renamed().map(warningItem)}
+      />
+
+      <AdvisoryPanel
+        hiddenSkipped={props.hiddenSkipped}
+        unresolvedRefs={needsLook()}
+        complexNotes={props.plan.stats.complexNotes}
+        notImported={notImported().length}
+      />
 
       <Show when={props.progress}>
         {(p) => (
@@ -425,7 +583,7 @@ function PreviewState(props: {
                   moving" and "how long is left" where a bar only answers the
                   first. */}
               <span class="font-mono text-[11px] text-fg-tertiary shrink-0 tabular-nums">
-                {p().phase === "linking" ? "linking refs" : `${p().done} of ${p().total}`}
+                {`${formatCount(p().done)} of ${formatCount(p().total)}`}
               </span>
             </div>
             <Show when={p().path}>
@@ -436,6 +594,24 @@ function PreviewState(props: {
                 {p().path}
               </span>
             </Show>
+            {/* A drop pauses the run rather than failing what is left; it
+                carries on by itself, and Stop still stops it. The status region
+                stays in place and only its text changes: one added already
+                filled is often not read out. It shares a block with the line
+                under it, so while empty it adds no gap. */}
+            <div class="flex flex-col min-w-0">
+              <p
+                class="m-0 font-sans text-caption text-warning"
+                classList={{ "mb-1.5": props.waiting }}
+                role="status"
+                data-testid="import-waiting"
+              >
+                <Show when={props.waiting}>Waiting for the network…</Show>
+              </p>
+              <p class="m-0 font-sans text-caption text-fg-tertiary" data-testid="import-keep-open">
+                Keep this tab open until the import finishes.
+              </p>
+            </div>
           </div>
         )}
       </Show>
@@ -447,32 +623,94 @@ function PreviewState(props: {
         </Button>
         <span class="flex-1" />
         <Button variant="primary" size="sm" disabled={props.busy} onClick={props.onImport}>
-          {props.busy ? "Importing…" : `Import ${props.plan.stats.total} notes`}
+          {props.busy
+            ? "Importing…"
+            : `Import ${formatCount(toCreate())} note${toCreate() === 1 ? "" : "s"}`}
         </Button>
       </div>
     </div>
   );
 }
 
-function ResultState(props: { result: ImportResult; onDone: () => void }) {
-  const flagged = () => props.result.failures.length;
+const isSkipping = (w: ImportWarning) => SKIPPING_WARNINGS.has(w.kind);
+const warningItem = (w: ImportWarning): NoticeItem => ({ path: w.path, text: w.message });
+
+type NoticeItem = { readonly path: string; readonly text: string };
+
+/** A titled list of what the preview found, one line per item, in a box that
+ *  scrolls rather than growing the page. Absent when it has nothing to list. */
+function NoticeList(props: {
+  title: string;
+  note: string;
+  testid: string;
+  items: ReadonlyArray<NoticeItem>;
+}) {
+  return (
+    <Show when={props.items.length > 0}>
+      <div data-testid={props.testid}>
+        <div class="flex items-baseline gap-2 mb-1">
+          <p class="eyebrow-label m-0">{props.title}</p>
+          <span class="font-mono text-[11px] text-fg-tertiary tabular-nums">
+            {formatCount(props.items.length)}
+          </span>
+        </div>
+        <p class="m-0 mb-2 font-sans text-caption text-fg-tertiary">{props.note}</p>
+        <ul class="list-none m-0 p-0 border border-hairline-3 rounded-md max-h-[160px] overflow-y-auto">
+          <For each={props.items}>
+            {(item) => (
+              <li class="flex gap-2.5 px-3 py-1.5 border-b border-hairline-3 last:border-b-0 min-w-0">
+                <span
+                  class="font-mono text-caption text-fg shrink-0 max-w-[40%] truncate"
+                  title={item.path}
+                >
+                  {item.path}
+                </span>
+                <span class="font-sans text-caption text-fg-secondary min-w-0 break-words">
+                  {item.text}
+                </span>
+              </li>
+            )}
+          </For>
+        </ul>
+      </div>
+    </Show>
+  );
+}
+
+function ResultState(props: {
+  result: ImportResult;
+  hidden: number;
+  locked: boolean;
+  onDone: () => void;
+}) {
+  // Post-run actuals, not the plan's estimate.
+  const unresolvedRefs = createMemo(() =>
+    props.result.unresolvedRefs.reduce((sum, r) => sum + r.targets.length, 0),
+  );
   return (
     <div class="flex flex-col gap-4">
       <div>
         <p class="m-0 mb-1 font-sans text-body font-medium text-fg">
           {props.result.stopped ? "Import stopped" : "Import complete"}
         </p>
-        <p class="m-0 font-sans text-caption text-fg-secondary">
-          {props.result.created} note{props.result.created === 1 ? "" : "s"} imported
-          <Show when={props.result.skipped > 0}>, {props.result.skipped} already present</Show>
+        <p class="m-0 font-sans text-caption text-fg-secondary" data-testid="import-result-summary">
+          {formatCount(props.result.created)} note{props.result.created === 1 ? "" : "s"} imported
+          <Show when={props.result.notImported > 0}>
+            , {formatCount(props.result.notImported)} not imported
+          </Show>
+          <Show when={props.result.skipped > 0}>
+            , {formatCount(props.result.skipped)} already present
+          </Show>
           <Show when={props.result.failed > 0}>
-            . <span class="text-warning">{props.result.failed} failed.</span>
+            . <span class="text-warning">{formatCount(props.result.failed)} failed.</span>
           </Show>
         </p>
         <Show when={props.result.stopped}>
           <p class="m-0 mt-1 font-sans text-caption text-fg-tertiary" data-testid="import-stopped">
-            The notes imported before you stopped stay in your vault. Importing the same folder
-            again would add them a second time.
+            {props.locked
+              ? "Your vault locked, so the import stopped. The notes imported before then stay in your vault"
+              : "The notes imported before you stopped stay in your vault"}
+            . Importing the same folder again would add them a second time.
           </p>
         </Show>
       </div>
@@ -480,23 +718,34 @@ function ResultState(props: { result: ImportResult; onDone: () => void }) {
         <Metric label="Created" value={props.result.created} />
         <Metric label="Failed" value={props.result.failed} warn={props.result.failed > 0} />
         <Metric label="Refs resolved" value={props.result.refsResolved} />
-        <Metric label="Skipped" value={props.result.skipped} />
+        <Metric label="Already present" value={props.result.skipped} />
       </div>
-      <Show when={flagged() > 0}>
-        <ul class="flex flex-col gap-1 list-none pl-0 m-0">
-          <For each={props.result.failures}>
-            {(f) => (
-              <li class="font-mono text-caption text-fg-tertiary truncate">
-                {f.path}: {f.message}
-              </li>
-            )}
-          </For>
-        </ul>
+      <AdvisoryPanel
+        hiddenSkipped={props.hidden}
+        unresolvedRefs={unresolvedRefs()}
+        complexNotes={props.result.notesWithRaw}
+        notImported={props.result.notImported}
+      />
+      <NoticeList
+        title="Imported under another name"
+        note="A note already had the name, so each of these took the next free one."
+        testid="import-renamed"
+        items={props.result.renamed.map((r) => ({ path: r.path, text: `Imported as "${r.as}".` }))}
+      />
+      <Show when={props.result.failures.length > 0}>
+        <FailureList failures={props.result.failures} />
       </Show>
-      <p class="m-0 font-sans text-caption text-fg-tertiary">
-        Re-importing the same export will not create duplicates: note ids are matched from the
-        manifest.
-      </p>
+      {/* Only an export's own manifest matches notes, and only the notes it
+          matched are counted here; a folder or another tool's .zip has none. */}
+      <Show when={props.result.skipped > 0}>
+        <p
+          class="m-0 font-sans text-caption text-fg-tertiary"
+          data-testid="import-manifest-matched"
+        >
+          Notes listed in the export's manifest are matched by their note ids, so they are not
+          created again.
+        </p>
+      </Show>
       <div class="flex">
         <span class="flex-1" />
         <Button variant="primary" size="sm" onClick={props.onDone}>
@@ -505,4 +754,100 @@ function ResultState(props: { result: ImportResult; onDone: () => void }) {
       </div>
     </div>
   );
+}
+
+/** Rows the failure list shows before "Show all". */
+const FAILURE_ROWS_SHOWN = 20;
+
+/**
+ * What failed, for a run that lost the server as much as for one bad note: a
+ * line per cause with its count, then the first rows, the rest behind "Show
+ * all". A collapsed row is not rendered, so a run with thousands of failures
+ * costs twenty rows until someone asks for the rest. "Copy list" keeps the
+ * whole list, each note's own message included.
+ */
+function FailureList(props: { failures: ReadonlyArray<ImportFailure> }) {
+  const listId = createUniqueId();
+  const [expanded, setExpanded] = createSignal(false);
+  const { copied, copy } = createCopy();
+  const clauses = createMemo(() => summariseFailures(props.failures));
+  const total = () => props.failures.length;
+  const shown = createMemo(() =>
+    expanded() ? props.failures : props.failures.slice(0, FAILURE_ROWS_SHOWN),
+  );
+
+  return (
+    <div class="flex flex-col gap-2 min-w-0" data-testid="import-failures">
+      <div class="flex items-start gap-2 min-w-0">
+        <p
+          class="m-0 flex-1 min-w-0 font-sans text-caption text-fg-secondary"
+          data-testid="import-failure-summary"
+        >
+          <For each={clauses()}>
+            {(clause, i) => (
+              <>
+                {i() > 0 ? ". " : ""}
+                <span class="text-warning font-medium">{clause.lead}:</span>{" "}
+                {clause.groups.map((g) => `${formatCount(g.count)} ${g.reason}`).join("; ")}
+              </>
+            )}
+          </For>
+        </p>
+        {/* Always in the page, so the confirmation is read out when it lands. */}
+        <span class="shrink-0 font-sans text-caption text-fg-tertiary leading-7" role="status">
+          {copied() === "list" ? "Copied" : ""}
+        </span>
+        <Button
+          variant="secondary"
+          size="sm"
+          class="shrink-0"
+          onClick={() => void copy(failureListText(props.failures), "list")}
+        >
+          Copy list
+        </Button>
+      </div>
+
+      {/* In a box that scrolls rather than growing the page, like the preview. */}
+      <ul
+        id={listId}
+        class="list-none m-0 p-0 border border-hairline-3 rounded-md max-h-[280px] overflow-y-auto"
+        aria-label="Failed notes"
+        // A scrolling box has to be reachable to scroll it from the keyboard.
+        tabindex="0"
+      >
+        <For each={shown()}>
+          {(f) => (
+            <li
+              class="flex flex-col gap-0.5 px-3 py-2 border-b border-hairline-3 last:border-b-0 min-w-0"
+              data-testid="import-failure-row"
+            >
+              <span class="font-mono text-caption text-fg truncate" title={f.path}>
+                {f.path}
+              </span>
+              <span class="font-sans text-caption text-fg-tertiary break-words">{f.message}</span>
+            </li>
+          )}
+        </For>
+      </ul>
+
+      <Show when={total() > FAILURE_ROWS_SHOWN}>
+        <div>
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-expanded={expanded()}
+            aria-controls={listId}
+            onClick={() => setExpanded((open) => !open)}
+          >
+            {expanded() ? "Show fewer" : `Show all (${formatCount(total())})`}
+          </Button>
+        </div>
+      </Show>
+    </div>
+  );
+}
+
+/** "1 note", "3 notes". */
+function countOf(n: number, noun: string): string {
+  return `${formatCount(n)} ${noun}${n === 1 ? "" : "s"}`;
 }

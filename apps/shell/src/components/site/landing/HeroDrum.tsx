@@ -2,7 +2,14 @@ import { createSignal, For, onCleanup, onMount } from "solid-js";
 import { prefersReducedMotion } from "./steps";
 
 /** The agents the headline names in turn, ending on the general case. */
-const WORDS: ReadonlyArray<string> = ["Claude.", "Cursor.", "Codex.", "your agents."];
+const WORDS: ReadonlyArray<string> = [
+  "Claude.",
+  "Codex.",
+  "Grok.",
+  "OpenCode.",
+  "Cursor.",
+  "your agents.",
+];
 const LAST = WORDS.length - 1;
 /** One word cell plus the gap under it; matches .hero-drum__word in site.css. */
 const WORD_PITCH_EM = 1.6;

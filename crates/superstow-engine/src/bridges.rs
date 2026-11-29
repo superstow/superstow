@@ -80,6 +80,14 @@ fn validate_label(label: &str) -> EngineResult<()> {
     Ok(())
 }
 
+/// A name the person gave a bridge: trimmed, then held to the same rules as
+/// the label a bridge asks with.
+fn clean_label(label: &str) -> EngineResult<String> {
+    let label = label.trim();
+    validate_label(label)?;
+    Ok(label.to_string())
+}
+
 fn expiry_from_now() -> String {
     (OffsetDateTime::now_utc() + Duration::minutes(REQUEST_LIFETIME_MINUTES))
         .format(&Rfc3339)
@@ -194,6 +202,10 @@ impl Engine {
     /// sealed to the bridge's public key. The wrap must be for the account's
     /// current shared key version. The browser chooses the bridge's id: its
     /// sealed list of approved bridges names the bridge before this is sent.
+    /// `label` is the name the person gave it; `None` keeps the one the bridge
+    /// asked with. `origin` is the approving tab's client id: every other tab
+    /// is told a bridge connected, and that one is not told what it did.
+    #[allow(clippy::too_many_arguments)]
     pub async fn approve_bridge_request(
         &self,
         account_id: &str,
@@ -201,8 +213,11 @@ impl Engine {
         bridge_id: &str,
         wrapped_shared_key: &str,
         shared_key_version: i64,
+        label: Option<&str>,
+        origin: Option<&str>,
     ) -> EngineResult<BridgeRow> {
         crate::validation::validate_client_id(bridge_id, "bridge_id")?;
+        let label = label.map(clean_label).transpose()?;
         if !bridge_id.starts_with("pair_") {
             return Err(EngineError::invalid_input("bridge_id is malformed"));
         }
@@ -246,7 +261,7 @@ impl Engine {
             &bridges::NewBridge {
                 pairing_id: bridge_id,
                 account_id,
-                label: &request.label,
+                label: label.as_deref().unwrap_or(&request.label),
                 public_key: &request.public_key,
                 wrapped_shared_key,
                 shared_key_version,
@@ -267,7 +282,13 @@ impl Engine {
         {
             return Err(EngineError::not_found("no such request"));
         }
+        let event = bridge_event("bridge.connected", bridge_id, origin)?;
+        let event_id =
+            superstow_db::events::insert(&mut *tx, account_id, "bridge.connected", &event, &now)
+                .await?;
         tx.commit().await.map_err(DbError::from)?;
+        self.emit_committed(account_id, vec![(event_id, event)])
+            .await;
         bridges::get_bridge(&self.db, bridge_id)
             .await?
             .ok_or_else(|| EngineError::not_found("bridge not found"))
@@ -283,19 +304,57 @@ impl Engine {
         Ok(bridges::list_bridges(&self.db, account_id).await?)
     }
 
-    /// Revoke a bridge. The browser then rotates the shared key, so what the
-    /// bridge already holds opens nothing written after.
-    pub async fn revoke_bridge(&self, account_id: &str, pairing_id: &str) -> EngineResult<()> {
-        if bridges::revoke_bridge(&self.db, account_id, pairing_id, &now_iso()).await? {
-            Ok(())
-        } else {
-            Err(EngineError::not_found("bridge not found"))
+    /// Rename one of the account's connected bridges: trimmed, 1 to 64
+    /// printable characters. Someone else's bridge, or a disconnected one, is
+    /// not found.
+    pub async fn rename_bridge(
+        &self,
+        account_id: &str,
+        pairing_id: &str,
+        label: &str,
+    ) -> EngineResult<BridgeRow> {
+        let label = clean_label(label)?;
+        if !bridges::rename_bridge(&self.db, account_id, pairing_id, &label).await? {
+            return Err(EngineError::not_found("bridge not found"));
         }
+        bridges::get_bridge(&self.db, pairing_id)
+            .await?
+            .ok_or_else(|| EngineError::not_found("bridge not found"))
+    }
+
+    /// Revoke a bridge. The browser then rotates the shared key, so what the
+    /// bridge already holds opens nothing written after. `origin` is the
+    /// revoking tab's client id, as for an approval.
+    pub async fn revoke_bridge(
+        &self,
+        account_id: &str,
+        pairing_id: &str,
+        origin: Option<&str>,
+    ) -> EngineResult<()> {
+        let now = now_iso();
+        let mut tx = self.begin().await?;
+        if !bridges::revoke_bridge(&mut *tx, account_id, pairing_id, &now).await? {
+            return Err(EngineError::not_found("bridge not found"));
+        }
+        let event = bridge_event("bridge.disconnected", pairing_id, origin)?;
+        let event_id =
+            superstow_db::events::insert(&mut *tx, account_id, "bridge.disconnected", &event, &now)
+                .await?;
+        tx.commit().await.map_err(DbError::from)?;
+        self.emit_committed(account_id, vec![(event_id, event)])
+            .await;
+        Ok(())
     }
 
     /// Check a bridge's token. Returns the bridge, or not-authenticated for a
-    /// token that is malformed, unknown, revoked or wrong.
-    pub async fn authenticate_bridge(&self, token: &str) -> EngineResult<BridgeRow> {
+    /// token that is malformed, unknown, revoked or wrong. `client_version` is
+    /// the version the bridge reported, recorded with its last use; `None`
+    /// keeps the one recorded before.
+    pub async fn authenticate_bridge(
+        &self,
+        token: &str,
+        client_version: Option<&str>,
+    ) -> EngineResult<BridgeRow> {
         let denied = || EngineError::not_authenticated("bridge token not accepted");
         let (pairing_id, _) = token.split_once('.').ok_or_else(denied)?;
         let bridge = bridges::get_bridge(&self.db, pairing_id)
@@ -306,7 +365,13 @@ impl Engine {
             return Err(denied());
         }
         // Best effort: a failed "last used" stamp must not refuse the call.
-        let _ = superstow_db::pairings::touch_last_used(&self.db, pairing_id, &now_iso()).await;
+        let _ = superstow_db::pairings::touch_last_used(
+            &self.db,
+            pairing_id,
+            &now_iso(),
+            client_version,
+        )
+        .await;
         Ok(bridge)
     }
 
@@ -319,9 +384,19 @@ impl Engine {
         account_id: &str,
         note_id: &str,
     ) -> EngineResult<SharedHeadRow> {
-        bridges::shared_head(&self.db, account_id, note_id)
+        self.bridge_find_shared_head(account_id, note_id)
             .await?
             .ok_or_else(|| EngineError::not_found("note not found"))
+    }
+
+    /// As `bridge_shared_head`, with a note the bridge may not read as `None`,
+    /// for a caller reading several that leaves such notes out.
+    pub async fn bridge_find_shared_head(
+        &self,
+        account_id: &str,
+        note_id: &str,
+    ) -> EngineResult<Option<SharedHeadRow>> {
+        Ok(bridges::shared_head(&self.db, account_id, note_id).await?)
     }
 
     /// The key version and sealed metadata of those of `proposal_ids` that are
@@ -381,11 +456,18 @@ pub struct BridgeApplyInput {
     pub snapshot_id: String,
     /// The new body, sealed under the snapshot AD.
     pub payload: String,
-    /// New notes only: the note's id and its sealed metadata.
+    /// New notes only: the note's id.
     #[serde(default)]
     pub note_id: Option<String>,
+    /// The note's sealed metadata: a new note's, or an edit's that changes the
+    /// note's frontmatter along with its body.
     #[serde(default)]
     pub note_meta: Option<String>,
+    /// An edit's `note_meta` only: the metadata version it replaces. Any other
+    /// version means the note changed since the bridge read it, and nothing
+    /// lands.
+    #[serde(default)]
+    pub meta_version: Option<i64>,
 }
 
 /// What became of a bridge's proposal.
@@ -449,6 +531,13 @@ impl Engine {
                     .ok_or_else(|| EngineError::invalid_input("a new note needs apply.note_id"))?;
                 crate::validation::validate_client_id(id, "note_id")?;
                 crate::sealed::validate_meta(apply.note_meta.as_deref().unwrap_or(""))?;
+            } else if let Some(meta) = &apply.note_meta {
+                crate::sealed::validate_meta(meta)?;
+                if apply.meta_version.is_none() {
+                    return Err(EngineError::invalid_input(
+                        "an edit's apply.note_meta needs the apply.meta_version it replaces",
+                    ));
+                }
             }
         }
 
@@ -468,7 +557,9 @@ impl Engine {
         let mut tx = self.begin().await?;
         let incoming = (input.body.len()
             + input.meta.len()
-            + input.apply.as_ref().map_or(0, |a| a.payload.len())) as i64;
+            + input.apply.as_ref().map_or(0, |a| {
+                a.payload.len() + a.note_meta.as_ref().map_or(0, String::len)
+            })) as i64;
         self.check_storage(&mut tx, account_id, incoming).await?;
         let version = bridges::shared_key_version(&mut *tx, account_id).await?;
         if input.seal_key != version {
@@ -517,7 +608,28 @@ impl Engine {
                         snapshots::get_latest_for_note(&mut *tx, &note.note_id, account_id).await?;
                     let fresh = head.as_ref().map(|h| h.snapshot_id.as_str())
                         == input.base_snapshot_id.as_deref();
-                    if fresh {
+                    // The new record lands first, and only over the version the
+                    // bridge read: if the person changed the note since, neither
+                    // it nor the body lands, and the edit waits for review.
+                    let record_landed = match (&apply.note_meta, apply.meta_version) {
+                        (Some(meta), Some(expected)) if fresh => sealed::update_note(
+                            &mut *tx,
+                            account_id,
+                            &note.note_id,
+                            expected,
+                            &NoteChange {
+                                meta: Some(meta),
+                                access: None,
+                                trashed: None,
+                                seal_key: None,
+                            },
+                            &now,
+                        )
+                        .await?
+                        .is_some(),
+                        _ => true,
+                    };
+                    if fresh && record_landed {
                         snapshots::insert(
                             &mut *tx,
                             &SnapshotRow {
@@ -644,8 +756,11 @@ impl Engine {
         };
         // Ids only: listeners re-read the queue. The proposal's contents are
         // sealed, and the event ring is not the place to keep even those.
+        // `bridge_id` says a bridge did this, and which: the app's notices
+        // name it. A person's own accept or undo carries none.
         let payload = serde_json::to_string(&serde_json::json!({
             "type": event_type,
+            "bridge_id": bridge.pairing_id,
             "proposal": { "proposal_id": row.proposal_id, "status": row.status },
         }))?;
         let event_id =
@@ -675,4 +790,15 @@ impl Engine {
             note_id: created_note,
         })
     }
+}
+
+/// A `bridge.connected` or `bridge.disconnected` event: the bridge's id and
+/// nothing else, for the app's notices to name it by. `origin`, when the
+/// change came from a tab, keeps that tab from being told of its own act.
+fn bridge_event(kind: &str, bridge_id: &str, origin: Option<&str>) -> EngineResult<String> {
+    let mut event = serde_json::json!({ "type": kind, "bridge_id": bridge_id });
+    if let Some(origin) = origin {
+        event["origin"] = serde_json::json!(origin);
+    }
+    Ok(serde_json::to_string(&event)?)
 }

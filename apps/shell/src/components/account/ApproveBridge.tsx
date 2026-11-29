@@ -1,11 +1,12 @@
 import { A, useSearchParams } from "@solidjs/router";
-import { createSignal, Match, Show, Switch } from "solid-js";
+import { createSignal, Match, onMount, Show, Switch } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { Input } from "@/components/primitives/Input";
 import { PageHeader } from "@/components/primitives/PageHeader";
 import type { Bridge, BridgeRequest } from "@/lib/api/types";
 import { approvalSecretFor, forgetApprovalSecret, parseApprovalCode } from "@/lib/bridge-approval";
+import { BRIDGE_LABEL_MAX, bridgeLabelProblem, cleanBridgeLabel } from "@/lib/bridges/label";
 import { relativeTime } from "@/lib/format/datetime";
 import { transport } from "@/lib/transport";
 
@@ -37,6 +38,9 @@ type Stage =
  * (taken out of the address before this page starts), or from the whole code the
  * person types. Only the fingerprint is ever looked up. Without the secret nothing
  * is approved.
+ *
+ * The person names the bridge here, starting from the label it asked with, and
+ * it is listed under that name.
  */
 export function ApproveBridge() {
   const [params] = useSearchParams();
@@ -44,6 +48,9 @@ export function ApproveBridge() {
   const [code, setCode] = createSignal(initial);
   const [confirmation, setConfirmation] = createSignal("");
   const [stage, setStage] = createSignal<Stage>({ kind: "enter" });
+  // What the bridge will be listed as: the label it asked with, until changed.
+  const [name, setName] = createSignal("");
+  const nameProblem = () => bridgeLabelProblem(name());
   // Still the code the link supplied, so the person has not typed it.
   const fromLink = () => initial !== "" && plain(code()) === plain(initial);
   // For the request on screen. Never in a stage: a stage's text can reach the page.
@@ -75,6 +82,7 @@ export function ApproveBridge() {
     setStage({ kind: "looking" });
     try {
       const request = await transport.bridges.find(parsed.fingerprint);
+      if (request) setName(request.label);
       setStage(request ? { kind: "found", request } : { kind: "missing" });
     } catch (err) {
       setStage({ kind: "failed", message: err instanceof Error ? err.message : String(err) });
@@ -82,9 +90,11 @@ export function ApproveBridge() {
   }
 
   async function approve(request: BridgeRequest) {
+    const label = cleanBridgeLabel(name());
+    if (label === null) return;
     setStage({ kind: "approving", request });
     try {
-      const bridge = await transport.bridges.approve(request, approvalSecret ?? "");
+      const bridge = await transport.bridges.approve(request, approvalSecret ?? "", label);
       forgetApprovalSecret();
       setStage({ kind: "approved", bridge });
     } catch (err) {
@@ -112,6 +122,11 @@ export function ApproveBridge() {
     return s.kind === "denied" ? s : null;
   };
 
+  const approved = (): Bridge | null => {
+    const s = stage();
+    return s.kind === "approved" ? s.bridge : null;
+  };
+
   const pending = (): BridgeRequest | null => {
     const s = stage();
     return s.kind === "found" || s.kind === "approving" ? s.request : null;
@@ -125,59 +140,74 @@ export function ApproveBridge() {
         description="A bridge lets an AI agent read the notes you share and propose changes to them. It runs on your own computer."
       />
       <Card elevation="flat">
-        <form
-          class="flex items-end gap-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void look();
-          }}
-        >
-          <div class="flex flex-col gap-2 flex-1">
-            <label for="bridge-code" class="font-sans text-caption text-fg-tertiary">
-              The whole code the bridge shows
-            </label>
-            <Input
-              value={code()}
-              onInput={(e) => setCode(e.currentTarget.value)}
-              placeholder="XXXXX-XXXXX-XXXX-XXXX-XXXX-XXXX"
-              autocomplete="off"
-              spellcheck={false}
-              mono
-              class="tracking-widest uppercase"
-              id="bridge-code"
-              data-testid="bridge-code"
-            />
-          </div>
-          <Show when={fromLink()}>
-            <div class="flex flex-col gap-2 w-28">
-              <label for="bridge-code-confirm" class="font-sans text-caption text-fg-tertiary">
-                Its last five
+        {/* Once approved there is nothing left to type: the form goes, so the page
+            reads as done rather than as waiting for another code. */}
+        <Show when={!approved()}>
+          <form
+            class={fromLink() ? "flex flex-col gap-4" : "flex items-end gap-3"}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void look();
+            }}
+          >
+            <div class="flex flex-col gap-2 flex-1">
+              <label for="bridge-code" class="font-sans text-caption text-fg-tertiary">
+                {fromLink() ? "Code from the link" : "The whole code the bridge shows"}
               </label>
               <Input
-                value={confirmation()}
-                onInput={(e) => setConfirmation(e.currentTarget.value)}
-                placeholder="XXXXX"
+                value={code()}
+                onInput={(e) => setCode(e.currentTarget.value)}
+                placeholder={fromLink() ? "XXXXX-XXXXX" : "XXXXX-XXXXX-XXXX-XXXX-XXXX-XXXX"}
                 autocomplete="off"
                 spellcheck={false}
                 mono
                 class="tracking-widest uppercase"
-                id="bridge-code-confirm"
-                data-testid="bridge-code-confirm"
+                id="bridge-code"
+                data-testid="bridge-code"
               />
             </div>
-          </Show>
-          <Button type="submit" variant="secondary" disabled={stage().kind === "looking"}>
-            Find
-          </Button>
-        </form>
-        <Show when={fromLink()}>
-          <p class="font-sans text-caption text-fg-tertiary mt-3 mb-0 max-w-prose">
-            This code came from a link. Type the last five characters of the short code your own
-            bridge printed. If you did not start a bridge, close this page.
-          </p>
+            <Show when={fromLink()}>
+              <div class="flex flex-col gap-2">
+                <label for="bridge-code-confirm" class="font-sans text-caption text-fg-tertiary">
+                  Last five characters of the short code your bridge printed
+                </label>
+                <Input
+                  value={confirmation()}
+                  onInput={(e) => setConfirmation(e.currentTarget.value)}
+                  placeholder="XXXXX"
+                  autocomplete="off"
+                  spellcheck={false}
+                  mono
+                  class="tracking-widest uppercase max-w-[8rem]"
+                  aria-describedby="bridge-code-confirm-hint"
+                  id="bridge-code-confirm"
+                  data-testid="bridge-code-confirm"
+                />
+                <span
+                  id="bridge-code-confirm-hint"
+                  class="font-sans text-caption text-fg-secondary max-w-prose"
+                >
+                  Anyone can send a link, so check this one against your own bridge. If you did not
+                  start a bridge, close this page.
+                </span>
+              </div>
+            </Show>
+            <Button
+              type="submit"
+              variant="secondary"
+              class={fromLink() ? "self-start" : ""}
+              disabled={stage().kind === "looking"}
+            >
+              Find
+            </Button>
+          </form>
         </Show>
 
-        <div class="mt-6" aria-live="polite">
+        {/* Outside the live region: focus moves to its heading, which announces it,
+            and inside it a screen reader would read it a second time. */}
+        <Show when={approved()}>{(bridge) => <Connected bridge={bridge()} />}</Show>
+
+        <div class={approved() ? "" : "mt-6"} aria-live="polite">
           <Switch>
             <Match when={stage().kind === "looking"}>
               <p class="font-sans text-caption text-fg-tertiary m-0">Looking…</p>
@@ -218,6 +248,43 @@ export function ApproveBridge() {
                       it.
                     </p>
                   </Show>
+                  <div class="flex flex-col gap-2">
+                    <label for="bridge-name" class="font-sans text-caption text-fg-tertiary">
+                      Name it
+                    </label>
+                    <Input
+                      value={name()}
+                      onInput={(e) => setName(e.currentTarget.value)}
+                      maxLength={BRIDGE_LABEL_MAX * 2}
+                      autocomplete="off"
+                      invalid={nameProblem() !== null}
+                      aria-invalid={nameProblem() !== null}
+                      aria-describedby={
+                        nameProblem() === null ? "bridge-name-hint" : "bridge-name-problem"
+                      }
+                      disabled={stage().kind === "approving"}
+                      id="bridge-name"
+                      data-testid="bridge-name"
+                    />
+                    <Show
+                      when={nameProblem()}
+                      fallback={
+                        <span id="bridge-name-hint" class="font-sans text-caption text-fg-tertiary">
+                          How it is listed in Settings. You can rename it there later.
+                        </span>
+                      }
+                    >
+                      {(problem) => (
+                        <span
+                          id="bridge-name-problem"
+                          class="font-sans text-caption text-danger"
+                          data-testid="bridge-name-problem"
+                        >
+                          {problem()}
+                        </span>
+                      )}
+                    </Show>
+                  </div>
                   <p class="font-sans text-caption text-fg-secondary m-0 max-w-prose">
                     Approve only if this code matches the one your bridge shows. It will be able to
                     read the notes and folders you share with agents, and propose changes. Your
@@ -227,7 +294,7 @@ export function ApproveBridge() {
                   <div class="flex gap-3">
                     <Button
                       variant="primary"
-                      disabled={stage().kind === "approving"}
+                      disabled={stage().kind === "approving" || cleanBridgeLabel(name()) === null}
                       onClick={() => void approve(request())}
                     >
                       {stage().kind === "approving" ? "Approving…" : "Approve"}
@@ -242,14 +309,6 @@ export function ApproveBridge() {
                   </div>
                 </div>
               )}
-            </Match>
-            <Match when={stage().kind === "approved"}>
-              <p class="font-sans text-ui text-fg m-0" data-testid="bridge-approved">
-                Approved. Go back to your agent and ask again.{" "}
-                <A href="/settings" class="text-fg-secondary">
-                  Your bridges
-                </A>
-              </p>
             </Match>
             <Match when={denied()}>
               {(denial) => (
@@ -270,6 +329,39 @@ export function ApproveBridge() {
           </Switch>
         </div>
       </Card>
+    </div>
+  );
+}
+
+/**
+ * What the page says once a bridge is approved: that it is connected, under the
+ * name it is listed by, and what to do next. Focus comes here, since the button
+ * that was pressed has gone.
+ */
+function Connected(props: { readonly bridge: Bridge }) {
+  let heading: HTMLHeadingElement | undefined;
+  onMount(() => heading?.focus());
+  return (
+    <div class="flex flex-col gap-3" data-testid="bridge-approved">
+      <h2
+        ref={heading}
+        tabIndex={-1}
+        class="m-0 font-sans font-medium text-body text-fg outline-none flex items-center gap-2"
+      >
+        <span class="i-iconoir-check w-4 h-4 text-success shrink-0" aria-hidden="true" />
+        Bridge connected
+      </h2>
+      <p class="m-0 font-sans text-ui text-fg max-w-prose break-words">
+        "{props.bridge.label}" is connected. Go back to your agent and ask it again: it can now read
+        the notes and folders you share with agents, and propose changes to them.
+      </p>
+      <p class="m-0 font-sans text-caption text-fg-secondary max-w-prose">
+        You can rename or disconnect it in{" "}
+        <A href="/settings#bridges" class="text-fg">
+          Settings, Bridges
+        </A>
+        .
+      </p>
     </div>
   );
 }

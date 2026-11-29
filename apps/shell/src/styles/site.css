@@ -182,3 +182,16 @@
   margin-bottom: 0.5em;
   white-space: nowrap;
 }
+
+/* Pricing questions: the arrow on the right is the only disclosure mark.
+   Browsers draw their own triangle on a summary (a ::marker, or Safari's
+   ::-webkit-details-marker); hide both. */
+.site-faq > summary {
+  list-style: none;
+}
+.site-faq > summary::marker {
+  content: "";
+}
+.site-faq > summary::-webkit-details-marker {
+  display: none;
+}

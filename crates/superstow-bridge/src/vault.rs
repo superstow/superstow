@@ -5,7 +5,8 @@
 //! bodies, and seals what the agent proposes. Private notes never reach it,
 //! and would not open if they did.
 
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -17,7 +18,8 @@ use superstow_crypto::{
 };
 use zeroize::Zeroizing;
 
-use crate::api::{ApiError, Client};
+use crate::api::{ApiError, Client, SharedSnapshot, HEADS_PER_REQUEST};
+use crate::frontmatter::{self, Change};
 
 /// How long a listing is trusted before it is fetched again. An agent's tool
 /// calls come in bursts; this keeps a burst to one listing without letting a
@@ -49,8 +51,32 @@ pub enum VaultError {
     OlderKey,
     #[error("no shared note matches {0}")]
     NoSuchNote(String),
+    /// One note's head will not open with the shared key this bridge holds.
+    /// Not a rotation (that names a newer key): just this note, so nothing is
+    /// reopened over it.
+    #[error(
+        "the shared note {0} could not be opened on this bridge; it may be changing in the \
+         browser. Try again shortly."
+    )]
+    Unreadable(String),
     #[error("{0}")]
     Invalid(String),
+}
+
+/// What an agent reads for a new note proposed where it may not go: the same
+/// for every such place, so it never tells a private folder it can see from a
+/// place the person has not shared. One proposed into a private folder this
+/// bridge cannot see queues, and the browser declines it.
+pub const PROPOSAL_REFUSED: &str = "You can only propose new notes inside folders the user \
+    shared with you. Ask them to share a folder, or to allow proposals at the root in \
+    Settings > Agent access.";
+
+/// What a batch of bodies came to.
+pub struct Bodies {
+    /// The bodies read, by note id.
+    pub texts: HashMap<String, String>,
+    /// The notes whose head would not open, so were not read.
+    pub unreadable: HashSet<String>,
 }
 
 /// A wrap with no tag or a bad one. The log says what happened and which version
@@ -70,6 +96,26 @@ pub struct Note {
     pub path: Option<String>,
     pub frontmatter: Map<String, Value>,
     pub access: String,
+    /// The version of the record listed, for a write that replaces it.
+    pub meta_version: i64,
+    /// The whole record as opened, fields this bridge does not read included,
+    /// so a write that changes its frontmatter keeps the rest as it was.
+    record: Map<String, Value>,
+}
+
+#[cfg(test)]
+impl Note {
+    /// A listed note with empty frontmatter, for tests outside this module.
+    pub(crate) fn listed(note_id: &str, path: Option<&str>, access: &str) -> Self {
+        Self {
+            note_id: note_id.to_string(),
+            path: path.map(str::to_string),
+            frontmatter: Map::new(),
+            access: access.to_string(),
+            meta_version: 0,
+            record: Map::new(),
+        }
+    }
 }
 
 /// As strict as the browser's `decodeMeta`: every field must be there, `null`
@@ -116,11 +162,30 @@ pub struct Vault {
     /// The highest key any listed row is sealed under, opened or not.
     newest_listed: u32,
     listed_at: Option<Instant>,
+    /// Each listed note's head as the listing named it, by note id: `None`
+    /// for a note listed with no body yet. A note the listing said nothing
+    /// about (an older server) is not here at all.
+    heads: HashMap<String, Option<String>>,
     rules: Vec<Rule>,
+    /// Whether the person blocks new notes where no rule covers the path, as
+    /// the rules last read said. Missing means allowed.
+    root_blocked: bool,
+    /// Whether the rules last read can be gone on: not an older copy served
+    /// again, which may leave out a folder the person has shared since.
+    rules_known: bool,
     rules_at: Option<Instant>,
     /// The highest rules version opened, here or by an earlier run.
     rules_floor: u32,
+    /// Bodies read, by note id: the snapshot each was read at, and its text.
     bodies: HashMap<String, (String, String)>,
+    /// The frontmatter each note's last read showed the agent, with the head
+    /// it read: what an edit's frontmatter is compared with, to tell which
+    /// keys the agent changed.
+    reads: HashMap<String, (String, Map<String, Value>)>,
+    /// The newest bridge release, as the session named it.
+    latest_bridge_version: Option<String>,
+    /// What this bridge is called in superstow, as the session named it.
+    label: Option<String>,
 }
 
 impl Vault {
@@ -175,11 +240,27 @@ impl Vault {
             notes: Vec::new(),
             newest_listed: 0,
             listed_at: None,
+            heads: HashMap::new(),
             rules: Vec::new(),
+            root_blocked: false,
+            rules_known: true,
             rules_at: None,
             rules_floor: 0,
             bodies: HashMap::new(),
+            reads: HashMap::new(),
+            latest_bridge_version: session.latest_bridge_version,
+            label: session.label,
         })
+    }
+
+    /// The newest bridge release the server named, if it named one.
+    pub fn latest_bridge_version(&self) -> Option<&str> {
+        self.latest_bridge_version.as_deref()
+    }
+
+    /// What this bridge is called in superstow, if the server said.
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
     }
 
     /// Start from the highest rules version an earlier run opened.
@@ -218,6 +299,7 @@ impl Vault {
             let rows = self.client.notes()?;
             self.newest_listed = rows.iter().map(|r| r.seal_key).max().unwrap_or(0);
             let mut notes = Vec::with_capacity(rows.len());
+            let mut heads = HashMap::with_capacity(rows.len());
             for row in rows {
                 if row.seal_key != self.version {
                     continue;
@@ -229,21 +311,32 @@ impl Vault {
                 else {
                     continue;
                 };
-                let Ok(record) = serde_json::from_slice::<MetaRecord>(&plain) else {
+                let Ok(Value::Object(whole)) = serde_json::from_slice::<Value>(&plain) else {
+                    continue;
+                };
+                let Ok(record) = MetaRecord::deserialize(&Value::Object(whole.clone())) else {
                     continue;
                 };
                 if record.v != 1 {
                     continue;
+                }
+                if let Some(head) = row.head_snapshot_id {
+                    heads.insert(row.note_id.clone(), head);
                 }
                 notes.push(Note {
                     note_id: row.note_id,
                     path: record.path,
                     frontmatter: record.frontmatter,
                     access: row.access,
+                    meta_version: row.meta_version,
+                    record: whole,
                 });
             }
-            notes.sort_by(|a, b| a.path.cmp(&b.path));
+            // By path, then id: a total order, so a list or search cursor
+            // (the last note a page returned) marks one place in it.
+            notes.sort_by(|a, b| (&a.path, &a.note_id).cmp(&(&b.path, &b.note_id)));
             self.notes = notes;
+            self.heads = heads;
             self.listed_at = Some(Instant::now());
         }
         Ok(&self.notes)
@@ -270,13 +363,141 @@ impl Vault {
             .ok_or_else(|| VaultError::NoSuchNote(wanted.to_string()))
     }
 
-    /// A note's current body, from cache when its head has not moved.
+    /// What a fresh listing says of a note's head: `Some(Some(id))` its head,
+    /// `Some(None)` no body yet. `None` when the listing is stale (it vouches
+    /// for nothing: the head may have moved) or said nothing of it.
+    fn listed_head(&self, note_id: &str) -> Option<&Option<String>> {
+        let fresh = self.listed_at.is_some_and(|t| t.elapsed() <= LIST_TTL);
+        self.heads.get(note_id).filter(|_| fresh)
+    }
+
+    /// The body held for a note, if it was read at the head a fresh listing
+    /// names.
+    ///
+    /// Served from memory, it skips the server's access check. So for up to
+    /// `LIST_TTL` after a listing, a note whose sharing was just revoked can
+    /// still be read here. Accepted: the bridge already holds that text, read
+    /// while it was shared, and the window is the listing's own, during which
+    /// the note is listed (and searched) as shared anyway. The next listing
+    /// drops it.
+    fn held_at_head(&self, note_id: &str) -> Option<Body> {
+        let head = self.listed_head(note_id)?.as_ref()?;
+        let (id, text) = self.bodies.get(note_id).filter(|(id, _)| id == head)?;
+        Some(Body {
+            snapshot_id: id.clone(),
+            text: text.clone(),
+        })
+    }
+
+    /// Read a note for the agent: its metadata and current body. The
+    /// frontmatter shown is kept with the head read, as the base an edit's
+    /// frontmatter is compared with.
+    pub fn read(&mut self, id_or_path: &str) -> Result<(Note, Body), VaultError> {
+        let note = self.find(id_or_path)?;
+        let body = self.body(&note.note_id)?;
+        self.reads.insert(
+            note.note_id.clone(),
+            (body.snapshot_id.clone(), note.frontmatter.clone()),
+        );
+        Ok((note, body))
+    }
+
+    /// A note's current body: held, when the listing names the head it was
+    /// read at; otherwise fetched, and opened unless its head has not moved.
     pub fn body(&mut self, note_id: &str) -> Result<Body, VaultError> {
+        if let Some(held) = self.held_at_head(note_id) {
+            return Ok(held);
+        }
         let snap = match self.client.snapshot(note_id) {
             Ok(s) => s,
             Err(ApiError::NotFound) => return Err(VaultError::NoSuchNote(note_id.to_string())),
             Err(e) => return Err(e.into()),
         };
+        self.keep(note_id, snap)
+    }
+
+    /// The current bodies of `note_ids`: those held at the listed head from
+    /// memory, the rest read [`HEADS_PER_REQUEST`] to a request.
+    ///
+    /// A note gone since the listing, or listed with no body, is left out, as
+    /// the per-note read answers for it. A note whose head will not open is
+    /// named in `unreadable` and passed over. A head under a newer key (the
+    /// key moved on) and any failure of the request itself are returned, so a
+    /// caller never mistakes notes it could not read for notes without a match.
+    pub fn bodies(&mut self, note_ids: &[&str]) -> Result<Bodies, VaultError> {
+        let mut out = Bodies {
+            texts: HashMap::with_capacity(note_ids.len()),
+            unreadable: HashSet::new(),
+        };
+        let mut wanted = Vec::new();
+        for &id in note_ids {
+            if let Some(held) = self.held_at_head(id) {
+                out.texts.insert(id.to_string(), held.text);
+            } else if self.listed_head(id) != Some(&None) {
+                wanted.push(id);
+            }
+        }
+        for chunk in wanted.chunks(HEADS_PER_REQUEST) {
+            let mut pending: HashSet<&str> = chunk.iter().copied().collect();
+            while !pending.is_empty() {
+                let asked: Vec<&str> = chunk
+                    .iter()
+                    .copied()
+                    .filter(|id| pending.contains(id))
+                    .collect();
+                let got = self.client.heads(&asked).map_err(|e| match e {
+                    // No such route: a server older than this bridge. It answers
+                    // 405, as its per-note GET route matches the path.
+                    ApiError::NotFound | ApiError::Server { status: 405, .. } => {
+                        VaultError::Invalid(
+                            "this superstow server is older than this bridge and cannot search; \
+                         update the server"
+                                .into(),
+                        )
+                    }
+                    e => e.into(),
+                })?;
+                for snap in got.heads {
+                    // Only what was asked for. The id is bound into what the
+                    // head was sealed with, so another note's head would not
+                    // open under it anyway.
+                    let Some(&id) = pending.get(snap.note_id.as_str()) else {
+                        continue;
+                    };
+                    match self.keep(id, snap) {
+                        Ok(body) => {
+                            out.texts.insert(id.to_string(), body.text);
+                        }
+                        Err(VaultError::Unreadable(_)) => {
+                            out.unreadable.insert(id.to_string());
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+                let rest: HashSet<&str> = got
+                    .remaining
+                    .iter()
+                    .filter_map(|r| pending.get(r.as_str()).copied())
+                    .collect();
+                // Each answer must get further, or a server could keep this
+                // bridge asking forever.
+                if rest.len() >= pending.len() {
+                    return Err(ApiError::BadResponse.into());
+                }
+                pending = rest;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Forget when the listing was fetched, so the next call fetches it.
+    #[cfg(test)]
+    pub(crate) fn expire_listing(&mut self) {
+        self.listed_at = None;
+    }
+
+    /// Open a head the server sent for `note_id` and hold its body.
+    fn keep(&mut self, note_id: &str, snap: SharedSnapshot) -> Result<Body, VaultError> {
         if let Some((id, text)) = self.bodies.get(note_id) {
             if *id == snap.snapshot_id {
                 return Ok(Body {
@@ -285,15 +506,22 @@ impl Vault {
                 });
             }
         }
-        if snap.seal_key != self.version {
+        // A newer key means the key moved on since this session opened: the
+        // caller reopens. An older one, or a head that will not open, is this
+        // note alone, and reopening would change nothing.
+        if snap.seal_key > self.version {
             return Err(VaultError::KeyUnopenable);
+        }
+        let unreadable = || VaultError::Unreadable(note_id.to_string());
+        if snap.seal_key != self.version {
+            return Err(unreadable());
         }
         let plain = decrypt_envelope(
             &snap.ciphertext,
             &self.key,
             &ad_for_snapshot(note_id, &snap.snapshot_id),
         )
-        .map_err(|_| VaultError::KeyUnopenable)?;
+        .map_err(|_| unreadable())?;
         let text = String::from_utf8_lossy(&plain).into_owned();
         self.bodies.insert(
             note_id.to_string(),
@@ -310,6 +538,8 @@ impl Vault {
     fn rules(&mut self) -> Result<&[Rule], VaultError> {
         let stale = self.rules_at.is_none_or(|t| t.elapsed() > LIST_TTL);
         if stale {
+            self.root_blocked = false;
+            self.rules_known = true;
             self.rules = match self.client.shared_rules()? {
                 None => Vec::new(),
                 Some(doc) => {
@@ -330,10 +560,12 @@ impl Vault {
                             "superstow-bridge: the server sent older sharing rules (version \
                              {version}) than this bridge has read; sending everything for review"
                         );
+                        self.rules_known = false;
                         Vec::new()
                     } else {
                         self.rules_floor = version;
                         let parsed: Value = serde_json::from_slice(&plain).unwrap_or(Value::Null);
+                        self.root_blocked = parsed["root_proposals"] == "block";
                         serde_json::from_value(parsed["rules"].clone()).unwrap_or_default()
                     }
                 }
@@ -343,17 +575,52 @@ impl Vault {
         Ok(&self.rules)
     }
 
-    /// The level the browser's rules give `path`, read fresh: it decides
-    /// whether a new note lands unreviewed, and a cached copy could still
-    /// trust a folder the person has just taken off trusted. With no covering
-    /// rule, private.
+    /// The rules' folder levels, for an overview of the shared folders. Read
+    /// on the listing's schedule: it decides nothing about where a write lands.
+    pub fn folder_levels(&mut self) -> Result<FolderLevels, VaultError> {
+        Ok(FolderLevels(
+            self.rules()?
+                .iter()
+                .filter(|r| r.kind != "file")
+                .cloned()
+                .collect(),
+        ))
+    }
+
+    /// The level the browser's rules give `path`, read fresh as `placement`
+    /// reads them: a cached copy could still trust a folder the person has
+    /// just taken off trusted. With no covering rule, private.
+    #[cfg(test)]
     pub fn level_at(&mut self, path: &str) -> Result<String, VaultError> {
         self.rules_at = None;
         Ok(resolve(path, self.rules()?))
     }
 
+    /// Where a new note at `path` would go, on the rules read fresh. A private
+    /// rule this bridge can see refuses it, and so does a place no rule covers
+    /// while the person blocks those. Private folders outside the shared ones
+    /// are never in the rules a bridge holds: a note proposed into one queues,
+    /// and the browser declines it.
+    fn placement(&mut self, path: &str) -> Result<Placement, VaultError> {
+        self.rules_at = None;
+        self.rules()?;
+        if !self.rules_known {
+            return Ok(Placement::Review);
+        }
+        match covering(path, &self.rules) {
+            None if self.root_blocked => Err(VaultError::Invalid(PROPOSAL_REFUSED.into())),
+            None => Ok(Placement::Unshared),
+            Some(rule) => match openness(&rule.access) {
+                2 => Ok(Placement::Trusted),
+                1 => Ok(Placement::Review),
+                _ => Err(VaultError::Invalid(PROPOSAL_REFUSED.into())),
+            },
+        }
+    }
+
     /// Propose a new note. Lands at once (as a trusted note) when the rules put
-    /// its path in a trusted folder; otherwise it waits for review.
+    /// its path in a trusted folder; otherwise it waits for review, unless
+    /// `placement` refuses the place.
     pub fn propose_note(
         &mut self,
         path: &str,
@@ -363,7 +630,24 @@ impl Vault {
         provenance: &Provenance,
     ) -> Result<Value, VaultError> {
         check_path(path)?;
+        check_name(path)?;
         self.check_key_current()?;
+        // Compared ignoring case, as links match a path. Only the notes this
+        // bridge can see: a clash with a private one is mended by the browser.
+        let wanted = path.to_lowercase();
+        let taken = self.notes()?.iter().any(|n| {
+            n.path
+                .as_deref()
+                .is_some_and(|p| p.to_lowercase() == wanted)
+        });
+        if taken {
+            return Err(VaultError::Invalid(format!(
+                "A note named \"{}\" is already there. Pick another path, or read that note \
+                 and propose an edit to it.",
+                leaf_name(path)
+            )));
+        }
+        let placement = self.placement(path)?;
         let proposal_id = new_proposal_id();
         let mut request = self.proposal(
             &proposal_id,
@@ -372,10 +656,11 @@ impl Vault {
             body,
             path,
             &frontmatter,
+            &[],
             summary,
             provenance,
         )?;
-        if self.level_at(path)? == "trusted" {
+        if placement == Placement::Trusted {
             let note_id = new_note_id();
             let snapshot_id = uuid::Uuid::new_v4().to_string();
             request["apply"] = json!({
@@ -392,19 +677,50 @@ impl Vault {
             });
         }
         self.listed_at = None;
-        Ok(self.client.propose(&request)?)
+        let mut res = self.client.propose(&request)?;
+        if placement == Placement::Unshared {
+            res["outside_shared"] = json!(true);
+        }
+        Ok(res)
     }
 
     /// Propose a replacement body for a shared note, naming the head the agent
-    /// read. Lands at once on a trusted note if that head is still current.
+    /// read, and with `frontmatter` the whole new map. Lands at once on a
+    /// trusted note if that head is still current and no key the agent changed
+    /// has changed since its read.
+    ///
+    /// Of `frontmatter`, only the keys that differ from the map the agent's
+    /// read showed are a change: those are sealed for the browser, and applied
+    /// onto the note's frontmatter as it is now. Leaving it out changes none.
     pub fn propose_edit(
         &mut self,
         note: &Note,
         base_snapshot_id: &str,
         body: &str,
+        frontmatter: Option<&Map<String, Value>>,
         summary: Option<&str>,
         provenance: &Provenance,
     ) -> Result<Value, VaultError> {
+        let changes = match frontmatter {
+            None => Vec::new(),
+            Some(next) => {
+                frontmatter::check(next).map_err(VaultError::Invalid)?;
+                let read = self
+                    .reads
+                    .get(&note.note_id)
+                    .filter(|(head, _)| head == base_snapshot_id)
+                    .map(|(_, fm)| fm)
+                    .ok_or_else(|| {
+                        VaultError::Invalid(
+                            "to change a note's frontmatter, read it with read_note first and pass \
+                             the snapshot_id that read returned as base_snapshot_id: the change is \
+                             worked out from the frontmatter that read showed"
+                                .into(),
+                        )
+                    })?;
+                frontmatter::changes(read, next)
+            }
+        };
         self.check_key_current()?;
         let proposal_id = new_proposal_id();
         let path = note.path.clone().unwrap_or_default();
@@ -415,11 +731,12 @@ impl Vault {
             body,
             &path,
             &note.frontmatter,
+            &changes,
             summary,
             provenance,
         )?;
         let rules = self.rules()?;
-        let direct = lands_directly(&note.access, note.path.as_deref(), rules);
+        let mut direct = lands_directly(&note.access, note.path.as_deref(), rules);
         let ruled = note
             .path
             .as_deref()
@@ -430,15 +747,50 @@ impl Vault {
                 note.note_id, note.access, ruled
             );
         }
+        // The record to land with the body, when the frontmatter changes: the
+        // note's as it is now, read fresh, with only the agent's keys changed.
+        let mut record = None;
+        let mut moved = Vec::new();
+        if direct && !changes.is_empty() {
+            self.listed_at = None;
+            self.check_key_current()?;
+            let now = self.find(&note.note_id)?;
+            match frontmatter::apply(&now.frontmatter, &changes) {
+                Ok(merged) => {
+                    let mut whole = now.record.clone();
+                    whole.insert("frontmatter".into(), Value::Object(merged));
+                    record = Some((whole, now.meta_version));
+                }
+                Err(keys) => {
+                    direct = false;
+                    moved = keys;
+                }
+            }
+        }
         if direct {
             let snapshot_id = uuid::Uuid::new_v4().to_string();
             request["apply"] = json!({
                 "snapshot_id": snapshot_id,
                 "payload": self.seal(body.as_bytes(), &ad_for_snapshot(&note.note_id, &snapshot_id))?,
             });
+            if let Some((whole, version)) = record {
+                request["apply"]["note_meta"] = json!(self.seal(
+                    &serde_json::to_vec(&whole).expect("serialises"),
+                    &ad_for_note_meta(&note.note_id),
+                )?);
+                request["apply"]["meta_version"] = json!(version);
+            }
         }
+        // A landed edit moves the head and may move the record, so the next
+        // read lists afresh rather than pairing the new body with the old
+        // frontmatter.
         self.bodies.remove(&note.note_id);
-        Ok(self.client.propose(&request)?)
+        self.listed_at = None;
+        let mut res = self.client.propose(&request)?;
+        if !moved.is_empty() {
+            res["frontmatter_moved"] = json!(moved);
+        }
+        Ok(res)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -450,16 +802,23 @@ impl Vault {
         body: &str,
         path: &str,
         frontmatter: &Map<String, Value>,
+        changes: &[Change],
         summary: Option<&str>,
         provenance: &Provenance,
     ) -> Result<Value, VaultError> {
         // The target and base travel readable for the server's checks, and
         // sealed here too: the browser accepts only if the two agree, so the
         // server cannot point this body at another note.
-        let meta = json!({
+        let mut meta = json!({
             "v": 1, "path": path, "frontmatter": frontmatter, "summary": summary,
             "target": target, "base": base,
         });
+        // An edit's frontmatter change, key by key, for the browser to show and
+        // apply. Left out when there is none, as an older bridge leaves it out:
+        // the `frontmatter` above is the note's as listed, never a change.
+        if !changes.is_empty() {
+            meta["frontmatter_changes"] = json!(changes);
+        }
         Ok(json!({
             "proposal_id": proposal_id,
             "target_note_id": target,
@@ -495,9 +854,34 @@ pub struct Provenance {
     pub session_id: Option<String>,
 }
 
-/// The nearest covering rule's level, as the browser resolves it: a folder
-/// rule covers its subtree, a note rule only its own path.
-fn resolve(path: &str, rules: &[Rule]) -> String {
+/// A level's place from most private to most open, as the browser orders
+/// them. Anything unknown counts as private, the safe end.
+fn openness(access: &str) -> u8 {
+    match access {
+        "shared" => 1,
+        "trusted" => 2,
+        _ => 0,
+    }
+}
+
+/// Where a new note would go, as the rules say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Placement {
+    /// A trusted folder: it lands at once.
+    Trusted,
+    /// It waits for review: a shared folder, or rules this bridge cannot go on.
+    Review,
+    /// No rule covers it, and the person allows that: it waits for review,
+    /// and once accepted it takes their default level for new notes (private
+    /// unless they chose another and have paid time).
+    Unshared,
+}
+
+/// The nearest covering rule, as the browser finds it: a folder rule covers
+/// its subtree, a note rule only its own path. When a folder rule and a note
+/// rule share the nearest key, the more private wins, whatever order they
+/// come in. None when no rule covers `path`.
+fn covering<'a>(path: &str, rules: &'a [Rule]) -> Option<&'a Rule> {
     rules
         .iter()
         .filter(|r| {
@@ -507,8 +891,48 @@ fn resolve(path: &str, rules: &[Rule]) -> String {
                 path == r.folder_path || path.starts_with(&format!("{}/", r.folder_path))
             }
         })
-        .max_by_key(|r| r.folder_path.len())
-        .map_or_else(|| "private".to_string(), |r| r.access.clone())
+        .min_by_key(|r| (Reverse(r.folder_path.len()), openness(&r.access)))
+}
+
+/// The nearest covering rule's level (see [`covering`]), or private with none.
+fn resolve(path: &str, rules: &[Rule]) -> String {
+    covering(path, rules).map_or_else(|| "private".to_string(), |r| r.access.clone())
+}
+
+/// The folder rules a bridge holds (note rules left out: they cover one note,
+/// not a folder), which give each folder its level as the browser does.
+pub struct FolderLevels(Vec<Rule>);
+
+impl FolderLevels {
+    /// The level the rules give the folder at `path`: the nearest covering
+    /// folder rule's, or private with none.
+    pub fn level(&self, path: &str) -> String {
+        resolve(path, &self.0)
+    }
+
+    /// The folders a rule shares or trusts. Private rules are left out: they
+    /// name folders an agent is not to know of.
+    pub fn open(&self) -> impl Iterator<Item = &str> {
+        self.0
+            .iter()
+            .filter(|r| r.access == "shared" || r.access == "trusted")
+            .map(|r| r.folder_path.as_str())
+    }
+
+    /// Folder rules from `(path, level)` pairs.
+    #[cfg(test)]
+    pub(crate) fn of(rules: &[(&str, &str)]) -> Self {
+        Self(
+            rules
+                .iter()
+                .map(|(path, access)| Rule {
+                    folder_path: (*path).into(),
+                    access: (*access).into(),
+                    kind: "folder".into(),
+                })
+                .collect(),
+        )
+    }
 }
 
 /// Whether an agent's edit may land without review: only when the server's
@@ -536,6 +960,22 @@ pub fn check_path(path: &str) -> Result<(), VaultError> {
         .any(|s| s.is_empty() || s == "." || s == "..")
     {
         return bad("must not have empty, . or .. segments");
+    }
+    Ok(())
+}
+
+/// A path's last segment: the note's name.
+fn leaf_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Refuse a note name holding link syntax, as the browser does: a name with
+/// one could never be linked to. Only the name is checked, not its folders.
+pub fn check_name(path: &str) -> Result<(), VaultError> {
+    if leaf_name(path).contains(['[', ']', '#', '|', '^']) {
+        return Err(VaultError::Invalid(
+            "A name can't contain [ ] # | or ^. They're used for links between notes.".into(),
+        ));
     }
     Ok(())
 }
@@ -929,6 +1369,391 @@ pub(crate) mod tests {
         crate::api::fake::serve(all)
     }
 
+    /// One note on a [`NoteServer`].
+    struct FakeNote {
+        id: String,
+        /// `None` for an unfiled note.
+        path: Option<String>,
+        snapshot_id: String,
+        body: String,
+        /// Listed, but its head answers as a deleted note's does.
+        gone: bool,
+        /// Listed with no head, as a placeholder with no body is; its head
+        /// answers as a deleted note's does, as the server's read does.
+        headless: bool,
+        /// The key version its head names.
+        head_key: u32,
+        /// Its head will not open: sealed under some other key.
+        corrupt: bool,
+    }
+
+    /// A server holding `n` shared notes at `notes/n0000`.., with bodies "body
+    /// text i", sealed as the browser seals them under shared key 1. It counts
+    /// what it is asked, and once `budget` requests have been made it answers
+    /// every request as the per-bridge limiter does, waiting 17 seconds.
+    pub(crate) struct NoteServer {
+        pub(crate) url: String,
+        seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        notes: std::sync::Arc<std::sync::Mutex<Vec<FakeNote>>>,
+        /// Answer the batch read as a server from before it did: 405, since
+        /// the per-note read's GET route matches the path.
+        no_batch: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// The sealed rules it serves, if any.
+        rules: std::sync::Arc<std::sync::Mutex<Value>>,
+        pub(crate) pair: BridgeKeyPair,
+    }
+
+    impl NoteServer {
+        pub(crate) fn new(n: usize, budget: usize) -> Self {
+            Self::with(n, budget, usize::MAX)
+        }
+
+        /// As `new`, answering at most `per_response` heads to a batch, as a
+        /// server whose response budget filled would.
+        pub(crate) fn with(n: usize, budget: usize, per_response: usize) -> Self {
+            let pair = BridgeKeyPair::generate();
+            let notes: Vec<FakeNote> = (0..n)
+                .map(|i| FakeNote {
+                    id: format!("n{i:04}"),
+                    path: Some(format!("notes/n{i:04}")),
+                    snapshot_id: format!("s{i:04}"),
+                    body: format!("body text {i}"),
+                    gone: false,
+                    headless: false,
+                    head_key: 1,
+                    corrupt: false,
+                })
+                .collect();
+            let notes = std::sync::Arc::new(std::sync::Mutex::new(notes));
+            let held = std::sync::Arc::clone(&notes);
+            let no_batch = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let batch_gone = std::sync::Arc::clone(&no_batch);
+            let rules = std::sync::Arc::new(std::sync::Mutex::new(Value::Null));
+            let rules_served = std::sync::Arc::clone(&rules);
+            let session = json!({ "bridge_id": "pair_1", "account_id": "acct_mine",
+                "shared_key_version": 1, "wrapped_shared_key": wrap_for(&pair, "acct_mine", 1) })
+            .to_string();
+            let asked = std::sync::atomic::AtomicUsize::new(0);
+            let (url, seen) = crate::api::fake::serve_headed(move |method, path, whole| {
+                if asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= budget {
+                    return (
+                        "429 Too Many Requests",
+                        "Retry-After: 17\r\n".into(),
+                        json!({ "code": "rate_limited",
+                                "message": "too many requests from this bridge",
+                                "details": { "retry_after_secs": 17 } })
+                        .to_string(),
+                    );
+                }
+                let notes = held.lock().expect("not poisoned");
+                let head = |n: &FakeNote| {
+                    let key = if n.corrupt { [8; 32] } else { [7; 32] };
+                    json!({ "note_id": n.id, "snapshot_id": n.snapshot_id, "seal_key": n.head_key,
+                            "ciphertext": encrypt_envelope(n.body.as_bytes(), &key,
+                                &ad_for_snapshot(&n.id, &n.snapshot_id)).expect("seals") })
+                };
+                let readable = |n: &&FakeNote| !n.gone && !n.headless;
+                let ok = |v: Value| ("200 OK", String::new(), v.to_string());
+                match (method, path) {
+                    ("GET", "/api/v1/bridge/session") => ("200 OK", String::new(), session.clone()),
+                    ("GET", "/api/v1/bridge/rules") => {
+                        ok(rules_served.lock().expect("not poisoned").clone())
+                    }
+                    ("GET", "/api/v1/bridge/notes") => ok(Value::Array(
+                        notes
+                            .iter()
+                            .map(|n| {
+                                let meta = json!({ "v": 1, "path": n.path, "frontmatter": {},
+                                                   "structure": null });
+                                json!({ "note_id": n.id, "access": "shared", "seal_key": 1,
+                                        "head_snapshot_id":
+                                            (!n.headless).then_some(&n.snapshot_id),
+                                        "meta": encrypt_envelope(
+                                            &serde_json::to_vec(&meta).expect("serialises"),
+                                            &[7; 32], &ad_for_note_meta(&n.id)).expect("seals") })
+                            })
+                            .collect(),
+                    )),
+                    ("POST", "/api/v1/bridge/notes/heads")
+                        if batch_gone.load(std::sync::atomic::Ordering::SeqCst) =>
+                    {
+                        ("405 Method Not Allowed", String::new(), String::new())
+                    }
+                    ("POST", "/api/v1/bridge/notes/heads") => {
+                        let body: Value =
+                            serde_json::from_str(&whole[whole.find('{').unwrap_or(0)..])
+                                .unwrap_or(Value::Null);
+                        let wanted: Vec<&str> = body["note_ids"]
+                            .as_array()
+                            .map(|a| a.iter().filter_map(Value::as_str).collect())
+                            .unwrap_or_default();
+                        if wanted.len() > 100 {
+                            return ("400 Bad Request", String::new(), "{}".into());
+                        }
+                        let (now, rest) = wanted.split_at(wanted.len().min(per_response));
+                        let heads: Vec<Value> = now
+                            .iter()
+                            .filter_map(|id| notes.iter().filter(readable).find(|n| n.id == *id))
+                            .map(head)
+                            .collect();
+                        ok(json!({ "heads": heads, "remaining": rest }))
+                    }
+                    ("GET", p) => match p
+                        .strip_prefix("/api/v1/bridge/notes/")
+                        .and_then(|id| notes.iter().filter(readable).find(|n| n.id == id))
+                    {
+                        Some(n) => ok(head(n)),
+                        None => ("404 Not Found", String::new(), "{}".into()),
+                    },
+                    ("POST", "/api/v1/bridge/proposals") => ok(json!({ "status": "pending" })),
+                    _ => ("404 Not Found", String::new(), "{}".into()),
+                }
+            });
+            Self {
+                url,
+                seen,
+                notes,
+                no_batch,
+                rules,
+                pair,
+            }
+        }
+
+        /// Serve folder rules `(path, level)`, sealed as the browser seals them.
+        pub(crate) fn share(&self, folders: &[(&str, &str)]) {
+            let rules: Vec<Value> = folders
+                .iter()
+                .map(|(path, access)| {
+                    json!({ "folder_path": path, "kind": "folder", "access": access })
+                })
+                .collect();
+            self.serve_rules(&json!({ "v": 1, "rules": rules }), 1);
+        }
+
+        /// Serve `doc` as the rules for bridges at `version`, sealed as the
+        /// browser seals them.
+        pub(crate) fn serve_rules(&self, doc: &Value, version: u32) {
+            let payload = encrypt_envelope(
+                doc.to_string().as_bytes(),
+                &[7; 32],
+                &ad_for_vault_doc("shared_rules", version),
+            )
+            .expect("seals");
+            *self.rules.lock().expect("not poisoned") =
+                json!({ "payload": payload, "version": version });
+        }
+
+        /// From now on, answer as a server older than the batch read.
+        pub(crate) fn drop_batch_route(&self) {
+            self.no_batch
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        /// A bridge's vault on this server, opened.
+        pub(crate) fn open(&self) -> Vault {
+            Vault::open(
+                Client::new(&self.url, Some("pair_1.secret".into())).expect("loopback"),
+                &self.pair,
+                None,
+                0,
+                Some(APPROVED),
+            )
+            .expect("opens")
+        }
+
+        /// How many requests it has been asked.
+        pub(crate) fn asked(&self) -> usize {
+            self.seen.lock().expect("not poisoned").len()
+        }
+
+        /// The request lines asked since `from` requests, method and path.
+        pub(crate) fn lines_since(&self, from: usize) -> Vec<String> {
+            self.seen.lock().expect("not poisoned")[from..]
+                .iter()
+                .map(|r| r.split_whitespace().take(2).collect::<Vec<_>>().join(" "))
+                .collect()
+        }
+
+        /// The last request it was asked, whole.
+        pub(crate) fn last_request(&self) -> String {
+            self.seen
+                .lock()
+                .expect("not poisoned")
+                .last()
+                .cloned()
+                .unwrap_or_default()
+        }
+
+        /// Note `i` gets a new head with `text`, as an edit in the browser makes.
+        pub(crate) fn edit(&self, i: usize, text: &str) {
+            let mut notes = self.notes.lock().expect("not poisoned");
+            notes[i].snapshot_id = format!("{}x", notes[i].snapshot_id);
+            notes[i].body = text.to_string();
+        }
+
+        /// A new note at `path` (`None` for unfiled), listed from now on.
+        pub(crate) fn add(&self, id: &str, path: Option<&str>) {
+            self.notes.lock().expect("not poisoned").push(FakeNote {
+                id: id.to_string(),
+                path: path.map(str::to_string),
+                snapshot_id: format!("s-{id}"),
+                body: format!("body text {id}"),
+                gone: false,
+                headless: false,
+                head_key: 1,
+                corrupt: false,
+            });
+        }
+
+        /// Note `i` stays listed, but reads as a deleted note does.
+        pub(crate) fn delete(&self, i: usize) {
+            self.notes.lock().expect("not poisoned")[i].gone = true;
+        }
+
+        /// Note `i` is listed with no head, as a placeholder with no body is.
+        pub(crate) fn empty(&self, i: usize) {
+            self.notes.lock().expect("not poisoned")[i].headless = true;
+        }
+
+        /// Note `i`'s head will not open with the shared key.
+        pub(crate) fn corrupt(&self, i: usize) {
+            self.notes.lock().expect("not poisoned")[i].corrupt = true;
+        }
+
+        /// Note `i`'s head names key version `key`.
+        pub(crate) fn head_key(&self, i: usize, key: u32) {
+            self.notes.lock().expect("not poisoned")[i].head_key = key;
+        }
+    }
+
+    /// A body read at the head the listing names is not asked for again while
+    /// the listing is fresh.
+    #[test]
+    fn a_body_at_the_listed_head_is_not_fetched_again() {
+        let server = NoteServer::new(3, usize::MAX);
+        let mut vault = server.open();
+        vault.notes().expect("lists");
+        let from = server.asked();
+        assert_eq!(vault.body("n0001").expect("reads").text, "body text 1");
+        assert_eq!(server.lines_since(from), ["GET /api/v1/bridge/notes/n0001"]);
+        let from = server.asked();
+        let again = vault.body("n0001").expect("reads");
+        assert_eq!(
+            (again.snapshot_id.as_str(), again.text.as_str()),
+            ("s0001", "body text 1")
+        );
+        assert!(server.lines_since(from).is_empty());
+    }
+
+    /// Once the listing names a newer head, the cached body is not used.
+    #[test]
+    fn a_body_whose_head_moved_is_fetched_again() {
+        let server = NoteServer::new(3, usize::MAX);
+        let mut vault = server.open();
+        vault.notes().expect("lists");
+        vault.body("n0001").expect("reads");
+        server.edit(1, "edited in the browser");
+        vault.listed_at = None;
+        vault.notes().expect("lists");
+        let body = vault.body("n0001").expect("reads");
+        assert_eq!(
+            (body.snapshot_id.as_str(), body.text.as_str()),
+            ("s0001x", "edited in the browser")
+        );
+    }
+
+    /// With the listing past its time, its head is not trusted: the body is
+    /// asked for, as it was before the listing named heads.
+    #[test]
+    fn a_stale_listing_does_not_vouch_for_a_cached_body() {
+        let server = NoteServer::new(3, usize::MAX);
+        let mut vault = server.open();
+        vault.notes().expect("lists");
+        vault.body("n0001").expect("reads");
+        vault.listed_at = Instant::now().checked_sub(LIST_TTL * 2);
+        let from = server.asked();
+        vault.body("n0001").expect("reads");
+        assert_eq!(server.lines_since(from), ["GET /api/v1/bridge/notes/n0001"]);
+    }
+
+    /// Ids a full response did not get to are asked for again until every
+    /// note is read.
+    #[test]
+    fn heads_a_response_did_not_reach_are_asked_for_again() {
+        let server = NoteServer::with(100, usize::MAX, 30);
+        let mut vault = server.open();
+        vault.notes().expect("lists");
+        let ids: Vec<String> = (0..100).map(|i| format!("n{i:04}")).collect();
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let from = server.asked();
+        let bodies = vault.bodies(&ids).expect("reads");
+        assert_eq!(bodies.texts.len(), 100);
+        assert_eq!(bodies.texts["n0099"], "body text 99");
+        assert_eq!(server.lines_since(from).len(), 4, "30, 30, 30 and 10");
+    }
+
+    /// A server that answers a batch with nothing and names every id as not
+    /// reached is refused, not asked again forever.
+    #[test]
+    fn a_batch_that_makes_no_progress_is_refused() {
+        let server = NoteServer::with(5, usize::MAX, 0);
+        let mut vault = server.open();
+        vault.notes().expect("lists");
+        let refused = vault.bodies(&["n0001", "n0002"]);
+        assert!(
+            matches!(refused, Err(VaultError::Api(ApiError::BadResponse))),
+            "{:?}",
+            refused.err()
+        );
+    }
+
+    /// A head under a newer key than this session's means the key moved on:
+    /// that is still the reopen signal, not a note to pass over.
+    #[test]
+    fn a_head_under_a_newer_key_still_reads_as_a_rotation() {
+        let server = NoteServer::new(3, usize::MAX);
+        server.head_key(1, 2);
+        let mut vault = server.open();
+        vault.notes().expect("lists");
+        assert!(matches!(
+            vault.bodies(&["n0000", "n0001"]),
+            Err(VaultError::KeyUnopenable)
+        ));
+    }
+
+    /// A note listed with no head has no body to read, as the per-note read
+    /// answers: it is not asked for.
+    #[test]
+    fn a_note_listed_without_a_head_is_not_asked_for() {
+        let server = NoteServer::new(3, usize::MAX);
+        server.empty(1);
+        let mut vault = server.open();
+        vault.notes().expect("lists");
+        let read = vault.bodies(&["n0000", "n0001", "n0002"]).expect("reads");
+        assert!(!server.last_request().contains("n0001"));
+        let mut got: Vec<&str> = read.texts.keys().map(String::as_str).collect();
+        got.sort_unstable();
+        assert_eq!((got, read.unreadable.len()), (vec!["n0000", "n0002"], 0));
+        // The per-note read of it answers as for a deleted note.
+        assert!(matches!(
+            vault.body("n0001"),
+            Err(VaultError::NoSuchNote(_))
+        ));
+    }
+
+    /// A note gone since the listing is left out; the rest are read.
+    #[test]
+    fn a_note_gone_since_the_listing_is_left_out_of_a_batch() {
+        let server = NoteServer::new(3, usize::MAX);
+        server.delete(1);
+        let mut vault = server.open();
+        vault.notes().expect("lists");
+        let bodies = vault.bodies(&["n0000", "n0001", "n0002"]).expect("reads");
+        let mut got: Vec<&str> = bodies.texts.keys().map(String::as_str).collect();
+        got.sort_unstable();
+        assert_eq!(got, ["n0000", "n0002"]);
+    }
+
     /// A rotation the server hides from this bridge: it holds version 1, and the
     /// server goes on showing it version 1 and its real wrap. The bridge cannot tell,
     /// so it opens, and it goes on sealing where a disconnected bridge can read. The
@@ -1031,6 +1856,13 @@ pub(crate) mod tests {
                 json!({ "v": 1, "path": null, "frontmatter": { "t": 1 },
                                    "structure": { "headings": [] } })
             ),
+            // The browser marks an imported note inside its sealed metadata; an
+            // extra field is read past, not refused.
+            row(
+                "n_imported",
+                json!({ "v": 1, "path": "g", "frontmatter": {}, "structure": null,
+                        "imported": true })
+            ),
             row(
                 "n_no_frontmatter",
                 json!({ "v": 1, "path": "b", "structure": null })
@@ -1078,7 +1910,81 @@ pub(crate) mod tests {
             .map(|n| n.note_id.clone())
             .collect();
         listed.sort();
-        assert_eq!(listed, ["n_ok", "n_shape"]);
+        assert_eq!(listed, ["n_imported", "n_ok", "n_shape"]);
+    }
+
+    /// A name with link syntax could never be linked to: refused before
+    /// anything is listed or sent, with the reason the browser gives.
+    #[test]
+    fn a_proposed_name_with_link_syntax_is_refused() {
+        let pair = BridgeKeyPair::generate();
+        let server = serve_at(&pair, 1, vec![]);
+        let mut vault = Vault::open(
+            Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
+            &pair,
+            None,
+            0,
+            Some(APPROVED),
+        )
+        .expect("opens");
+        for bad in ["inbox/a#b", "inbox/[x]", "a|b", "a^b"] {
+            let sent = vault.propose_note(bad, "text", Map::new(), None, &Provenance::default());
+            match sent {
+                Err(VaultError::Invalid(why)) => assert_eq!(
+                    why, "A name can't contain [ ] # | or ^. They're used for links between notes.",
+                    "{bad}"
+                ),
+                other => panic!("{bad}: {other:?}"),
+            }
+        }
+        // Only the name: a folder holding one is the browser's to judge.
+        assert!(check_name("a#b/c").is_ok());
+    }
+
+    /// A path a shared note already has, compared ignoring case as links
+    /// match it, is refused: two notes there would make a link to it reach
+    /// only one. Only the notes this bridge can see are checked; the browser
+    /// mends a clash with a private one when the vault next opens.
+    #[test]
+    fn a_proposed_path_a_shared_note_has_is_refused_whatever_its_case() {
+        let pair = BridgeKeyPair::generate();
+        let sealed = encrypt_envelope(
+            &serde_json::to_vec(
+                &json!({ "v": 1, "path": "inbox/Idea", "frontmatter": {}, "structure": null }),
+            )
+            .expect("serialises"),
+            &[7; 32],
+            &ad_for_note_meta("n_1"),
+        )
+        .expect("seals");
+        let rows = json!([{ "note_id": "n_1", "meta": sealed, "access": "shared", "seal_key": 1 }]);
+        let server = serve_at(
+            &pair,
+            1,
+            vec![("GET", "/bridge/notes".into(), rows.to_string())],
+        );
+        let mut vault = Vault::open(
+            Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
+            &pair,
+            None,
+            0,
+            Some(APPROVED),
+        )
+        .expect("opens");
+        let sent = vault.propose_note(
+            "inbox/idea",
+            "agent text",
+            Map::new(),
+            None,
+            &Provenance::default(),
+        );
+        match sent {
+            Err(VaultError::Invalid(why)) => assert!(
+                why.starts_with("A note named \"idea\" is already there."),
+                "{why}"
+            ),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
@@ -1089,5 +1995,123 @@ pub(crate) mod tests {
         for bad in ["", "/a", "a/", "a//b", "../x", "a/./b", " a", "a\u{7}"] {
             assert!(check_path(bad).is_err(), "{bad:?}");
         }
+    }
+
+    /// The rules for bridges: folder rules `(path, level)`, and the root
+    /// proposals setting when given.
+    fn rules_doc(folders: &[(&str, &str)], root: Option<&str>) -> Value {
+        let rules: Vec<Value> = folders
+            .iter()
+            .map(
+                |(path, access)| json!({ "folder_path": path, "kind": "folder", "access": access }),
+            )
+            .collect();
+        let mut doc = json!({ "v": 1, "rules": rules });
+        if let Some(root) = root {
+            doc["root_proposals"] = json!(root);
+        }
+        doc
+    }
+
+    /// Whether `sent` is the one refusal every refused place gets.
+    fn is_refused(sent: &Result<Value, VaultError>) -> bool {
+        matches!(sent, Err(VaultError::Invalid(why)) if why == PROPOSAL_REFUSED)
+    }
+
+    fn proposals_sent(server: &NoteServer, from: usize) -> usize {
+        server
+            .lines_since(from)
+            .iter()
+            .filter(|l| *l == "POST /api/v1/bridge/proposals")
+            .count()
+    }
+
+    /// A private folder inside a shared one is a rule this bridge can see: a
+    /// new note there is refused at once, with the one refusal, and nothing
+    /// is sent.
+    #[test]
+    fn a_proposal_under_a_private_rule_it_can_see_is_refused() {
+        let server = NoteServer::new(0, usize::MAX);
+        server.serve_rules(
+            &rules_doc(&[("work", "shared"), ("work/hr", "private")], None),
+            1,
+        );
+        let mut vault = server.open();
+        let from = server.asked();
+        let sent = vault.propose_note("work/hr/x", "t", Map::new(), None, &Provenance::default());
+        assert!(is_refused(&sent), "{sent:?}");
+        assert_eq!(proposals_sent(&server, from), 0);
+        assert!(!PROPOSAL_REFUSED.contains("private"));
+    }
+
+    /// Under Block, a place no rule covers is refused: the root and a folder
+    /// with no level alike. A shared folder still takes proposals.
+    #[test]
+    fn under_block_a_place_with_no_covering_rule_is_refused() {
+        let server = NoteServer::new(0, usize::MAX);
+        server.serve_rules(&rules_doc(&[("work", "shared")], Some("block")), 1);
+        let mut vault = server.open();
+        let from = server.asked();
+        for place in ["idea", "elsewhere/idea"] {
+            let sent = vault.propose_note(place, "t", Map::new(), None, &Provenance::default());
+            assert!(is_refused(&sent), "{place}: {sent:?}");
+        }
+        assert_eq!(proposals_sent(&server, from), 0);
+        let sent = vault.propose_note("work/idea", "t", Map::new(), None, &Provenance::default());
+        let res = sent.expect("queued");
+        assert_eq!(res["outside_shared"], Value::Null, "{res}");
+        assert_eq!(proposals_sent(&server, from), 1);
+    }
+
+    /// Under Allow, the default when the setting is missing, a place no rule
+    /// covers queues, and the answer says so for the agent to be told.
+    #[test]
+    fn under_allow_a_place_with_no_covering_rule_queues_and_says_so() {
+        for root in [None, Some("allow")] {
+            let server = NoteServer::new(0, usize::MAX);
+            server.serve_rules(&rules_doc(&[("work", "shared")], root), 1);
+            let mut vault = server.open();
+            let res = vault
+                .propose_note("idea", "t", Map::new(), None, &Provenance::default())
+                .expect("queued");
+            assert_eq!(res["outside_shared"], true, "{root:?}: {res}");
+            let res = vault
+                .propose_note("work/idea", "t", Map::new(), None, &Provenance::default())
+                .expect("queued");
+            assert_eq!(res["outside_shared"], Value::Null, "{root:?}: {res}");
+        }
+    }
+
+    /// An older copy of the rules served again says nothing this bridge can
+    /// go on: everything waits for review, and nothing is refused or called
+    /// private, since a shared folder may be among what it left out.
+    #[test]
+    fn rules_below_the_floor_refuse_nothing() {
+        let server = NoteServer::new(0, usize::MAX);
+        server.serve_rules(&rules_doc(&[("work", "shared")], Some("block")), 1);
+        let mut vault = server.open().with_rules_floor(2);
+        let res = vault
+            .propose_note("work/idea", "t", Map::new(), None, &Provenance::default())
+            .expect("queued");
+        assert_eq!(res["outside_shared"], Value::Null, "{res}");
+        let res = vault
+            .propose_note("idea", "t", Map::new(), None, &Provenance::default())
+            .expect("queued");
+        assert_eq!(res["outside_shared"], Value::Null, "{res}");
+    }
+
+    /// The setting is read fresh for each new note, as the level is: a
+    /// cached Allow does not outlive the person choosing Block.
+    #[test]
+    fn root_proposals_are_read_fresh() {
+        let server = NoteServer::new(0, usize::MAX);
+        server.serve_rules(&rules_doc(&[("work", "shared")], None), 1);
+        let mut vault = server.open();
+        vault
+            .propose_note("idea", "t", Map::new(), None, &Provenance::default())
+            .expect("queued");
+        server.serve_rules(&rules_doc(&[("work", "shared")], Some("block")), 2);
+        let sent = vault.propose_note("idea2", "t", Map::new(), None, &Provenance::default());
+        assert!(is_refused(&sent), "{sent:?}");
     }
 }

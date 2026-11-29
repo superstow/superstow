@@ -25,6 +25,8 @@ const FAKE_HASH: &str = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0
 enum Auth<'a> {
     None,
     Session(&'a str),
+    /// A session from one tab, named by the client id it sends.
+    SessionFromTab(&'a str, &'a str),
     Bridge(&'a str),
 }
 
@@ -42,6 +44,11 @@ async fn send(
     match auth {
         Auth::None => {}
         Auth::Session(t) => req = req.header(header::AUTHORIZATION, format!("Bearer {t}")),
+        Auth::SessionFromTab(t, tab) => {
+            req = req
+                .header(header::AUTHORIZATION, format!("Bearer {t}"))
+                .header("x-client-id", tab);
+        }
         Auth::Bridge(t) => req = req.header(header::AUTHORIZATION, format!("Bridge {t}")),
     }
     let mut req = req
@@ -104,6 +111,39 @@ async fn note(app: &axum::Router, session: &str, id: &str, access: &str) {
     assert_eq!(status, StatusCode::CREATED, "{body}");
 }
 
+/// Change a note through the browser's batch write, at its current version.
+async fn change(app: &axum::Router, session: &str, id: &str, fields: Value) {
+    let (_, all) = send(
+        app,
+        Method::GET,
+        "/api/v1/account/notes",
+        Auth::Session(session),
+        None,
+    )
+    .await;
+    let version = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["note_id"] == json!(id))
+        .unwrap()["meta_version"]
+        .clone();
+    let mut change = json!({ "note_id": id, "expected_version": version });
+    change
+        .as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    let (status, body) = send(
+        app,
+        Method::POST,
+        "/api/v1/notes/batch",
+        Auth::Session(session),
+        Some(json!({ "notes": [change] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
 async fn paid_until_2099(db: &superstow_db::DbPool, account: &str) {
     sqlx::query(
         "UPDATE accounts SET paid_through_at = '2099-01-01T00:00:00Z' WHERE account_id = ?",
@@ -119,6 +159,17 @@ async fn approved_bridge(
     app: &axum::Router,
     session: &str,
     account: &str,
+) -> (BridgeKeyPair, String) {
+    approved_bridge_named(app, session, account, None).await
+}
+
+/// As `approved_bridge`, with the name the person gave it when approving it,
+/// if they gave one.
+async fn approved_bridge_named(
+    app: &axum::Router,
+    session: &str,
+    account: &str,
+    name: Option<&str>,
 ) -> (BridgeKeyPair, String) {
     let pair = BridgeKeyPair::generate();
     let public = URL_SAFE_NO_PAD.encode(pair.public);
@@ -151,19 +202,23 @@ async fn approved_bridge(
     assert_eq!(fingerprint(&relayed), fp);
     let wrap = seal_to(&relayed, &[0x5a; 32], &ad_for_bridge_wrap(account, 1)).unwrap();
     let request_id = created["request_id"].as_str().unwrap();
-    let (status, _) = send(
+    let mut approval = json!({
+        "bridge_id": format!("pair_{}", &public[..20]),
+        "wrapped_shared_key": wrap,
+        "shared_key_version": 1,
+    });
+    if let Some(name) = name {
+        approval["label"] = json!(name);
+    }
+    let (status, approved) = send(
         app,
         Method::POST,
         &format!("/api/v1/bridges/requests/{request_id}/approve"),
         Auth::Session(session),
-        Some(json!({
-            "bridge_id": format!("pair_{}", &public[..20]),
-            "wrapped_shared_key": wrap,
-            "shared_key_version": 1,
-        })),
+        Some(approval),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::OK, "{approved}");
 
     let poll = |secret: &str| json!({ "poll_secret": secret });
     let secret = created["poll_secret"].as_str().unwrap();
@@ -506,6 +561,367 @@ async fn trusted_edits_land_and_everything_else_waits_for_review() {
     assert!(ids.contains(&"prop_t2") && ids.contains(&"prop_s1"));
     assert_eq!(pending[0]["seal_key"], json!(1));
     assert_eq!(pending[0]["meta"], json!("bWV0YQ"));
+}
+
+/// The listing names each note's head, so a bridge holding that head's body
+/// knows it is current without asking for it again.
+#[tokio::test]
+async fn the_listing_names_each_notes_head() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    note(&app, &session, "note_trusted05", "trusted").await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let get = |uri: &'static str| {
+        let app = app.clone();
+        let token = token.clone();
+        async move {
+            send(&app, Method::GET, uri, Auth::Bridge(&token), None)
+                .await
+                .1
+        }
+    };
+    let listed_head = || async { get("/api/v1/bridge/notes").await[0]["head_snapshot_id"].clone() };
+
+    let head = get("/api/v1/bridge/notes/note_trusted05").await;
+    assert_eq!(listed_head().await, head["snapshot_id"]);
+
+    // An edit that lands moves the head the listing names.
+    let (_, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/bridge/proposals",
+        Auth::Bridge(&token),
+        Some(json!({
+            "proposal_id": "prop_h1", "target_note_id": "note_trusted05",
+            "base_snapshot_id": head["snapshot_id"], "body": "Ym9keQ", "meta": "bWV0YQ",
+            "seal_key": 1, "apply": { "snapshot_id": "snap_prop_h1", "payload": "bmV3" }
+        })),
+    )
+    .await;
+    assert_eq!(body["status"], json!("applied"), "{body}");
+    assert_eq!(listed_head().await, json!("snap_prop_h1"));
+}
+
+/// An agent's edit that changes frontmatter lands a new record with its body:
+/// both or neither, and only over the record version the bridge read, so a
+/// change the person made since is never written over.
+#[tokio::test]
+async fn a_trusted_edit_lands_its_record_with_its_body_only_over_the_version_read() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    note(&app, &session, "note_fm01", "trusted").await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let listed = || async {
+        send(
+            &app,
+            Method::GET,
+            "/api/v1/bridge/notes",
+            Auth::Bridge(&token),
+            None,
+        )
+        .await
+        .1[0]
+            .clone()
+    };
+    let propose = |body: Value| async {
+        send(
+            &app,
+            Method::POST,
+            "/api/v1/bridge/proposals",
+            Auth::Bridge(&token),
+            Some(body),
+        )
+        .await
+    };
+    let before = listed().await;
+    let version = before["meta_version"].as_i64().unwrap();
+    let base = before["head_snapshot_id"].clone();
+    let edit = |pid: &str, apply: Value| {
+        json!({
+            "proposal_id": pid, "target_note_id": "note_fm01", "base_snapshot_id": base,
+            "body": "Ym9keQ", "meta": "bWV0YQ", "seal_key": 1, "apply": apply
+        })
+    };
+
+    // The person changed the record since the bridge read it: nothing lands.
+    let (status, body) = propose(edit(
+        "prop_fm1",
+        json!({ "snapshot_id": "snap_fm1", "payload": "bmV3",
+                "note_meta": "bmV3bWV0YQ", "meta_version": version - 1 }),
+    ))
+    .await;
+    assert_eq!(
+        (status, body["status"].clone()),
+        (StatusCode::CREATED, json!("pending")),
+        "{body}"
+    );
+    let after = listed().await;
+    assert_eq!(
+        after["head_snapshot_id"], base,
+        "the body did not land either"
+    );
+    assert_eq!(after["meta"], before["meta"]);
+    assert_eq!(after["meta_version"], json!(version));
+
+    // A record with no version to check it against is refused outright.
+    let (status, _) = propose(edit(
+        "prop_fm2",
+        json!({ "snapshot_id": "snap_fm2", "payload": "bmV3", "note_meta": "bmV3bWV0YQ" }),
+    ))
+    .await;
+    assert!(status.is_client_error(), "{status}");
+
+    // Over the version read, both land together.
+    let (_, body) = propose(edit(
+        "prop_fm3",
+        json!({ "snapshot_id": "snap_fm3", "payload": "bmV3",
+                "note_meta": "bmV3bWV0YQ", "meta_version": version }),
+    ))
+    .await;
+    assert_eq!(body["status"], json!("applied"), "{body}");
+    let after = listed().await;
+    assert_eq!(after["head_snapshot_id"], json!("snap_fm3"));
+    assert_eq!(after["meta"], json!("bmV3bWV0YQ"));
+    assert_eq!(after["meta_version"], json!(version + 1));
+}
+
+/// Several heads in one request, under exactly the per-note read's rules: a
+/// note the bridge may not read is left out just as a missing one is, so the
+/// answer cannot tell them apart.
+#[tokio::test]
+async fn a_bridge_reads_several_heads_and_nothing_it_may_not() {
+    let db = test_pool().await;
+    let app = build_router(AppState::for_tests(db.clone()));
+    let (session, account) = signup(&app).await;
+    note(&app, &session, "note_shared21", "shared").await;
+    note(&app, &session, "note_trusted21", "trusted").await;
+    note(&app, &session, "note_private21", "private").await;
+    let (other_session, _) = signup(&app).await;
+    note(&app, &other_session, "note_theirs21", "shared").await;
+    // Shared, then put in the trash.
+    note(&app, &session, "note_trashed21", "shared").await;
+    change(&app, &session, "note_trashed21", json!({ "trashed": true })).await;
+    // Shared, but its newest head is sealed under the content key. The API
+    // refuses to make one, so it is written directly: the read must pick the
+    // head first and then refuse it, never fall back to the older shared one.
+    note(&app, &session, "note_unsealed21", "shared").await;
+    sqlx::query(
+        "INSERT INTO snapshots (snapshot_id, note_id, payload, created_at, seal_key) \
+         VALUES ('snap_unsealed21', 'note_unsealed21', 'bmV3', '2999-01-01T00:00:00Z', 0)",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let heads = |ids: Value| {
+        let app = app.clone();
+        let token = token.clone();
+        async move {
+            send(
+                &app,
+                Method::POST,
+                "/api/v1/bridge/notes/heads",
+                Auth::Bridge(&token),
+                Some(json!({ "note_ids": ids })),
+            )
+            .await
+        }
+    };
+
+    let (status, got) = heads(json!([
+        "note_shared21",
+        "note_private21",
+        "note_theirs21",
+        "note_missing21",
+        "note_trusted21",
+        "note_shared21"
+    ]))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    assert_eq!(got["remaining"], json!([]), "{got}");
+    let listed = got["heads"].as_array().unwrap();
+    let ids: Vec<&str> = listed
+        .iter()
+        .map(|h| h["note_id"].as_str().unwrap())
+        .collect();
+    // Left out and answered once, as the per-note read answers each.
+    assert_eq!(ids, ["note_shared21", "note_trusted21"]);
+    for head in listed {
+        let (status, one) = send(
+            &app,
+            Method::GET,
+            &format!("/api/v1/bridge/notes/{}", head["note_id"].as_str().unwrap()),
+            Auth::Bridge(&token),
+            None,
+        )
+        .await;
+        assert_eq!((status, &one), (StatusCode::OK, head));
+    }
+
+    // Each refused note answers exactly as a note that does not exist.
+    let (_, missing) = heads(json!(["note_missing21"])).await;
+    assert_eq!(missing, json!({ "heads": [], "remaining": [] }));
+    for refused in [
+        "note_private21",
+        "note_theirs21",
+        "note_trashed21",
+        "note_unsealed21",
+    ] {
+        let (status, got) = heads(json!([refused])).await;
+        assert_eq!((status, &got), (StatusCode::OK, &missing), "{refused}");
+        // And the per-note read refuses it the same way.
+        let (status, _) = send(
+            &app,
+            Method::GET,
+            &format!("/api/v1/bridge/notes/{refused}"),
+            Auth::Bridge(&token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{refused}");
+    }
+    // Nothing asked for, nothing answered.
+    let (status, got) = heads(json!([])).await;
+    assert_eq!((status, &got), (StatusCode::OK, &missing));
+
+    // A session is not a bridge token, and a batch has a ceiling.
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        "/api/v1/bridge/notes/heads",
+        Auth::Session(&session),
+        Some(json!({ "note_ids": ["note_shared21"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let too_many: Vec<String> = (0..=superstow_server::routes::notes::MAX_HEADS_PER_REQUEST)
+        .map(|i| format!("note_{i:020}"))
+        .collect();
+    let (status, _) = heads(json!(too_many)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// A response that reaches its size budget stops early and names the ids it
+/// did not get to, so the bridge can ask again for them.
+#[tokio::test]
+async fn a_full_heads_response_names_the_ids_it_did_not_reach() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    // Each under axum's default request limit; five pass the response budget.
+    let large = "A".repeat(1_900_000);
+    let ids: Vec<String> = (0..6).map(|i| format!("note_large{i:02}")).collect();
+    for id in &ids {
+        let (status, body) = send(
+            &app,
+            Method::POST,
+            "/api/v1/notes",
+            Auth::Session(&session),
+            Some(json!({
+                "note_id": id, "meta": "bWV0YQ", "access": "shared", "seal_key": 1,
+                "initial_snapshot": { "payload": large, "nonce": "", "associated_data": "", "op_count": 0 },
+                "initial_ops": []
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let mut asked = ids.clone();
+    asked.insert(1, "note_missing22".into());
+    asked.push(ids[0].clone());
+    let (status, got) = send(
+        &app,
+        Method::POST,
+        "/api/v1/bridge/notes/heads",
+        Auth::Bridge(&token),
+        Some(json!({ "note_ids": asked })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let returned: Vec<&str> = got["heads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["note_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(returned, ids[..5]);
+    // The one not reached; the repeat of one already answered is not owed.
+    assert_eq!(got["remaining"], json!([ids[5]]));
+}
+
+/// A batch is one request against the bridge's budget, however many notes it
+/// names.
+#[tokio::test]
+async fn a_batch_of_heads_costs_one_request() {
+    let mut state = AppState::for_tests(test_pool().await);
+    state.bridge_limiter = std::sync::Arc::new(superstow_server::rate_limit::RateLimiter::new(
+        2,
+        std::time::Duration::from_secs(60),
+    ));
+    let app = build_router(state);
+    let (session, account) = signup(&app).await;
+    for i in 0..3 {
+        note(&app, &session, &format!("note_budget{i:02}"), "shared").await;
+    }
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let ids: Vec<String> = (0..3).map(|i| format!("note_budget{i:02}")).collect();
+    for want in [
+        StatusCode::OK,
+        StatusCode::OK,
+        StatusCode::TOO_MANY_REQUESTS,
+    ] {
+        let (status, body) = send(
+            &app,
+            Method::POST,
+            "/api/v1/bridge/notes/heads",
+            Auth::Bridge(&token),
+            Some(json!({ "note_ids": ids })),
+        )
+        .await;
+        assert_eq!(status, want, "{body}");
+        if status == StatusCode::OK {
+            assert_eq!(body["heads"].as_array().unwrap().len(), 3);
+        }
+    }
+}
+
+/// A bridge over its budget is told how long to wait, in the header and in
+/// the error's details alike.
+#[tokio::test]
+async fn a_limited_bridge_is_told_when_to_try_again() {
+    let mut state = AppState::for_tests(test_pool().await);
+    state.bridge_limiter = std::sync::Arc::new(superstow_server::rate_limit::RateLimiter::new(
+        1,
+        std::time::Duration::from_secs(60),
+    ));
+    let app = build_router(state);
+    let (session, account) = signup(&app).await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let ask = || {
+        Request::builder()
+            .uri("/api/v1/bridge/notes")
+            .header(header::AUTHORIZATION, format!("Bridge {token}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    assert_eq!(
+        app.clone().oneshot(ask()).await.unwrap().status(),
+        StatusCode::OK
+    );
+    let res = app.clone().oneshot(ask()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+    let header: u64 = res.headers()[header::RETRY_AFTER]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=60).contains(&header), "{header}");
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["code"], json!("rate_limited"));
+    // The bridge tells this limit from the others by this message.
+    assert_eq!(body["message"], json!("too many requests from this bridge"));
+    assert_eq!(body["details"]["retry_after_secs"], json!(header));
 }
 
 /// A bridge's proposal body and its apply payload are held to the encoded
@@ -2236,4 +2652,548 @@ async fn a_proposal_under_a_key_that_moved_on_cannot_be_undone() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
+/// A bridge's session read with a chosen `User-Agent`, or none.
+async fn session_as(app: &axum::Router, token: &str, user_agent: Option<&str>) -> Value {
+    let mut req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/bridge/session")
+        .header(header::AUTHORIZATION, format!("Bridge {token}"));
+    if let Some(ua) = user_agent {
+        req = req.header(header::USER_AGENT, ua);
+    }
+    let mut req = req.body(Body::empty()).unwrap();
+    req.extensions_mut().insert(ConnectInfo(SocketAddr::new(
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        9,
+    )));
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+async fn listed_client_version(app: &axum::Router, session: &str) -> Value {
+    let (_, listed) = send(
+        app,
+        Method::GET,
+        "/api/v1/bridges",
+        Auth::Session(session),
+        None,
+    )
+    .await;
+    listed[0]["client_version"].clone()
+}
+
+#[tokio::test]
+async fn a_bridge_version_is_recorded_from_its_user_agent() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+
+    // Nothing is known before the bridge calls with a version.
+    assert_eq!(listed_client_version(&app, &session).await, Value::Null);
+
+    session_as(&app, &token, Some("superstow-bridge/0.1.0")).await;
+    assert_eq!(listed_client_version(&app, &session).await, json!("0.1.0"));
+
+    // A pre-release suffix is kept as sent.
+    session_as(&app, &token, Some("superstow-bridge/0.2.0-rc.1")).await;
+    assert_eq!(
+        listed_client_version(&app, &session).await,
+        json!("0.2.0-rc.1")
+    );
+
+    // Junk, another client, an over-long value or no header at all keep the
+    // last version seen.
+    let long = format!("superstow-bridge/1.2.3-{}", "x".repeat(40));
+    for ua in [
+        Some("curl/8.0.0"),
+        Some("superstow-bridge/"),
+        Some("superstow-bridge/1.2"),
+        Some("superstow-bridge/1.2.x"),
+        Some("superstow-bridge/1.2.3 extra"),
+        Some("superstow-bridge/1.2.3-<b>"),
+        Some(long.as_str()),
+        None,
+    ] {
+        session_as(&app, &token, ua).await;
+        assert_eq!(
+            listed_client_version(&app, &session).await,
+            json!("0.2.0-rc.1"),
+            "{ua:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_bridge_session_names_the_latest_bridge() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let me = session_as(&app, &token, None).await;
+    assert_eq!(
+        me["latest_bridge_version"],
+        json!(superstow_server::routes::bridge::LATEST_BRIDGE_VERSION)
+    );
+}
+
+/// The bridge's id, from its token.
+fn bridge_id_of(token: &str) -> &str {
+    token.split('.').next().unwrap()
+}
+
+/// What the account's list of bridges calls `bridge_id`.
+async fn listed_label(app: &axum::Router, session: &str, bridge_id: &str) -> Value {
+    let (_, bridges) = send(
+        app,
+        Method::GET,
+        "/api/v1/bridges",
+        Auth::Session(session),
+        None,
+    )
+    .await;
+    bridges
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["bridge_id"] == json!(bridge_id))
+        .unwrap()["label"]
+        .clone()
+}
+
+async fn rename(
+    app: &axum::Router,
+    session: &str,
+    bridge_id: &str,
+    label: Value,
+) -> (StatusCode, Value) {
+    send(
+        app,
+        Method::PATCH,
+        &format!("/api/v1/bridges/{bridge_id}"),
+        Auth::Session(session),
+        Some(json!({ "label": label })),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_bridge_is_stored_under_the_name_given_at_approval() {
+    let db = test_pool().await;
+    let app = build_router(AppState::for_tests(db.clone()));
+    let (session, account) = signup(&app).await;
+    paid_until_2099(&db, &account).await;
+
+    // Named when approved, trimmed; the bridge learns the name from its session.
+    let (_, named) = approved_bridge_named(&app, &session, &account, Some("  work laptop ")).await;
+    assert_eq!(
+        listed_label(&app, &session, bridge_id_of(&named)).await,
+        json!("work laptop")
+    );
+    let me = session_as(&app, &named, None).await;
+    assert_eq!(me["label"], json!("work laptop"));
+
+    // No name given (an older page): the label the bridge asked with.
+    let (_, unnamed) = approved_bridge(&app, &session, &account).await;
+    assert_eq!(
+        listed_label(&app, &session, bridge_id_of(&unnamed)).await,
+        json!("test laptop")
+    );
+    assert_eq!(
+        session_as(&app, &unnamed, None).await["label"],
+        json!("test laptop")
+    );
+}
+
+#[tokio::test]
+async fn an_approval_with_an_unusable_name_is_refused() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    for name in [
+        String::new(),
+        "   ".into(),
+        "x".repeat(65),
+        "two\nlines".into(),
+    ] {
+        let pair = BridgeKeyPair::generate();
+        let public = URL_SAFE_NO_PAD.encode(pair.public);
+        let (_, created) = send(
+            &app,
+            Method::POST,
+            "/api/v1/bridge/requests",
+            Auth::None,
+            Some(json!({ "public_key": public, "label": "test laptop" })),
+        )
+        .await;
+        let wrap = seal_to(&pair.public, &[0x5a; 32], &ad_for_bridge_wrap(&account, 1)).unwrap();
+        let request_id = created["request_id"].as_str().unwrap();
+        let (status, body) = send(
+            &app,
+            Method::POST,
+            &format!("/api/v1/bridges/requests/{request_id}/approve"),
+            Auth::Session(&session),
+            Some(json!({
+                "bridge_id": format!("pair_{}", &public[..20]),
+                "wrapped_shared_key": wrap,
+                "shared_key_version": 1,
+                "label": name,
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name:?} {body}");
+    }
+    let (_, bridges) = send(
+        &app,
+        Method::GET,
+        "/api/v1/bridges",
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    assert_eq!(bridges, json!([]));
+}
+
+#[tokio::test]
+async fn the_owner_can_rename_a_bridge() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let id = bridge_id_of(&token);
+
+    let (status, body) = rename(&app, &session, id, json!("  desk  ")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["label"], json!("desk"));
+    assert_eq!(body["bridge_id"], json!(id));
+    assert_eq!(listed_label(&app, &session, id).await, json!("desk"));
+    // The bridge is told its new name.
+    assert_eq!(session_as(&app, &token, None).await["label"], json!("desk"));
+
+    // 64 characters is the most, counted as characters, not bytes.
+    let longest = "\u{e9}".repeat(64);
+    let (status, _) = rename(&app, &session, id, json!(longest)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed_label(&app, &session, id).await, json!(longest));
+}
+
+#[tokio::test]
+async fn a_rename_to_an_unusable_name_is_refused_and_changes_nothing() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let id = bridge_id_of(&token);
+    for label in [
+        json!(""),
+        json!("   "),
+        json!("x".repeat(65)),
+        json!("two\nlines"),
+        json!("tab\there"),
+        json!(null),
+        json!(7),
+    ] {
+        let (status, body) = rename(&app, &session, id, label.clone()).await;
+        assert!(status.is_client_error(), "{label} {status} {body}");
+    }
+    // Anything but the label is refused too.
+    let (status, _) = send(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/bridges/{id}"),
+        Auth::Session(&session),
+        Some(json!({ "label": "fine", "public_key": "x" })),
+    )
+    .await;
+    assert!(status.is_client_error());
+    assert_eq!(listed_label(&app, &session, id).await, json!("test laptop"));
+}
+
+#[tokio::test]
+async fn only_the_owner_can_rename_a_bridge_and_only_while_connected() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    let (other_session, _) = signup(&app).await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let id = bridge_id_of(&token);
+
+    // Someone else's bridge reads as missing, and so does one that never was.
+    let (status, _) = rename(&app, &other_session, id, json!("mine now")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = rename(&app, &session, "pair_nosuchbridge", json!("x")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // No session, no rename; and a bridge cannot rename itself.
+    for auth in [Auth::None, Auth::Bridge(&token)] {
+        let (status, _) = send(
+            &app,
+            Method::PATCH,
+            &format!("/api/v1/bridges/{id}"),
+            auth,
+            Some(json!({ "label": "x" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(listed_label(&app, &session, id).await, json!("test laptop"));
+
+    // A disconnected bridge keeps the name it had.
+    let (status, _) = send(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/bridges/{id}"),
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = rename(&app, &session, id, json!("after")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(listed_label(&app, &session, id).await, json!("test laptop"));
+}
+
+/// The note list's `origin` for one note.
+async fn listed_origin(app: &axum::Router, session: &str, note_id: &str) -> Value {
+    let (_, list) = send(
+        app,
+        Method::GET,
+        "/api/v1/account/notes",
+        Auth::Session(session),
+        None,
+    )
+    .await;
+    list.as_array()
+        .and_then(|l| l.iter().find(|n| n["note_id"] == json!(note_id)))
+        .unwrap_or_else(|| panic!("{note_id} is not listed: {list}"))
+        .get("origin")
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// A new note an agent proposes and the person accepts from review is made by
+/// the browser, which names it in the accept: the note then lists the agent as
+/// its origin, as a note the bridge wrote directly does. An undo takes it off.
+#[tokio::test]
+async fn an_accepted_new_note_lists_the_agent_that_proposed_it() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let (status, proposed) = send(
+        &app,
+        Method::POST,
+        "/api/v1/bridge/proposals",
+        Auth::Bridge(&token),
+        Some(json!({
+            "proposal_id": "prop_o1", "body": "Ym9keQ", "meta": "bWV0YQ", "seal_key": 1,
+            "model": "claude-test", "session_id": "sess-o1",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{proposed}");
+    assert_eq!(proposed["status"], json!("pending"), "{proposed}");
+    let (_, pending) = send(
+        &app,
+        Method::GET,
+        "/api/v1/account/proposals?status=pending",
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    let pairing = pending[0]["pairing_id"].clone();
+    assert!(pairing.is_string(), "{pending}");
+
+    note(&app, &session, "note_o1", "shared").await;
+    let accept = |body: Value| {
+        let app = app.clone();
+        let session = session.clone();
+        async move {
+            send(
+                &app,
+                Method::POST,
+                "/api/v1/proposals/prop_o1/accept",
+                Auth::Session(&session),
+                Some(body),
+            )
+            .await
+        }
+    };
+    let (status, body) = accept(json!({ "note_id": "note_o1" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let origin = listed_origin(&app, &session, "note_o1").await;
+    assert_eq!(origin["pairing_id"], pairing, "{origin}");
+    assert_eq!(origin["model"], json!("claude-test"), "{origin}");
+    assert_eq!(origin["session_id"], json!("sess-o1"), "{origin}");
+
+    // An undo body that does not parse is refused, not read as none.
+    let undo = |body: Option<Value>| {
+        let app = app.clone();
+        let session = session.clone();
+        async move {
+            send(
+                &app,
+                Method::POST,
+                "/api/v1/proposals/prop_o1/undo",
+                Auth::Session(&session),
+                body,
+            )
+            .await
+        }
+    };
+    let (status, body) = undo(Some(json!({ "note_id": 7 }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = undo(Some(json!({ "note_id": "note_o1" }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(listed_origin(&app, &session, "note_o1").await, Value::Null);
+
+    // Accepted again: recorded again.
+    let (status, body) = accept(json!({ "note_id": "note_o1" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        listed_origin(&app, &session, "note_o1").await["pairing_id"],
+        pairing
+    );
+}
+
+/// An undo with no body, as an older client sends it, still undoes.
+#[tokio::test]
+async fn an_undo_with_no_body_still_undoes() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let (status, proposed) = send(
+        &app,
+        Method::POST,
+        "/api/v1/bridge/proposals",
+        Auth::Bridge(&token),
+        Some(
+            json!({ "proposal_id": "prop_o2", "body": "Ym9keQ", "meta": "bWV0YQ", "seal_key": 1 }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{proposed}");
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/proposals/prop_o2/accept",
+        Auth::Session(&session),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/proposals/prop_o2/undo",
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], json!("pending"), "{body}");
+}
+
+/// The events the app's notices are built from: each one a bridge caused, or
+/// that connects or disconnects one, names the bridge and nothing from a note.
+#[tokio::test]
+async fn bridge_events_name_the_bridge_and_nothing_from_a_note() {
+    let db = test_pool().await;
+    let app = build_router(AppState::for_tests(db.clone()));
+    let (session, account) = signup(&app).await;
+    note(&app, &session, "note_trusted05", "trusted").await;
+    note(&app, &session, "note_shared05", "shared").await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let bridge_id = bridge_id_of(&token).to_string();
+
+    let head = |id: &'static str| {
+        let app = app.clone();
+        let token = token.clone();
+        async move {
+            let (_, h) = send(
+                &app,
+                Method::GET,
+                &format!("/api/v1/bridge/notes/{id}"),
+                Auth::Bridge(&token),
+                None,
+            )
+            .await;
+            h["snapshot_id"].as_str().unwrap().to_string()
+        }
+    };
+    let edit = |id: &str, pid: &str, base: &str| {
+        json!({
+            "proposal_id": pid, "target_note_id": id, "base_snapshot_id": base,
+            "body": "Ym9keQ", "meta": "bWV0YQ", "seal_key": 1, "model": "test-model",
+            "apply": { "snapshot_id": format!("snap_{pid}"), "payload": "bmV3" }
+        })
+    };
+    // One waits for review, one lands in the trusted note.
+    let base = head("note_shared05").await;
+    let (_, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/bridge/proposals",
+        Auth::Bridge(&token),
+        Some(edit("note_shared05", "prop_e1", &base)),
+    )
+    .await;
+    assert_eq!(body["status"], json!("pending"), "{body}");
+    let base = head("note_trusted05").await;
+    let (_, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/bridge/proposals",
+        Auth::Bridge(&token),
+        Some(edit("note_trusted05", "prop_e2", &base)),
+    )
+    .await;
+    assert_eq!(body["status"], json!("applied"), "{body}");
+    // Disconnected from one tab: that tab is not told what it did itself.
+    let (status, _) = send(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/bridges/{bridge_id}"),
+        Auth::SessionFromTab(&session, "tab-1"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let events: Vec<Value> = superstow_db::events::drain_since(&db, &account, 0)
+        .await
+        .unwrap()
+        .iter()
+        .map(|e| serde_json::from_str(&e.payload).unwrap())
+        .collect();
+    let named: Vec<(String, Option<String>)> = events
+        .iter()
+        .filter(|e| e["bridge_id"] == json!(bridge_id))
+        .map(|e| {
+            (
+                e["type"].as_str().unwrap().to_string(),
+                e["proposal"]["status"].as_str().map(str::to_string),
+            )
+        })
+        .collect();
+    assert_eq!(
+        named,
+        vec![
+            ("bridge.connected".to_string(), None),
+            ("proposal.created".to_string(), Some("pending".to_string())),
+            (
+                "proposal.resolved".to_string(),
+                Some("accepted".to_string())
+            ),
+            ("bridge.disconnected".to_string(), None),
+        ],
+        "{events:?}"
+    );
+    let disconnected = events
+        .iter()
+        .find(|e| e["type"] == json!("bridge.disconnected"))
+        .unwrap();
+    assert_eq!(disconnected["origin"], json!("tab-1"));
+    // Nothing a bridge sent about a note is in the stream: not its body, its
+    // sealed metadata, its new text or its model.
+    let all = serde_json::to_string(&events).unwrap();
+    for sent in ["Ym9keQ", "bWV0YQ", "bmV3", "test-model"] {
+        assert!(!all.contains(sent), "{sent} in {all}");
+    }
 }

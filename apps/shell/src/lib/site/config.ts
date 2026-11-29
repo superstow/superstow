@@ -9,9 +9,11 @@
  * - `VITE_CONTACT`: where privacy and other questions go (a `mailto:` or a
  *   web address). Data protection requests need one before launch.
  * - `VITE_SOURCE_URL`: the public source repository (AGPL: the source of what
- *   this server runs must be offered to its users).
+ *   this server runs must be offered to its users). Ignored while
+ *   `SOURCE_PUBLIC` is false.
  * - `VITE_SECURITY_URL`: where to report a vulnerability privately; defaults to
- *   the repository's advisory form when the source is set.
+ *   the repository's advisory form once the source is public, and to
+ *   `SECURITY_EMAIL` before.
  * - `VITE_HOSTING`: every provider that handles the service's traffic or data
  *   (servers and backups), and where, e.g. "Example Hosting GmbH (servers,
  *   Germany) and Example Storage, Inc. (backups, EU)".
@@ -19,10 +21,18 @@
  * - `VITE_MAINTAINER_URL`: where to find out more about them.
  */
 
+import { SOURCE_PUBLIC } from "./source";
+
 const env = import.meta.env;
 const opt = (v: string | undefined): string | null => (v?.trim() ? v.trim() : null);
 
-const sourceUrl = opt(env.VITE_SOURCE_URL);
+/** Where support questions and refund requests go. */
+export const SUPPORT_EMAIL = "support@superstow.com";
+/** Where security reports go while there is no public advisory form. */
+export const SECURITY_EMAIL = "security@superstow.com";
+
+// Not even read while the source is private, so no page can link to it.
+const sourceUrl = SOURCE_PUBLIC ? opt(env.VITE_SOURCE_URL) : null;
 
 export const SITE = {
   name: "Superstow",
@@ -31,7 +41,12 @@ export const SITE = {
   contactUrl: opt(env.VITE_CONTACT),
   sourceUrl,
   securityUrl:
-    opt(env.VITE_SECURITY_URL) ?? (sourceUrl ? `${sourceUrl}/security/advisories/new` : null),
+    opt(env.VITE_SECURITY_URL) ??
+    (SOURCE_PUBLIC
+      ? sourceUrl
+        ? `${sourceUrl}/security/advisories/new`
+        : null
+      : `mailto:${SECURITY_EMAIL}`),
   hosting: opt(env.VITE_HOSTING),
   maintainer: opt(env.VITE_MAINTAINER_NAME),
   maintainerUrl: opt(env.VITE_MAINTAINER_URL),

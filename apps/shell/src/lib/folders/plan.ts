@@ -12,9 +12,10 @@
 
 import type { Access, Folder, FolderSetting, RuleKind } from "@/lib/api/types";
 import { noteDisplayName } from "@/lib/notes/display-name";
+import { noteAlreadyThere, takenPath } from "@/lib/notes/links";
 import { isUnderPath, parentFolder, rewriteDescendantPath } from "@/lib/notes/paths";
 import { validatePath } from "@/lib/notes/validate";
-import { mayRead, resolveAccess, rulesFrom } from "./sharing";
+import { ACCESS_RANK, mayRead, resolveAccess, rulesFrom } from "./sharing";
 
 /** What the planner needs to know about a note. */
 export type PlanNote = {
@@ -62,6 +63,43 @@ export function declareFolder(folders: ReadonlyArray<Folder>, path: string): Rea
   ];
 }
 
+/** The new paths of the live notes at or under `from` when it moves to `to`. */
+export function folderMovePaths(
+  notes: ReadonlyArray<PlanNote>,
+  from: string,
+  to: string,
+): ReadonlyMap<string, string | null> {
+  const out = new Map<string, string | null>();
+  for (const n of notes) {
+    if (live(n) && isUnderPath(n.path, from)) {
+      out.set(n.note_id, rewriteDescendantPath(n.path, from, to));
+    }
+  }
+  return out;
+}
+
+/** The paths the live notes with no folder take when filed into `folder`:
+ *  each keeps the name it shows under now. */
+export function fileUnfiledPaths(
+  notes: ReadonlyArray<PlanNote>,
+  folder: string,
+): ReadonlyMap<string, string> {
+  const out = new Map<string, string>();
+  for (const n of notes) {
+    if (live(n) && !n.path) out.set(n.note_id, `${folder}/${noteDisplayName(n)}`);
+  }
+  return out;
+}
+
+/** Refuse moves that would put a note at a path another live note has. */
+function refuseTakenPaths(
+  notes: ReadonlyArray<PlanNote>,
+  moves: ReadonlyMap<string, string | null>,
+): void {
+  const taken = takenPath(notes, moves);
+  if (taken !== null) throw new PlanError("conflict", noteAlreadyThere(taken));
+}
+
 export type FolderMovePlan = {
   /** New paths for the live notes that move. */
   readonly notePaths: ReadonlyMap<string, string | null>;
@@ -72,8 +110,9 @@ export type FolderMovePlan = {
 /**
  * Move (rename) a folder: every live note at or under it, every folder marker
  * at or under it, and every rule at or under it. Refuses a move into its own
- * subtree, and a destination that is already occupied by a live folder or by
- * live notes.
+ * subtree, a destination that is already occupied by a live folder or by
+ * live notes, and one that would put a note at a path another live note has
+ * in any case.
  */
 export function planFolderMove(
   notes: ReadonlyArray<PlanNote>,
@@ -93,12 +132,8 @@ export function planFolderMove(
     notes.some((n) => live(n) && isUnderPath(n.path, to));
   if (occupied) throw new PlanError("conflict", "a folder already exists at the target path");
 
-  const notePaths = new Map<string, string | null>();
-  for (const n of notes) {
-    if (live(n) && isUnderPath(n.path, from)) {
-      notePaths.set(n.note_id, rewriteDescendantPath(n.path, from, to));
-    }
-  }
+  const notePaths = folderMovePaths(notes, from, to);
+  refuseTakenPaths(notes, notePaths);
 
   // Every live marker beneath moves too, not only the folder's own: an empty
   // subfolder left at the old path would reappear as a ghost of the old tree.
@@ -118,12 +153,7 @@ export function planFolderMove(
   return {
     notePaths,
     folders: nextFolders,
-    rules: holdNotesPrivate(
-      rules,
-      planMoveRules(rules, from, to, "folder").rules,
-      notes,
-      (n) => notePaths.get(n.note_id) ?? n.path,
-    ),
+    rules: planFolderMoveRules(rules, notes, from, to).rules,
   };
 }
 
@@ -131,7 +161,8 @@ export function planFolderMove(
  * File every live note with no folder into a folder, which is made if need be.
  * Each keeps the name it shows under now. Those notes are private, because no
  * rule can cover a note without a path, so filing them into a folder agents
- * can read holds each one private with a rule of its own.
+ * can read holds each one private with a rule of its own. Refused when a note
+ * would land on a path another live note has, or two would share one.
  */
 export function planFileUnfiled(
   notes: ReadonlyArray<PlanNote>,
@@ -144,11 +175,9 @@ export function planFileUnfiled(
   readonly rules: ReadonlyArray<FolderSetting>;
 } {
   requireFolderPath(folder, "folder");
-  const notePaths = new Map<string, string>();
-  for (const n of notes) {
-    if (live(n) && !n.path) notePaths.set(n.note_id, `${folder}/${noteDisplayName(n)}`);
-  }
-  const opens = mayRead(resolveAccess(folder, rulesFrom(rules)));
+  const notePaths = fileUnfiledPaths(notes, folder);
+  refuseTakenPaths(notes, notePaths);
+  const opens = mayRead(resolveAccess(folder, rulesFrom(rules), "folder"));
   return {
     notePaths,
     folders: declareFolder(folders, folder),
@@ -233,7 +262,9 @@ export function planFolderTrash(
 /**
  * Restore a trashed folder: its marker, the trashed markers beneath it, every
  * trashed note at or under it, and the folder levels kept on those markers. A
- * folder that is not in the trash is not found.
+ * folder that is not in the trash is not found. Where a folder coming back and
+ * a note of its name are at different levels, both end up at the stricter one
+ * (`narrowed` says which of them gave way).
  */
 export function planFolderRestore(
   notes: ReadonlyArray<PlanNote>,
@@ -244,6 +275,7 @@ export function planFolderRestore(
   readonly restoreNotes: ReadonlyArray<string>;
   readonly folders: ReadonlyArray<Folder>;
   readonly rules: ReadonlyArray<FolderSetting>;
+  readonly narrowed: ReadonlyArray<SamePathNarrowing>;
 } {
   requireFolderPath(path, "folder");
   if (!folders.some((f) => f.folder_path === path && f.deleted_at !== null)) {
@@ -255,21 +287,20 @@ export function planFolderRestore(
   const restoring = folders.filter(
     (f) => f.deleted_at !== null && isUnderPath(f.folder_path, path),
   );
+  const back = restoreFolderRules(
+    rules,
+    restoring.flatMap((f) => f.trashed_rules ?? []),
+  );
   // Notes made here since the trash were never under these rules: bringing
-  // the rules back must not open a private one.
+  // the rules back must not make any of them wider than it is.
+  const held = holdRestoredNotes(rules, back.rules, notes, back.narrowed);
   return {
     restoreNotes,
     folders: folders.map((f) =>
       restoring.includes(f) ? { folder_path: f.folder_path, deleted_at: null } : f,
     ),
-    rules: holdNotesPrivate(
-      rules,
-      restoreRules(
-        rules,
-        restoring.flatMap((f) => f.trashed_rules ?? []),
-      ),
-      notes,
-    ),
+    rules: held.rules,
+    narrowed: held.narrowed,
   };
 }
 
@@ -277,7 +308,10 @@ export function planFolderRestore(
  * The rules for bringing notes back from the trash, together: rules can only be
  * judged once all of them are in place. A note gets its own rule back only if
  * no other note is at its path, since a rule keyed on a path cannot tell two
- * notes apart. A note that was private when trashed stays private.
+ * notes apart. A note comes back no more open than it was when trashed: a
+ * folder of its name with a wider rule narrows to the note's level with it. A
+ * note that comes back onto a stricter folder of its name narrows instead.
+ * `narrowed` says which gave way.
  */
 export function planNotesRestore(
   rules: ReadonlyArray<FolderSetting>,
@@ -290,7 +324,10 @@ export function planNotesRestore(
     /** The note's own level, kept on it while trashed. */
     readonly own?: Access;
   }>,
-): ReadonlyArray<FolderSetting> {
+): {
+  readonly rules: ReadonlyArray<FolderSetting>;
+  readonly narrowed: ReadonlyArray<SamePathNarrowing>;
+} {
   const coming = new Set(restoring.map((n) => n.note_id));
   const atPath = (id: string, path: string) =>
     notes.some((n) => n.note_id !== id && n.path === path && (live(n) || coming.has(n.note_id)));
@@ -300,10 +337,13 @@ export function planNotesRestore(
       next = restoreRules(next, [{ folder_path: path, kind: "file", access: own }]);
     }
   }
+  const narrowed: SamePathNarrowing[] = [];
   for (const { path, before } of restoring) {
-    if (path !== null) next = holdPrivate(next, path, "file", before);
+    // A note that was open is held only by a folder of its own name: under a
+    // parent made wider since, it takes the level set there now.
+    if (path !== null) next = holdRestoredNote(next, path, before, narrowed, false);
   }
-  return holdNotesPrivate(rules, next, notes);
+  return { rules: holdNotesPrivate(rules, next, notes), narrowed };
 }
 
 /** Remove a trashed folder for good, with the trashed markers beneath it.
@@ -384,9 +424,157 @@ function holdPrivate(
   kind: RuleKind,
   before: Access,
 ): ReadonlyArray<FolderSetting> {
-  return before === "private" && mayRead(resolveAccess(key, rulesFrom(rules)))
-    ? holdLevel(rules, key, kind, "private")
-    : rules;
+  return needsHold(rules, key, kind, before) ? holdLevel(rules, key, kind, "private") : rules;
+}
+
+/** Whether `holdPrivate` would hold the item: private before, readable at `key`. */
+function needsHold(
+  rules: ReadonlyArray<FolderSetting>,
+  key: string,
+  kind: RuleKind,
+  before: Access,
+): boolean {
+  return before === "private" && mayRead(resolveAccess(key, rulesFrom(rules), kind));
+}
+
+/**
+ * `holdPrivate` for a folder moved from `from` to `to`, where the note of the
+ * same name may have brought its own rule to `to`. One key holds one rule, and
+ * a folder rule decides the note on its key too, so the note's rule gives way
+ * to one private folder rule. The folder and everything inside stay private,
+ * and nothing inside is named to bridges. A shared or trusted note narrows to
+ * private with it (`narrowed`): nothing opens wider than the person set it.
+ *
+ * A note rule at `to` that did not come from `from` is left to `holdLevel`,
+ * which refuses: it was set about that place on purpose.
+ */
+function holdMovedFolder(
+  before: ReadonlyArray<FolderSetting>,
+  rules: ReadonlyArray<FolderSetting>,
+  from: string,
+  to: string,
+): { readonly rules: ReadonlyArray<FolderSetting>; readonly narrowed: boolean } {
+  const was = resolveAccess(from, rulesFrom(before), "folder");
+  if (!needsHold(rules, to, "folder", was)) return { rules, narrowed: false };
+  const carried =
+    !before.some((r) => r.folder_path === to) &&
+    before.some((r) => r.folder_path === from && r.kind === "file");
+  const note = carried ? rules.find((r) => r.folder_path === to && r.kind === "file") : undefined;
+  if (note === undefined) {
+    return { rules: holdLevel(rules, to, "folder", "private"), narrowed: false };
+  }
+  return { rules: folderRuleAt(rules, to, "private"), narrowed: note.access !== "private" };
+}
+
+/**
+ * One folder rule at `access` on `key`, in place of the rule there. A folder
+ * and the note of the same name share the key, and a folder rule decides the
+ * note on it too, so neither is more open than `access`: the one way a folder
+ * and a note that disagree can share a key without either opening wider.
+ */
+function folderRuleAt(
+  rules: ReadonlyArray<FolderSetting>,
+  key: string,
+  access: Access,
+): ReadonlyArray<FolderSetting> {
+  return [
+    ...rules.filter((r) => r.folder_path !== key),
+    { folder_path: key, kind: "folder", access },
+  ];
+}
+
+/** The stricter of two levels: the one that wins where they meet on one key. */
+function stricter(a: Access, b: Access): Access {
+  return ACCESS_RANK[a] <= ACCESS_RANK[b] ? a : b;
+}
+
+/** Whether `level` is one something can narrow to. */
+function isNarrower(level: Access): level is NarrowerLevel {
+  return level !== "trusted";
+}
+
+/** The level a same-path effect narrowed to. */
+const narrowedTo = (effect: SamePathEffect): NarrowerLevel =>
+  effect.endsWith("private") ? "private" : "shared";
+
+/**
+ * Add a narrowing to `narrowed`, one per path: where the path is there
+ * already, the stricter of the two stays, since that is where both ended up.
+ */
+function narrowAt(narrowed: SamePathNarrowing[], next: SamePathNarrowing): void {
+  const i = narrowed.findIndex((n) => n.path === next.path);
+  const had = narrowed[i];
+  if (had === undefined) narrowed.push(next);
+  else if (ACCESS_RANK[narrowedTo(next.effect)] < ACCESS_RANK[narrowedTo(had.effect)]) {
+    narrowed[i] = next;
+  }
+}
+
+/** Two lists of narrowings as one, one per path, the stricter kept. */
+export function mergeNarrowings(
+  a: ReadonlyArray<SamePathNarrowing>,
+  b: ReadonlyArray<SamePathNarrowing>,
+): ReadonlyArray<SamePathNarrowing> {
+  if (b.length === 0) return a;
+  const merged = [...a];
+  for (const n of b) narrowAt(merged, n);
+  return merged;
+}
+
+/**
+ * `holdPrivate` for a note on a restore, for every level: the note is no more
+ * open than it was. Where a folder rule on the note's key would open it wider,
+ * the stricter level wins rather than refusing: the folder of the note's name
+ * narrows to the note's level with it (`folder-now-*`). Where that folder rule
+ * is the stricter one, the note narrows to it instead (`note-now-*`). Without
+ * a folder rule on its key a private note is held by a rule of its own, and so
+ * is an open one when `holdOpen` (a live note under a folder coming back).
+ */
+function holdRestoredNote(
+  rules: ReadonlyArray<FolderSetting>,
+  key: string,
+  before: Access,
+  narrowed: SamePathNarrowing[],
+  holdOpen: boolean,
+): ReadonlyArray<FolderSetting> {
+  const now = resolveAccess(key, rulesFrom(rules), "file");
+  if (now === before) return rules;
+  const folder = rules.find((r) => r.folder_path === key && r.kind === "folder");
+  if (ACCESS_RANK[now] < ACCESS_RANK[before]) {
+    if (folder?.access === now && isNarrower(now)) {
+      narrowAt(narrowed, { path: key, effect: `note-now-${now}` });
+    }
+    return rules;
+  }
+  // Wider than before, so `before` is not Trusted.
+  if (!isNarrower(before)) return rules;
+  if (folder === undefined) {
+    return before === "private" || holdOpen ? holdLevel(rules, key, "file", before) : rules;
+  }
+  narrowAt(narrowed, { path: key, effect: `folder-now-${before}` });
+  return folderRuleAt(rules, key, before);
+}
+
+/** `holdNotesPrivate` for a restore, by `holdRestoredNote`, adding to what
+ *  the folder's own rules already narrowed. */
+function holdRestoredNotes(
+  before: ReadonlyArray<FolderSetting>,
+  next: ReadonlyArray<FolderSetting>,
+  notes: ReadonlyArray<PlanNote>,
+  already: ReadonlyArray<SamePathNarrowing>,
+): {
+  readonly rules: ReadonlyArray<FolderSetting>;
+  readonly narrowed: ReadonlyArray<SamePathNarrowing>;
+} {
+  const narrowed = [...already];
+  const rules = holdEachNote(
+    before,
+    next,
+    notes,
+    (n) => n.path,
+    (held, key, was) => holdRestoredNote(held, key, was, narrowed, true),
+  );
+  return { rules, narrowed };
 }
 
 /**
@@ -400,14 +588,64 @@ export function holdNotesPrivate(
   notes: ReadonlyArray<PlanNote>,
   newPath: (note: PlanNote) => string | null = (n) => n.path,
 ): ReadonlyArray<FolderSetting> {
+  return holdEachNote(before, next, notes, newPath, (held, key, was) =>
+    holdPrivate(held, key, "file", was),
+  );
+}
+
+/** Run `hold` for each live note where it will be, with its level under `before`. */
+function holdEachNote(
+  before: ReadonlyArray<FolderSetting>,
+  next: ReadonlyArray<FolderSetting>,
+  notes: ReadonlyArray<PlanNote>,
+  newPath: (note: PlanNote) => string | null,
+  hold: (
+    rules: ReadonlyArray<FolderSetting>,
+    key: string,
+    was: Access,
+  ) => ReadonlyArray<FolderSetting>,
+): ReadonlyArray<FolderSetting> {
   const resolved = rulesFrom(before);
   let held = next;
   for (const n of notes) {
     const to = newPath(n);
     if (!live(n) || to === null) continue;
-    held = holdPrivate(held, to, "file", resolveAccess(n.path, resolved));
+    held = hold(held, to, resolveAccess(n.path, resolved));
   }
   return held;
+}
+
+/**
+ * Notes that shared a path and were given new names, with the rest left where
+ * they are: each takes the level the path's own note rule gave it, whatever
+ * that level, so a renamed note is never more open than it was. The rule stays
+ * at the old path while a live note is still there, and moves when none is.
+ * Destination wins: a rule already at the new path is kept.
+ */
+export function carryNoteRules(
+  rules: ReadonlyArray<FolderSetting>,
+  notes: ReadonlyArray<PlanNote>,
+  renamed: ReadonlyMap<string, string>,
+): ReadonlyArray<FolderSetting> {
+  const staying = new Set(
+    notes.flatMap((n) => (live(n) && n.path !== null && !renamed.has(n.note_id) ? [n.path] : [])),
+  );
+  let next = rules;
+  for (const n of notes) {
+    const to = renamed.get(n.note_id);
+    if (to === undefined || n.path === null || !live(n)) continue;
+    const own = rules.find((r) => r.kind === "file" && r.folder_path === n.path);
+    if (!own || next.some((r) => r.folder_path === to)) continue;
+    next = [...next, { ...own, folder_path: to }];
+  }
+  const orphaned = new Set(
+    notes.flatMap((n) =>
+      renamed.has(n.note_id) && n.path !== null && !staying.has(n.path) ? [n.path] : [],
+    ),
+  );
+  return orphaned.size > 0
+    ? next.filter((r) => !(r.kind === "file" && orphaned.has(r.folder_path)))
+    : next;
 }
 
 /**
@@ -424,16 +662,66 @@ export function restoreRules(
   return back.length > 0 ? [...rules, ...back] : rules;
 }
 
-/** What a move did to an item's level, for telling the person. Null when it
- *  did nothing they need to hear about. */
-export type MoveEffect = "stayed-private" | "now-private" | "inside-now-private" | "now-trusted";
+/**
+ * `restoreRules` for a folder's kept rules, where one meets a note's rule on
+ * the same key. One key holds one rule, so a rule set there since would win
+ * and the folder would quietly take its parent's level, which can be wider.
+ * Instead one folder rule at the stricter of the two levels takes the key, and
+ * the one that was wider narrows to it (`narrowed`). At one level, the folder
+ * rule takes the key and nothing narrows.
+ */
+function restoreFolderRules(
+  rules: ReadonlyArray<FolderSetting>,
+  kept: ReadonlyArray<FolderSetting>,
+): {
+  readonly rules: ReadonlyArray<FolderSetting>;
+  readonly narrowed: ReadonlyArray<SamePathNarrowing>;
+} {
+  let next = restoreRules(rules, kept);
+  const narrowed: SamePathNarrowing[] = [];
+  for (const folder of kept) {
+    const note = rules.find((r) => r.folder_path === folder.folder_path);
+    if (folder.kind !== "folder" || note?.kind !== "file") continue;
+    const level = stricter(folder.access, note.access);
+    next = folderRuleAt(next, folder.folder_path, level);
+    if (folder.access === note.access || !isNarrower(level)) continue;
+    const wider = level === folder.access ? "note" : "folder";
+    narrowAt(narrowed, { path: folder.folder_path, effect: `${wider}-now-${level}` });
+  }
+  return { rules: next, narrowed };
+}
+
+/** What a move or restore did to an item's level, for telling the person.
+ *  Null when it did nothing they need to hear about. */
+export type MoveEffect =
+  | "stayed-private"
+  | "now-private"
+  | "inside-now-private"
+  | "now-trusted"
+  | SamePathEffect;
+
+/** A level something can narrow to: anything but the widest. */
+export type NarrowerLevel = Exclude<Access, "trusted">;
+
+/** Which of a folder and a note of one name gave way, and the level it took. */
+export type SamePathEffect = `${"note" | "folder"}-now-${NarrowerLevel}`;
+
+/** A folder and a note of one name that a restore left at the stricter of
+ *  their two levels under one folder rule at `path`, and which of the two was
+ *  wider and gave way. */
+export type SamePathNarrowing = {
+  readonly path: string;
+  readonly effect: SamePathEffect;
+};
 
 /**
  * The rules after moving a folder or note, which respect Private so that a
  * move cannot leak:
  *
  * - A private item moved into something agents can read stays private, with a
- *   rule of its own.
+ *   rule of its own. A folder whose same-named note brought a shared or
+ *   trusted rule to its new key keeps that key private too, and the note
+ *   narrows to private with it (`note-now-private`).
  * - Anything moved into a private folder becomes private, along with what is
  *   inside it: rules on shared or trusted items in there are dropped.
  * - Otherwise an item's own rule follows it, and without one it takes its new
@@ -455,24 +743,30 @@ export function planMoveRules(
       : followNoteRename(rules, from, to);
   if (to === null) {
     // No path, no rule: a note with no folder is private.
-    const open = from !== null && mayRead(resolveAccess(from, rulesFrom(rules)));
+    const open = from !== null && mayRead(resolveAccess(from, rulesFrom(rules), kind));
     return { rules: moved, effect: open ? "now-private" : null };
   }
 
   // Any path change, a rename or a move to the top level included: the new key
   // can have an open rule of its own.
-  // Only its own kind: a note's rule on a folder's name says nothing of the folder.
-  const before = resolveAccess(
-    from,
-    rulesFrom(rules.filter((r) => r.folder_path !== from || r.kind === kind)),
-  );
-  const held = holdPrivate(moved, to, kind, before);
-  if (held !== moved) return { rules: held, effect: "stayed-private" };
+  // A note's level is the one it was sealed with, which a folder rule on its
+  // own path decides too. A folder's level ignores a note's rule on the
+  // folder's name, which says nothing of the folder.
+  const before = resolveAccess(from, rulesFrom(rules), kind);
+  if (kind === "folder" && from !== null) {
+    const hold = holdMovedFolder(rules, moved, from, to);
+    if (hold.rules !== moved) {
+      return { rules: hold.rules, effect: hold.narrowed ? "note-now-private" : "stayed-private" };
+    }
+  } else {
+    const held = holdPrivate(moved, to, kind, before);
+    if (held !== moved) return { rules: held, effect: "stayed-private" };
+  }
 
   const fromParent = parentFolder(from);
   const toParent = parentFolder(to);
   if (fromParent === toParent) return { rules: moved, effect: null };
-  const parent = toParent === null ? null : resolveAccess(toParent, rulesFrom(moved));
+  const parent = toParent === null ? null : resolveAccess(toParent, rulesFrom(moved), "folder");
 
   // Private by its own rule, which came with it: worth saying all the same.
   if (before === "private" && parent !== null && mayRead(parent)) {
@@ -487,10 +781,55 @@ export function planMoveRules(
     return { rules: next, effect: open.length > 0 ? "inside-now-private" : null };
   }
 
-  const after = resolveAccess(to, rulesFrom(moved));
+  const after = resolveAccess(to, rulesFrom(moved), kind);
   if (after === "private" && mayRead(before)) return { rules: moved, effect: "now-private" };
   if (after === "trusted" && before !== "trusted") return { rules: moved, effect: "now-trusted" };
   return { rules: moved, effect: null };
+}
+
+/**
+ * The rules a note's move or rename leaves, exactly as the write saves them:
+ * `planMoveRules`, then every other note checked so none it leaves behind
+ * goes from private to readable. The screen plans its link rewrites with
+ * these too, so it never shows a link the write would not make.
+ */
+export function planNoteMoveRules(
+  rules: ReadonlyArray<FolderSetting>,
+  notes: ReadonlyArray<PlanNote>,
+  noteId: string,
+  from: string | null,
+  to: string | null,
+): { readonly rules: ReadonlyArray<FolderSetting>; readonly effect: MoveEffect | null } {
+  if (from === to) return { rules, effect: null };
+  const move = planMoveRules(rules, from, to, "file");
+  return {
+    rules: holdNotesPrivate(
+      rules,
+      move.rules,
+      notes.filter((n) => n.note_id !== noteId),
+    ),
+    effect: move.effect,
+  };
+}
+
+/**
+ * The rules a folder's move or rename leaves, exactly as the write saves them:
+ * `planMoveRules`, then every note checked where it lands, so a private one
+ * stays private. Shared with the screen, as `planNoteMoveRules` is.
+ */
+export function planFolderMoveRules(
+  rules: ReadonlyArray<FolderSetting>,
+  notes: ReadonlyArray<PlanNote>,
+  from: string,
+  to: string,
+): { readonly rules: ReadonlyArray<FolderSetting>; readonly effect: MoveEffect | null } {
+  const move = planMoveRules(rules, from, to, "folder");
+  return {
+    rules: holdNotesPrivate(rules, move.rules, notes, (n) =>
+      live(n) && isUnderPath(n.path, from) ? rewriteDescendantPath(n.path, from, to) : n.path,
+    ),
+    effect: move.effect,
+  };
 }
 
 /**

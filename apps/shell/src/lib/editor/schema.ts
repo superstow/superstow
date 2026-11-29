@@ -89,6 +89,12 @@ function pastedInner(type: "wikilink" | "embed", open: string) {
     return loadsAsAtom(`${open}${inner}]]`, type, inner) ? { inner } : false;
   };
 }
+/** What a link `[[inner]]` shows: the text after `|` when there is one, else
+ *  the whole inner text. */
+export function wikilinkLabel(inner: string): string {
+  return inner.includes("|") ? inner.slice(inner.indexOf("|") + 1) : inner;
+}
+
 const bulletListSpec = baseNodes.get("bullet_list") as NodeSpec;
 const listItemSpec = baseNodes.get("list_item") as NodeSpec;
 
@@ -252,9 +258,11 @@ const nodes = baseNodes
     parseDOM: [{ tag: "div.mv-footnote-def" }],
   })
   // Wikilinks `[[target|alias]]` and embeds `![[target]]` (Class B passthrough).
-  // Inert inline atoms holding the raw inner text, serialised back byte-identical
-  // — deliberately NOT a clickable note-link/graph (that is a parked decision).
-  // The display shows the alias (after `|`) when present, else the target.
+  // Inline atoms holding the raw inner text, serialised back byte-identical.
+  // A wikilink is a link to a note: the editor opens it on click and marks one
+  // that names no note (see wikilinks.ts). An embed shows here as its source;
+  // the editor draws the note it names in its place (see embeds.ts). The
+  // display shows the alias (after `|`) when present, else the target.
   .addToEnd("wikilink", {
     group: "inline",
     inline: true,
@@ -262,8 +270,7 @@ const nodes = baseNodes
     attrs: { inner: { default: "" } },
     toDOM(node) {
       const inner = node.attrs.inner as string;
-      const label = inner.includes("|") ? inner.slice(inner.indexOf("|") + 1) : inner;
-      return ["span", { class: "mv-wikilink", "data-inner": inner }, label];
+      return ["span", { class: "mv-wikilink", "data-inner": inner }, wikilinkLabel(inner)];
     },
     parseDOM: [{ tag: "span.mv-wikilink", getAttrs: pastedInner("wikilink", "[[") }],
   })

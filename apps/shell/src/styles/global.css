@@ -29,6 +29,13 @@ body {
   font-size: var(--type-body);
 }
 
+/* A page that scrolls as a whole leaves the room a toast claims (see
+   lib/ui/toast-room) at its end, so its last links and buttons can always be
+   scrolled clear of the toast. Unset, and so nothing, when no toast shows. */
+.room-for-toasts {
+  padding-bottom: var(--toast-room, 0px);
+}
+
 /* Sustained reading: editor body, /privacy paragraphs. */
 .prose {
   font-family: var(--body-font);
@@ -279,16 +286,119 @@ a:hover {
 .superstow-editor .ProseMirror .mv-comment {
   color: var(--color-text-tertiary);
 }
-/* Wikilinks render link-like; embeds stay raw (not resolved/previewed). */
+/* Links to notes render link-like and open on click. One that names no note
+   yet is dimmed with a dashed underline, from theme tokens, so it reads as
+   different in both themes. */
 .superstow-editor .ProseMirror .mv-wikilink {
   color: var(--accent-ink);
   border-bottom: 1px solid var(--color-accent-line);
-  cursor: default;
+  cursor: pointer;
+  /* A long press edits a link: no system menu over it. */
+  -webkit-touch-callout: none;
+}
+.superstow-editor .ProseMirror .mv-wikilink--unresolved {
+  color: var(--color-text-tertiary);
+  border-bottom-style: dashed;
+  border-bottom-color: var(--hairline-1);
+}
+.superstow-editor .ProseMirror .mv-wikilink.ProseMirror-selectednode {
+  outline: 1px solid var(--color-accent-line);
+  outline-offset: 1px;
 }
 .superstow-editor .ProseMirror .mv-embed {
   font-family: var(--font-mono);
   font-size: var(--type-code);
   color: var(--color-text-secondary);
+}
+/* An embed's note, drawn in place of `![[Name]]`: a framed, read-only block
+ * in the document's own type, with the note's name as the control that opens
+ * it. One that names no note reads as an unresolved link. Nested ones sit
+ * inside, a step further in. Theme tokens only, so both themes hold. */
+.superstow-editor .ProseMirror .mv-embed-frame {
+  display: block;
+  margin: 0.75em 0;
+  padding: var(--space-1) var(--space-3) var(--space-3);
+  border: 1px solid var(--hairline-1);
+  border-left: 2px solid var(--color-accent-line);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
+  color: var(--color-text);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: default;
+}
+.superstow-editor .ProseMirror .mv-embed-frame.ProseMirror-selectednode {
+  outline: 1px solid var(--color-accent-line);
+  outline-offset: 1px;
+}
+.superstow-editor .ProseMirror .mv-embed-frame--unresolved {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px dashed var(--hairline-1);
+  border-radius: 0;
+  background: none;
+  color: var(--color-text-tertiary);
+}
+.superstow-editor .ProseMirror .mv-embed-frame__bar {
+  display: flex;
+  min-width: 0;
+  padding: var(--space-1) 0;
+  border-bottom: 1px solid var(--hairline-1);
+}
+.superstow-editor .ProseMirror .mv-embed-frame__open {
+  min-width: 0;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: var(--font-sans);
+  font-size: var(--type-caption);
+  color: var(--accent-ink);
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.superstow-editor .ProseMirror .mv-embed-frame__open:hover,
+.superstow-editor .ProseMirror .mv-embed-frame__open:focus-visible {
+  text-decoration: underline;
+}
+.superstow-editor .ProseMirror .mv-embed-frame__heading {
+  color: var(--color-text-secondary);
+}
+.superstow-editor .ProseMirror .mv-embed-frame__heading::before {
+  content: " # ";
+  color: var(--color-text-tertiary);
+}
+.superstow-editor .ProseMirror .mv-embed-frame__body {
+  display: block;
+  white-space: pre-wrap;
+}
+/* Not drawn yet: it has not neared the screen. Some height, so the page
+ * does not jump far as it is. */
+.superstow-editor .ProseMirror .mv-embed-frame__body--pending {
+  min-height: 4em;
+}
+.superstow-editor .ProseMirror .mv-embed-frame__body > :first-child {
+  margin-top: 0.75em;
+}
+.superstow-editor .ProseMirror .mv-embed-frame__body > :last-child {
+  margin-bottom: 0;
+}
+/* In the note's own text an unresolved link makes the note on a click; in an
+ * embed it does nothing, so it should not look clickable. */
+.superstow-editor .ProseMirror .mv-embed-frame__body .mv-wikilink--unresolved {
+  cursor: default;
+}
+.superstow-editor .ProseMirror .mv-embed-frame__note {
+  display: block;
+  padding-top: var(--space-3);
+  font-family: var(--font-sans);
+  font-size: var(--type-caption);
+  color: var(--color-text-tertiary);
 }
 /* Callout blocks. A thin left border + low-alpha tint in the type colour; the
  * body stays in the document font so a callout reads as prose, not loud chrome.

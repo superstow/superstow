@@ -21,6 +21,9 @@ export type NoteMeta = {
   readonly trashed_access?: Access;
   /** With no path: the name it had, since a note's name lives in its path. */
   readonly unfiled_name?: string;
+  /** Written by an import, set once when the note is created. Sealed with the
+   *  rest rather than kept as a column the server can read. */
+  readonly imported?: true;
 };
 
 /** The record format. A new field that older clients may ignore keeps this
@@ -46,6 +49,12 @@ const decoder = new TextDecoder();
 
 export function encodeMeta(meta: NoteMeta): Uint8Array {
   checkMeta(meta);
+  return serialiseMeta(meta);
+}
+
+/** The bytes `encodeMeta` seals, without its checks: for measuring a record
+ *  before deciding whether to check it at all. */
+export function serialiseMeta(meta: NoteMeta): Uint8Array {
   return encoder.encode(
     JSON.stringify({
       v: META_VERSION,
@@ -54,6 +63,7 @@ export function encodeMeta(meta: NoteMeta): Uint8Array {
       structure: meta.structure,
       ...(meta.trashed_access ? { trashed_access: meta.trashed_access } : {}),
       ...(meta.unfiled_name ? { unfiled_name: meta.unfiled_name } : {}),
+      ...(meta.imported ? { imported: true } : {}),
     }),
   );
 }
@@ -71,7 +81,7 @@ export function decodeMeta(bytes: Uint8Array): NoteMeta {
   if (!isRecord(raw) || raw.v !== META_VERSION) {
     throw new MetaError("note metadata is in a format this app does not read");
   }
-  const { path, frontmatter, structure, trashed_access, unfiled_name } = raw;
+  const { path, frontmatter, structure, trashed_access, unfiled_name, imported } = raw;
   if (unfiled_name !== undefined && typeof unfiled_name !== "string") {
     throw new MetaError("bad name");
   }
@@ -92,5 +102,8 @@ export function decodeMeta(bytes: Uint8Array): NoteMeta {
     structure: structure as NoteStructure | null,
     ...(trashed_access ? { trashed_access } : {}),
     ...(unfiled_name ? { unfiled_name } : {}),
+    // Any other value is read as not imported, not refused: the bridge lists a
+    // note whatever this holds, and a label is no reason to hide a note.
+    ...(imported === true ? { imported } : {}),
   };
 }

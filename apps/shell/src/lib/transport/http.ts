@@ -28,17 +28,22 @@ import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
 import type { createApiClient } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type {
+  Access,
   Bridge,
   BridgeRequest,
   Folder,
   FolderSetting,
   Frontmatter,
+  FrontmatterChange,
   NoteCreateRequest,
   NoteMetadata,
   NoteSnapshot,
   NoteStructure,
   Proposal,
+  RootProposals,
+  RulesSettings,
 } from "@/lib/api/types";
+import { mayMarkTrusted } from "@/lib/billing/plans";
 import { isApprovalSecret, normaliseCode } from "@/lib/bridge-approval";
 import {
   adForOpUnderProposal,
@@ -58,8 +63,19 @@ import {
   wrapContentKey,
 } from "@/lib/crypto";
 import {
+  defaultStamp,
+  isCovered,
+  occupiedBy,
+  previewStamps,
+  type StampContext,
+  type StampOptions,
+  type StampPlace,
+} from "@/lib/folders/default-stamp";
+import {
+  carryNoteRules,
   declareFolder,
   holdNotesPrivate,
+  mergeNarrowings,
   PlanError,
   type PlanNote,
   planFileUnfiled,
@@ -67,13 +83,37 @@ import {
   planFolderPurge,
   planFolderRestore,
   planFolderTrash,
-  planMoveRules,
+  planNoteMoveRules,
   planNotesRestore,
+  type SamePathNarrowing,
   setRule,
 } from "@/lib/folders/plan";
+import { rulesFrom } from "@/lib/folders/sharing";
 import { displayNameFromPath } from "@/lib/notes/display-name";
+import { frontmatterError } from "@/lib/notes/frontmatter-yaml";
+import {
+  freePath,
+  type LinkMove,
+  type LinkSource,
+  noteAlreadyThere,
+  pathRefusal,
+  planIdLinkMigration,
+  planLinkRewrites,
+  type Relink,
+  sharedPathRenames,
+  takenPath,
+  textRelinker,
+} from "@/lib/notes/links";
+import { relinkOpenEditor } from "@/lib/notes/open-editors";
+import { firstFreePath, leafName, TakenPaths, withAncestors } from "@/lib/notes/paths";
 import type { NoteMeta } from "@/lib/notes/sealed-meta";
 import { eachLimited, rankNotes, searchTerms } from "@/lib/notes/search";
+import { relinkText } from "@/lib/notes/text-links";
+import {
+  applyFrontmatterChanges,
+  parseFrontmatterChanges,
+  revertFrontmatterChanges,
+} from "@/lib/proposals/frontmatter-changes";
 import type { DeviceBackend } from "./device-record";
 import { createDraftsGateway } from "./drafts";
 import { type DraftBackend, eraseAllDrafts } from "./drafts-store";
@@ -100,14 +140,20 @@ import type {
   DecryptedSnapshot,
   FoldersGateway,
   LeftNote,
+  NoteTexts,
   PairingsGateway,
   PatchBodyInput,
   ProposalBodyResult,
+  Restored,
   SearchResult,
+  StampDefault,
   Transport,
   UnlockSecret,
 } from "./types";
 import { openContentKey } from "./web-key";
+
+/** How long a read of the plan answers whether a new note takes the default. */
+const PAID_REUSE_MS = 60_000;
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -126,6 +172,10 @@ const isRequestGone = (err: unknown) => err instanceof ApiErrorResponse && err.s
 /** An unsaved edit put back, typed while the note was private, on a note shared now. */
 const TYPED_PRIVATE_MESSAGE =
   "This text was typed while the note was private, and the note is shared with agents now, so it was not saved. Copy it to keep it.";
+
+/** An accept of a proposal another try or device has settled already. */
+const ALREADY_SETTLED =
+  "This proposal was already settled, so any changes made here were not applied. Open the note to make them.";
 
 /** Not code "conflict": the review queue answers that with its changed-text
  *  dialog, and the person has to read this. */
@@ -161,6 +211,13 @@ type ApiClient = ReturnType<typeof createApiClient>;
 const BODIES_PER_REQUEST = 100;
 /** How many of those requests run at once. */
 const BODY_REQUESTS_AT_ONCE = 4;
+/** How many times a link rewrite in a note's text is tried against a note
+ *  that keeps changing under it before it is left as it is. */
+const RELINK_TRIES = 3;
+
+/** The notes either side of a change a plan made, for `relinkTexts`. The
+ *  last plan run is the one that landed. */
+type MoveTrack = { move: LinkMove | null };
 
 /** Whether the server refused a write because the note was re-sealed since
  *  this tab read it. The key it names is never used. */
@@ -203,6 +260,17 @@ function planNotes(s: VaultState): ReadonlyArray<PlanNote> {
   }));
 }
 
+/** The notes as the link resolver sees them. */
+function linkSources(s: VaultState): ReadonlyArray<LinkSource> {
+  return [...s.notes.values()].map(({ record, meta }) => ({
+    note_id: record.note_id,
+    path: meta.path,
+    deleted_at: record.deleted_at,
+    frontmatter: meta.frontmatter,
+    ...(meta.unfiled_name ? { unfiled_name: meta.unfiled_name } : {}),
+  }));
+}
+
 /**
  * Apply a metadata patch from the interface to a note's metadata. Only the
  * three sealed fields are accepted, each with the type it must have; anything
@@ -212,19 +280,47 @@ function planNotes(s: VaultState): ReadonlyArray<PlanNote> {
  * Bring notes back from the trash. A note in the trash keeps the level it went
  * in with, and a note under the content key was private then whatever level
  * the server lists: its metadata would not open otherwise.
+ *
+ * Each comes back at its path, or at the one `at` gives it (its name at the
+ * top level, when its folder is gone), unless a live note took that path
+ * meanwhile, compared ignoring case: then at the next free name after it.
  */
 function restoreNoteEdits(
   s: VaultState,
   noteIds: ReadonlyArray<string>,
   rules: ReadonlyArray<FolderSetting>,
-): { readonly notes: ReadonlyArray<NoteEdit>; readonly rules: ReadonlyArray<FolderSetting> } {
+  at: ReadonlyMap<string, string> = new Map(),
+): {
+  readonly notes: ReadonlyArray<NoteEdit>;
+  readonly rules: ReadonlyArray<FolderSetting>;
+  readonly narrowed: ReadonlyArray<SamePathNarrowing>;
+} {
+  const live = planNotes(s);
+  const wantedOf = new Map<string, string | null>();
+  for (const noteId of noteIds) {
+    const current = s.notes.get(noteId);
+    if (current) wantedOf.set(noteId, at.get(noteId) ?? current.meta.path);
+  }
+  // A note that has to take another name never takes one a coming note wants.
+  const handedOut = new TakenPaths();
+  const held = new TakenPaths(wantedOf.values());
+  const pathOf = new Map<string, string | null>();
+  for (const [noteId, wanted] of wantedOf) {
+    let path = wanted === null ? null : freePath(live, wanted, noteId, handedOut);
+    if (wanted !== null && path !== wanted) path = freePath(live, wanted, noteId, held);
+    if (path !== null) {
+      handedOut.add(path);
+      held.add(path);
+    }
+    pathOf.set(noteId, path);
+  }
   const restoring = noteIds.flatMap((noteId) => {
     const current = s.notes.get(noteId);
     if (!current) return [];
     return [
       {
         note_id: noteId,
-        path: current.meta.path,
+        path: pathOf.get(noteId) ?? null,
         before: (current.record.seal_key ?? 0) === 0 ? ("private" as const) : current.record.access,
         own: current.meta.trashed_access,
       },
@@ -232,11 +328,22 @@ function restoreNoteEdits(
   });
   const notes = noteIds.map((noteId): NoteEdit => {
     const current = s.notes.get(noteId);
-    if (!current?.meta.trashed_access) return { noteId, trashed: false };
-    const { trashed_access: _kept, ...meta } = current.meta;
-    return { noteId, trashed: false, meta };
+    const path = pathOf.get(noteId) ?? null;
+    if (!current) return { noteId, trashed: false };
+    const moves = path !== current.meta.path;
+    if (!current.meta.trashed_access && !moves) return { noteId, trashed: false };
+    const { trashed_access: _kept, ...kept } = current.meta;
+    return { noteId, trashed: false, meta: moves ? patchMeta(kept, { path }) : kept };
   });
-  return { notes, rules: planNotesRestore(rules, planNotes(s), restoring) };
+  return { notes, ...planNotesRestore(rules, planNotes(s), restoring) };
+}
+
+/** A restore's result, naming what gave way only when something did. */
+function restored<T extends object>(
+  value: T,
+  narrowed: ReadonlyArray<SamePathNarrowing>,
+): Restored<T> {
+  return { ...value, ...(narrowed.length > 0 ? { narrowed } : {}) };
 }
 
 function patchMeta(current: NoteMeta, patch: Record<string, unknown>): NoteMeta {
@@ -265,12 +372,16 @@ interface HttpTransportConfig {
   /** Where the device record is kept. Null: nowhere, and shared writes are refused.
    *  Absent: IndexedDB, or null where the browser has none. */
   readonly deviceBackend?: DeviceBackend | null;
+  /** Vault changes heard on the event stream (`Realtime.vaultChangesHeard`), so a
+   *  plain read can reuse the documents until one is. Absent: it never does. */
+  readonly vaultChanges?: () => number | null;
 }
 
 export function createHttpTransport({
   api,
   draftBackend,
   deviceBackend,
+  vaultChanges,
 }: HttpTransportConfig): Transport {
   // The unlocked content key. Private to this closure — never exported, never
   // handed to a caller, and the only copy in the app. Zeroed on lock/replace.
@@ -371,6 +482,7 @@ export function createHttpTransport({
   const vault = createSealedVault({
     api,
     getKey: requireKey,
+    ...(vaultChanges ? { vaultChanges } : {}),
     getAccountId: () => keyAccountId,
     deviceBackend,
     onRecordGone: () => {
@@ -410,6 +522,84 @@ export function createHttpTransport({
     return under.ok && under.key === (record.seal_key ?? 0);
   };
 
+  /**
+   * A frontmatter rewrite for each live note in `rewrites` that can carry it,
+   * as note edits. A note that cannot take new metadata now, or whose
+   * rewritten frontmatter the upload would refuse, keeps what it has: a link
+   * left behind is better than a move refused for it.
+   */
+  function frontmatterEdits(
+    s: VaultState,
+    rewrites: ReadonlyMap<string, Frontmatter>,
+    over: ReadonlyMap<string, NoteEdit> = new Map(),
+  ): NoteEdit[] {
+    const out: NoteEdit[] = [];
+    for (const [noteId, frontmatter] of rewrites) {
+      if (frontmatterError(frontmatter)) continue;
+      const edit = over.get(noteId);
+      const current = s.notes.get(noteId);
+      if (!current) continue;
+      // An edit already sealing new metadata takes the rewrite with it; any
+      // other note has to be able to take new metadata now.
+      if (!edit?.meta && !canCarryMeta(current)) continue;
+      const liveAfter =
+        edit?.trashed !== undefined ? !edit.trashed : current.record.deleted_at === null;
+      if (!liveAfter) continue;
+      out.push({ ...edit, noteId, meta: { ...(edit?.meta ?? current.meta), frontmatter } });
+    }
+    return out;
+  }
+
+  /**
+   * `edits` with the frontmatter rewrites they call for, in the same batch: a
+   * link that resolved to a note before the edits and would not after them
+   * (a rename, a move, a restore that takes its name) is rewritten to point at
+   * it again. `rules` are the access rules the batch leaves, which decide
+   * which notes agents can read. Nothing is added when no path, name or trash
+   * state changes. `track` is told the notes either side, for the links in
+   * notes' text, which `relinkTexts` rewrites once the batch has landed.
+   */
+  function withLinkRewrites(
+    s: VaultState,
+    edits: ReadonlyArray<NoteEdit>,
+    rules: ReadonlyArray<FolderSetting>,
+    track?: MoveTrack,
+  ): NoteEdit[] {
+    const byId = new Map(edits.map((e) => [e.noteId, e]));
+    const before = linkSources(s);
+    let moved = false;
+    const after = before.map((note): LinkSource => {
+      const edit = byId.get(note.note_id);
+      if (!edit) return note;
+      const unfiledName = edit.meta ? edit.meta.unfiled_name : note.unfiled_name;
+      const next: LinkSource = {
+        note_id: note.note_id,
+        path: edit.meta ? edit.meta.path : note.path,
+        deleted_at: edit.trashed === undefined ? note.deleted_at : edit.trashed ? "trashed" : null,
+        frontmatter: edit.meta ? edit.meta.frontmatter : note.frontmatter,
+        ...(unfiledName ? { unfiled_name: unfiledName } : {}),
+      };
+      if (
+        next.path !== note.path ||
+        next.unfiled_name !== note.unfiled_name ||
+        next.deleted_at !== note.deleted_at
+      ) {
+        moved = true;
+      }
+      return next;
+    });
+    const access = rulesFrom(rules);
+    if (track) track.move = moved ? { before, after, rules: access } : null;
+    if (!moved) return [...edits];
+    const rewritten = frontmatterEdits(s, planLinkRewrites(before, after, access), byId);
+    if (rewritten.length === 0) return [...edits];
+    const replaced = new Map(rewritten.map((e) => [e.noteId, e]));
+    return [
+      ...edits.map((e) => replaced.get(e.noteId) ?? e),
+      ...rewritten.filter((e) => !byId.has(e.noteId)),
+    ];
+  }
+
   // Opened bodies, for this session only: kept in memory, dropped on lock,
   // never written anywhere. Each is kept with the snapshot it was read from,
   // and served only while that snapshot is still the note's head as the vault
@@ -425,6 +615,12 @@ export function createHttpTransport({
   // The target of each edit this tab accepted, so an undo knows which note's
   // head it moved back.
   const acceptedTargets = new Map<string, string>();
+  // The frontmatter changes each edit this page opened carries, with its note
+  // (null: one that carries none), and of an edit this tab accepted, the ones
+  // that changed the note: what an undo puts back. Both by proposal id.
+  type NoteChanges = { noteId: string; changes: ReadonlyArray<FrontmatterChange> };
+  const openedChanges = new Map<string, NoteChanges | null>();
+  const acceptedChanges = new Map<string, ReadonlyArray<FrontmatterChange>>();
   // The heads tries at a new-note accept sealed, by note: what `settleKept` asks is
   // whether the note still has one. Every try's, since one with no answer may be the
   // one that lands. Only a try in this page knows; after a lock the note counts as
@@ -538,6 +734,71 @@ export function createHttpTransport({
     return run;
   }
 
+  /**
+   * After a change of paths, names or trash state has landed: every link in a
+   * note's text that it broke, rewritten as `withLinkRewrites` rewrote the
+   * frontmatter. A note open in an editor here takes the rewrite into its
+   * doc, unsaved typing and all, and saves it with the rest. Any other is
+   * read, rewritten and saved over the head it was read from; one changed
+   * meanwhile is read again and tried again. One that cannot be read or
+   * saved keeps its text: a link left behind is better than a move that
+   * reads as failed. Code is never rewritten (see `relinkText`).
+   */
+  async function relinkTexts(track: MoveTrack): Promise<void> {
+    const move = track.move;
+    if (!move) return;
+    // The change itself has landed: nothing here may make it read as failed.
+    await relinkMoved(move).catch(() => undefined);
+  }
+
+  async function relinkMoved(move: LinkMove): Promise<void> {
+    const gen = generation();
+    const relinker = textRelinker(move);
+    const pending: Array<{ readonly noteId: string; readonly relink: Relink }> = [];
+    for (const note of move.after) {
+      const relink = relinker(note);
+      if (!relink || relinkOpenEditor(note.note_id, relink)) continue;
+      pending.push({ noteId: note.note_id, relink });
+    }
+    await loadBodies(
+      pending.map((p) => p.noteId),
+      gen,
+    );
+    const changed = pending.filter(({ noteId, relink }) => {
+      const body = cached(noteId)?.snap?.body;
+      return body !== undefined && relinkText(body, relink) !== null;
+    });
+    await eachLimited(changed, BODY_REQUESTS_AT_ONCE, async ({ noteId, relink }) => {
+      if (gen !== generation()) return;
+      await relinkSaved(noteId, relink, gen).catch(() => undefined);
+    });
+  }
+
+  /** Rewrite the links in one note's saved text, over the head it was read
+   *  from, a few times at most when it moves under the write. */
+  async function relinkSaved(noteId: string, relink: Relink, gen: number): Promise<void> {
+    let snap = cached(noteId)?.snap ?? (await notes.readBody(noteId));
+    for (let tries = 0; tries < RELINK_TRIES; tries++) {
+      if (gen !== generation()) return;
+      const body = relinkText(snap.body, relink);
+      if (body === null) return;
+      try {
+        await notes.patchBody(noteId, {
+          body,
+          previousSnapshotId: snap.snapshotId,
+          opCount: snap.opCount + 1,
+        });
+        return;
+      } catch (err) {
+        if (!(err instanceof ApiErrorResponse) || err.code !== "conflict") return;
+        if (err.details?.sharing_changed === true) return;
+      }
+      // Opened here meanwhile: the editor takes it from now on.
+      if (relinkOpenEditor(noteId, relink)) return;
+      snap = await notes.readBody(noteId, { fresh: true });
+    }
+  }
+
   /** The note as it now stands, after a write that touched it. */
   function written(noteId: string): NoteMetadata {
     const note = vault.peek(noteId);
@@ -545,25 +806,131 @@ export function createHttpTransport({
     return note;
   }
 
+  // Whether the account has paid time, for the default level: read once in a
+  // while, not for every note of an import. A failed read is no, and is asked
+  // again next time: a note that stays private shows as private, where one shared
+  // without paid time would not show what it was.
+  let paidRead: { readonly at: number; readonly paid: Promise<boolean> } | null = null;
+  function paidNow(): Promise<boolean> {
+    const now = Date.now();
+    if (paidRead && now - paidRead.at < PAID_REUSE_MS) return paidRead.paid;
+    const read: { at: number; paid: Promise<boolean> } = { at: now, paid: Promise.resolve(false) };
+    read.paid = api.billing.summary().then(mayMarkTrusted, () => {
+      if (paidRead === read) paidRead = null;
+      return false;
+    });
+    paidRead = read;
+    return read.paid;
+  }
+
+  /** The level the default gives what is made now: private without paid time. */
+  async function defaultLevelOf(settings: RulesSettings): Promise<Access> {
+    if (settings.defaultAccess === "private") return "private";
+    return (await paidNow()) ? settings.defaultAccess : "private";
+  }
+
+  /** What a stamp is planned from. `made` is the note being stamped, which says
+   *  nothing about whether its folders are new. */
+  function stampContext(s: VaultState, made?: string): StampContext {
+    let placesUnknown = false;
+    const paths: Array<string | null> = s.folders.map((f) => f.folder_path);
+    for (const [id, note] of s.notes) {
+      if (id === made) continue;
+      if (note.undecodable || note.unopened) placesUnknown = true;
+      paths.push(note.meta.path);
+    }
+    return { rules: s.rules, occupied: occupiedBy(paths), placesUnknown };
+  }
+
+  /** The default level's rule for `place`, planned in the write, at the setting
+   *  as the write read it: nothing when that is private now. */
+  function stampPlan(s: VaultState, place: StampPlace, made?: string, opts?: StampOptions) {
+    const stamp = defaultStamp(place, s.settings.defaultAccess, stampContext(s, made), opts);
+    if (!stamp) return {};
+    return {
+      rules: [...s.rules, stamp],
+      shares: { key: stamp.folder_path, kind: stamp.kind },
+    };
+  }
+
+  /**
+   * Give a note just made the default level, as a rule of its own or its new
+   * folder's, inside the write that made it. It goes to the shared key with that
+   * rule. Never fails the write: anything that stops it leaves the note private,
+   * which the explorer shows, and the person can share it by hand.
+   */
+  async function stampMade(
+    w: Writer,
+    place: StampPlace,
+    made: string,
+    opts: StampOptions = {},
+  ): Promise<void> {
+    try {
+      const s = vault.peekState();
+      if (isCovered(place, s.rules)) return;
+      const level = await defaultLevelOf(s.settings);
+      if (level === "private") return;
+      const first = defaultStamp(place, level, stampContext(s, made), opts);
+      if (!first) return;
+      // A folder is new only if no note is in it, which another device may have
+      // changed since the notes were read.
+      await w.mutate((now) => stampPlan(now, place, made, opts), {
+        fresh: first.kind === "folder",
+      });
+    } catch {
+      // Stays private.
+    }
+  }
+
+  /**
+   * Where a note made with no folder goes when it asks for the default: at the
+   * top level as `name`, or `name` numbered when a live note or folder has it,
+   * while the default would share it. Null otherwise, and whenever that cannot be
+   * worked out: it stays unfiled and private, as it would have.
+   */
+  async function topLevelPlace(name: string): Promise<string | null> {
+    try {
+      if ((await defaultLevelOf(await vault.readRuleSettings())) === "private") return null;
+      const [notes, folders] = await Promise.all([vault.listNotes(), vault.listFolders()]);
+      const live = notes.flatMap((n) => (n.path === null ? [] : [n.path]));
+      return firstFreePath(
+        name,
+        new TakenPaths([...withAncestors(live), ...folders.map((f) => f.folder_path)]),
+      );
+    } catch {
+      return null;
+    }
+  }
+
   /** Change one note's metadata: its own rule follows a path change. */
   async function updateMeta(noteId: string, patch: Record<string, unknown>): Promise<NoteMetadata> {
+    const track: MoveTrack = { move: null };
     await vault.mutate((s) => {
       const current = s.notes.get(noteId);
       if (!current || current.record.deleted_at !== null) {
         throw new PlanError("not_found", "note not found");
       }
       const meta = patchMeta(current.meta, patch);
-      const from = current.meta.path;
-      const rules =
-        from === meta.path
-          ? s.rules
-          : holdNotesPrivate(
-              s.rules,
-              planMoveRules(s.rules, from, meta.path, "file").rules,
-              planNotes(s).filter((n) => n.note_id !== noteId),
-            );
-      return { notes: [{ noteId, meta }], ...(rules !== s.rules ? { rules } : {}) };
+      // Every single-note save that changes a path comes through here, so this
+      // is where two live notes are kept from sharing one, compared ignoring
+      // case. A folder move or unfile refuses taken paths in its own plan.
+      if (meta.path !== null && meta.path !== current.meta.path) {
+        const taken = takenPath(planNotes(s), new Map([[noteId, meta.path]]));
+        if (taken !== null) throw new PlanError("conflict", noteAlreadyThere(taken));
+      }
+      const { rules } = planNoteMoveRules(
+        s.rules,
+        planNotes(s),
+        noteId,
+        current.meta.path,
+        meta.path,
+      );
+      return {
+        notes: withLinkRewrites(s, [{ noteId, meta }], rules, track),
+        ...(rules !== s.rules ? { rules } : {}),
+      };
     });
+    await relinkTexts(track);
     return written(noteId);
   }
 
@@ -578,6 +945,7 @@ export function createHttpTransport({
     body: string | null,
     meta: NoteMeta,
     sealedHead?: (snapshotId: string) => void,
+    signal?: AbortSignal,
   ): Promise<NoteMetadata> {
     // Sealed against rules read inside the lock; if another device changes them
     // before the create lands, the server refuses it and the level is worked out
@@ -604,12 +972,15 @@ export function createHttpTransport({
           op_count: 0,
         };
       }
-      return api.notes.create({
-        note_id: noteId,
-        initial_snapshot: initialSnapshot,
-        initial_ops: [],
-        ...sealed,
-      });
+      return api.notes.create(
+        {
+          note_id: noteId,
+          initial_snapshot: initialSnapshot,
+          initial_ops: [],
+          ...sealed,
+        },
+        signal,
+      );
     }, rulesMoved);
     vault.remember(record, meta, sealKey);
     return written(noteId);
@@ -698,11 +1069,17 @@ export function createHttpTransport({
     }, wasResealed);
   }
 
+  /** How History lists a settled proposal, or undefined when it is not listed
+   *  or the list did not load. */
+  async function settledAs(proposalId: string): Promise<Proposal["status"] | undefined> {
+    const resolved = await api.proposals.list("resolved").catch(() => null);
+    return resolved?.find((p) => p.proposal_id === proposalId)?.status;
+  }
+
   /** Whether a proposal the server says is settled ended with nobody asking for
    *  its note. Unknown counts as no: a stray note is better than a lost one. */
   async function settledWithoutNote(proposalId: string): Promise<boolean> {
-    const resolved = await api.proposals.list("resolved").catch(() => null);
-    const status = resolved?.find((p) => p.proposal_id === proposalId)?.status;
+    const status = await settledAs(proposalId);
     return status === "rejected" || status === "dismissed";
   }
 
@@ -786,17 +1163,108 @@ export function createHttpTransport({
       void warm().catch(() => undefined);
     },
 
+    async textsForLinks(noteIds: ReadonlyArray<string>): Promise<NoteTexts> {
+      requireKey();
+      const gen = generation();
+      await warming?.catch(() => undefined);
+      const complete = await loadBodies(noteIds, gen);
+      const bodies = new Map<string, string>();
+      for (const noteId of noteIds) {
+        const body = cached(noteId)?.snap?.body;
+        if (body !== undefined) bodies.set(noteId, body);
+      }
+      return { bodies, complete };
+    },
+
     updateMetadata: updateMeta,
 
-    async restore(noteId: string): Promise<NoteMetadata> {
+    async migrateIdLinks(): Promise<boolean> {
+      let wrote = false;
+      await vault.mutate(
+        (s) => {
+          const notes = frontmatterEdits(
+            s,
+            planIdLinkMigration(linkSources(s), rulesFrom(s.rules)),
+          );
+          wrote = notes.length > 0;
+          return wrote ? { notes } : {};
+        },
+        { fresh: true },
+      );
+      return wrote;
+    },
+
+    async repairDuplicatePaths(): Promise<boolean> {
+      const track: MoveTrack = { move: null };
+      let wrote = false;
+      await vault.mutate(
+        (s) => {
+          const renames = sharedPathRenames(
+            [...s.notes.values()].map(({ record, meta }) => ({
+              note_id: record.note_id,
+              path: meta.path,
+              deleted_at: record.deleted_at,
+              created_at: record.created_at,
+            })),
+            s.rules.map((r) => r.folder_path),
+          );
+          // Only a note that can take new metadata now is renamed; one that
+          // cannot keeps the path it shares until it can.
+          const applied = new Map<string, string>();
+          const edits: NoteEdit[] = [];
+          for (const [noteId, path] of renames) {
+            const current = s.notes.get(noteId);
+            if (!current || !canCarryMeta(current)) continue;
+            applied.set(noteId, path);
+            edits.push({ noteId, meta: patchMeta(current.meta, { path }) });
+          }
+          wrote = edits.length > 0;
+          if (!wrote) return {};
+          // The path's own note rule stays with the oldest and is copied to
+          // each renamed note, so none opens wider than it was; then a renamed
+          // note that was private by its folder is held private where it goes.
+          const notes = planNotes(s);
+          const rules = holdNotesPrivate(
+            s.rules,
+            carryNoteRules(s.rules, notes, applied),
+            notes.filter((n) => applied.has(n.note_id)),
+            (n) => applied.get(n.note_id) ?? n.path,
+          );
+          return {
+            notes: withLinkRewrites(s, edits, rules, track),
+            ...(rules !== s.rules ? { rules } : {}),
+          };
+        },
+        { fresh: true },
+      );
+      await relinkTexts(track);
+      return wrote;
+    },
+
+    async restore(
+      noteId: string,
+      opts?: { readonly unfile?: boolean },
+    ): Promise<Restored<NoteMetadata>> {
+      const track: MoveTrack = { move: null };
+      // Set by the planning that was written: a mutate can plan more than once.
+      let narrowed: ReadonlyArray<SamePathNarrowing> = [];
       await vault.mutate((s) => {
-        if (!s.notes.get(noteId)?.record.deleted_at) {
+        const current = s.notes.get(noteId);
+        if (!current?.record.deleted_at) {
           throw new PlanError("not_found", "note not found");
         }
-        const { notes, rules } = restoreNoteEdits(s, [noteId], s.rules);
-        return { notes, ...(rules !== s.rules ? { rules } : {}) };
+        const path = current.meta.path;
+        const at = new Map(opts?.unfile && path !== null ? [[noteId, leafName(path)]] : []);
+        const plan = restoreNoteEdits(s, [noteId], s.rules, at);
+        const { notes, rules } = plan;
+        narrowed = plan.narrowed;
+        return {
+          notes: withLinkRewrites(s, notes, rules, track),
+          ...(rules !== s.rules ? { rules } : {}),
+        };
       });
-      return written(noteId);
+      await relinkTexts(track);
+      return restored(written(noteId), narrowed);
     },
 
     async delete(noteId: string): Promise<void> {
@@ -879,16 +1347,41 @@ export function createHttpTransport({
     },
 
     async createNote(input: CreateNoteInput): Promise<NoteMetadata> {
-      // One request: the note, its sealed path and its access level land
-      // together, so it is never briefly unfiled or briefly mis-shared.
-      const noteId = newNoteId();
-      return vault.writing((w) =>
-        createHeld(w, noteId, input.body, {
-          path: input.path ?? null,
-          frontmatter: input.frontmatter ?? {},
-          structure: null,
-        }),
-      );
+      // One request: the note, its sealed path and the level the rules give it
+      // land together, so it is never briefly unfiled or briefly mis-shared. The
+      // default level, when asked for, is a second write that only raises it.
+      // A later try of one attempt goes out under the id its first try minted.
+      const again = input.attempt?.noteId !== undefined;
+      const noteId = input.attempt?.noteId ?? newNoteId();
+      if (input.attempt) input.attempt.noteId = noteId;
+      const path =
+        input.path ??
+        (input.stampDefault && input.topLevelName !== undefined
+          ? await topLevelPlace(input.topLevelName)
+          : null);
+      const meta: NoteMeta = {
+        path,
+        frontmatter: input.frontmatter ?? {},
+        structure: null,
+        ...(input.imported ? { imported: true } : {}),
+      };
+      return vault.writing(async (w) => {
+        try {
+          await createHeld(w, noteId, input.body, meta, undefined, input.signal);
+        } catch (err) {
+          // Refused for its id, with no details: an earlier try of this create
+          // landed although its answer never came. That note is the answer.
+          if (!again || !(err instanceof ApiErrorResponse) || err.status !== 409 || err.details) {
+            throw err;
+          }
+          await w.refreshNotes();
+          if (!vault.peek(noteId)) throw err;
+        }
+        if (input.stampDefault && meta.path !== null && !input.signal?.aborted) {
+          await stampMade(w, { path: meta.path, kind: "file" }, noteId);
+        }
+        return written(noteId);
+      });
     },
 
     async patchBody(noteId: string, input: PatchBodyInput): Promise<DecryptedSnapshot> {
@@ -987,6 +1480,7 @@ export function createHttpTransport({
     summary?: string | null;
     target?: string | null;
     base?: string | null;
+    frontmatter_changes?: unknown;
   };
 
   /** A bridge proposal's sealed metadata, or null when it will not open or
@@ -994,43 +1488,142 @@ export function createHttpTransport({
    *  travel in the clear for the server's checks; the sealed copy is what
    *  proves the agent meant this note, so a server cannot point a proposal's
    *  body at another note, a private one included. */
-  function proposalMeta(p: Proposal): ProposalMeta | null {
+  function proposalMeta(
+    p: Proposal,
+  ): (ProposalMeta & { changes: ReadonlyArray<FrontmatterChange> }) | null {
     if (!p.seal_key || !p.meta) return null;
     try {
       const plain = vault.openShared(p.meta, adForProposalMeta(p.proposal_id), p.seal_key);
       const m = JSON.parse(textDecoder.decode(plain)) as ProposalMeta;
       if ((m.target ?? null) !== p.target_note_id) return null;
       if ((m.base ?? null) !== (p.base_snapshot_id ?? null)) return null;
-      return m;
+      // An edit's frontmatter changes, key by key. A list that will not read is
+      // a proposal that will not read: accepting the body alone would drop
+      // what the agent asked without saying so.
+      const changes = parseFrontmatterChanges(m.frontmatter_changes);
+      if (changes === null || (changes.length > 0 && p.target_note_id === null)) return null;
+      return { ...m, changes };
     } catch {
       return null;
     }
   }
 
+  /** An edit's frontmatter changes, as its sealed metadata carries them. */
+  const changesOf = (p: Proposal) => (p.seal_key ? (proposalMeta(p)?.changes ?? []) : []);
+
   function openProposal(p: Proposal): Proposal {
     const m = proposalMeta(p);
+    openedChanges.set(
+      p.proposal_id,
+      m && p.target_note_id !== null && m.changes.length > 0
+        ? { noteId: p.target_note_id, changes: m.changes }
+        : null,
+    );
     if (m === null) return p;
     return {
       ...p,
       ...(typeof m.path === "string" ? { path: m.path } : {}),
       ...(m.frontmatter && typeof m.frontmatter === "object" ? { frontmatter: m.frontmatter } : {}),
       ...(typeof m.summary === "string" ? { summary: m.summary } : {}),
+      ...(m.changes.length > 0 ? { frontmatter_changes: m.changes } : {}),
     };
+  }
+
+  /**
+   * Rewrite one note's frontmatter with `change`, planned against the note as
+   * the server holds it: a write planned on an older copy is refused for its
+   * version and planned again, so a key another device changed meanwhile is
+   * seen. Nothing is written when nothing changes.
+   */
+  async function rewriteFrontmatter(
+    noteId: string,
+    change: (current: Frontmatter) => Frontmatter,
+  ): Promise<void> {
+    await vault.mutate((s) => {
+      const current = s.notes.get(noteId);
+      if (!current || current.record.deleted_at !== null) {
+        throw new PlanError("not_found", "note not found");
+      }
+      const frontmatter = change(current.meta.frontmatter);
+      if (JSON.stringify(frontmatter) === JSON.stringify(current.meta.frontmatter)) return {};
+      return { notes: [{ noteId, meta: { ...current.meta, frontmatter } }] };
+    });
+  }
+
+  /** The frontmatter changes an undo of `proposalId` puts back, and its note:
+   *  this tab's accept's, else the proposal's own, read from History when this
+   *  page has not opened it. */
+  async function changesToUndo(proposalId: string): Promise<NoteChanges | null> {
+    const target = acceptedTargets.get(proposalId);
+    let found: NoteChanges | null | undefined;
+    if (target) {
+      found = { noteId: target, changes: acceptedChanges.get(proposalId) ?? [] };
+    } else if (openedChanges.has(proposalId)) {
+      found = openedChanges.get(proposalId);
+    } else {
+      const row = (await api.proposals.list("resolved")).find((p) => p.proposal_id === proposalId);
+      found = row?.target_note_id ? { noteId: row.target_note_id, changes: changesOf(row) } : null;
+    }
+    return found && found.changes.length > 0 ? found : null;
+  }
+
+  // Declines this page has sent and not yet heard back from, so lists that run
+  // together send one.
+  const declining = new Map<string, Promise<void>>();
+
+  /**
+   * A new note an agent proposed where a private rule decides: declined, and
+   * left out of the queue. A bridge sees no private folder outside the shared
+   * ones, so a proposal into one queues, and this is where it is turned away.
+   * Only a new note: an edit is to a note the agent could read.
+   */
+  const refusedPlace = (p: Proposal, isPrivate: (path: string) => boolean) =>
+    p.target_note_id === null && !!p.seal_key && typeof p.path === "string" && isPrivate(p.path);
+
+  /**
+   * Decline it. No reason goes with it, since nothing yet reads one, and the
+   * bridge learns nothing at the time. Another tab may decline it first, and its
+   * refusal of this one is fine; one with no answer is tried on the next list.
+   */
+  function decline(proposalId: string): Promise<void> {
+    let sent = declining.get(proposalId);
+    if (!sent) {
+      sent = proposals
+        .reject(proposalId)
+        .then(
+          () => undefined,
+          () => undefined,
+        )
+        .finally(() => declining.delete(proposalId));
+      declining.set(proposalId, sent);
+    }
+    return sent;
   }
 
   const proposals = {
     async list(status: "pending" | "resolved") {
       // Documents first: a list of them newer than the rows could call a row behind
-      // that was settled and rotated past since. An accept asks again inside the lock.
+      // that was settled and rotated past since. They are current as of the last
+      // change the event stream announced, so for a moment after another device's
+      // rotation a row kept behind can show as not. An accept asks again inside the
+      // lock, on a fresh read.
       if (status === "pending") await vault.sharingBlocked();
+      // From the same documents, read before the rows like the check below.
+      const isPrivate = vault.privateRuleDecides();
       // Whether a proposal is behind is this page's word, and never the server's.
       const rows = (await api.proposals.list(status)).map(({ kept_behind: _, ...row }) =>
         openProposal(row),
       );
       if (status !== "pending") return rows;
-      return rows.map((p) =>
-        vault.keptBehind(p) === "yes" ? { ...p, kept_behind: true as const } : p,
-      );
+      const shown: Proposal[] = [];
+      const refused: string[] = [];
+      for (const p of rows) {
+        if (refusedPlace(p, isPrivate)) refused.push(p.proposal_id);
+        else shown.push(vault.keptBehind(p) === "yes" ? { ...p, kept_behind: true as const } : p);
+      }
+      // After the check above: a decline can read the vault again.
+      await Promise.all(refused.map(decline));
+      return shown;
     },
     // The reason stays client-side: sending it would mean sealing a field no
     // surface reads yet.
@@ -1044,12 +1637,33 @@ export function createHttpTransport({
       return dropUnansweredTry(proposalId);
     },
     undo: async (proposalId: string) => {
-      await api.proposals.undo(proposalId);
-      // The head went back to an earlier snapshot this tab has no id for.
+      // Read while it is still settled: the undo puts it back in the queue.
+      const fm = await changesToUndo(proposalId);
       const target = acceptedTargets.get(proposalId);
+      // Not an edit this tab accepted: it may be a new note's, whose accept
+      // recorded the agent as the note's origin. Naming the note takes that off
+      // again, so a later accept can use the note. The server ignores it for an
+      // edit (one accepted before a reload or in another tab).
+      const made = target === undefined && key ? await noteIdForProposal(key, proposalId) : null;
+      await api.proposals.undo(proposalId, made ? { note_id: made } : undefined);
+      // The head went back to an earlier snapshot this tab has no id for.
       acceptedTargets.delete(proposalId);
+      acceptedChanges.delete(proposalId);
       if (target) vault.setHead(target, null);
       else bodies.clear();
+      // The keys the edit changed go back too, each only while it still holds
+      // the agent's value: one the person changed since is theirs.
+      if (fm) {
+        try {
+          await rewriteFrontmatter(fm.noteId, (current) =>
+            revertFrontmatterChanges(current, fm.changes),
+          );
+        } catch {
+          throw new Error(
+            "Undone, but the frontmatter could not be put back. Open the note to set it again.",
+          );
+        }
+      }
     },
 
     async readBody(proposal: Proposal): Promise<ProposalBodyResult> {
@@ -1141,14 +1755,26 @@ export function createHttpTransport({
         // The accept has committed by now, so a failure here must not read as
         // a failed accept: retrying would hit a proposal that is no longer
         // pending. Say what actually happened instead.
-        if (opts?.frontmatter) {
-          try {
+        // The agent's own changes land key by key on the note as it is now,
+        // never over a key the person changed after the agent read it. An edit
+        // that carries none writes no frontmatter at all.
+        const changes = opts?.frontmatter ? [] : changesOf(proposal);
+        try {
+          if (opts?.frontmatter) {
             await updateMeta(targetId, { frontmatter: opts.frontmatter });
-          } catch {
-            throw new Error(
-              "Accepted, but the frontmatter changes could not be saved. Open the note to set them again.",
-            );
+          } else if (changes.length > 0) {
+            let written: ReadonlyArray<FrontmatterChange> = [];
+            await rewriteFrontmatter(targetId, (current) => {
+              const result = applyFrontmatterChanges(current, changes);
+              written = result.written;
+              return result.frontmatter;
+            });
+            acceptedChanges.set(proposal.proposal_id, written);
           }
+        } catch {
+          throw new Error(
+            "Accepted, but the frontmatter changes could not be saved. Open the note to set them again.",
+          );
         }
         return targetId;
       }
@@ -1168,6 +1794,12 @@ export function createHttpTransport({
         // that got no answer is tried again on the note it made.
         await w.refreshNotes();
         let made = false;
+        // The agent named it, so its name is checked as a person's is, and the
+        // path against the notes as they are now: the server cannot read paths.
+        if (path !== null) {
+          const refused = pathRefusal(vault.peekAll(), noteId, path);
+          if (refused) throw acceptRefused(refused);
+        }
         if (!vault.peek(noteId)) {
           // The row went missing. Making it again would seal past G3.
           if (vault.gate.isQuarantined(noteId)) {
@@ -1195,15 +1827,21 @@ export function createHttpTransport({
         const kept = made ? null : vault.peek(noteId);
         // The id can be seen once the first try's note is shared, and freed by a
         // purge: a bridge can then file its own note under it. Refused before the
-        // accept, which could not be taken back.
+        // accept, which could not be taken back. An earlier try's accept that
+        // landed with no answer has given the note an origin too, its agent's:
+        // that proposal is settled, and is said to be.
         if (kept?.origin) {
+          if ((await settledAs(proposal.proposal_id)) === "accepted") {
+            throw acceptRefused(ALREADY_SETTLED);
+          }
           throw acceptRefused(
             "A note under this proposal's id was not made here, so nothing was accepted.",
           );
         }
         if (kept?.unreadable) throw bodyRefusal({ code: "quarantined" }, "accept");
         try {
-          await api.proposals.accept(proposal.proposal_id, {});
+          // Names the note, so the server records the proposal's agent as its origin.
+          await api.proposals.accept(proposal.proposal_id, { note_id: noteId });
         } catch (err) {
           // With no answer, or a gateway's, the accept may still land, and a stray
           // note is better than an accepted proposal with none. A refusal takes back
@@ -1216,11 +1854,21 @@ export function createHttpTransport({
             await w.mutate(purgePlan(noteId)).catch(() => undefined);
           }
           if (!settled) throw err;
-          throw acceptRefused(
-            "This proposal was already settled, so any changes made here were not applied. Open the note to make them.",
-          );
+          throw acceptRefused(ALREADY_SETTLED);
         }
-        if (made) return noteId;
+        // Made where no rule covers it, it takes the default level, as any new note.
+        // Only the note: a folder rule here would let the agent that proposed it
+        // land later writes in a folder it named, at a level it never asked for.
+        const stampWhereItIs = async () => {
+          const at = vault.peek(noteId)?.path ?? null;
+          if (at !== null) {
+            await stampMade(w, { path: at, kind: "file" }, noteId, { noteOnly: true });
+          }
+        };
+        if (made) {
+          await stampWhereItIs();
+          return noteId;
+        }
         let settledKept: Awaited<ReturnType<typeof settleKept>>;
         try {
           settledKept = await settleKept(w, noteId, meta, body);
@@ -1229,6 +1877,7 @@ export function createHttpTransport({
             "Accepted, but your changes could not be saved. Open the note to set them again.",
           );
         }
+        await stampWhereItIs();
         if (settledKept === "moved only") {
           throw new Error(
             "Accepted. The note moved where you asked, but its text was changed in the meantime, so the text here was not applied. Open the note to make that change.",
@@ -1276,10 +1925,13 @@ export function createHttpTransport({
     vault.clear();
     bodies.clear();
     acceptedTargets.clear();
+    openedChanges.clear();
+    acceptedChanges.clear();
     firstHeads.clear();
     openedMade.clear();
     headKeys.clear();
     unanswered.clear();
+    paidRead = null;
     warming = null;
     keyAccountId = null;
     setUnlocked(false);
@@ -1314,7 +1966,7 @@ export function createHttpTransport({
       );
     },
 
-    async approve(request: BridgeRequest, approvalSecret: string): Promise<Bridge> {
+    async approve(request: BridgeRequest, approvalSecret: string, label?: string): Promise<Bridge> {
       const pk = decodePublicKey(request.public_key);
       if (pk === null || fingerprintOf(pk) !== request.fingerprint) {
         throw new Error("This bridge's key does not match its code. Nothing was shared.");
@@ -1352,6 +2004,7 @@ export function createHttpTransport({
                 pin.bridge_id,
                 sealed.wrapped,
                 sealed.version,
+                label,
               );
             } catch (err) {
               refused = err instanceof ApiErrorResponse && err.status < 500;
@@ -1428,6 +2081,8 @@ export function createHttpTransport({
       return landed.length > 0 ? "disconnected" : "denied";
     },
 
+    rename: (bridgeId, label) => api.bridges.rename(bridgeId, label),
+
     resecureChoices: () => vault.resecureChoices(),
 
     resecure: (keep) => vault.writing((w) => w.resecure(new Set(keep)), { reduces: true }),
@@ -1487,14 +2142,40 @@ export function createHttpTransport({
     },
   };
 
+  /** Change settings beside the rules, written with the rules as they are: both
+   *  copies carry them, the bridges' too. */
+  async function writeSetting(settings: Partial<RulesSettings>, reduces: boolean): Promise<void> {
+    await vault.mutate((s) => ({ rules: s.rules, settings }), { fresh: true, reduces });
+  }
+
   // Folders and rules live in sealed documents. Every change that reaches
   // beyond one note re-reads first (`fresh`): a move must see a note another
   // tab just filed in the folder, which no version check would catch.
   const folders: FoldersGateway = {
     dirs: {
       list: (opts) => vault.listFolders(opts),
-      async create(folderPath: string): Promise<Folder> {
-        await vault.mutate((s) => ({ folders: declareFolder(s.folders, folderPath) }));
+      async create(folderPath: string, opts?: StampDefault): Promise<Folder> {
+        const declare = (s: VaultState) => ({ folders: declareFolder(s.folders, folderPath) });
+        const stamping =
+          opts?.stampDefault === true &&
+          (await vault
+            .readRuleSettings()
+            .then(defaultLevelOf)
+            .catch((): Access => "private")) !== "private";
+        // With its rule in the same write, read afresh: a folder is new only if
+        // no note is in it. A stamp that cannot land does not stop the folder.
+        const landed =
+          stamping &&
+          (await vault
+            .mutate(
+              (s) => ({ ...declare(s), ...stampPlan(s, { path: folderPath, kind: "folder" }) }),
+              { fresh: true },
+            )
+            .then(
+              () => true,
+              () => false,
+            ));
+        if (!landed) await vault.mutate(declare);
         return { folder_path: folderPath, deleted_at: null };
       },
       async delete(folderPath: string): Promise<void> {
@@ -1525,54 +2206,80 @@ export function createHttpTransport({
           { fresh: true },
         );
       },
-      async restore(folderPath: string): Promise<Folder> {
+      async restore(folderPath: string): Promise<Restored<Folder>> {
+        const track: MoveTrack = { move: null };
+        // Set by the planning that was written: a mutate can plan more than once.
+        let narrowed: ReadonlyArray<SamePathNarrowing> = [];
         await vault.mutate(
           (s) => {
             const plan = planFolderRestore(planNotes(s), s.folders, s.rules, folderPath);
-            const { notes, rules } = restoreNoteEdits(s, plan.restoreNotes, plan.rules);
+            const edits = restoreNoteEdits(s, plan.restoreNotes, plan.rules);
+            const { notes, rules } = edits;
+            // One message per path: the folder's rules and the notes coming
+            // back with it can both meet the same note.
+            narrowed = mergeNarrowings(plan.narrowed, edits.narrowed);
             return {
-              notes,
+              notes: withLinkRewrites(s, notes, rules, track),
               folders: plan.folders,
               ...(rules !== s.rules ? { rules } : {}),
             };
           },
           { fresh: true },
         );
-        return { folder_path: folderPath, deleted_at: null };
+        await relinkTexts(track);
+        return restored({ folder_path: folderPath, deleted_at: null }, narrowed);
       },
       async move(from: string, to: string): Promise<Folder> {
+        const track: MoveTrack = { move: null };
         await vault.mutate(
           (s) => {
             const plan = planFolderMove(planNotes(s), s.folders, s.rules, from, to);
             return {
-              notes: [...plan.notePaths].map(([noteId, path]) => {
-                const current = s.notes.get(noteId) as NonNullable<ReturnType<typeof s.notes.get>>;
-                return { noteId, meta: { ...current.meta, path } };
-              }),
+              notes: withLinkRewrites(
+                s,
+                [...plan.notePaths].map(([noteId, path]) => {
+                  const current = s.notes.get(noteId) as NonNullable<
+                    ReturnType<typeof s.notes.get>
+                  >;
+                  return { noteId, meta: { ...current.meta, path } };
+                }),
+                plan.rules,
+                track,
+              ),
               folders: plan.folders,
               rules: plan.rules,
             };
           },
           { fresh: true },
         );
+        await relinkTexts(track);
         return { folder_path: to, deleted_at: null };
       },
       async fileUnfiled(folderPath: string): Promise<Folder> {
+        const track: MoveTrack = { move: null };
         await vault.mutate(
           (s) => {
             const plan = planFileUnfiled(planNotes(s), s.folders, s.rules, folderPath);
             return {
-              notes: [...plan.notePaths].map(([noteId, path]) => {
-                const current = s.notes.get(noteId) as NonNullable<ReturnType<typeof s.notes.get>>;
-                const { unfiled_name: _name, ...meta } = current.meta;
-                return { noteId, meta: { ...meta, path } };
-              }),
+              notes: withLinkRewrites(
+                s,
+                [...plan.notePaths].map(([noteId, path]) => {
+                  const current = s.notes.get(noteId) as NonNullable<
+                    ReturnType<typeof s.notes.get>
+                  >;
+                  const { unfiled_name: _name, ...meta } = current.meta;
+                  return { noteId, meta: { ...meta, path } };
+                }),
+                plan.rules,
+                track,
+              ),
               folders: plan.folders,
               ...(plan.rules !== s.rules ? { rules: plan.rules } : {}),
             };
           },
           { fresh: true },
         );
+        await relinkTexts(track);
         return { folder_path: folderPath, deleted_at: null };
       },
       async purge(folderPath: string): Promise<void> {
@@ -1601,6 +2308,20 @@ export function createHttpTransport({
           fresh: true,
           reduces: true,
         });
+      },
+      rootProposals: async () => (await vault.readRuleSettings()).rootProposals,
+      setRootProposals: (value: RootProposals) =>
+        writeSetting({ rootProposals: value }, value === "block"),
+      defaultAccess: async () => (await vault.readRuleSettings()).defaultAccess,
+      // Only what is made afterwards takes it: no rule changes now.
+      setDefaultAccess: (value: Access) =>
+        writeSetting({ defaultAccess: value }, value === "private"),
+      async previewDefaultLevel(paths) {
+        const settings = await vault.readRuleSettings();
+        await vault.listNotes();
+        const level = await defaultLevelOf(settings);
+        if (level === "private") return { level, notes: 0, folders: 0 };
+        return { level, ...previewStamps(paths, level, stampContext(vault.peekState())) };
       },
     },
   };

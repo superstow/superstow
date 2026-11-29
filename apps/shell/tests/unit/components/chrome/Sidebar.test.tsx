@@ -9,7 +9,7 @@
 import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
 import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Sidebar } from "@/components/chrome/Sidebar";
 import { WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
 import { _resetFolderSettingsStoreForTests } from "@/lib/folders/settings-store";
@@ -163,6 +163,136 @@ describe("Sidebar", () => {
     });
   });
 
+  it("keeps a link to a renamed note pointing at it", async () => {
+    const ref = store.notes.get("note-001");
+    if (!ref) throw new Error("seed changed");
+    ref.frontmatter = { project: "[\u005bmock-layer#Why|the pattern]]" };
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+
+    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Rename/i }));
+    const input = await screen.findByTestId("rename-input");
+    fireEvent.input(input, { target: { value: "layered mocks" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(
+      () =>
+        expect(store.notes.get("note-001")?.frontmatter).toEqual({
+          project: "[\u005blayered mocks#Why|the pattern]]",
+        }),
+      { timeout: 3000 },
+    );
+  });
+
+  it("keeps a link pointing at a note moved through the picker, on screen at once", async () => {
+    const ref = store.notes.get("note-001");
+    if (!ref) throw new Error("seed changed");
+    ref.frontmatter = { project: "[\u005bdecisions/mock-layer]]" };
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+    // The write is held, so what the store shows is the overlay.
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    const real = transport.notes.updateMetadata.bind(transport.notes);
+    vi.spyOn(transport.notes, "updateMetadata").mockImplementation(async (id, patch) => {
+      await held;
+      return real(id, patch);
+    });
+    const { createNotesStore } = await import("@/lib/notes/store");
+    const { createRoot } = await import("solid-js");
+    const view = createRoot(() => createNotesStore());
+
+    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Move to…" }));
+    fireEvent.click(await screen.findByTestId("move-to-option-captures"));
+
+    await waitFor(() =>
+      expect(view.allNotes().find((n) => n.note_id === "note-001")?.frontmatter).toEqual({
+        project: "[\u005bmock-layer]]",
+      }),
+    );
+    release();
+    await waitFor(() =>
+      expect(store.notes.get("note-001")?.frontmatter).toEqual({ project: "[\u005bmock-layer]]" }),
+    );
+  });
+
+  it("overlays a folder move's links with the rules the write keeps", async () => {
+    // "captures" agents can read. A note rule with no note under it yet sits
+    // where mock-layer lands, so only the hold the move adds keeps it private.
+    await transport.folders.settings.set("captures", "shared");
+    await transport.folders.settings.set("captures/decisions/mock-layer", "shared", "file");
+    // A second mock-layer, nearer by name, so only the path would reach note-002.
+    await transport.notes.createNote({ body: "m", path: "projects/mock-layer" });
+    const ref = store.notes.get("note-001");
+    if (!ref) throw new Error("seed changed");
+    ref.frontmatter = { project: "[[decisions/mock-layer]]" };
+    applyExpandedFolders(new Set(["decisions", "captures", "projects"]));
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    const real = transport.folders.dirs.move.bind(transport.folders.dirs);
+    const move = vi.spyOn(transport.folders.dirs, "move").mockImplementation(async (from, to) => {
+      await held;
+      return real(from, to);
+    });
+    onTestFinished(() => move.mockRestore());
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getAllByText("mock-layer").length).toBe(2), {
+      timeout: 3000,
+    });
+    const { createNotesStore } = await import("@/lib/notes/store");
+    const { createRoot } = await import("solid-js");
+    const view = createRoot(() => createNotesStore());
+
+    fireEvent.dragStart(rowButton("decisions"));
+    fireEvent.dragOver(rowButton("captures"));
+    fireEvent.drop(rowButton("captures"));
+
+    const note = (id: string) => view.allNotes().find((n) => n.note_id === id);
+    await waitFor(() => expect(note("note-002")?.path).toBe("captures/decisions/mock-layer"));
+    expect(note("note-001")?.frontmatter).toEqual({ project: "[[decisions/mock-layer]]" });
+    release();
+  });
+
+  it("shows what a folder move wrote once it lands, not what it overlaid", async () => {
+    const ref = store.notes.get("note-001");
+    if (!ref) throw new Error("seed changed");
+    ref.frontmatter = { project: "[[decisions/mock-layer]]" };
+    applyExpandedFolders(new Set(["decisions", "captures", "projects"]));
+    // The write lands, but writes something other than the overlay showed.
+    const real = transport.folders.dirs.move.bind(transport.folders.dirs);
+    const move = vi.spyOn(transport.folders.dirs, "move").mockImplementation(async (from, to) => {
+      const out = await real(from, to);
+      const written = store.notes.get("note-001");
+      if (written) written.frontmatter = { project: "[[written]]" };
+      return out;
+    });
+    onTestFinished(() => move.mockRestore());
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    const { createNotesStore } = await import("@/lib/notes/store");
+    const { createRoot } = await import("solid-js");
+    const view = createRoot(() => createNotesStore());
+
+    fireEvent.dragStart(rowButton("decisions"));
+    fireEvent.dragOver(rowButton("captures"));
+    fireEvent.drop(rowButton("captures"));
+
+    const note = (id: string) => view.allNotes().find((n) => n.note_id === id);
+    await waitFor(() => expect(move).toHaveBeenCalled());
+    await waitFor(() => expect(note("note-001")?.frontmatter).toEqual({ project: "[[written]]" }), {
+      timeout: 3000,
+    });
+    expect(note("note-002")?.path).toBe("captures/decisions/mock-layer");
+  });
+
   it("refuses a / typed into the rename box, and one pasted in", async () => {
     const before = store.notes.get("note-002")?.path;
     renderAt("/welcome", () => <Sidebar />);
@@ -222,12 +352,12 @@ describe("Sidebar", () => {
   });
 
   it("surfaces danglers in a dialog when deleting a referenced note", async () => {
-    // Make note-001 reference note-002, so deleting note-002 would dangle it.
+    // Make note-001 link to note-002, so deleting note-002 would dangle it.
     const ref = store.notes.get("note-001");
     if (ref) {
       store.notes.set("note-001", {
         ...ref,
-        frontmatter: { ...ref.frontmatter, supersedes: "note-002" },
+        frontmatter: { ...ref.frontmatter, supersedes: "[\u005bmock-layer]]" },
       });
     }
     renderAt("/welcome", () => <Sidebar />);
@@ -303,6 +433,30 @@ describe("Sidebar", () => {
     // The deleted folder stays trashed (not pulled back into the live tree).
     const folders = await transport.folders.dirs.list({ include_deleted: true });
     expect(folders.find((f) => f.folder_path === "decisions")?.deleted_at).toBeTruthy();
+  });
+
+  it("restoring to Unfiled at a taken name takes the next free one, and says so", async () => {
+    // note-002 is decisions/mock-layer; its folder goes to the trash with it,
+    // and a note named "Mock-Layer" takes its top-level name meanwhile.
+    await transport.folders.dirs.delete("decisions");
+    await transport.notes.createNote({ body: "", path: "Mock-Layer" });
+
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByTestId("trash-toggle")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    fireEvent.click(screen.getByTestId("trash-toggle"));
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: /Restore mock-layer/i }));
+    await waitFor(async () => {
+      const n = (await transport.notes.list()).find((x) => x.note_id === "note-002");
+      expect(n?.deleted_at ?? null).toBeNull();
+      expect(n?.path).toBe("mock-layer 2");
+    });
+    await screen.findByText(
+      'A note named "mock-layer" is already there, so it came back as "mock-layer 2".',
+    );
   });
 
   /* ── 04c: right-click create ── */
@@ -495,6 +649,33 @@ describe("Sidebar", () => {
     promptSpy.mockRestore();
   });
 
+  it("asks for the default level on a folder or note made from the create menu", async () => {
+    const dirs = vi.spyOn(transport.folders.dirs, "create");
+    const notes = vi.spyOn(transport.notes, "createNote");
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByTestId("create-button")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    fireEvent.click(screen.getByTestId("create-button"));
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("menuitem", { name: "New folder" }));
+    const input = await screen.findByTestId("new-folder-input");
+    fireEvent.input(input, { target: { value: "stamped" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(dirs).toHaveBeenCalledWith("stamped", { stampDefault: true }));
+
+    fireEvent.click(screen.getByTestId("create-button"));
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("menuitem", { name: "New note" }));
+    await waitFor(() => expect(notes).toHaveBeenCalled());
+    expect(notes.mock.calls[0]?.[0].stampDefault).toBe(true);
+    // Made at the top level, it has a name to go to if the default would share it.
+    expect(notes.mock.calls[0]?.[0].topLevelName).toBe("untitled");
+    dirs.mockRestore();
+    notes.mockRestore();
+  });
+
   it("Escape cancels inline folder creation and creates nothing", async () => {
     const before = (await transport.folders.dirs.list()).length;
     renderAt("/welcome", () => <Sidebar />);
@@ -514,6 +695,110 @@ describe("Sidebar", () => {
   });
 
   /* ── 04c: drag-and-drop / paste-move reorg ── */
+
+  /** Rename a note row through its menu, typing `value` and pressing Enter. */
+  const renameNote = async (row: string, value: string) => {
+    fireEvent.contextMenu(rowButton(row), { clientX: 100, clientY: 100 });
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Rename/i }));
+    const input = await screen.findByTestId("rename-input");
+    fireEvent.input(input, { target: { value } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    return input;
+  };
+
+  it("refuses a name holding a character links use, saying why beside the box", async () => {
+    const before = store.notes.get("note-002")?.path;
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+
+    const input = await renameNote("mock-layer", "Plan #2");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/used for links between notes/);
+    expect(input).toBeInTheDocument();
+    expect(store.notes.get("note-002")?.path).toBe(before);
+  });
+
+  it("refuses a rename onto a name another note has in the folder, ignoring case", async () => {
+    await transport.notes.createNote({ body: "", path: "decisions/Other" });
+    refetchNotes();
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("Other")).toBeInTheDocument(), { timeout: 3000 });
+
+    await renameNote("mock-layer", "other");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      'A note named "other" is already there.',
+    );
+    expect(store.notes.get("note-002")?.path).toBe("decisions/mock-layer");
+  });
+
+  it("refuses a move onto a path another note has, ignoring case", async () => {
+    await transport.notes.createNote({ body: "", path: "captures/Mock-Layer" });
+    refetchNotes();
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("Mock-Layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Move to…" }));
+    fireEvent.click(await screen.findByTestId("move-to-option-captures"));
+
+    expect(
+      await screen.findByText('A note named "mock-layer" is already there.'),
+    ).toBeInTheDocument();
+    expect(store.notes.get("note-002")?.path).toBe("decisions/mock-layer");
+  });
+
+  it("refuses a folder rename that lands a note on another's path, ignoring case", async () => {
+    await transport.notes.createNote({ body: "", path: "Choices/mock-layer" });
+    refetchNotes();
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    await renameFolder("decisions", "choices");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/already there/);
+    expect(store.notes.get("note-002")?.path).toBe("decisions/mock-layer");
+  });
+
+  it("renames a folder whose notes already share a path in different cases", async () => {
+    // Held as they are: opening the vault would otherwise mend the pair first.
+    const held = vi.spyOn(transport.notes, "repairDuplicatePaths").mockResolvedValue(false);
+    onTestFinished(() => held.mockRestore());
+    const twin = await transport.notes.createNote({ body: "", path: "decisions/Mock-Layer" });
+    refetchNotes();
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("Mock-Layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    await renameFolder("decisions", "choices");
+
+    await waitFor(() => expect(store.notes.get("note-002")?.path).toBe("choices/mock-layer"));
+    expect(store.notes.get(twin.note_id)?.path).toBe("choices/Mock-Layer");
+    expect(screen.queryByText(/already there/)).not.toBeInTheDocument();
+  });
+
+  it("refuses naming Unfiled where a note it would file is already", async () => {
+    const loose = await transport.notes.createNote({ body: "x" });
+    const kept = store.notes.get(loose.note_id);
+    if (!kept) throw new Error("not made");
+    kept.unfiled_name = "Plan";
+    await transport.notes.createNote({ body: "", path: "Inbox/plan" });
+    refetchNotes();
+    renderAt("/welcome", () => <Sidebar />);
+    fireEvent.contextMenu(await waitFor(() => rowButton("Unfiled"), { timeout: 3000 }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
+    const input = await screen.findByRole("textbox");
+    fireEvent.input(input, { target: { value: "Inbox" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/already there/);
+    expect(store.notes.get(loose.note_id)?.path).toBeNull();
+  });
 
   /* ── Move to… ─────────────────────────────────────────────────────────────
    *
@@ -636,6 +921,29 @@ describe("Sidebar", () => {
 
     expect(await screen.findByTestId("toast")).toHaveTextContent(
       /"decisions" stayed private\. It's now in "captures", which agents can read\./,
+    );
+  });
+
+  it("moves a folder beside its same-named shared note, and says the note is now private", async () => {
+    await transport.folders.settings.set("captures", "shared");
+    await transport.notes.createNote({ body: "", path: "decisions" });
+    await transport.folders.settings.set("decisions", "shared", "file");
+    applyExpandedFolders(new Set(["decisions"]));
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    const folderRow = screen
+      .getAllByText("decisions")
+      .map((el) => el.closest("button"))
+      .find((b) => b?.hasAttribute("aria-expanded")) as HTMLButtonElement;
+
+    fireEvent.dragStart(folderRow);
+    fireEvent.dragOver(rowButton("captures"));
+    fireEvent.drop(rowButton("captures"));
+
+    expect(await screen.findByTestId("toast")).toHaveTextContent(
+      'The note "decisions" is now private, because the folder "decisions" kept its private level in "captures". Rename one of them, then share the note again.',
     );
   });
 
@@ -771,6 +1079,94 @@ describe("Sidebar", () => {
     );
     vi.restoreAllMocks();
   });
+
+  it("says which one gave way when a restored folder meets a private note of its name", async () => {
+    await transport.folders.dirs.delete("decisions");
+    // The real transport narrows the folder; the fake one restores plainly.
+    const restore = transport.folders.dirs.restore;
+    vi.spyOn(transport.folders.dirs, "restore").mockImplementation(async (path) => ({
+      ...(await restore(path)),
+      narrowed: [{ path: "decisions", effect: "folder-now-private" }],
+    }));
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByTestId("trash-toggle")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    fireEvent.click(screen.getByTestId("trash-toggle"));
+    fireEvent.click(await screen.findByRole("button", { name: /Restore decisions/i }));
+
+    expect(await screen.findByTestId("toast")).toHaveTextContent(
+      'The folder "decisions" is now private, because the note "decisions" is private. Rename one of them, then share the folder again.',
+    );
+    vi.restoreAllMocks();
+  });
+
+  // Two open levels on one name: the stricter one wins, and the toast says
+  // which item changed to which level.
+  for (const { effect, text } of [
+    {
+      effect: "folder-now-shared",
+      text: 'The folder "decisions" is now shared, because the note "decisions" is shared. Rename one of them, then make the folder trusted again.',
+    },
+    {
+      effect: "note-now-shared",
+      text: 'The note "decisions" is now shared, because the folder "decisions" kept its shared level. Rename one of them, then make the note trusted again.',
+    },
+  ] as const) {
+    it(`says which one narrowed when a restored folder meets a note of its name: ${effect}`, async () => {
+      await transport.folders.dirs.delete("decisions");
+      const restore = transport.folders.dirs.restore;
+      vi.spyOn(transport.folders.dirs, "restore").mockImplementation(async (path) => ({
+        ...(await restore(path)),
+        narrowed: [{ path: "decisions", effect }],
+      }));
+      renderAt("/welcome", () => <Sidebar />);
+      await waitFor(() => expect(screen.getByTestId("trash-toggle")).toBeInTheDocument(), {
+        timeout: 3000,
+      });
+
+      fireEvent.click(screen.getByTestId("trash-toggle"));
+      fireEvent.click(await screen.findByRole("button", { name: /Restore decisions/i }));
+
+      expect(await screen.findByTestId("toast")).toHaveTextContent(text);
+      vi.restoreAllMocks();
+    });
+  }
+
+  // A note coming back meets a folder of its name: either one can give way.
+  for (const { effect, text, gave } of [
+    {
+      gave: "the folder, when the note is private",
+      effect: "folder-now-private",
+      text: 'The folder "mock-layer" is now private, because the note "mock-layer" in "decisions" is private. Rename one of them, then share the folder again.',
+    },
+    {
+      gave: "the note, when the folder is private",
+      effect: "note-now-private",
+      text: 'The note "mock-layer" is now private, because the folder "mock-layer" kept its private level in "decisions". Rename one of them, then share the note again.',
+    },
+  ] as const) {
+    it(`says which one gave way when a restored note meets a folder of its name: ${gave}`, async () => {
+      renderAt("/welcome", () => <Sidebar />);
+      await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+        timeout: 3000,
+      });
+      await transport.notes.delete("note-002");
+      const restore = transport.notes.restore;
+      vi.spyOn(transport.notes, "restore").mockImplementation(async (id) => ({
+        ...(await restore(id)),
+        narrowed: [{ path: "decisions/mock-layer", effect }],
+      }));
+      refetchNotes();
+
+      fireEvent.click(await screen.findByTestId("trash-toggle"));
+      fireEvent.click(await screen.findByRole("button", { name: /Restore mock-layer/i }));
+
+      expect(await screen.findByTestId("toast")).toHaveTextContent(text);
+      vi.restoreAllMocks();
+    });
+  }
 
   it("says nothing when a restore has nothing to hold", async () => {
     renderAt("/welcome", () => <Sidebar />);

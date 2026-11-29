@@ -156,10 +156,126 @@
 .topbar-chip--accent:hover {
   color: var(--color-text);
 }
+/* The review entry with nothing waiting: still there, but quiet and inert. */
+.topbar-chip--empty {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--ink-08);
+  color: var(--color-text-tertiary);
+  cursor: default;
+}
+/* Its icon stands in for the words only on narrow screens, below. */
+.topbar-chip--empty .topbar-chip__icon {
+  display: none;
+}
 .topbar-chip__dot {
   width: 6px;
   height: 6px;
   background: var(--accent);
+}
+
+/* Notices: a bell with a count of what is new, and a short list that drops
+   from the bar's right end. Fixed to the window rather than to the bell, so
+   on a phone it spans the screen whatever sits beside the bell. */
+.topbar-notices {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+.topbar-notices__badge {
+  position: absolute;
+  top: 1px;
+  right: 0;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 14px;
+  text-align: center;
+  pointer-events: none;
+}
+.notices-panel {
+  position: fixed;
+  top: calc(var(--topbar-height) + 4px);
+  right: 8px;
+  z-index: var(--z-context-menu);
+  display: flex;
+  flex-direction: column;
+  width: min(340px, calc(100vw - 16px));
+  max-height: min(420px, calc(100dvh - var(--topbar-height) - 16px));
+  border: 1px solid var(--hairline-1);
+  border-radius: var(--radius-md);
+  background: var(--raised);
+  box-shadow: var(--shadow-popover);
+  overflow: hidden;
+}
+.notices-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--hairline-3);
+}
+.notices-panel__title {
+  color: var(--color-text-tertiary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.notices-panel__clear {
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-text-secondary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  cursor: pointer;
+}
+.notices-panel__clear:hover {
+  color: var(--color-text);
+  background-color: var(--ink-06);
+}
+.notices-panel__list {
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  list-style: none;
+}
+.notices-panel__item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  text-decoration: none;
+}
+.notices-panel__item:hover {
+  background-color: var(--ink-06);
+}
+.notices-panel__text {
+  overflow-wrap: anywhere;
+}
+.notices-panel__time {
+  color: var(--color-text-tertiary);
+  font-size: 11.5px;
+}
+.notices-panel__empty {
+  margin: 0;
+  padding: 16px 12px;
+  color: var(--color-text-tertiary);
+  font-family: var(--font-sans);
+  font-size: 13px;
 }
 
 /* Open-note tabs. Scroll sideways when there are more than fit; the
@@ -377,6 +493,14 @@
   .app-frame[data-motion="on"][data-frontmatter="open"] .app-frontmatter {
     transition: margin var(--drawer-duration) var(--drawer-easing);
   }
+  /* The toast keeps its corner here, over the end of the page column. The
+     column leaves the room the toasts claim (--toast-room, set by the toast
+     stack while one shows) at the end of its scroll, so its last buttons can
+     always be scrolled clear. Nothing at the top moves. A narrow screen gives
+     up the room on the whole frame instead (below). */
+  .app-frame:not(.app-demo) .app-main {
+    padding-bottom: var(--toast-room, 0px);
+  }
 }
 .app-scrim {
   display: none;
@@ -406,6 +530,53 @@
   .topbar-cmdk__label,
   .topbar-cmdk kbd {
     display: none;
+  }
+  /* On a note page the words push the bar past the screen's edge, so the
+     empty review entry shrinks to its icon, as the search box does. */
+  .topbar-chip--empty {
+    justify-content: center;
+    width: 22px;
+    padding: 0;
+  }
+  .topbar-chip--empty .topbar-chip__icon {
+    display: inline-block;
+  }
+  .topbar-chip--empty .topbar-chip__label {
+    display: none;
+  }
+  /* A note page's bar also holds the save status and the frontmatter
+     toggle, so on a phone the brand is its mark alone and the review entry
+     with notes waiting is its count alone; both say their full name to
+     assistive tech (TopBar.tsx). */
+  .app-topbar__wordmark [data-component="wordmark"],
+  .topbar-chip--accent .topbar-chip__label {
+    display: none;
+  }
+  /* Never narrower than the new-note button, which an overfull bar used
+     to squeeze under the search button. */
+  .app-topbar__tabs {
+    flex: 1 0 auto;
+  }
+  .app-topbar__end {
+    flex-shrink: 1;
+    gap: 6px;
+    min-width: 0;
+  }
+  .topbar-cmdk,
+  .topbar-chip {
+    flex-shrink: 0;
+  }
+  /* What is left over goes to the save status. It is portalled in inside
+     the portal's own box, so both boxes may shrink here; a long status, an
+     error, then ends in an ellipsis (SaveStatus.tsx) rather than pushing
+     the bar past the screen's edge. */
+  .app-topbar__status,
+  .app-topbar__status > * {
+    display: flex;
+    min-width: 0;
+  }
+  .app-topbar__status {
+    overflow: hidden;
   }
   .app-explorer,
   .app-frontmatter {
@@ -449,12 +620,55 @@
     padding: 0;
     background: rgba(0, 0, 0, 0.4);
   }
+  /* A toast spans nearly the whole width here, so whatever sat under it took
+     no taps. The frame gives up the room the toasts claim (--toast-room, set
+     by the toast stack while one shows) and they sit in that strip, clear of
+     every column and drawer. A wide screen keeps the toast in its corner.
+     Not the landing page's demo frame, which is not where the toast sits. */
+  .app-frame:not(.app-demo) {
+    padding-bottom: var(--toast-room, 0px);
+  }
+}
+/* Below 360px even the icon pushes a note page's bar past the screen's edge,
+   so the empty entry goes, as it did before it was always shown. A queue
+   with notes waiting keeps its entry. */
+@media (max-width: 359px) {
+  .topbar-chip--empty {
+    display: none;
+  }
 }
 
 /* The open note's icon takes the accent, unless its access is inherited:
    dim is what says so, and the open note is where people check. */
 .tree-row[data-active] .tree-row__icon:not([data-inherited]) {
   color: var(--accent-ink);
+}
+
+/* ── Review toolbar ──────────────────────────────────────────────────────── */
+
+/* The frontmatter toggle on a queued new note is a word on a wide screen and
+   the top bar toggle's icon on a narrow one, so the toolbar is no wider than
+   it was with the shorter label. Two classes deep to outrank the utility
+   classes (the icon's display, the button's padding) whatever the order the
+   stylesheets load in. Keep the width in step with NARROW_QUERY in
+   lib/ui/workspace-layout.ts. */
+.review-fm-toggle > .review-fm-toggle__icon {
+  display: none;
+}
+@media (max-width: 767px) {
+  /* Square, like the other icon buttons; an overflowing toolbar would
+     otherwise squeeze it down to the bare icon. */
+  .btn-base.review-fm-toggle {
+    flex: none;
+    width: 28px;
+    padding: 0;
+  }
+  .review-fm-toggle > .review-fm-toggle__icon {
+    display: inline-block;
+  }
+  .review-fm-toggle > .review-fm-toggle__word {
+    display: none;
+  }
 }
 
 /* ── Command palette ─────────────────────────────────────────────────────── */
@@ -595,6 +809,24 @@
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--color-text-tertiary);
+}
+
+/* Notes suggested while a link is typed: the palette's rows, under the caret. */
+.link-suggest .palette-option {
+  min-width: 0;
+}
+/* A long folder gives way before the name does. */
+.link-suggest__name:not(:last-child) {
+  flex-shrink: 0;
+  max-width: 65%;
+}
+.link-suggest .palette__where {
+  min-width: 0;
+}
+@media (pointer: coarse) {
+  .link-suggest .palette-option {
+    min-height: 40px;
+  }
 }
 
 /* Touch: the explorer's compact rows are too small to tap reliably. */

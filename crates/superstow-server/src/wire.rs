@@ -359,6 +359,15 @@ pub struct BridgeApproveRequest {
     pub bridge_id: String,
     pub wrapped_shared_key: String,
     pub shared_key_version: i64,
+    /// The name the person gave the bridge; absent keeps the one it asked with.
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BridgeRenameRequest {
+    pub label: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -373,6 +382,8 @@ pub struct Bridge {
     pub created_at: String,
     pub last_used_at: Option<String>,
     pub revoked_at: Option<String>,
+    /// The version the bridge last reported; `None` until it reports one.
+    pub client_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -381,6 +392,10 @@ pub struct BridgeSession {
     pub account_id: String,
     pub shared_key_version: i64,
     pub wrapped_shared_key: String,
+    /// The newest bridge release, so an older bridge can tell its agent.
+    pub latest_bridge_version: Option<String>,
+    /// What the person calls this bridge, so it names itself as they listed it.
+    pub label: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -391,6 +406,9 @@ pub struct SharedNote {
     pub access: String,
     pub seal_key: i64,
     pub updated_at: String,
+    /// The note's head snapshot, so a bridge holding that head's body knows
+    /// it is current without fetching it again.
+    pub head_snapshot_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -399,6 +417,17 @@ pub struct SharedSnapshot {
     pub snapshot_id: String,
     pub ciphertext: String,
     pub seal_key: i64,
+}
+
+/// The answer to a bridge's request for several heads.
+#[derive(Debug, Clone, Serialize)]
+pub struct SharedHeads {
+    /// The heads of the notes asked for that this bridge may read. A note it
+    /// may not read is left out exactly as a missing one is.
+    pub heads: Vec<SharedSnapshot>,
+    /// The ids asked for that this response did not get to, because it
+    /// reached its size budget first: ask again for these.
+    pub remaining: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

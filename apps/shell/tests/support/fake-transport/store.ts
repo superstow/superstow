@@ -21,6 +21,9 @@ export type FakeNote = {
   updated_at: string;
   deleted_at: string | null;
   unfiled_name?: string;
+  imported?: true;
+  /** The agent whose proposal made it, recorded when that proposal was accepted. */
+  origin?: import("@/lib/api/types").AgentProvenance;
   // Body state.
   body: string;
   snapshot_id: string;
@@ -45,6 +48,8 @@ export type FakeProposal = {
    */
   path?: string | null;
   frontmatter?: import("@/lib/api/types").Frontmatter;
+  /** An edit's changes to its note's frontmatter, as the transport opens them. */
+  frontmatter_changes?: ReadonlyArray<import("@/lib/api/types").FrontmatterChange>;
   /** Stored review hints, as the wire carries them. */
   hints?: import("@/lib/api/types").ProposalHint[];
   /**
@@ -53,6 +58,8 @@ export type FakeProposal = {
    * stale-read verdict from this against the note's current head.
    */
   base_snapshot_id?: string | null;
+  /** A new note's accept: the note it made, whose origin an undo takes off. */
+  made_note_id?: string;
   /** Test fixture knobs, not wire fields. */
   force_decrypt_error?: boolean;
   force_conflict_on_accept?: boolean;
@@ -92,6 +99,10 @@ export type Store = {
   proposals: Map<string, FakeProposal>;
   folders: Map<string, { folder_path: string; deleted_at: string | null }>;
   folderSettings: Map<string, FakeFolderSetting>;
+  /** Whether agents may propose where no rule covers the path. */
+  rootProposals: import("@/lib/api/types").RootProposals;
+  /** The level new notes are given where no rule covers them. */
+  defaultAccess: import("@/lib/api/types").Access;
   pairings: Map<string, FakePairing>;
   sessions: Map<string, import("@/lib/api/types").Session>;
   drafts: Map<
@@ -120,6 +131,8 @@ function freshStore(): Store {
     proposals: new Map(),
     folders: new Map(),
     folderSettings: new Map(),
+    rootProposals: "allow",
+    defaultAccess: "private",
     pairings: new Map(),
     sessions: new Map(),
     drafts: new Map(),

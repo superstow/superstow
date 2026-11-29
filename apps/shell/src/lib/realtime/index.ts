@@ -7,14 +7,17 @@
 import { clientIdStore } from "@/lib/client-id";
 import { subscribe as mockSubscribe } from "./bus";
 import type { Realtime, RealtimeBackend } from "./types";
-import { wsBackend } from "./websocket";
+import { vaultChangesHeard, wsBackend } from "./websocket";
 
-export type { Realtime, RealtimeBackend, WsEventHandler } from "./types";
+export type { Delivery, Realtime, RealtimeBackend, WsEventHandler } from "./types";
 
-/** Compose a `Realtime` over a backend. Trivial today (one method), but the
- *  named composition point so a growing interface has one home. */
-export function createRealtime(backend: RealtimeBackend): Realtime {
-  return { subscribeToEvents: backend };
+/** Compose a `Realtime` over a backend, and what it says of vault changes
+ *  heard. One that cannot say answers null: whoever asks reads again. */
+export function createRealtime(
+  backend: RealtimeBackend,
+  changesHeard: () => number | null = () => null,
+): Realtime {
+  return { subscribeToEvents: backend, vaultChangesHeard: changesHeard };
 }
 
 /** In-memory bus backend for dev/test. */
@@ -31,4 +34,4 @@ const IN_TEST_RUNNER = import.meta.env.MODE === "test";
  */
 export const realtime: Realtime = IN_TEST_RUNNER
   ? createRealtime(mockBackend)
-  : createRealtime(wsBackend);
+  : createRealtime(wsBackend, vaultChangesHeard);

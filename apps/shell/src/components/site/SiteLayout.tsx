@@ -4,9 +4,10 @@ import { BrandLockup } from "@/components/primitives/BrandLockup";
 import { LinkButton } from "@/components/primitives/Button";
 import { iconButton } from "@/components/primitives/icon-button";
 import { WORKSPACE_HOME } from "@/lib/routes";
-import { SITE } from "@/lib/site/config";
+import { SITE, SUPPORT_EMAIL } from "@/lib/site/config";
 import { vaultIsOpen } from "@/lib/transport/open-flag";
 import { SITE_CONTAINER, SITE_HEADER_ROW } from "./layout";
+import { LICENCE_LINE, PrivateBetaMark } from "./PrivateBeta";
 import { ThemeToggle } from "./ThemeToggle";
 
 /** The public pages' navigation, in one list for the header and the menu. */
@@ -26,6 +27,9 @@ const FOOTER: ReadonlyArray<{
   { href: "/about", label: "About" },
   { href: "/privacy", label: "Privacy" },
   { href: "/terms", label: "Terms" },
+  { href: "/refunds", label: "Refunds" },
+  { href: `mailto:${SUPPORT_EMAIL}`, label: "Contact", external: true },
+  // Null until the source is public (see `SOURCE_PUBLIC`).
   ...(SITE.sourceUrl ? [{ href: SITE.sourceUrl, label: "Source", external: true }] : []),
 ];
 
@@ -49,6 +53,7 @@ export function SiteLayout(props: { readonly children: JSX.Element }) {
     if (id) requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView());
   });
 
+  // In private beta there is no sign-up to offer: accounts come by invite.
   const Actions = () => (
     <Show
       when={!unlocked()}
@@ -61,14 +66,11 @@ export function SiteLayout(props: { readonly children: JSX.Element }) {
       <LinkButton href="/signin" variant="ghost" size="sm">
         Sign in
       </LinkButton>
-      <LinkButton href="/signup" size="sm">
-        Start free
-      </LinkButton>
     </Show>
   );
 
   return (
-    <div class="min-h-screen flex flex-col bg-frame text-fg">
+    <div class="room-for-toasts min-h-screen flex flex-col bg-frame text-fg">
       <a
         href="#main"
         class="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-modal bg-frame px-3 py-2"
@@ -76,10 +78,15 @@ export function SiteLayout(props: { readonly children: JSX.Element }) {
         Skip to content
       </a>
       <header class="topbar-surface">
-        <div class={`${SITE_HEADER_ROW} h-14 flex items-center justify-between gap-6`}>
-          <A href="/" class="no-underline text-fg" aria-label="Superstow home">
-            <BrandLockup />
-          </A>
+        <div class={`${SITE_HEADER_ROW} h-14 flex items-center justify-between gap-3 md:gap-6`}>
+          {/* On the narrowest phones the beta mark wraps onto two lines rather
+              than squeezing the brand. */}
+          <div class="flex items-center gap-2 md:gap-3 min-w-0">
+            <A href="/" class="no-underline text-fg shrink-0" aria-label="Superstow home">
+              <BrandLockup />
+            </A>
+            <PrivateBetaMark />
+          </div>
           <nav aria-label="Site" class="hidden md:flex items-center gap-6">
             <For each={NAV}>
               {(item) => (
@@ -151,7 +158,7 @@ export function SiteLayout(props: { readonly children: JSX.Element }) {
         >
           {/* The rule sits inline on a wide screen and above the line on a phone. */}
           <span class="md:hidden basis-full h-px mb-6 -mt-8 bg-hairline-2" aria-hidden="true" />
-          <span class="basis-full md:basis-auto pb-1 md:pb-0">Open source, AGPL</span>
+          <span class="basis-full md:basis-auto pb-1 md:pb-0">{LICENCE_LINE}</span>
           <span class="hidden md:block flex-1 h-px bg-hairline-2" aria-hidden="true" />
           <nav aria-label="Footer" class="flex flex-wrap gap-x-5">
             <For each={FOOTER}>

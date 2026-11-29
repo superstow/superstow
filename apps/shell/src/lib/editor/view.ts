@@ -1,5 +1,5 @@
 import { baseKeymap, lift, setBlockType, toggleMark, wrapIn } from "prosemirror-commands";
-import { gapCursor } from "prosemirror-gapcursor";
+import { GapCursor, gapCursor } from "prosemirror-gapcursor";
 import { history, redo, undo } from "prosemirror-history";
 import {
   ellipsis,
@@ -24,6 +24,7 @@ import {
   type Command,
   EditorState,
   Plugin,
+  Selection,
   TextSelection,
   type Transaction,
 } from "prosemirror-state";
@@ -40,8 +41,19 @@ import {
   tableEditing,
 } from "prosemirror-tables";
 import { EditorView } from "prosemirror-view";
+import { type EmbedHandlers, embedPlugin, refreshEmbeds } from "./embeds";
+import { type LinkSuggestHandlers, linkSuggestPlugin } from "./link-suggest";
 import { safeUrl } from "./safe-url";
 import { schema } from "./schema";
+import {
+  docToSave,
+  refreshLinks,
+  relinkDoc,
+  scrollToHeading,
+  type WikilinkHandlers,
+  wikilinkPlugin,
+  wikilinkRule,
+} from "./wikilinks";
 
 /**
  * Toggle a task-list checkbox when its box is clicked. The checkbox span is
@@ -209,12 +221,21 @@ export type EditorStateSnapshot = {
 type CreateEditorOptions = {
   container: HTMLElement;
   initialDoc: Node;
+  /** Every changed doc, as it should be saved: a link being edited as text
+   *  is handed over as the link it will become. */
   onChange: (doc: Node) => void;
   onSaveShortcut: () => boolean;
   /** Called with the selection's read-out after every transaction, for the
    *  toolbar's pressed and disabled states. */
   onStateChange?: (state: EditorStateSnapshot) => void;
   readOnly?: boolean;
+  /** What links name and what opening one does. Without it links are made
+   *  and edited, but neither opened nor marked unresolved. */
+  links?: WikilinkHandlers;
+  /** Suggests notes while a link is typed. */
+  suggest?: LinkSuggestHandlers;
+  /** What embeds name and show. Without it an embed shows as its source. */
+  embeds?: EmbedHandlers;
 };
 
 export type EditorHandle = {
@@ -227,7 +248,52 @@ export type EditorHandle = {
   run(command: Command): void;
   /** Read something off the current state, such as the selected link. */
   read<T>(query: (state: EditorState) => T): T;
+  /** Focus with the caret where a click at this point on screen, outside the
+   *  text, belongs (see `selectionAtPoint`). */
+  focusAt(x: number, y: number): void;
+  /** Mark links again, after what they name has changed. */
+  refreshLinks(): void;
+  /** Draw embeds again where what they show has changed. */
+  refreshEmbeds(): void;
+  /** Rewrite links by their inner text (null leaves one), as a change to the
+   *  doc that undo leaves alone. False when none changed. */
+  relink(relink: (inner: string) => string | null): boolean;
+  /** Move to the heading with this text; false when there is none. */
+  scrollToHeading(heading: string): boolean;
 };
+
+/**
+ * Where a click at (x, y) in the blank space around the text puts the caret.
+ * Below the text: the end of the note. Beside a line: that line, at the end
+ * nearer the click, found by moving the point in to the text's own edge.
+ *
+ * Always a caret, never a block selected whole: a click that selected a rule,
+ * math block or footnote definition would let the next key replace it.
+ */
+export function selectionAtPoint(view: EditorView, x: number, y: number): Selection {
+  const { doc } = view.state;
+  const box = view.dom.getBoundingClientRect();
+  if (y < box.bottom) {
+    const hit = view.posAtCoords({
+      left: Math.min(Math.max(x, box.left + 1), box.right - 1),
+      top: Math.max(y, box.top + 1),
+    });
+    if (hit) {
+      const $pos = doc.resolve(hit.pos);
+      const caret = Selection.findFrom($pos, 1, true) ?? Selection.findFrom($pos, -1, true);
+      if (caret) return caret;
+    }
+  }
+  return caretAtEnd(doc);
+}
+
+/** The caret at the end of the note: in its last text, or, when the note ends
+ *  in a block with no text of its own (a rule, a footnote definition), a gap
+ *  cursor after that block, where typing starts a new paragraph. */
+function caretAtEnd(doc: Node): Selection {
+  const end = Selection.atEnd(doc);
+  return end instanceof TextSelection ? end : new GapCursor(doc.resolve(doc.content.size));
+}
 
 /** Standard PM idiom: is `type` active across (or stored for) the selection. */
 function markActive(state: EditorState, type: MarkType): boolean {
@@ -311,6 +377,7 @@ function buildInputRules() {
       textblockTypeInputRule(/^(#{1,6})\s$/, schema.nodes.heading, (match) => ({
         level: match[1]?.length ?? 1,
       })),
+      wikilinkRule,
     ],
   });
 }
@@ -446,7 +513,12 @@ export function linkHref(state: EditorState): string {
  * Every plugin the note editor runs, in precedence order. Exported so tests can
  * drive a view with exactly the editor's behaviour.
  */
-export function editorPlugins(onSaveShortcut: () => boolean): Plugin[] {
+export function editorPlugins(
+  onSaveShortcut: () => boolean,
+  links?: WikilinkHandlers,
+  suggest?: LinkSuggestHandlers,
+  embeds?: EmbedHandlers,
+): Plugin[] {
   const saveKey = keymap({
     "Mod-s": () => onSaveShortcut(),
   });
@@ -480,10 +552,17 @@ export function editorPlugins(onSaveShortcut: () => boolean): Plugin[] {
   });
 
   return [
+    // First: while a link is being typed, its list takes the arrows, Enter
+    // and Escape ahead of every other binding.
+    ...(suggest ? [linkSuggestPlugin(suggest)] : []),
     buildInputRules(),
     history(),
     keymap({ "Mod-z": undo, "Mod-y": redo, "Mod-Shift-z": redo }),
     saveKey,
+    // Ahead of every Enter binding: Enter on a selected link edits it.
+    wikilinkPlugin(links),
+    // Ahead of the Enter bindings too: Mod-Enter on a selected embed opens it.
+    ...(embeds ? [embedPlugin(embeds)] : []),
     tableKeymap,
     editKeymap,
     taskToggle,
@@ -525,7 +604,7 @@ export function createEditor(opts: CreateEditorOptions): EditorHandle {
   const state = EditorState.create({
     doc: opts.initialDoc,
     schema,
-    plugins: editorPlugins(opts.onSaveShortcut),
+    plugins: editorPlugins(opts.onSaveShortcut, opts.links, opts.suggest, opts.embeds),
   });
 
   const view = new EditorView(opts.container, {
@@ -540,11 +619,14 @@ export function createEditor(opts: CreateEditorOptions): EditorHandle {
     domParser: ownDomParser,
     clipboardParser,
     dispatchTransaction(tr: Transaction) {
+      const before = view.state.doc;
       const newState = view.state.apply(tr);
       view.updateState(newState);
       // A selection change alone still moves the toolbar's state.
       opts.onStateChange?.(readEditorState(newState));
-      if (tr.docChanged) opts.onChange(newState.doc);
+      // The doc, not `tr`: a plugin's appended transaction can change it after
+      // a selection change alone (a link re-formed as the caret leaves it).
+      if (newState.doc !== before) opts.onChange(docToSave(newState));
     },
   });
   opts.onStateChange?.(readEditorState(view.state));
@@ -572,6 +654,24 @@ export function createEditor(opts: CreateEditorOptions): EditorHandle {
     },
     read(query) {
       return query(view.state);
+    },
+    focusAt(x, y) {
+      view.dispatch(view.state.tr.setSelection(selectionAtPoint(view, x, y)));
+      view.focus();
+    },
+    refreshLinks() {
+      refreshLinks(view);
+    },
+    refreshEmbeds() {
+      refreshEmbeds(view);
+    },
+    relink(relink) {
+      const tr = relinkDoc(view.state, relink);
+      if (tr) view.dispatch(tr);
+      return tr !== null;
+    },
+    scrollToHeading(heading) {
+      return scrollToHeading(view, heading);
     },
   };
 }

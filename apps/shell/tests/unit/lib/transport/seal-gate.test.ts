@@ -2778,6 +2778,32 @@ describe("the seal gate, on the fake server", () => {
         ).rejects.toThrow(/changes made here were not applied/);
       });
 
+      it("the first landed and recorded the agent on the note, its answer lost: says it was settled", async () => {
+        const item = await newNoteItem();
+        // The accept lands, and records the agent as the note's origin, but a
+        // proxy's page comes back in place of the server's answer.
+        let lost = true;
+        around(async (method, path, _body, send) => {
+          if (!lost || method !== "POST" || !path.endsWith("/prop_again/accept")) return send();
+          lost = false;
+          await send();
+          return new Response("<html>Bad Gateway</html>", { status: 502 });
+        });
+        await expect(transport.proposals.accept(item)).rejects.toMatchObject({ status: 502 });
+        const kept = theOnlyNote();
+        expect(server.notes.get(kept)?.origin).toEqual({ pairing_id: "pair_1" });
+        server.resolved.push({ proposal_id: "prop_again", status: "accepted" });
+        const sent = writes();
+
+        await expect(
+          transport.proposals.accept(item, { body: "changed" } as never),
+        ).rejects.toThrow(/already settled/);
+
+        expect(sentWrites(sent)).toEqual([]);
+        expect(theOnlyNote()).toBe(kept);
+        expect(await bodyOf(kept)).toBe("B");
+      });
+
       it("a pending card does not move a note the person made private, or seal its text for agents", async () => {
         await transport.folders.settings.set("in", "shared");
         const item = await hungAccept();

@@ -1,8 +1,10 @@
-import { type JSX, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, type JSX, on, onCleanup, onMount, Show } from "solid-js";
 import { DocumentScroll } from "@/components/notes/DocumentScroll";
 import { DocumentSurface } from "@/components/notes/DocumentSurface";
 import { EditorHeader } from "@/components/notes/EditorHeader";
 import { createToolbarBinding } from "@/components/notes/EditorToolbar";
+import { createLinkSuggest, editorSuggest } from "@/components/notes/LinkSuggest";
+import { editorEmbeds, editorLinks, type NoteLinks } from "@/components/notes/note-links";
 import { PaperSheet } from "@/components/notes/PaperSheet";
 import { loadMarkdown, spliceMarkdown } from "@/lib/editor/splice";
 import { createEditor, type EditorHandle } from "@/lib/editor/view";
@@ -18,6 +20,8 @@ type Props = {
   title?: JSX.Element;
   /** Mono meta line under the title — `type · status · date`. */
   meta?: JSX.Element;
+  /** Opens and marks the links in the text, as in a note. */
+  links?: NoteLinks;
 };
 
 /**
@@ -35,12 +39,19 @@ export function ReviewEditor(props: Props) {
   let editor: EditorHandle | undefined;
   const toolbar = createToolbarBinding();
 
+  // Notes to link to, listed under the caret as a link is typed.
+  const suggestSource = props.links?.suggest;
+  const suggest = suggestSource ? createLinkSuggest(suggestSource) : undefined;
+
   onMount(() => {
     if (!containerRef) return;
     // Blocks the reviewer did not touch are written back as they were; the
     // map moves to each text written, as a note's own saves do.
     const loaded = loadMarkdown(props.initialBody);
     let sourceMap = loaded.map;
+    const links = editorLinks(() => props.links);
+    const suggestHandlers = suggest ? editorSuggest(suggest) : undefined;
+    const embeds = editorEmbeds(() => props.links);
     editor = createEditor({
       container: containerRef,
       initialDoc: loaded.doc,
@@ -53,9 +64,31 @@ export function ReviewEditor(props: Props) {
       // Mod-S has nothing to flush to (autosave handles persistence); just
       // swallow the browser's save dialog.
       onSaveShortcut: () => true,
+      ...(links ? { links } : {}),
+      ...(suggestHandlers ? { suggest: suggestHandlers } : {}),
+      ...(embeds ? { embeds } : {}),
     });
     toolbar.attach(editor);
   });
+
+  // The notes changed, so what each link names may have: mark them again.
+  createEffect(
+    on(
+      () => props.links?.resolves(),
+      () => editor?.refreshLinks(),
+      { defer: true },
+    ),
+  );
+
+  // The notes changed, or text an embed waits for landed: draw again the
+  // embeds that show something else now.
+  createEffect(
+    on(
+      () => props.links?.embeds.changed(),
+      () => editor?.refreshEmbeds(),
+      { defer: true },
+    ),
+  );
 
   onCleanup(() => {
     editor?.destroy();
@@ -65,6 +98,7 @@ export function ReviewEditor(props: Props) {
   return (
     <div class="flex flex-col h-full min-h-0">
       <EditorHeader toolbar={toolbar.toolbar()} />
+      {suggest && <suggest.List />}
       <DocumentScroll>
         <PaperSheet>
           <Show when={props.title}>

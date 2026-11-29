@@ -181,6 +181,21 @@ pub struct MaterializedSnapshotInput {
 pub struct ProposalAcceptInput {
     pub edited_ops: Option<Vec<OpInput>>,
     pub materialized_snapshot: Option<MaterializedSnapshotInput>,
+    /// A new note's accept only: the note the browser made for the proposal.
+    /// The browser derives its id from the content key, so the server cannot
+    /// work it out; it records the proposal's agent origin on that note. Absent
+    /// (an older client) = accepted with no origin recorded.
+    #[serde(default)]
+    pub note_id: Option<String>,
+}
+
+/// Undo an accept. `note_id`: as on [`ProposalAcceptInput`], the note a new
+/// note's accept recorded an origin on, so the undo can take it off again.
+/// Ignored for an edit. The whole body is optional on the wire.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ProposalUndoInput {
+    #[serde(default)]
+    pub note_id: Option<String>,
 }
 
 #[cfg(test)]

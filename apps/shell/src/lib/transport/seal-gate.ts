@@ -33,7 +33,11 @@
  */
 
 import type { Access } from "@/lib/api/types";
-import type { BridgePin, VaultDocName } from "@/lib/folders/vault-docs";
+import {
+  type BridgePin,
+  DEFAULT_RULES_SETTINGS,
+  type VaultDocName,
+} from "@/lib/folders/vault-docs";
 import { type DeviceRecord, EMPTY_RECORD, mergeRecords, type RevokeMarks } from "./device-record";
 
 export type Refusal =
@@ -124,6 +128,7 @@ type AccountState = {
   notes: Map<string, { up: number; down: number; key: number; path: string | null }>;
   pins: DeviceRecord["pins"];
   rules: DeviceRecord["rules"];
+  ruleSettings: DeviceRecord["ruleSettings"];
   folders: DeviceRecord["folders"];
   /** Changed since it last reached the record. */
   dirty: boolean;
@@ -163,6 +168,7 @@ function fromRecord(
     notes: new Map(r.notes),
     pins: r.pins,
     rules: r.rules,
+    ruleSettings: r.ruleSettings,
     folders: r.folders,
   };
 }
@@ -370,6 +376,7 @@ export function createSealGate({ getAccountId, levelOf = () => null }: SealGateD
     notes: state.notes,
     pins: state.pins,
     rules: state.rules,
+    ruleSettings: state.ruleSettings,
     folders: state.folders,
   });
 
@@ -515,22 +522,36 @@ export function createSealGate({ getAccountId, levelOf = () => null }: SealGateD
      *  read O1 refused. */
     observeContent(
       pins: { at: number; value: ReadonlyArray<BridgePin> } | null,
-      rules: { at: number; value: DeviceRecord["rules"]["value"] } | null,
+      rules: {
+        at: number;
+        value: DeviceRecord["rules"]["value"];
+        settings?: DeviceRecord["ruleSettings"]["value"];
+      } | null,
       folders: { at: number; value: DeviceRecord["folders"]["value"] } | null = null,
     ): void {
       const state = account();
-      const take = <K extends "pins" | "rules" | "folders">(k: K, next: AccountState[K] | null) => {
+      const take = <K extends "pins" | "rules" | "ruleSettings" | "folders">(
+        k: K,
+        next: AccountState[K] | null,
+      ) => {
         if (next && next.at > state[k].at) {
           state[k] = next;
           state.dirty = true;
         }
       };
       take("pins", pins);
-      take("rules", rules);
+      take("rules", rules && { at: rules.at, value: rules.value });
+      // The settings travel in the rules document, at its version.
+      take(
+        "ruleSettings",
+        rules && { at: rules.at, value: rules.settings ?? DEFAULT_RULES_SETTINGS },
+      );
       take("folders", folders);
     },
     recordedPins: () => account().pins.value,
     recordedRules: () => account().rules,
+    /** The settings from the same rules document. */
+    recordedRuleSettings: () => account().ruleSettings,
 
     /** The folders' newest copy too. */
     recordedFolders: () => account().folders,

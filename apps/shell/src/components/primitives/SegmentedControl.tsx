@@ -4,13 +4,18 @@ export type SegmentedOption<T extends string> = {
   readonly value: T;
   readonly label: string;
   readonly icon?: string;
+  /** Shown but not choosable. */
+  readonly disabled?: boolean;
 };
 
 type Props<T extends string> = {
   readonly options: ReadonlyArray<SegmentedOption<T>>;
-  readonly value: T;
+  /** Null selects none: the value is not known. */
+  readonly value: T | null;
   readonly onChange: (value: T) => void;
   readonly ariaLabel: string;
+  /** The id of text that says what the choice does. */
+  readonly ariaDescribedBy?: string;
   readonly size?: "sm" | "md";
   readonly class?: string;
 };
@@ -33,6 +38,7 @@ export function SegmentedControl<T extends string>(props: Props<T>) {
     <div
       role="radiogroup"
       aria-label={props.ariaLabel}
+      aria-describedby={props.ariaDescribedBy}
       class={`inline-flex items-center gap-px p-0.5 rounded-md border border-hairline-2 bg-surface-2 ${props.class ?? ""}`}
       data-component="segmented-control"
     >
@@ -42,17 +48,21 @@ export function SegmentedControl<T extends string>(props: Props<T>) {
           return (
             <label
               data-selected={selected() ? "" : undefined}
-              class={`inline-flex items-center gap-1.5 ${optionClass()} font-sans rounded-sm cursor-pointer transition-colors duration-fast ease-superstow select-none focus-within:focus-ring ${
+              data-disabled={opt.disabled ? "" : undefined}
+              class={`inline-flex items-center gap-1.5 ${optionClass()} font-sans rounded-sm transition-colors duration-fast ease-superstow select-none focus-within:focus-ring ${
                 selected()
                   ? "bg-surface-raised text-fg shadow-seg-on"
-                  : "text-fg-secondary hover:text-fg"
-              }`}
+                  : opt.disabled
+                    ? "text-fg-tertiary opacity-60"
+                    : "text-fg-secondary hover:text-fg"
+              } ${opt.disabled ? "cursor-not-allowed" : "cursor-pointer"}`}
             >
               <input
                 type="radio"
                 name={groupName}
                 value={opt.value}
                 checked={selected()}
+                disabled={opt.disabled}
                 onChange={() => props.onChange(opt.value)}
                 class="sr-only"
               />

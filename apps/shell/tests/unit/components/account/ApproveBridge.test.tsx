@@ -23,9 +23,9 @@ const request: BridgeRequest = {
 
 const bridges = {
   find: vi.fn(async (_code: string): Promise<BridgeRequest | null> => request),
-  approve: vi.fn(async () => ({
+  approve: vi.fn(async (_request: BridgeRequest, _secret: string, label?: string) => ({
     bridge_id: "pair_1",
-    label: request.label,
+    label: label ?? request.label,
     public_key: "pk",
     fingerprint: request.fingerprint,
     shared_key_version: 1,
@@ -121,8 +121,78 @@ describe("ApproveBridge", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(screen.getByTestId("bridge-approved")).toBeInTheDocument());
-    expect(bridges.approve).toHaveBeenCalledWith(request, SECRET);
+    expect(bridges.approve).toHaveBeenCalledWith(request, SECRET, "bridge on laptop");
     expect(approvalSecretFor("KG48S-00QZX")).toBeNull();
+  });
+
+  it("after an approve, says the bridge is connected by its name and what to do next", async () => {
+    openedByLink("KG48S-00QZX");
+    renderAt("/connect?code=KG48S-00QZX");
+    confirmCode("00QZX");
+    await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
+    fireEvent.input(screen.getByLabelText("Name it"), { target: { value: "work laptop" } });
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+
+    const done = await screen.findByTestId("bridge-approved");
+    // The pressed button has gone, so focus moves to the heading, which is what
+    // announces the panel: it sits outside the live region, so it is not read twice.
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Bridge connected" }));
+    expect(done.closest("[aria-live]")).toBeNull();
+    // Named as it is now listed, with the next step and where to find it.
+    expect(done).toHaveTextContent(/"work laptop" is connected/);
+    expect(done).toHaveTextContent(/Go back to your agent/);
+    expect(screen.getByRole("link", { name: /Settings, Bridges/ })).toHaveAttribute(
+      "href",
+      "/settings#bridges",
+    );
+    // The form is done with: nothing on the page asks for a code any more.
+    expect(screen.queryByTestId("bridge-code")).toBeNull();
+    expect(screen.queryByTestId("bridge-code-confirm")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Find" })).toBeNull();
+  });
+
+  it("names the bridge as the person chooses, starting from the label it asked with", async () => {
+    openedByLink("KG48S-00QZX");
+    renderAt("/connect?code=KG48S-00QZX");
+    confirmCode("00QZX");
+    await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
+
+    const name = screen.getByLabelText("Name it");
+    expect(name).toHaveValue("bridge on laptop");
+    fireEvent.input(name, { target: { value: "  work laptop " } });
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+
+    await waitFor(() => expect(screen.getByTestId("bridge-approved")).toBeInTheDocument());
+    expect(bridges.approve).toHaveBeenCalledWith(request, SECRET, "work laptop");
+  });
+
+  it("will not approve under a name the server would refuse, and says why", async () => {
+    openedByLink("KG48S-00QZX");
+    renderAt("/connect?code=KG48S-00QZX");
+    confirmCode("00QZX");
+    await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
+
+    fireEvent.input(screen.getByLabelText("Name it"), { target: { value: "   " } });
+
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+    expect(screen.getByTestId("bridge-name-problem")).toHaveTextContent("Give the bridge a name.");
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    expect(bridges.approve).not.toHaveBeenCalled();
+  });
+
+  it("the name field is described by its hint, or by why the name will not do", async () => {
+    openedByLink("KG48S-00QZX");
+    renderAt("/connect?code=KG48S-00QZX");
+    confirmCode("00QZX");
+    await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
+
+    const name = screen.getByLabelText("Name it");
+    expect(name).not.toHaveAttribute("aria-invalid", "true");
+    expect(name).toHaveAccessibleDescription(/How it is listed in Settings/);
+
+    fireEvent.input(name, { target: { value: "x".repeat(65) } });
+    expect(name).toHaveAttribute("aria-invalid", "true");
+    expect(name).toHaveAccessibleDescription(/64 characters/);
   });
 
   it("a whole typed code: only the fingerprint is looked up, and the secret goes to the approve", async () => {
@@ -136,7 +206,7 @@ describe("ApproveBridge", () => {
     expect(bridges.find).toHaveBeenCalledWith("KG48S-00QZX");
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(screen.getByTestId("bridge-approved")).toBeInTheDocument());
-    expect(bridges.approve).toHaveBeenCalledWith(request, SECRET);
+    expect(bridges.approve).toHaveBeenCalledWith(request, SECRET, "bridge on laptop");
   });
 
   it("the code alone, typed or from a link with no secret, looks nothing up", async () => {
@@ -147,10 +217,31 @@ describe("ApproveBridge", () => {
     expect(bridges.find).not.toHaveBeenCalled();
   });
 
-  it("says which of the two codes the bridge printed to take the last five of", () => {
+  it("a code from a link reads as whole, and the last five as a check against the person's own bridge", () => {
     openedByLink("KG48S-00QZX");
     renderAt("/connect?code=KG48S-00QZX");
-    expect(screen.getByText(/last five characters of the short code/)).toBeInTheDocument();
+
+    // Not "the whole code" with a longer pattern beside it: that read as a code
+    // missing its end, and the confirm box as the place to finish it.
+    const code = screen.getByLabelText("Code from the link");
+    expect(code).toHaveValue("KG48S-00QZX");
+    expect(code).toHaveAttribute("placeholder", "XXXXX-XXXXX");
+    expect(screen.queryByText(/whole code/)).toBeNull();
+
+    // Which of the two codes the bridge printed to take the last five of, and why.
+    const confirm = screen.getByLabelText(
+      "Last five characters of the short code your bridge printed",
+    );
+    expect(confirm).toHaveAttribute("data-testid", "bridge-code-confirm");
+    expect(confirm).toHaveAccessibleDescription(/your own bridge/);
+    expect(confirm).toHaveAccessibleDescription(/did not start a bridge, close this page/);
+  });
+
+  it("a page opened with no link still asks for the whole code, and for nothing else", () => {
+    renderAt("/connect");
+    const code = screen.getByLabelText("The whole code the bridge shows");
+    expect(code).toHaveAttribute("placeholder", "XXXXX-XXXXX-XXXX-XXXX-XXXX-XXXX");
+    expect(screen.queryByTestId("bridge-code-confirm")).toBeNull();
   });
 
   it("a deny forgets the secret", async () => {

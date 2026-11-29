@@ -31,10 +31,19 @@ import type {
   NoteMetadata,
   Op,
   Proposal,
+  RootProposals,
   RuleKind,
   Session,
 } from "@/lib/api/types";
+import type { SamePathNarrowing } from "@/lib/folders/plan";
 import type { EnvelopeErrorCode } from "./errors";
+
+/**
+ * What a restore brought back. Where a folder and a note of one name meet on
+ * it at different levels, both end up at the stricter one under one rule,
+ * and `narrowed` says which of them gave way, so the screen can say so.
+ */
+export type Restored<T> = T & { readonly narrowed?: ReadonlyArray<SamePathNarrowing> };
 
 /**
  * What `unlock` accepts: a passphrase, plus, on the web, the account id and
@@ -79,7 +88,32 @@ export interface CreateNoteInput {
   /** Frontmatter to start the note with, kept verbatim. */
   readonly frontmatter?: Frontmatter;
   readonly path?: string;
+  /** An import is writing it: sealed with its metadata, shown as its origin. */
+  readonly imported?: true;
+  /**
+   * Ties the tries of one create together, for a caller that tries again after
+   * a network error. The store still mints the id: on the first try it puts it
+   * here, and a later try with the same attempt goes out under that id. The
+   * server refuses a second create under an id it holds, so a refusal for it
+   * means an earlier try landed with no answer, and that note is returned
+   * rather than a second one made.
+   */
+  readonly attempt?: CreateAttempt;
+  /** Gives the create up: the request is aborted. Abandoned, it may still land. */
+  readonly signal?: AbortSignal;
+  /** See `StampDefault`. */
+  readonly stampDefault?: true;
+  /**
+   * With `stampDefault` and no `path`: the name the note takes at the top level
+   * while the default level would share it, numbered when a live note or folder
+   * has it. A note with no folder is always private, so left unfiled the default
+   * could never reach it. Otherwise it stays unfiled.
+   */
+  readonly topLevelName?: string;
 }
+
+/** One create's tries: see `CreateNoteInput.attempt`. Written by the store. */
+export type CreateAttempt = { noteId?: string };
 
 export interface PatchBodyInput {
   /** Plaintext. */
@@ -106,11 +140,39 @@ export type SearchResult = {
   readonly complete: boolean;
 };
 
+/** The text of the live notes this session could read, by note id. */
+export type NoteTexts = {
+  readonly bodies: ReadonlyMap<string, string>;
+  /** False when some could not be fetched: links in them are missing. */
+  readonly complete: boolean;
+};
+
 export interface NotesGateway {
   list(opts?: { include_deleted?: boolean }): Promise<ReadonlyArray<NoteMetadata>>;
   search(query: string, limit?: number): Promise<SearchResult>;
+  /** Change a note's metadata. A path change also rewrites, in the same
+   *  write, the frontmatter links it would otherwise break, and then the
+   *  links in notes' text (see the web transport's `relinkTexts`). A path
+   *  another live note has, compared ignoring case, is refused (409). */
   updateMetadata(noteId: string, patch: Record<string, unknown>): Promise<NoteMetadata>;
-  restore(noteId: string): Promise<NoteMetadata>;
+  /**
+   * Turn every frontmatter value that is a live note's id into a link to it
+   * by name: the move from links by id. Idempotent, and planned against the
+   * notes as they are, so two tabs running it write once. Resolves to whether
+   * anything was written.
+   */
+  migrateIdLinks(): Promise<boolean>;
+  /**
+   * Live notes that share a path, compared ignoring case, as two tabs or
+   * devices saving at once can leave them: the oldest keeps it and each later
+   * one takes the next free name. Planned against the notes as they are, so
+   * two tabs running it write once. Resolves to whether anything was written.
+   */
+  repairDuplicatePaths(): Promise<boolean>;
+  /** Bring a note back from the trash, at its path, or with `unfile` at its
+   *  name at the top level. A path another live note took meanwhile, compared
+   *  ignoring case, gives the next free name: the result says where it went. */
+  restore(noteId: string, opts?: { readonly unfile?: boolean }): Promise<Restored<NoteMetadata>>;
   delete(noteId: string): Promise<void>;
   /** Keep a note a bridge filed outside a trusted folder where it is, at the
    *  level its folder gives it, and stop flagging it. */
@@ -137,6 +199,13 @@ export interface NotesGateway {
   /** Start fetching what a search reads, without waiting for it: called when
    *  search opens, so the first query does not pay for it. */
   prepareSearch(): void;
+  /**
+   * The text of these notes (the live ones the caller lists), for the links
+   * written in them: the bodies search reads, fetched once and kept in memory
+   * for the session, never stored. Only what changed since is fetched again,
+   * and the notes are not listed again for it.
+   */
+  textsForLinks(noteIds: ReadonlyArray<string>): Promise<NoteTexts>;
   createNote(input: CreateNoteInput): Promise<NoteMetadata>;
   /** Write `body` as the new head. Refuses, as a conflict, a base that is no
    *  longer the head. */
@@ -156,6 +225,8 @@ export interface ProposalsGateway {
   reject(proposalId: string, body: { reason?: string }): Promise<Proposal>;
   /** Discard it. Returns a note an earlier try at accepting it left, if any. */
   dismiss(proposalId: string): Promise<LeftNote | null>;
+  /** Take back an accepted proposal. An edit's frontmatter changes go back
+   *  too, each key only while it still holds the agent's value. */
   undo(proposalId: string): Promise<void>;
 
   /** Read one proposal's body, opened in the browser. */
@@ -175,7 +246,12 @@ export interface ProposalsGateway {
    *
    *  `opts.body` is the text the reviewer accepted, sent from the review
    *  editor. Omitted (an accept from the queue or the note), the proposal's
-   *  own body is committed. */
+   *  own body is committed.
+   *
+   *  An edit's own frontmatter changes (`proposal.frontmatter_changes`) land
+   *  with it, key by key on the note as it is then: a key the person changed
+   *  after the agent read the note keeps the person's value. An edit with
+   *  none writes no frontmatter. */
   accept(
     item: DecryptedProposal,
     opts?: {
@@ -201,8 +277,12 @@ export interface BridgesGateway {
    */
   find(code: string): Promise<BridgeRequest | null>;
   /** Approve it, with the approval secret the bridge gave this browser. The secret
-   *  goes in the sealed pin and tags each wrap, and is not sent. */
-  approve(request: BridgeRequest, approvalSecret: string): Promise<Bridge>;
+   *  goes in the sealed pin and tags each wrap, and is not sent. `label` is the name
+   *  the person gave it; without one it keeps the label it asked with. */
+  approve(request: BridgeRequest, approvalSecret: string, label?: string): Promise<Bridge>;
+  /** Rename a connected bridge. The name is plain text the server keeps; nothing
+   *  sealed changes. */
+  rename(bridgeId: string, label: string): Promise<Bridge>;
   /** Refuse it here: takes back any pin an unanswered approve left on. The deny
    *  itself is not sent. Anyone who has seen a bridge's code can find its request,
    *  so a deny the server honoured would let them turn the bridge away; it expires
@@ -291,9 +371,9 @@ export interface LocalSealer {
 /** Folder markers: the tree, plus the trash lifecycle. */
 export interface FolderDirsGateway {
   list(opts?: { include_deleted?: boolean }): Promise<ReadonlyArray<Folder>>;
-  create(folderPath: string): Promise<Folder>;
+  create(folderPath: string, opts?: StampDefault): Promise<Folder>;
   delete(folderPath: string): Promise<void>;
-  restore(folderPath: string): Promise<Folder>;
+  restore(folderPath: string): Promise<Restored<Folder>>;
   /** The atomic cascading move; an occupied destination is a conflict. */
   move(from: string, to: string): Promise<Folder>;
   /** File every live note with no folder into this folder, in one change. */
@@ -313,7 +393,32 @@ export interface FolderSettingsGateway {
    *  inherits again. Answers with the rule as it now stands, or `null`. */
   set(key: string, access: Access | null, kind?: RuleKind): Promise<FolderSetting | null>;
   delete(key: string): Promise<void>;
+  /** Whether an agent may propose a new note where no rule covers its path. */
+  rootProposals(): Promise<RootProposals>;
+  setRootProposals(value: RootProposals): Promise<void>;
+  /** The level a note or folder made where no rule covers it is given. */
+  defaultAccess(): Promise<Access>;
+  setDefaultAccess(value: Access): Promise<void>;
+  /** What the default would share of new notes at these paths, made in order:
+   *  the level it would give them (private while there is no paid time, or
+   *  while the plan cannot be read), and how many notes and folders. */
+  previewDefaultLevel(paths: ReadonlyArray<string>): Promise<DefaultLevelPreview>;
 }
+
+/** What the default level would share of an import. */
+export type DefaultLevelPreview = {
+  readonly level: Access;
+  readonly notes: number;
+  readonly folders: number;
+};
+
+/**
+ * Ask for the default level for new notes. Given on what the person makes (a
+ * note, a folder, an import), never on a copy or a folder made to move into:
+ * those hold what is already there. Where a rule covers the place, the default
+ * is private, or there is no paid time, nothing is stamped.
+ */
+export type StampDefault = { readonly stampDefault?: true };
 
 export interface FoldersGateway {
   readonly dirs: FolderDirsGateway;

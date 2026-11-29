@@ -614,6 +614,7 @@ mod tests {
                         seal_key: None,
                         payload: "b".repeat(900),
                     }),
+                    note_id: None,
                 },
                 |_| serde_json::json!({}),
             )
@@ -623,7 +624,9 @@ mod tests {
 
         // Undo: the old head is back, and the proposal waits again.
         engine
-            .undo_proposal(USAGE_ACCOUNT, "p-accept", |_| serde_json::json!({}))
+            .undo_proposal(USAGE_ACCOUNT, "p-accept", Default::default(), |_| {
+                serde_json::json!({})
+            })
             .await
             .unwrap();
         assert_eq!(assert_usage_is_right(&engine, "undo").await, 2780);

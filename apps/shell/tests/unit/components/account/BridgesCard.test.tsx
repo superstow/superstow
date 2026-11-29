@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bridge } from "@/lib/api/types";
+import { BRIDGE_VERSION } from "@/lib/bridges/setup";
 
 const bridge = (over: Partial<Bridge> = {}): Bridge => ({
   bridge_id: "pair_a",
@@ -14,14 +15,15 @@ const bridge = (over: Partial<Bridge> = {}): Bridge => ({
   ...over,
 });
 
-const { list, revoke } = vi.hoisted(() => ({
+const { list, revoke, rename } = vi.hoisted(() => ({
   list: vi.fn<() => Promise<ReadonlyArray<Bridge>>>(),
   revoke: vi.fn<(id: string) => Promise<void>>(),
+  rename: vi.fn<(id: string, label: string) => Promise<Bridge>>(),
 }));
 
 vi.mock("@solidjs/router", () => ({ A: (props: { children: unknown }) => props.children }));
 vi.mock("@/lib/transport", () => ({
-  transport: { bridges: { list, revoke } },
+  transport: { bridges: { list, revoke, rename } },
 }));
 vi.mock("@/lib/folders/settings-store", () => ({
   createFolderSettingsStore: () => ({ resource: { state: "pending", latest: undefined } }),
@@ -36,6 +38,7 @@ describe("BridgesCard", () => {
   beforeEach(() => {
     list.mockReset();
     revoke.mockReset();
+    rename.mockReset();
   });
 
   it("a disconnect that did not finish shows as not confirmed, with Retry", async () => {
@@ -52,11 +55,193 @@ describe("BridgesCard", () => {
     await waitFor(() => expect(screen.getByText("Disconnect it again")).toBeTruthy());
   });
 
+  it("is the place /settings#bridges lands, which the approve page links to", async () => {
+    list.mockResolvedValue([]);
+    const { container } = render(() => <BridgesCard />);
+    const card = container.querySelector("#bridges");
+    expect(card).not.toBeNull();
+    expect(card).toHaveTextContent("Bridges");
+    // Landing there leaves a margin above the card rather than putting it flush
+    // against the top of the window.
+    expect(card).toHaveClass("scroll-mt-6");
+  });
+
   it("a connected bridge says nothing of the kind", async () => {
     list.mockResolvedValue([bridge()]);
     render(() => <BridgesCard />);
 
     await screen.findByRole("button", { name: "Disconnect" });
     expect(screen.queryByText(/not confirmed/)).toBeNull();
+  });
+
+  it("an older bridge shows its version and how to move to this one", async () => {
+    list.mockResolvedValue([bridge({ client_version: "0.0.9" })]);
+    render(() => <BridgesCard />);
+
+    const line = await screen.findByTestId("bridge-update");
+    expect(line.textContent).toBe(
+      `Bridge 0.0.9. ${BRIDGE_VERSION} is available: change the version in your agent's MCP ` +
+        `config to @superstow/bridge@${BRIDGE_VERSION} (or rebuild from source), then restart ` +
+        "the agent.",
+    );
+  });
+
+  it.each([
+    ["the same version", BRIDGE_VERSION],
+    ["a newer version", "99.0.0"],
+    ["no version yet", null],
+  ])("a bridge on %s says nothing about updating", async (_, clientVersion) => {
+    list.mockResolvedValue([bridge({ client_version: clientVersion })]);
+    render(() => <BridgesCard />);
+
+    await screen.findByRole("button", { name: "Disconnect" });
+    expect(screen.queryByTestId("bridge-update")).toBeNull();
+    expect(screen.queryByText(/is available/)).toBeNull();
+  });
+
+  describe("renaming", () => {
+    it("renames a bridge in place, trimmed, and lists it under the new name", async () => {
+      list.mockResolvedValueOnce([bridge()]);
+      list.mockResolvedValue([bridge({ label: "desk" })]);
+      rename.mockResolvedValue(bridge({ label: "desk" }));
+      render(() => <BridgesCard />);
+
+      fireEvent.click(await screen.findByRole("button", { name: "Rename" }));
+      const field = screen.getByLabelText("Name for laptop");
+      expect(field).toHaveValue("laptop");
+      fireEvent.input(field, { target: { value: "  desk " } });
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+      await waitFor(() => expect(rename).toHaveBeenCalledWith("pair_a", "desk"));
+      await screen.findByText("desk");
+      expect(screen.queryByLabelText(/Name for/)).toBeNull();
+    });
+
+    it("Enter saves and Escape leaves the name as it was", async () => {
+      list.mockResolvedValue([bridge()]);
+      rename.mockResolvedValue(bridge({ label: "desk" }));
+      render(() => <BridgesCard />);
+
+      fireEvent.click(await screen.findByRole("button", { name: "Rename" }));
+      fireEvent.input(screen.getByLabelText("Name for laptop"), { target: { value: "gone" } });
+      fireEvent.keyDown(screen.getByLabelText("Name for laptop"), { key: "Escape" });
+      expect(screen.queryByLabelText(/Name for/)).toBeNull();
+      expect(screen.getByText("laptop")).toBeTruthy();
+      expect(rename).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+      fireEvent.input(screen.getByLabelText("Name for laptop"), { target: { value: "desk" } });
+      fireEvent.submit(screen.getByLabelText("Name for laptop"));
+      await waitFor(() => expect(rename).toHaveBeenCalledWith("pair_a", "desk"));
+    });
+
+    it("will not save a name the server would refuse, and says why", async () => {
+      list.mockResolvedValue([bridge()]);
+      render(() => <BridgesCard />);
+
+      fireEvent.click(await screen.findByRole("button", { name: "Rename" }));
+      fireEvent.input(screen.getByLabelText("Name for laptop"), {
+        target: { value: "x".repeat(65) },
+      });
+
+      expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+      expect(screen.getByTestId("bridge-name-problem")).toHaveTextContent(/64 characters/);
+      fireEvent.submit(screen.getByLabelText("Name for laptop"));
+      expect(rename).not.toHaveBeenCalled();
+    });
+
+    it("a rename that fails says so and keeps what was typed", async () => {
+      list.mockResolvedValue([bridge()]);
+      rename.mockRejectedValue(new Error("bridge not found"));
+      render(() => <BridgesCard />);
+
+      fireEvent.click(await screen.findByRole("button", { name: "Rename" }));
+      fireEvent.input(screen.getByLabelText("Name for laptop"), { target: { value: "desk" } });
+      // A real click focuses the button, which is then disabled while saving.
+      const save = screen.getByRole("button", { name: "Save" });
+      save.focus();
+      fireEvent.click(save);
+
+      await screen.findByText("Couldn't rename the bridge: bridge not found");
+      expect(screen.getByLabelText("Name for laptop")).toHaveValue("desk");
+      // The field was disabled while saving; focus goes back to it.
+      expect(screen.getByLabelText("Name for laptop")).toHaveFocus();
+    });
+
+    it("a name the server would refuse marks the field invalid and points it at why", async () => {
+      list.mockResolvedValue([bridge()]);
+      render(() => <BridgesCard />);
+
+      fireEvent.click(await screen.findByRole("button", { name: "Rename" }));
+      const field = screen.getByLabelText("Name for laptop");
+      expect(field).not.toHaveAttribute("aria-invalid", "true");
+      expect(field).not.toHaveAttribute("aria-describedby");
+      fireEvent.input(field, { target: { value: "x".repeat(65) } });
+
+      expect(field).toHaveAttribute("aria-invalid", "true");
+      const problem = screen.getByTestId("bridge-name-problem");
+      expect(field.getAttribute("aria-describedby")).toBe(problem.id);
+      expect(problem).toHaveAttribute("role", "alert");
+    });
+
+    it("Escape and a save both give focus back to the row's Rename button", async () => {
+      list.mockResolvedValue([bridge()]);
+      rename.mockResolvedValue(bridge({ label: "desk" }));
+      render(() => <BridgesCard />);
+
+      fireEvent.click(await screen.findByRole("button", { name: "Rename" }));
+      fireEvent.keyDown(screen.getByLabelText("Name for laptop"), { key: "Escape" });
+      expect(screen.getByRole("button", { name: "Rename" })).toHaveFocus();
+
+      fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+      fireEvent.input(screen.getByLabelText("Name for laptop"), { target: { value: "desk" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(screen.queryByLabelText(/Name for/)).toBeNull());
+      await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+      expect(screen.getByRole("button", { name: "Rename" })).toHaveFocus();
+    });
+
+    it("shows the new name as soon as the rename is saved, before the list reloads", async () => {
+      list.mockResolvedValueOnce([bridge()]);
+      list.mockReturnValue(new Promise(() => undefined));
+      rename.mockResolvedValue(bridge({ label: "desk" }));
+      render(() => <BridgesCard />);
+
+      fireEvent.click(await screen.findByRole("button", { name: "Rename" }));
+      fireEvent.input(screen.getByLabelText("Name for laptop"), { target: { value: "desk" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+      await waitFor(() => expect(screen.queryByLabelText(/Name for/)).toBeNull());
+      expect(screen.getByText("desk")).toBeTruthy();
+      expect(screen.queryByText("laptop")).toBeNull();
+    });
+
+    it("keeps a rename open, with what was typed, when the list reloads", async () => {
+      const other = bridge({ bridge_id: "pair_b", label: "server", fingerprint: "CCCCC-DDDDD" });
+      list.mockResolvedValueOnce([bridge(), other]);
+      list.mockResolvedValue([bridge({ last_used_at: "2026-11-05T00:00:00Z" })]);
+      revoke.mockResolvedValue(undefined);
+      render(() => <BridgesCard />);
+
+      const [renameLaptop] = await screen.findAllByRole("button", { name: "Rename" });
+      if (!renameLaptop) throw new Error("no Rename button");
+      fireEvent.click(renameLaptop);
+      fireEvent.input(screen.getByLabelText("Name for laptop"), { target: { value: "des" } });
+      fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+      fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+
+      await waitFor(() => expect(screen.queryByText("server")).toBeNull());
+      expect(screen.getByLabelText("Name for laptop")).toHaveValue("des");
+    });
+
+    it("hides Disconnect while the bridge is being renamed, to give the field room", async () => {
+      list.mockResolvedValue([bridge()]);
+      render(() => <BridgesCard />);
+
+      fireEvent.click(await screen.findByRole("button", { name: "Rename" }));
+      expect(screen.queryByRole("button", { name: "Disconnect" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(screen.getByRole("button", { name: "Disconnect" })).toBeTruthy();
+    });
   });
 });

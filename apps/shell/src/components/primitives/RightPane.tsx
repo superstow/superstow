@@ -1,25 +1,38 @@
-import type { JSX } from "solid-js";
+import { type JSX, Show } from "solid-js";
+import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
+import { InfoTip } from "@/components/primitives/InfoTip";
 
 type RightPaneProps = {
   label: string;
-  onCollapse?: () => void;
+  /** A short explanation behind an info button beside the label. */
+  info?: JSX.Element;
   children?: JSX.Element;
   class?: string;
 };
 
+/**
+ * The right drawer's frame: a label and the pane's content. It has no close
+ * control of its own; the top bar's toggle (and its shortcut) opens and
+ * closes the drawer, and on a narrow screen a tap on the scrim or Escape
+ * closes it too. Closing the drawer also closes its info tip, so a reopened
+ * drawer shows its fields, not a tip left open from before.
+ */
 export function RightPane(props: RightPaneProps) {
+  const ui = useWorkspaceUi();
   return (
-    <div class={`bg-sidebar flex flex-col h-full ${props.class ?? ""}`}>
-      <div class="flex items-center justify-between pt-[14px] px-4 pb-[10px]">
+    <div class={`bg-sidebar flex flex-col h-full ${props.class ?? ""}`} data-testid="right-pane">
+      <div class="relative flex items-center gap-1.5 pt-[14px] px-4 pb-[10px]">
         <span class="eyebrow-label">{props.label}</span>
-        <button
-          type="button"
-          class="inline-flex p-1 rounded-sm bg-transparent border-none text-fg-tertiary cursor-pointer transition-colors duration-fast ease-superstow hover:text-fg hover:bg-[rgba(234,236,238,0.04)] focus-ring"
-          aria-label="Collapse pane"
-          onClick={props.onCollapse}
-        >
-          <span class="i-iconoir-nav-arrow-right icon-sm" aria-hidden="true" />
-        </button>
+        <Show when={props.info}>
+          {(info) => (
+            <InfoTip
+              label={`About ${props.label.toLowerCase()}`}
+              hostHidden={ui ? !ui.infoOpen() : false}
+            >
+              {info()}
+            </InfoTip>
+          )}
+        </Show>
       </div>
       <div class="pt-1 px-4 pb-4">{props.children}</div>
     </div>

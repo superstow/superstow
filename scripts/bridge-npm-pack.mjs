@@ -35,7 +35,6 @@ if (crateVersion !== version) {
 const PLATFORMS = [
   { os: "linux", cpu: "x64" },
   { os: "linux", cpu: "arm64" },
-  { os: "darwin", cpu: "x64" },
   { os: "darwin", cpu: "arm64" },
   { os: "win32", cpu: "x64" },
 ];

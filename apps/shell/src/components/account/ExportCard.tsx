@@ -1,6 +1,6 @@
 import { createSignal, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
-import { type ExportNote, zipExport } from "@/lib/notes/markdown-export";
+import { type ExportNote, type ExportRename, zipExport } from "@/lib/notes/markdown-export";
 import { createNotesStore, refetchNotes } from "@/lib/notes/store";
 import { transport } from "@/lib/transport";
 import { SettingMessage, SettingsCard } from "./SettingsCard";
@@ -37,7 +37,10 @@ export function ExportCard() {
     setBusy(true);
     setResult(null);
     try {
-      const metas = store.liveNotes();
+      // Oldest first: where two notes share a path, the older one keeps it.
+      const metas = [...store.liveNotes()].sort(
+        (a, b) => a.created_at.localeCompare(b.created_at) || a.note_id.localeCompare(b.note_id),
+      );
       const notes: ExportNote[] = [];
       let failed = 0;
       for (const meta of metas) {
@@ -53,11 +56,12 @@ export function ExportCard() {
           failed++;
         }
       }
-      downloadZip(zipExport(notes));
+      const { zip, renamed } = zipExport(notes);
+      downloadZip(zip);
       setResult(
         `Exported ${notes.length} note${notes.length === 1 ? "" : "s"}${
           failed > 0 ? `, ${failed} couldn't be read` : ""
-        }.`,
+        }.${renamedText(renamed)}`,
       );
     } finally {
       setBusy(false);
@@ -84,6 +88,20 @@ export function ExportCard() {
       <Show when={result()}>{(msg) => <SettingMessage tone="status">{msg()}</SettingMessage>}</Show>
     </SettingsCard>
   );
+}
+
+/** How many renamed notes the result names before it only counts the rest. */
+const RENAMED_SHOWN = 3;
+
+/** What the result says of notes written under another name, or nothing. */
+function renamedText(renamed: ReadonlyArray<ExportRename>): string {
+  if (renamed.length === 0) return "";
+  const shown = renamed.slice(0, RENAMED_SHOWN).map((r) => `"${r.to}"`);
+  const rest = renamed.length - shown.length;
+  const names = rest > 0 ? `${shown.join(", ")} and ${rest} more` : shown.join(", ");
+  return renamed.length === 1
+    ? ` One note had the same name as another note in the same place, so it was saved as ${names}.`
+    : ` ${renamed.length} notes had the same name as another note in the same place, so they were saved as ${names}.`;
 }
 
 /** Trigger a browser download of the zip archive. */

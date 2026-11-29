@@ -7,12 +7,15 @@
 //! here, including its hint computation.
 
 use axum::{
+    body::Bytes,
     extract::{Extension, Path, Query, State},
     http::StatusCode,
     Json,
 };
 use superstow_db::{proposals::ProposalRow, ProposalStatus};
-use superstow_engine::{ProposalAcceptInput, ProposalStatusFilter, ProposalWithTarget};
+use superstow_engine::{
+    ProposalAcceptInput, ProposalStatusFilter, ProposalUndoInput, ProposalWithTarget,
+};
 
 use crate::auth::AuthContext;
 use crate::error::{ApiError, ApiResult};
@@ -186,14 +189,24 @@ pub async fn dismiss(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// The body is optional: an older client sends none, and a new note's undo
+/// sends the note its accept recorded an origin on. One that is sent but does
+/// not parse is refused, not read as none.
 pub async fn undo(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
     Path(proposal_id): Path<String>,
+    body: Bytes,
 ) -> ApiResult<Json<Proposal>> {
+    let input: ProposalUndoInput = if body.is_empty() {
+        ProposalUndoInput::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|_| ApiError::invalid_input("the undo request body is malformed"))?
+    };
     let updated = state
         .engine
-        .undo_proposal(&ctx.account_id, &proposal_id, |row| {
+        .undo_proposal(&ctx.account_id, &proposal_id, input, |row| {
             proposal_event("proposal.created", row)
         })
         .await?;

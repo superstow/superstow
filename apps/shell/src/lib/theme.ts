@@ -115,6 +115,11 @@ export type UiPrefs = {
    * laptop in a shared office and a desktop at home want different answers.
    */
   idleLockMinutes?: number | null;
+  /**
+   * Whether the app shows notices of what agents did (a badge and a short
+   * list in the top bar). Absent means on. Per-device, like the rest.
+   */
+  notices?: boolean;
 };
 
 /** A bookmarked note (by id, so it survives renames) or folder (by path). */
@@ -252,6 +257,18 @@ export function getIdleLockMinutes(): number | null {
 export function applyIdleLockMinutes(minutes: number | null): void {
   const prefs = readPrefs();
   prefs.idleLockMinutes = minutes;
+  writePrefs(prefs);
+}
+
+/** Whether notices are on; on unless turned off. */
+export function getNoticesEnabled(): boolean {
+  return readPrefs().notices !== false;
+}
+
+/** Persist whether notices are on. */
+export function applyNoticesEnabled(on: boolean): void {
+  const prefs = readPrefs();
+  prefs.notices = on;
   writePrefs(prefs);
 }
 

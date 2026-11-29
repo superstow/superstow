@@ -33,6 +33,8 @@ type FakeNote = {
   seal_key: number;
   deleted_at: string | null;
   updated_at: string;
+  /** When it was made, in order; a seeded note has the fixed stamp. */
+  created_at?: string;
   snapshot: {
     snapshot_id: string;
     payload: string;
@@ -73,6 +75,9 @@ export function installFakeServer(initialKdf: KdfParams) {
   // The text the proposal read: the real server refuses an accept once the head
   // carries other text. A re-seal or a rename keeps it.
   let acceptBody = "";
+  // The agent a new note's accept records as the note's origin: the pairing the
+  // tests' proposals come from.
+  const acceptPairing = "pair_1";
   const bodyOf = (n: FakeNote) => n.snapshot.body_of ?? n.snapshot.snapshot_id;
   // How many heads one response carries, as the real server's size budget.
   let headsCap = Number.POSITIVE_INFINITY;
@@ -83,6 +88,8 @@ export function installFakeServer(initialKdf: KdfParams) {
   // real server. The bridge tests turn it on for every test; off here because
   // the other suites connect no bridges.
   let exactBridges = false;
+  // The account's plan, as `GET /billing` answers it; null answers an error.
+  let plan: "free" | "paid" | "no plans" | null = "paid";
   const bridges: Array<{
     bridge_id: string;
     label: string;
@@ -120,7 +127,7 @@ export function installFakeServer(initialKdf: KdfParams) {
     meta_version: n.meta_version,
     access: n.access,
     seal_key: n.seal_key,
-    created_at: STAMP,
+    created_at: n.created_at ?? STAMP,
     updated_at: n.updated_at,
     deleted_at: n.deleted_at,
     head_snapshot_id: n.snapshot.payload === "" ? null : n.snapshot.snapshot_id,
@@ -336,6 +343,7 @@ export function installFakeServer(initialKdf: KdfParams) {
       if (sealKey !== (access === "private" ? 0 : sharedKeyVersion)) {
         return json(400, { code: "invalid_input", message: "wrong key for its level" });
       }
+      const made = nextStamp();
       const n: FakeNote = {
         note_id: noteId,
         meta,
@@ -343,7 +351,8 @@ export function installFakeServer(initialKdf: KdfParams) {
         access,
         seal_key: sealKey,
         deleted_at: null,
-        updated_at: nextStamp(),
+        updated_at: made,
+        created_at: made,
         snapshot: {
           snapshot_id: (snap.snapshot_id as string) ?? "server-minted",
           payload: (snap.payload as string) ?? "",
@@ -393,11 +402,35 @@ export function installFakeServer(initialKdf: KdfParams) {
       return json(200, status === "pending" ? waiting : resolved);
     }
     const proposalId = path.match(/^\/proposals\/([^/]+)\/(accept|undo|reject)$/);
-    if (proposalId && method === "POST" && proposalId[2] === "reject") return json(200, {});
+    if (proposalId && method === "POST" && proposalId[2] === "reject") {
+      // One a test filed is settled once, as on the server: a second reject, from
+      // another tab say, is refused. One it did not file is taken as it comes.
+      const id = proposalId[1];
+      const at = waiting.findIndex((p) => p.proposal_id === id);
+      if (at >= 0) {
+        const [row] = waiting.splice(at, 1);
+        const settled = { ...row, status: "rejected", resolved_at: STAMP };
+        resolved.push(settled);
+        return json(200, settled);
+      }
+      if (resolved.some((p) => p.proposal_id === id)) {
+        return json(400, { code: "invalid_input", message: "proposal is not pending" });
+      }
+      return json(200, {});
+    }
     if (/^\/proposals\/[^/]+$/.test(path) && method === "DELETE") {
       return new Response(null, { status: 204 });
     }
     if (proposalId && method === "POST" && proposalId[2] === "accept") {
+      // A new note's accept names the note the browser made, and the server
+      // records the proposal's agent on it: once, on a note with none.
+      if (typeof body?.note_id === "string") {
+        const made = notes.get(body.note_id);
+        if (!made) return json(404, { code: "not_found", message: "note not found" });
+        if (made.origin) return json(400, { code: "invalid_input", message: "has an origin" });
+        made.origin = { pairing_id: acceptPairing };
+        return json(200, {});
+      }
       const target = acceptTarget ? notes.get(acceptTarget) : undefined;
       if (target && bodyOf(target) !== acceptBody) {
         return conflict({ current_head_op_id: "", changed_paragraphs: [] });
@@ -424,6 +457,8 @@ export function installFakeServer(initialKdf: KdfParams) {
       return json(200, {});
     }
     if (proposalId && method === "POST" && proposalId[2] === "undo") {
+      const made = typeof body?.note_id === "string" ? notes.get(body.note_id) : undefined;
+      if (made?.origin?.pairing_id === acceptPairing) delete made.origin;
       const before = undone.get(proposalId[1] as string);
       const target = acceptTarget ? notes.get(acceptTarget) : undefined;
       if (before && target) target.snapshot = before;
@@ -487,7 +522,7 @@ export function installFakeServer(initialKdf: KdfParams) {
       approved.add(r.request_id);
       const bridge = {
         bridge_id: bridgeId,
-        label: r.label,
+        label: typeof body?.label === "string" ? body.label.trim() : r.label,
         public_key: r.public_key,
         fingerprint: r.fingerprint,
         shared_key_version: sharedKeyVersion,
@@ -496,6 +531,21 @@ export function installFakeServer(initialKdf: KdfParams) {
       };
       bridges.push(bridge);
       return json(200, { ...bridge, created_at: STAMP, last_used_at: null });
+    }
+    const renameId = path.match(/^\/bridges\/([^/]+)$/)?.[1];
+    if (renameId && method === "PATCH") {
+      const b = bridges.find((x) => x.bridge_id === renameId);
+      if (!b || b.revoked_at !== null)
+        return json(404, { code: "not_found", message: "bridge not found" });
+      const label = typeof body?.label === "string" ? body.label.trim() : "";
+      if (label === "" || [...label].length > 64) {
+        return json(400, {
+          code: "invalid_input",
+          message: "label must be 1 to 64 printable characters",
+        });
+      }
+      b.label = label;
+      return json(200, { ...b, created_at: STAMP, last_used_at: null });
     }
     const revokeId = path.match(/^\/bridges\/([^/]+)$/)?.[1];
     if (revokeId && method === "DELETE") {
@@ -538,6 +588,19 @@ export function installFakeServer(initialKdf: KdfParams) {
         kdf_params: kdf,
       });
       return json(200, { revoked_sessions: 2 });
+    }
+    if (path === "/billing" && method === "GET") {
+      if (plan === null) return json(500, { code: "internal", message: "billing is down" });
+      return json(200, {
+        enabled: plan !== "no plans",
+        plan: plan === "paid" ? "paid" : "free",
+        paid_through_at: plan === "paid" ? "2027-01-01T00:00:00Z" : null,
+        storage_used: 0,
+        storage_limit: null,
+        bridges_used: 0,
+        bridge_limit: null,
+        payments: [],
+      });
     }
     return json(404, { code: "not_found", message: `unrouted ${method} ${path}` });
   });
@@ -630,6 +693,10 @@ export function installFakeServer(initialKdf: KdfParams) {
         wrapped: "",
         revoked_at: null,
       });
+    },
+    /** The account's plan from now on; null makes reading it fail. */
+    setPlan(next: typeof plan) {
+      plan = next;
     },
     /** Proposals waiting for review. */
     waiting,

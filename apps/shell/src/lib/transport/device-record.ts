@@ -25,8 +25,13 @@
  * falls back to memory alone, and a record that will not open is left as it is.
  */
 
-import type { Folder, FolderSetting } from "@/lib/api/types";
-import type { BridgePin, VaultDocName } from "@/lib/folders/vault-docs";
+import type { Folder, FolderSetting, RulesSettings } from "@/lib/api/types";
+import {
+  type BridgePin,
+  DEFAULT_RULES_SETTINGS,
+  decodeRulesSettings,
+  type VaultDocName,
+} from "@/lib/folders/vault-docs";
 
 /** A Disconnect, or a pin the person's Disconnect took with it. */
 export type RevokeMarks = {
@@ -81,6 +86,8 @@ export type DeviceRecord = {
   /** The newest pins, rules and folders: what Re-secure sharing writes back. */
   readonly pins: AtVersion<ReadonlyArray<BridgePin>>;
   readonly rules: AtVersion<ReadonlyArray<FolderSetting>>;
+  /** The settings the rules document held beside them. */
+  readonly ruleSettings: AtVersion<RulesSettings>;
   readonly folders: AtVersion<ReadonlyArray<Folder>>;
 };
 
@@ -95,6 +102,7 @@ export const EMPTY_RECORD: DeviceRecord = {
   notes: new Map(),
   pins: { at: 0, value: [] },
   rules: { at: 0, value: [] },
+  ruleSettings: { at: 0, value: DEFAULT_RULES_SETTINGS },
   folders: { at: 0, value: [] },
 };
 
@@ -154,6 +162,7 @@ export function mergeRecords(a: DeviceRecord, b: DeviceRecord): DeviceRecord {
     notes: mergeMaps(a.notes, b.notes, mergeNote),
     pins: mergeAt(a.pins, b.pins),
     rules: mergeAt(a.rules, b.rules),
+    ruleSettings: mergeAt(a.ruleSettings, b.ruleSettings),
     folders: mergeAt(a.folders, b.folders),
   };
 }
@@ -184,6 +193,7 @@ export function encodeRecord(r: DeviceRecord, epoch = ""): string {
     notes: sorted(r.notes),
     pins: r.pins,
     rules: r.rules,
+    ruleSettings: r.ruleSettings,
     folders: r.folders,
   });
 }
@@ -208,6 +218,16 @@ export function decodeRecord(text: string): DeviceRecord {
     if (!Array.isArray(v)) throw new Error("the device record is malformed");
     return v as ReadonlyArray<readonly [string, never]>;
   };
+  function settingsAt(v: unknown): AtVersion<RulesSettings> {
+    if (v === undefined) return EMPTY_RECORD.ruleSettings;
+    const { at: version, value } = v as AtVersion<unknown>;
+    count(version);
+    try {
+      return { at: version, value: decodeRulesSettings(value) };
+    } catch {
+      throw new Error("the device record is malformed");
+    }
+  }
   function at<T>(v: unknown): AtVersion<T> {
     const { at: version, value } = v as AtVersion<T>;
     count(version);
@@ -256,6 +276,8 @@ export function decodeRecord(text: string): DeviceRecord {
     ),
     pins: at(raw.pins),
     rules: at(raw.rules),
+    // A record from before the settings has none: nothing to write back.
+    ruleSettings: settingsAt(raw.ruleSettings),
     folders: at(raw.folders),
   };
 }

@@ -22,8 +22,10 @@ pub struct NoteRow {
     pub updated_at: String,
     pub deleted_at: Option<String>,
     /// Agent provenance of the note's creation, set when an agent's new-note
-    /// proposal is accepted (auto-accept path). Plaintext, immutable. `None`
-    /// for human-created notes. Edits carry their own provenance on the op-log.
+    /// proposal is accepted: by the bridge's direct write, or by the person's
+    /// accept of the note the browser made for it (which an undo of that accept
+    /// takes off again). Plaintext. `None` for human-created notes. Edits carry
+    /// their own provenance on the op-log.
     pub origin_pairing_id: Option<String>,
     pub origin_model: Option<String>,
     pub origin_prompt_hint: Option<String>,
@@ -178,6 +180,67 @@ pub async fn update_metadata(
         .bind(expected_updated_at);
 
     let result = query.execute(pool).await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// Who made a note, as the `origin_*` columns hold it: an agent's pairing and
+/// what it said about the run. Borrowed, so a proposal's own fields can be
+/// passed without copying them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoteOrigin<'a> {
+    pub pairing_id: &'a str,
+    pub model: Option<&'a str>,
+    pub prompt_hint: Option<&'a str>,
+    pub session_id: Option<&'a str>,
+}
+
+/// Record `origin` on a note that has none. Returns false, changing nothing,
+/// when the note is not this account's or already has an origin: an origin is
+/// written once, never replaced.
+pub async fn set_origin_if_unset(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    note_id: &str,
+    account_id: &str,
+    origin: &NoteOrigin<'_>,
+) -> Result<bool, DbError> {
+    let result = sqlx::query(
+        "UPDATE notes SET origin_pairing_id = ?, origin_model = ?, origin_prompt_hint = ?, \
+         origin_session_id = ? \
+         WHERE note_id = ? AND account_id = ? AND origin_pairing_id IS NULL",
+    )
+    .bind(origin.pairing_id)
+    .bind(origin.model)
+    .bind(origin.prompt_hint)
+    .bind(origin.session_id)
+    .bind(note_id)
+    .bind(account_id)
+    .execute(executor)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// Take a note's origin off, only when it is exactly `origin` (`IS` compares
+/// the optional columns NULL-safely). Returns whether it was cleared.
+pub async fn clear_origin_if(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    note_id: &str,
+    account_id: &str,
+    origin: &NoteOrigin<'_>,
+) -> Result<bool, DbError> {
+    let result = sqlx::query(
+        "UPDATE notes SET origin_pairing_id = NULL, origin_model = NULL, \
+         origin_prompt_hint = NULL, origin_session_id = NULL \
+         WHERE note_id = ? AND account_id = ? AND origin_pairing_id = ? \
+         AND origin_model IS ? AND origin_prompt_hint IS ? AND origin_session_id IS ?",
+    )
+    .bind(note_id)
+    .bind(account_id)
+    .bind(origin.pairing_id)
+    .bind(origin.model)
+    .bind(origin.prompt_hint)
+    .bind(origin.session_id)
+    .execute(executor)
+    .await?;
     Ok(result.rows_affected() > 0)
 }
 

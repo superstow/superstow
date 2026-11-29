@@ -1,10 +1,11 @@
 /**
- * The public pages: each renders, leads to sign-up, and quotes the plans from
- * the shared table rather than its own copy.
+ * The public pages: each renders and quotes the plans from the shared table
+ * rather than its own copy. What the private beta hides (sign-up, the source,
+ * self-hosting, the bridge's setup) is covered in `private-beta.test.tsx`.
  */
 
 import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
-import { fireEvent, render, screen, within } from "@solidjs/testing-library";
+import { render, screen, within } from "@solidjs/testing-library";
 import type { Component } from "solid-js";
 import { describe, expect, it } from "vitest";
 import { About } from "@/components/site/About";
@@ -14,7 +15,7 @@ import { Privacy } from "@/components/site/Privacy";
 import { Security } from "@/components/site/Security";
 import { SiteLayout } from "@/components/site/SiteLayout";
 import { Terms } from "@/components/site/Terms";
-import { DURATIONS, SELF_HOSTED } from "@/lib/billing/plans";
+import { DURATIONS } from "@/lib/billing/plans";
 
 function renderPage(Page: Component) {
   const history = createMemoryHistory();
@@ -34,12 +35,8 @@ function renderPage(Page: Component) {
 }
 
 describe("public pages", () => {
-  it("the landing leads to sign-up and shows the one connect line", () => {
+  it("the landing's headline", () => {
     renderPage(Landing);
-    const starts = screen.getAllByRole("link", { name: /Start free/ });
-    expect(starts.every((a) => a.getAttribute("href") === "/signup")).toBe(true);
-    // In step two and in the setup guide further down.
-    expect(screen.getAllByText(/claude mcp add superstow/).length).toBeGreaterThan(0);
     const h1 = screen.getByRole("heading", { level: 1 });
     // The rolling agent name is hidden from screen readers; they hear this.
     expect(h1).toHaveTextContent(/A vault for you\s*and your agents\./);
@@ -59,18 +56,6 @@ describe("public pages", () => {
     // every slot counts as near and mounts.
     expect((await screen.findAllByTestId("app-demo")).length).toBe(5);
     expect(screen.getByRole("group", { name: "Show a step in the demo" })).toBeInTheDocument();
-  });
-
-  it("the landing shows each agent's setup, with a way in for an unlisted one", () => {
-    renderPage(Landing);
-    fireEvent.click(screen.getByRole("radio", { name: "Codex" }));
-    expect(screen.getByTestId("connect-agent-snippet")).toHaveTextContent(
-      /^codex mcp add superstow/,
-    );
-    fireEvent.click(screen.getByRole("radio", { name: "Other" }));
-    expect(screen.getByTestId("connect-agent-snippet")).toHaveTextContent(
-      /^npx -y @superstow\/bridge/,
-    );
   });
 
   it("the landing says plainly that we cannot read what notes say", () => {
@@ -95,18 +80,11 @@ describe("public pages", () => {
     expect(trusted).toHaveTextContent(/write to it directly/);
   });
 
-  it("pricing quotes self-hosting beside the plans, free and without limits", () => {
-    renderPage(Pricing);
-    expect(screen.getAllByRole("columnheader", { name: /Self-hosted/ })).toHaveLength(2);
-    expect(screen.getByText("Your disk")).toBeInTheDocument();
-    expect(screen.getByText(/Self-hosting is free and has every feature/)).toBeInTheDocument();
-  });
-
   it("the landing says what works today, by kind of app, and what doesn't yet", () => {
     renderPage(Landing);
     const works = screen.getByTestId("works-with");
     expect(works).toHaveTextContent(/Chat apps\s*Claude Desktop\./);
-    expect(works).toHaveTextContent(/Claude Code, Codex, OpenCode, and Cursor\./);
+    expect(works).toHaveTextContent(/Claude Code, Codex, Grok Build, OpenCode, and Cursor\./);
     expect(works).toHaveTextContent(/one-click Claude Desktop extension is in progress/);
     expect(within(works).getByRole("link", { name: "why not" })).toHaveAttribute(
       "href",
@@ -123,9 +101,11 @@ describe("public pages", () => {
     expect(screen.getByText(/keeps the server unable to read your notes/)).toBeInTheDocument();
   });
 
-  it("the landing's plans include self-hosting", () => {
-    renderPage(Landing);
-    expect(screen.getByText(SELF_HOSTED.blurb)).toBeInTheDocument();
+  it("privacy lists everything the browser keeps, and the name on the card", () => {
+    renderPage(Privacy);
+    // What lib/bridge-approval.ts keeps while a bridge waits for approval.
+    expect(screen.getByText(/bridge's approval code .*\(in session storage\)/)).toBeInTheDocument();
+    expect(screen.getByText(/the name on the card/)).toBeInTheDocument();
   });
 
   it("security, privacy and terms render their headings", () => {
@@ -136,6 +116,14 @@ describe("public pages", () => {
     expect(screen.getByRole("heading", { name: "Privacy policy" })).toBeInTheDocument();
     renderPage(Terms);
     expect(screen.getByRole("heading", { name: "Terms of service" })).toBeInTheDocument();
+  });
+
+  it("privacy gives the log and backup retention the server is set to", () => {
+    renderPage(Privacy);
+    expect(screen.getByText(/kept for at most 30 days/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/backups holding it expire on their own schedule, within 30 days/),
+    ).toBeInTheDocument();
   });
 
   it("about says it is one person and their agents, and what that means", () => {
@@ -151,15 +139,13 @@ describe("public pages", () => {
 
   it("the layout carries the navigation and the footer links a careful reader looks for", () => {
     renderPage(() => null);
-    // "Source" appears only when the operator sets the repository address.
-    for (const name of ["Pricing", "Security", "About", "Privacy", "Terms"]) {
+    // "Source" appears only once the source is public and its address is set.
+    for (const name of ["Pricing", "Security", "About", "Privacy", "Terms", "Refunds", "Contact"]) {
       expect(screen.getAllByRole("link", { name }).length).toBeGreaterThan(0);
     }
     expect(screen.getByRole("link", { name: "Skip to content" })).toBeInTheDocument();
     expect(screen.getByRole("navigation", { name: "Footer" })).toBeInTheDocument();
-    expect(screen.getByText("Open source, AGPL")).toBeInTheDocument();
     // The header leads with the pages and the way in, not an in-page anchor.
     expect(screen.queryByRole("link", { name: "How it works" })).toBeNull();
-    expect(screen.getAllByRole("link", { name: "Start free" }).length).toBeGreaterThan(0);
   });
 });

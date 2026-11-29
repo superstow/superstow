@@ -1,5 +1,6 @@
 import type { Folder, NoteMetadata } from "@/lib/api/types";
 import { noteDisplayName } from "@/lib/notes/display-name";
+import { frontmatterLinks, linkIndex, resolveLink } from "@/lib/notes/links";
 import { isUnderPath } from "@/lib/notes/paths";
 
 /**
@@ -148,37 +149,22 @@ export function folderPaths(notes: ReadonlyArray<NoteMetadata>): ReadonlyArray<s
 }
 
 /**
- * Frontmatter ref fields that point at another note by id. Mirrors the server's
- * scalar backlink keys; `related` is the one multi-value ref.
- */
-const SCALAR_REF_KEYS = ["project", "parent", "supersedes"] as const;
-
-/**
- * Live notes whose frontmatter refs point at `noteId` — the inbound-link set a
- * delete would leave dangling. Refs are by `note_id`, so they are unaffected by
- * a path rename (link integrity holds across rename by construction); this set
- * matters only on delete. Excludes the target itself and soft-deleted notes.
+ * Live notes whose frontmatter links resolve to `noteId`: the inbound links a
+ * delete would leave dangling. Excludes the target itself and soft-deleted
+ * notes.
  */
 export function findReferrers(
   noteId: string,
   notes: ReadonlyArray<NoteMetadata>,
 ): ReadonlyArray<TreeLeaf> {
-  const out: TreeLeaf[] = [];
-  for (const note of notes) {
-    if (note.note_id === noteId || note.deleted_at !== null) continue;
-    const fm = note.frontmatter;
-    const scalarHit = SCALAR_REF_KEYS.some((k) => fm[k] === noteId);
-    const related = fm.related;
-    const relatedHit = Array.isArray(related) && related.includes(noteId);
-    if (scalarHit || relatedHit) out.push(makeLeaf(note));
-  }
-  return out.sort(byNameAlpha);
+  return linkingInto(new Set([noteId]), notes);
 }
 
 /**
- * Live notes outside `folderPath` whose frontmatter refs point at any live note
- * inside `folderPath`. Used to warn before deleting a folder: deleting the
- * folder trashes the inside notes, which would dangle inbound refs from outside.
+ * Live notes outside `folderPath` whose frontmatter links resolve to any live
+ * note inside `folderPath`. Used to warn before deleting a folder: deleting the
+ * folder trashes the inside notes, which would dangle inbound links from
+ * outside.
  */
 export function findReferrersForFolder(
   folderPath: string,
@@ -190,17 +176,23 @@ export function findReferrersForFolder(
       .map((n) => n.note_id),
   );
   if (insideIds.size === 0) return [];
+  return linkingInto(insideIds, notes);
+}
 
+/** Live notes outside `targets` with a frontmatter link resolving into it. */
+function linkingInto(
+  targets: ReadonlySet<string>,
+  notes: ReadonlyArray<NoteMetadata>,
+): ReadonlyArray<TreeLeaf> {
+  const index = linkIndex(notes);
   const out: TreeLeaf[] = [];
   for (const note of notes) {
-    if (note.deleted_at !== null || insideIds.has(note.note_id)) continue;
-    const fm = note.frontmatter;
-    const scalarHit = SCALAR_REF_KEYS.some(
-      (k) => typeof fm[k] === "string" && insideIds.has(fm[k] as string),
-    );
-    const related = fm.related;
-    const relatedHit = Array.isArray(related) && related.some((id) => insideIds.has(id));
-    if (scalarHit || relatedHit) out.push(makeLeaf(note));
+    if (note.deleted_at !== null || targets.has(note.note_id)) continue;
+    const hit = frontmatterLinks(note.frontmatter).some(({ link }) => {
+      const to = resolveLink(link.target, note.path, index);
+      return to !== null && targets.has(to.note_id);
+    });
+    if (hit) out.push(makeLeaf(note));
   }
   return out.sort(byNameAlpha);
 }

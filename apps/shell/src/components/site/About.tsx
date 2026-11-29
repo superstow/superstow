@@ -1,6 +1,7 @@
 import { A } from "@solidjs/router";
 import { Show } from "solid-js";
 import { SITE } from "@/lib/site/config";
+import { SOURCE_PUBLIC } from "@/lib/site/source";
 import { Prose, Section } from "./Section";
 
 /**
@@ -54,8 +55,18 @@ export function About() {
             limits.
           </li>
           <li>
-            You're not stuck with Superstow. It's open source under the AGPL, you can export every
-            note as markdown at any time, and anyone can run their own server.
+            <Show
+              when={SOURCE_PUBLIC}
+              fallback={
+                <>
+                  You're not stuck with Superstow. You can export every note as markdown at any
+                  time, and the code will be published under the AGPL at public launch.
+                </>
+              }
+            >
+              You're not stuck with Superstow. It's open source under the AGPL, you can export every
+              note as markdown at any time, and anyone can run their own server.
+            </Show>
           </li>
         </ul>
 
@@ -66,6 +77,7 @@ export function About() {
           site doesn't claim it.
         </p>
 
+        {/* Null until the source is public (see `SOURCE_PUBLIC`). */}
         <Show when={SITE.sourceUrl}>
           {(url) => (
             <p>

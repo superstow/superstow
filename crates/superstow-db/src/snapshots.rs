@@ -3,6 +3,8 @@
 //! snapshot is only legitimate to read or insert against if the note
 //! belongs to the calling account.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use sqlx::{Executor, FromRow};
 
@@ -140,21 +142,61 @@ pub async fn get_latest_for_note(
     Ok(row)
 }
 
-/// The head snapshot **id** for every note in `note_ids` (which must belong to
-/// `account_id` — rows under another account are excluded, mirroring
-/// `get_latest_for_note`), returned as a map. Batched because the review list
-/// asks for the head of every pending target at once; the per-note query
-/// ordered by `created_at DESC, rowid DESC`, and this preserves that ordering
-/// per note so "latest" means the same thing in both.
-pub async fn latest_snapshot_ids(
+/// The text each note in `note_ids` holds at its head, as a body id: the
+/// snapshot that first wrote that text (`body_of`, for a re-seal), or the
+/// head's own id. Two snapshots with one body id carry the same text, as
+/// `body_moved_from` compares them. Notes under another account are left out,
+/// mirroring `get_latest_for_note`. Batched because the review list asks for
+/// the head of every pending target at once; the per-note query orders by
+/// `created_at DESC, rowid DESC`, and this keeps that order per note so
+/// "latest" means the same thing in both.
+pub async fn latest_body_ids(
     executor: impl Executor<'_, Database = sqlx::Sqlite>,
     account_id: &str,
     note_ids: &[&str],
-) -> Result<std::collections::HashMap<String, String>, DbError> {
+) -> Result<HashMap<String, String>, DbError> {
     Ok(latest_snapshot_rows(executor, account_id, note_ids)
         .await?
         .into_iter()
         .collect())
+}
+
+/// The body id (see `latest_body_ids`) of each of `snapshot_ids` found under
+/// `account_id`, by snapshot id, with the note it belongs to. One not found is
+/// left out: as `body_moved_from` reads it, such an id is its own body.
+pub async fn body_ids(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    account_id: &str,
+    snapshot_ids: &[&str],
+) -> Result<HashMap<String, BodyId>, DbError> {
+    if snapshot_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let placeholders = std::iter::repeat_n("?", snapshot_ids.len())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT s.snapshot_id, s.note_id, COALESCE(s.body_of, s.snapshot_id) \
+         FROM snapshots s JOIN notes n ON s.note_id = n.note_id \
+         WHERE n.account_id = ? AND s.snapshot_id IN ({placeholders})"
+    );
+    let mut query = sqlx::query_as::<_, (String, String, String)>(&sql).bind(account_id);
+    for id in snapshot_ids {
+        query = query.bind(id);
+    }
+    Ok(query
+        .fetch_all(executor)
+        .await?
+        .into_iter()
+        .map(|(snapshot_id, note_id, body)| (snapshot_id, BodyId { note_id, body }))
+        .collect())
+}
+
+/// Which text a snapshot carries: see `body_ids`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BodyId {
+    pub note_id: String,
+    pub body: String,
 }
 
 async fn latest_snapshot_rows(
@@ -170,7 +212,7 @@ async fn latest_snapshot_rows(
         .join(", ");
     let sql = format!(
         "SELECT n.note_id, \
-                (SELECT s.snapshot_id FROM snapshots s \
+                (SELECT COALESCE(s.body_of, s.snapshot_id) FROM snapshots s \
                  WHERE s.note_id = n.note_id \
                  ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1) AS head \
          FROM notes n \
@@ -319,7 +361,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn latest_snapshot_ids_batches_heads_and_gates_on_account() {
+    async fn latest_body_ids_batches_heads_and_gates_on_account() {
         let pool = pool_with_two_accounts().await;
         notes::insert(&pool, &notes::tests::note_sample("note_b1", "ACRN-OWN"))
             .await
@@ -358,7 +400,7 @@ mod tests {
         .await
         .unwrap();
 
-        let heads = latest_snapshot_ids(&pool, "ACRN-OWN", &["note_b1", "note_b2", "note_b3"])
+        let heads = latest_body_ids(&pool, "ACRN-OWN", &["note_b1", "note_b2", "note_b3"])
             .await
             .unwrap();
         assert_eq!(heads.len(), 2);
@@ -366,9 +408,72 @@ mod tests {
         assert_eq!(heads.get("note_b2").unwrap(), "snap_b2");
 
         // An empty request is an empty map, not a query with no placeholders.
-        assert!(latest_snapshot_ids(&pool, "ACRN-OWN", &[])
+        assert!(latest_body_ids(&pool, "ACRN-OWN", &[])
             .await
             .unwrap()
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_re_seal_carries_the_body_id_of_the_text_it_holds() {
+        let pool = pool_with_two_accounts().await;
+        notes::insert(&pool, &notes::tests::note_sample("note_s", "ACRN-OWN"))
+            .await
+            .unwrap();
+        notes::insert(&pool, &notes::tests::note_sample("note_x", "ACRN-OTHER"))
+            .await
+            .unwrap();
+        insert(
+            &pool,
+            &snap_sample("snap_s1", "note_s", "2026-05-23T00:00:00Z", 0),
+        )
+        .await
+        .unwrap();
+        // A re-seal of a re-seal names the snapshot that wrote the text.
+        insert_reseal(
+            &pool,
+            &snap_sample("snap_s2", "note_s", "2026-05-24T00:00:00Z", 0),
+            "snap_s1",
+        )
+        .await
+        .unwrap();
+        insert_reseal(
+            &pool,
+            &snap_sample("snap_s3", "note_s", "2026-05-25T00:00:00Z", 0),
+            "snap_s2",
+        )
+        .await
+        .unwrap();
+        insert(
+            &pool,
+            &snap_sample("snap_x1", "note_x", "2026-05-23T00:00:00Z", 0),
+        )
+        .await
+        .unwrap();
+
+        let heads = latest_body_ids(&pool, "ACRN-OWN", &["note_s"])
+            .await
+            .unwrap();
+        assert_eq!(heads.get("note_s").unwrap(), "snap_s1");
+
+        let bodies = body_ids(
+            &pool,
+            "ACRN-OWN",
+            &["snap_s1", "snap_s3", "snap_x1", "snap_none"],
+        )
+        .await
+        .unwrap();
+        let of = |note: &str, body: &str| BodyId {
+            note_id: note.into(),
+            body: body.into(),
+        };
+        assert_eq!(
+            bodies.len(),
+            2,
+            "another account's and an unknown id are left out"
+        );
+        assert_eq!(bodies.get("snap_s1"), Some(&of("note_s", "snap_s1")));
+        assert_eq!(bodies.get("snap_s3"), Some(&of("note_s", "snap_s1")));
+        assert!(body_ids(&pool, "ACRN-OWN", &[]).await.unwrap().is_empty());
     }
 }

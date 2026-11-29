@@ -57,7 +57,7 @@ export function IdleLockCard() {
       </SettingRow>
 
       <Show when={minutes() === null}>
-        <p class="m-0 font-sans text-caption text-fg-tertiary max-w-prose">
+        <p class="m-0 font-sans text-caption text-fg-tertiary">
           The vault stays open until you lock it yourself or close or reload the tab.
         </p>
       </Show>

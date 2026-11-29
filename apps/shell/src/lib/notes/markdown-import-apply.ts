@@ -1,35 +1,46 @@
-import type { Frontmatter, FrontmatterValue } from "@/lib/api/types";
-import { displayName, type ImportPlan, type PlannedNote } from "@/lib/notes/markdown-import";
+import { ApiErrorResponse } from "@/lib/api/errors";
+import type { Frontmatter } from "@/lib/api/types";
+import { isAbort, isServerError, retryDelayMs, waitForNetwork } from "@/lib/notes/import-retry";
+import { frontmatterLinks, type LinkNote, linkIndex, resolveLink } from "@/lib/notes/links";
+import {
+  hasUnmodeledFrontmatter,
+  type ImportPlan,
+  type PlannedNote,
+} from "@/lib/notes/markdown-import";
+import { nextFreePath, TakenPaths } from "@/lib/notes/paths";
+import type { CreateAttempt } from "@/lib/transport/types";
 
 /**
- * Apply an import plan: create each planned note and resolve its frontmatter
- * wikilink refs to note ids. Pure orchestration — crypto and the API are
- * injected (so this is unit-testable and the UI owns the encrypt/create
- * wiring). Best-effort per note: a failure is counted, never aborts the run.
+ * Apply an import plan: create each planned note, filed, with its frontmatter
+ * as written. Links in frontmatter are stored as written and resolve by name
+ * wherever they are read, so there is nothing to convert and no second pass:
+ * a run that stops leaves every note it wrote whole. Pure orchestration:
+ * crypto and the API are injected (so this is unit-testable and the UI owns
+ * the encrypt/create wiring). Best-effort per note: a failure is counted,
+ * never aborts the run.
  *
  * Identity comes from the store, not from here. `createNote` returns the id it
- * assigned and that id is what every later call and every resolved ref uses.
+ * assigned and that id is what every later call uses.
  * The earlier design minted ids up front and told the store to adopt them,
  * which held only for as long as every store agreed to: one of them minted its
  * own instead, so the follow-up metadata patch addressed a note that did not
  * exist and every imported note landed unfiled and untitled.
  *
- * Two passes, because a ref can point at a note that has not been created yet
- * and no ordering fixes that (refs cycle). Pass one writes the notes; pass two
- * links the ones that carry frontmatter refs, which is usually a small tail.
- *
  * A note's path is set when it is created rather than patched on afterwards.
  * That is the difference between a half-finished run leaving notes in the
  * right folders and leaving a heap of unfiled ones.
+ *
+ * A network error is not a note's failure. A run that met one used to fail
+ * every note left, a few milliseconds each, and call itself complete before
+ * the network came back. Now the run waits and tries the same note again (see
+ * `import-retry.ts`), and only a refusal of one note is that note's failure.
+ * The tries of one create share an attempt, so a create that landed with no
+ * answer is found on the next try rather than made twice.
  */
-
-/** Which pass the run is in — the two cost very different amounts per item. */
-export type ImportPhase = "writing" | "linking";
 
 export type ImportProgress = {
   readonly done: number;
   readonly total: number;
-  readonly phase: ImportPhase;
   /** The file just handled, as it was named in the import. */
   readonly path: string;
 };
@@ -43,9 +54,22 @@ export type ImportApplyDeps = {
     body: string;
     path: string;
     frontmatter: Frontmatter;
+    /** The same object on every try of this note's create. */
+    attempt: CreateAttempt;
   }) => Promise<string>;
-  /** Rewrite a note's frontmatter, once its refs resolve to real ids. */
-  readonly updateMetadata: (noteId: string, patch: { frontmatter: Frontmatter }) => Promise<void>;
+  /**
+   * The vault's notes once the run is done, created ones included, to tell
+   * which links point at no note at all. Absent, or failing, only this run's
+   * notes and the ones the manifest matched are known.
+   */
+  readonly listVault?: () => Promise<ReadonlyArray<LinkNote>>;
+  /**
+   * The paths of the live notes in the vault before the run, read once as it
+   * starts. A note whose path one of them has, compared ignoring case, is made
+   * under the next free name instead. Absent, or failing, only the clashes
+   * within this run are seen; the vault mends any other when it next opens.
+   */
+  readonly existingPaths?: () => Promise<Iterable<string | null>>;
   /** sourcePath -> existing note id, from a prior export manifest. */
   readonly manifest?: ReadonlyMap<string, string>;
   /**
@@ -61,127 +85,242 @@ export type ImportApplyDeps = {
   /**
    * Stops the run between notes. The note being written when it fires
    * finishes (a create cannot be taken back half way), and nothing after it
-   * starts. Notes already written stay.
+   * starts. Notes already written stay. A wait for the network ends at once.
    */
   readonly signal?: AbortSignal;
+  /** Told when the run starts waiting for the network, and when it stops. */
+  readonly onWaiting?: (waiting: boolean) => void;
+  /** Wait before trying again; `waitForNetwork` unless a test stands in. It
+   *  ends early when `signal` aborts. */
+  readonly wait?: (ms: number, signal?: AbortSignal) => Promise<void>;
 };
+
+/** What a note the run stopped on, after a try that may have landed, is
+ *  reported with: it may be there, and this run cannot say. */
+export const UNCONFIRMED_MESSAGE =
+  "The import stopped before the server confirmed this note. It may be in your notes.";
+
+/** The run stopped while a try of its own was unsettled: it got no answer,
+ *  or was aborted, so it may or may not have landed. */
+class StoppedMidway extends Error {
+  constructor() {
+    super("stopped");
+  }
+}
 
 export type ImportResult = {
   readonly created: number;
   readonly skipped: number;
   readonly failed: number;
+  /** Links on the notes this run created that resolve to a note. */
   readonly refsResolved: number;
   /** The run was stopped before it finished. */
   readonly stopped: boolean;
-  /**
-   * One entry per thing that went wrong. May exceed `failed`: a note whose
-   * body was written but whose refs failed to link is a real failure to
-   * report, and is not a failure to import.
-   */
+  /** One entry per note that went wrong. */
   readonly failures: ReadonlyArray<{ path: string; message: string }>;
+  /**
+   * Links on the notes this run created that point at no note in the vault,
+   * by note and key. A note whose create failed is not here (its own failure
+   * is in `failures`), and nor is one the manifest skipped, which this run did
+   * not write.
+   */
+  readonly unresolvedRefs: ReadonlyArray<RefTargets>;
+  /** Notes this run created that carry unmodeled frontmatter. */
+  readonly notesWithRaw: number;
+  /** Files the plan left out before the run (a size or name that can't be
+   *  stored), carried over so the result does not forget them. */
+  readonly notImported: number;
+  /** Notes made under the next free name, because a note already had the
+   *  path: the file as it was named in the import, and where it went. */
+  readonly renamed: ReadonlyArray<ImportRename>;
 };
 
-/** Resolve a planned note's pending refs to id values against the name map. */
-function resolveRefs(
-  note: PlannedNote,
-  idByName: ReadonlyMap<string, string>,
-): { fields: Record<string, FrontmatterValue>; resolved: number } {
-  const fields: Record<string, FrontmatterValue> = {};
-  let resolved = 0;
-  for (const ref of note.pendingRefs) {
-    const ids: string[] = [];
-    for (const target of ref.targets) {
-      const id = idByName.get(target.toLowerCase());
-      if (id) {
-        ids.push(id);
-        resolved++;
-      }
-    }
-    if (ids.length === 0) continue; // unresolved → leave the field unset
-    // A multi ref keeps the list; a single ref takes the first resolved id.
-    fields[ref.field] = ref.multi ? ids : (ids[0] as string);
-  }
-  return { fields, resolved };
-}
+/** A note this run made under another name than its file gave. */
+export type ImportRename = { readonly path: string; readonly as: string };
+
+/** The link targets under one frontmatter key on one note. */
+export type RefTargets = {
+  readonly path: string;
+  readonly field: string;
+  readonly targets: ReadonlyArray<string>;
+};
 
 export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Promise<ImportResult> {
   const idBySource = new Map<string, string>();
-  const idByName = new Map<string, string>();
 
   let created = 0;
   let skipped = 0;
   let failed = 0;
-  let refsResolved = 0;
   const failures: Array<{ path: string; message: string }> = [];
 
-  // Notes needing a second pass, known before the first one starts (the plan is
-  // pure), so the total is honest from the outset rather than growing.
-  const toLink = plan.notes.filter(
-    (note) => note.pendingRefs.length > 0 && !deps.manifest?.has(note.sourcePath),
-  );
-
-  const total = plan.notes.length + toLink.length;
+  const total = plan.notes.length;
   let done = 0;
-  const tick = (phase: ImportPhase, note: PlannedNote) =>
-    deps.onProgress?.({ done: ++done, total, phase, path: note.sourcePath });
+  const tick = (note: PlannedNote) =>
+    deps.onProgress?.({ done: ++done, total, path: note.sourcePath });
 
-  // Pass 1 — write every note, filed, and record the id the store assigned so
-  // refs have something real to point at.
   const stopped = () => deps.signal?.aborted === true;
+  // Set when a try came back aborted without the run being told to stop: the
+  // run ends there all the same, and says it stopped.
+  let brokeOff = false;
+  const halted = () => brokeOff || stopped();
+  const wait = deps.wait ?? waitForNetwork;
+  let waiting = false;
+  const setWaiting = (now: boolean) => {
+    if (waiting === now) return;
+    waiting = now;
+    deps.onWaiting?.(now);
+  };
+
+  /**
+   * Run `call` until it answers or is refused, waiting out the network
+   * between tries. Throws `StoppedMidway` when the run is stopped while a try
+   * is unsettled, so the caller can tell that from a refusal.
+   */
+  async function persist<T>(call: () => Promise<T>): Promise<T> {
+    let serverErrors = 0;
+    for (let tries = 0; ; tries++) {
+      try {
+        const answer = await call();
+        setWaiting(false);
+        return answer;
+      } catch (err) {
+        // An aborted request, like one with no answer, may have landed. And
+        // an error of this page's own as the run stops (the vault locking
+        // under it) is the stop's, not the note's.
+        if (isAbort(err) || (stopped() && !(err instanceof ApiErrorResponse))) {
+          throw new StoppedMidway();
+        }
+        const delay = retryDelayMs(err, tries, serverErrors);
+        if (isServerError(err)) serverErrors++;
+        if (delay === null) {
+          setWaiting(false);
+          throw err; // refused: this one's failure, even as the run stops
+        }
+        if (stopped()) throw new StoppedMidway();
+        setWaiting(true);
+        await wait(delay, deps.signal);
+        if (stopped()) throw new StoppedMidway();
+      }
+    }
+  }
+
+  // The paths already taken: the vault's live notes, then each note this run
+  // makes. Read inside the run so a wait for the network covers it too.
+  const taken = new TakenPaths();
+  if (deps.existingPaths) {
+    try {
+      const existing = deps.existingPaths;
+      for (const path of await persist(() => existing())) if (path) taken.add(path);
+    } catch (err) {
+      if (err instanceof StoppedMidway) brokeOff = true;
+      // Otherwise only this run's own clashes are seen; the vault mends the
+      // rest when it next opens.
+    }
+  }
+  // Every path the import names, held from the start: a note that has to take
+  // another name never takes one a later file has, which clashed with nothing.
+  const named = new TakenPaths(plan.notes.map((n) => n.path));
+  // Where each note this run made landed, by source path.
+  const landedAt = new Map<string, string>();
+  const renamed: ImportRename[] = [];
+
+  // Write every note, filed, and record the id the store assigned.
+  const createdHere = new Set<string>();
   for (const note of plan.notes) {
-    if (stopped()) break;
+    if (halted()) break;
     const existing = deps.manifest?.get(note.sourcePath);
     if (existing !== undefined) {
-      // Already imported → don't duplicate, but its id still has to be
-      // reachable by name or refs pointing at it silently drop.
+      // Already imported: don't duplicate it.
       idBySource.set(note.sourcePath, existing);
-      idByName.set(displayName(note.path).toLowerCase(), existing);
       skipped++;
-      tick("writing", note);
+      tick(note);
       continue;
     }
+    const attempt: CreateAttempt = {};
+    const path = taken.has(note.path)
+      ? nextFreePath(note.path, (p) => taken.has(p) || named.has(p))
+      : note.path;
     try {
-      const noteId = await deps.createNote({
-        body: note.body,
-        path: note.path,
-        frontmatter: note.frontmatter,
-      });
+      const noteId = await persist(() =>
+        deps.createNote({
+          body: note.body,
+          path,
+          frontmatter: note.frontmatter,
+          attempt,
+        }),
+      );
       idBySource.set(note.sourcePath, noteId);
-      idByName.set(displayName(note.path).toLowerCase(), noteId);
+      createdHere.add(note.sourcePath);
       created++;
+      taken.add(path);
+      landedAt.set(note.sourcePath, path);
+      if (path !== note.path) renamed.push({ path: note.sourcePath, as: path });
     } catch (err) {
+      if (err instanceof StoppedMidway) {
+        failures.push({ path: note.sourcePath, message: UNCONFIRMED_MESSAGE });
+        brokeOff = true;
+        break;
+      }
       failed++;
       failures.push({ path: note.sourcePath, message: errorMessage(err) });
     }
     // Reported for every note, including a failed one: progress that stalls on
     // the first failure would be a worse lie than no progress at all.
-    tick("writing", note);
+    tick(note);
   }
 
-  // Pass 2 — link frontmatter refs, now that every id is known.
-  for (const note of toLink) {
-    if (stopped()) break;
+  // Post-run: which links on the notes this run created resolve, against the
+  // vault as it now stands, or what this run knows of it.
+  const known = new Map<string, LinkNote>();
+  for (const note of plan.notes) {
     const noteId = idBySource.get(note.sourcePath);
-    if (noteId === undefined) {
-      tick("linking", note); // its create failed and was already counted
-      continue;
+    if (noteId !== undefined) {
+      const path = landedAt.get(note.sourcePath) ?? note.path;
+      known.set(noteId, { note_id: noteId, path, deleted_at: null });
     }
-    const { fields, resolved } = resolveRefs(note, idByName);
-    if (resolved === 0) {
-      tick("linking", note); // nothing resolved → the create already wrote the truth
-      continue;
-    }
+  }
+  if (deps.listVault && !deps.signal?.aborted) {
     try {
-      await deps.updateMetadata(noteId, { frontmatter: { ...note.frontmatter, ...fields } });
-      refsResolved += resolved;
-    } catch (err) {
-      // The note itself is in and filed; only its links are missing.
-      failures.push({ path: note.sourcePath, message: `links not set: ${errorMessage(err)}` });
+      for (const note of await deps.listVault()) known.set(note.note_id, note);
+    } catch {
+      // What this run knows is enough to count by.
     }
-    tick("linking", note);
+  }
+  const index = linkIndex([...known.values()]);
+  let refsResolved = 0;
+  const unresolvedRefs: RefTargets[] = [];
+  let notesWithRaw = 0;
+  for (const note of plan.notes) {
+    if (!createdHere.has(note.sourcePath)) continue;
+    if (hasUnmodeledFrontmatter(note)) notesWithRaw++;
+    const missing = new Map<string, string[]>();
+    const from = landedAt.get(note.sourcePath) ?? note.path;
+    for (const { key, link } of frontmatterLinks(note.frontmatter)) {
+      if (resolveLink(link.target, from, index)) {
+        refsResolved++;
+        continue;
+      }
+      const list = missing.get(key);
+      if (list) list.push(link.target);
+      else missing.set(key, [link.target]);
+    }
+    for (const [field, targets] of missing) {
+      unresolvedRefs.push({ path: note.sourcePath, field, targets });
+    }
   }
 
-  return { created, skipped, failed, refsResolved, stopped: stopped(), failures };
+  return {
+    created,
+    skipped,
+    failed,
+    refsResolved,
+    stopped: halted(),
+    failures,
+    unresolvedRefs,
+    notesWithRaw,
+    notImported: plan.stats.notImported,
+    renamed,
+  };
 }
 
 function errorMessage(err: unknown): string {

@@ -1,6 +1,7 @@
 import { A, useNavigate } from "@solidjs/router";
 import { createSignal, Show } from "solid-js";
 import { NoteTabs } from "@/components/chrome/NoteTabs";
+import { NoticesButton } from "@/components/chrome/NoticesButton";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { BrandLockup } from "@/components/primitives/BrandLockup";
 import { createToastStack, ToastStack } from "@/components/primitives/Toast";
@@ -13,7 +14,7 @@ import { WORKSPACE_HOME } from "@/lib/routes";
  * The bar across the top of the workspace, above the explorer and the page.
  * Left to right: the wordmark and the explorer toggle (in a slot as wide as
  * the explorer while it is open), the open-note tabs and a new-note button,
- * then the command palette's box, the review count, the note's save status
+ * then the command palette's box, the notices, the review queue entry, the note's save status
  * (portalled in by the editor) and the frontmatter toggle.
  */
 export function TopBar(props: {
@@ -96,11 +97,47 @@ export function TopBar(props: {
           <span class="topbar-cmdk__label">Search or run a command</span>
           <kbd>{displayCombo("Mod+k")}</kbd>
         </button>
-        <Show when={pending() > 0}>
-          <A href="/reviewing" class="topbar-chip topbar-chip--accent focus-ring">
-            <span aria-hidden="true" class="topbar-chip__dot" />
-            {pending()} to review
-          </A>
+        <NoticesButton />
+        {/* Always here once the count is known, so the queue has a steady
+            place: a link while notes wait, a disabled button when none do. */}
+        <Show when={pending() !== null}>
+          <Show
+            when={(pending() ?? 0) > 0}
+            fallback={
+              // aria-disabled, not disabled: it stays in the tab order, so a
+              // keyboard or screen reader user still finds it and hears why.
+              // A narrow screen shows the icon alone (shell.css), so the
+              // name is set here rather than read from the words.
+              <button
+                type="button"
+                aria-disabled="true"
+                aria-label="Nothing to review"
+                class="topbar-chip topbar-chip--empty focus-ring"
+                title="The review queue is empty"
+              >
+                <span
+                  aria-hidden="true"
+                  class="i-iconoir-clipboard-check icon-sm topbar-chip__icon"
+                />
+                <span class="topbar-chip__label">Nothing to review</span>
+              </button>
+            }
+          >
+            {/* A narrow screen shows the number alone (shell.css), so the
+                name is set here rather than read from the words. */}
+            <A
+              href="/reviewing"
+              aria-label={`${pending()} to review`}
+              class="topbar-chip topbar-chip--accent focus-ring"
+            >
+              <span aria-hidden="true" class="topbar-chip__dot" />
+              {/* One run of text, so a wide screen spaces it as before. */}
+              <span>
+                {pending()}
+                <span class="topbar-chip__label"> to review</span>
+              </span>
+            </A>
+          </Show>
         </Show>
         <div class="app-topbar__status" ref={props.statusRef} />
         <Show when={ui?.hasFrontmatter()}>

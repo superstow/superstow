@@ -98,14 +98,26 @@ describe("StepPassphrase", () => {
     expect(signup.mock.calls[0]?.[0]).not.toHaveProperty("invite_code");
   });
 
-  it("asks for the invite code when the server needs one, then sends it", async () => {
+  it("says up front that sign-up is by invite, with the code's field already there", () => {
+    const controller = createSignupState("");
+    render(() => <StepPassphrase controller={controller} />);
+    expect(screen.getByText(/invite-only/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Invite code")).toHaveValue("");
+  });
+
+  it("fills the field in from the invite link", () => {
+    const controller = createSignupState("let-me-in");
+    render(() => <StepPassphrase controller={controller} />);
+    expect(screen.getByLabelText("Invite code")).toHaveValue("let-me-in");
+  });
+
+  it("takes a typed invite code after the server asks for one, then sends it", async () => {
     vi.spyOn(transport, "unlock").mockResolvedValue(undefined);
     signup.mockRejectedValueOnce(
       new ApiErrorResponse(403, { code: "invite_required", message: "Sign-ups need an invite." }),
     );
     const controller = createSignupState("");
     render(() => <StepPassphrase controller={controller} />);
-    expect(screen.queryByLabelText("Invite code")).toBeNull();
 
     await fillAndContinue();
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/need an invite/));

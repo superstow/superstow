@@ -7,10 +7,11 @@
 
 import { createMemoryHistory, MemoryRouter, Route, useParams } from "@solidjs/router";
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
-import type { JSX } from "solid-js";
+import { createRoot, type JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { takeCarried } from "@/components/reviewing/left-note";
 import { ReviewEditorPanel } from "@/components/reviewing/ReviewEditorPanel";
+import { _resetNotesStoreForTests, createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
 import { _resetMockBusForTests } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
@@ -59,6 +60,7 @@ beforeEach(() => {
   lockForTest();
   // Fresh in-memory draft backend per test (jsdom has no IndexedDB).
   _resetMockBusForTests();
+  _resetNotesStoreForTests();
   seed();
 });
 
@@ -66,6 +68,7 @@ afterEach(() => {
   sessionStore.signOut();
   lockForTest();
   _resetMockBusForTests();
+  _resetNotesStoreForTests();
   vi.restoreAllMocks();
 });
 
@@ -80,6 +83,25 @@ describe("ReviewEditorPanel — load + ribbon", () => {
     expect(screen.getByRole("button", { name: /Back to queue/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^Accept$/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^Discard$/ })).toBeInTheDocument();
+  });
+
+  it("keeps Discard and Accept together on a toolbar that wraps when narrow", async () => {
+    await unlockForTest();
+    renderAt("prop-001");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    const accept = screen.getByRole("button", { name: /^Accept$/ });
+    const discard = screen.getByRole("button", { name: /^Discard$/ });
+    const ribbon = screen.getByRole("button", { name: /Back to queue/ }).parentElement;
+    // The pair moves to a new line as one, so a phone never strands Accept
+    // past the edge or splits it from Discard. jsdom does no layout, so this
+    // checks the structure and the narrow-screen wrap the layout relies on.
+    const actions = accept.parentElement;
+    expect(actions).not.toBe(ribbon);
+    expect(actions).toContainElement(discard);
+    expect(actions?.parentElement).toBe(ribbon);
+    expect(ribbon?.classList.contains("max-md:flex-wrap")).toBe(true);
   });
 
   it("rehydrates the editor from an existing working copy", async () => {
@@ -348,6 +370,49 @@ describe("ReviewEditorPanel — accepting an edit", () => {
     // The body on screen, and nothing else.
     expect(acceptSpy.mock.calls[0]?.[1]).toEqual({ body: "Proposed addition: latency simulator" });
   });
+
+  /** The issue's case: the agent moves the status on with the body. */
+  function withChanges(): void {
+    const note = store.notes.get("note-002");
+    const proposal = store.proposals.get("prop-001");
+    if (!note || !proposal) throw new Error("seed changed");
+    note.frontmatter = { status: "blocked", updated: "2026-11-23", next: "ship it" };
+    proposal.frontmatter_changes = [
+      { key: "status", from: "draft", to: "done" },
+      { key: "updated", from: "2026-11-23", to: "2026-11-25" },
+    ];
+  }
+
+  it("shows the agent's frontmatter changes, marking a key the person changed since", async () => {
+    withChanges();
+    await unlockForTest();
+    renderAt("prop-001");
+    await waitFor(() => expect(screen.getAllByTestId("frontmatter-change")).toHaveLength(2), {
+      timeout: 5000,
+    });
+    const [status, updated] = screen.getAllByTestId("frontmatter-change");
+    expect(status).toHaveTextContent("status:blockedtodone");
+    expect(status).toHaveTextContent(/your value is kept/);
+    expect(status?.dataset.kept).toBe("true");
+    expect(updated).toHaveTextContent("updated:2026-11-23to2026-11-25");
+    expect(updated?.dataset.kept).toBeUndefined();
+  });
+
+  it("accepting applies the agent's changes with the body, keeping the person's", async () => {
+    withChanges();
+    await unlockForTest();
+    renderAt("prop-001");
+    await waitFor(() => expect(screen.getByTestId("frontmatter-changes")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
+    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
+    expect(store.notes.get("note-002")?.frontmatter).toEqual({
+      status: "blocked",
+      updated: "2026-11-25",
+      next: "ship it",
+    });
+  });
 });
 
 describe("ReviewEditorPanel — suggestion marks", () => {
@@ -595,5 +660,78 @@ describe("ReviewEditorPanel — frontmatter rail and destination", () => {
     const notes = await transport.notes.list();
     const created = notes.find((n) => !["note-001", "note-002", "note-003"].includes(n.note_id));
     expect(created?.path).toBe("captures/as-proposed");
+  });
+});
+
+describe("ReviewEditorPanel - the explorer after an accept", () => {
+  /**
+   * The server does not send a tab the events for its own writes, so nothing
+   * but the accepting surface can tell the explorer a note was made. The fake
+   * transport echoes every write on the bus; clearing the bus once the explorer
+   * has listed stops that echo, as the server would.
+   */
+  it("a new note accepted from the editor shows in the explorer in its folder", async () => {
+    await unlockForTest();
+    const p = store.proposals.get("prop-002");
+    if (!p) throw new Error("seed proposal prop-002 is missing");
+    store.proposals.set("prop-002", { ...p, path: "specs/error-handling" });
+
+    const explorer = await createRoot(async (dispose) => {
+      onTestFinished(dispose);
+      const notes = createNotesStore();
+      enableNotesOnClient();
+      await vi.waitFor(() => expect(notes.listed()).toBe(true), { timeout: 3000 });
+      return notes;
+    });
+    _resetMockBusForTests();
+    expect(explorer.liveNotes().some((n) => n.path === "specs/error-handling")).toBe(false);
+
+    renderAt("prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
+    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
+
+    await vi.waitFor(
+      () => expect(explorer.liveNotes().some((n) => n.path === "specs/error-handling")).toBe(true),
+      { timeout: 3000 },
+    );
+  });
+
+  it("a note that landed before the accept failed still shows in the explorer", async () => {
+    await unlockForTest();
+    const p = store.proposals.get("prop-002");
+    if (!p) throw new Error("seed proposal prop-002 is missing");
+    store.proposals.set("prop-002", { ...p, path: "specs/error-handling" });
+
+    const explorer = await createRoot(async (dispose) => {
+      onTestFinished(dispose);
+      const notes = createNotesStore();
+      enableNotesOnClient();
+      await vi.waitFor(() => expect(notes.listed()).toBe(true), { timeout: 3000 });
+      return notes;
+    });
+    _resetMockBusForTests();
+
+    // A retry after a lost answer: the accept commits, then a later step fails.
+    const accept = transport.proposals.accept.bind(transport.proposals);
+    vi.spyOn(transport.proposals, "accept").mockImplementation(async (...args) => {
+      await accept(...args);
+      throw new Error(
+        "Accepted, but your changes could not be saved. Open the note to set them again.",
+      );
+    });
+
+    renderAt("prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
+
+    await vi.waitFor(
+      () => expect(explorer.liveNotes().some((n) => n.path === "specs/error-handling")).toBe(true),
+      { timeout: 3000 },
+    );
   });
 });

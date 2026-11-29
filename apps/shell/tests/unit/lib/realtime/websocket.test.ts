@@ -8,7 +8,8 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WsEvent } from "@/lib/api/types";
-import { wsBackend } from "@/lib/realtime/websocket";
+import { clientIdStore } from "@/lib/client-id";
+import { vaultChangesHeard, wsBackend } from "@/lib/realtime/websocket";
 
 class FakeSocket {
   static all: FakeSocket[] = [];
@@ -125,5 +126,131 @@ describe("websocket replay cursor", () => {
     unsubscribe?.();
     subscribe();
     expect(latest().hello().since_event_id).toBe(0);
+  });
+});
+
+describe("history and news", () => {
+  function listen(): Array<{ type: string; history: boolean }> {
+    const seen: Array<{ type: string; history: boolean }> = [];
+    unsubscribe = wsBackend((event, delivery) =>
+      seen.push({ type: event.type, history: delivery.history }),
+    );
+    latest().fire("open");
+    return seen;
+  }
+
+  it("delivers a first connect's replay as history, and what follows as news", () => {
+    const seen = listen();
+    latest().frame({ type: "proposal.created", proposal: {}, event_id: 1, replayed: true });
+    latest().frame({ type: "proposal.created", proposal: {}, event_id: 2 });
+    expect(seen).toEqual([
+      { type: "proposal.created", history: true },
+      { type: "proposal.created", history: false },
+    ]);
+  });
+
+  it("delivers a reconnect's replay as news: it is what this tab missed", () => {
+    const seen = listen();
+    latest().frame({ type: "vault.changed", event_id: 4 });
+    dropAndReconnect();
+    latest().frame({ type: "bridge.connected", bridge_id: "pair_a", event_id: 5, replayed: true });
+    expect(seen.at(-1)).toEqual({ type: "bridge.connected", history: false });
+  });
+
+  it("delivers an event once when the replay and the live stream both carry it", () => {
+    const seen = listen();
+    latest().frame({ type: "vault.changed", event_id: 4 });
+    dropAndReconnect();
+    // Committed while the server was between subscribing and replaying.
+    latest().frame({ type: "proposal.created", bridge_id: "pair_a", event_id: 5, replayed: true });
+    latest().frame({ type: "proposal.created", bridge_id: "pair_a", event_id: 5 });
+    latest().frame({ type: "proposal.created", bridge_id: "pair_a", event_id: 6 });
+    expect(seen.map((e) => e.type)).toEqual([
+      "vault.changed",
+      "proposal.created",
+      "proposal.created",
+    ]);
+  });
+
+  it("delivers a live event below the cursor that the replay did not carry", () => {
+    const seen = listen();
+    latest().frame({ type: "vault.changed", event_id: 7, replayed: true });
+    // Committed late with an earlier id: never replayed, so it is new.
+    latest().frame({ type: "vault.changed", event_id: 6 });
+    expect(seen).toEqual([
+      { type: "vault.changed", history: true },
+      { type: "vault.changed", history: false },
+    ]);
+  });
+
+  it("treats a reconnect's replay as news even when the first connection heard nothing", () => {
+    const seen = listen();
+    dropAndReconnect();
+    latest().frame({ type: "proposal.created", bridge_id: "pair_a", event_id: 1, replayed: true });
+    expect(seen).toEqual([{ type: "proposal.created", history: false }]);
+  });
+
+  it("passes on the bridge events", () => {
+    const seen = listen();
+    latest().frame({ type: "bridge.connected", bridge_id: "pair_a", event_id: 1 });
+    latest().frame({ type: "bridge.disconnected", bridge_id: "pair_a", event_id: 2 });
+    expect(seen.map((e) => e.type)).toEqual(["bridge.connected", "bridge.disconnected"]);
+  });
+});
+
+describe("vault changes heard", () => {
+  it("knows nothing before a connection is open", () => {
+    expect(vaultChangesHeard()).toBeNull();
+    unsubscribe = wsBackend(() => undefined);
+    expect(vaultChangesHeard()).toBeNull();
+    latest().fire("open");
+    expect(vaultChangesHeard()).not.toBeNull();
+  });
+
+  it("moves on a vault change or a resync, and on nothing else", () => {
+    subscribe();
+    const start = vaultChangesHeard() as number;
+    latest().frame({ type: "note.updated", note_id: "n1", event_id: 1 });
+    latest().frame({ type: "cursor", event_id: 2 });
+    latest().frame({ type: "proposal.created", proposal: {}, event_id: 3 });
+    expect(vaultChangesHeard()).toBe(start);
+    latest().frame({ type: "vault.changed", event_id: 4 });
+    expect(vaultChangesHeard()).toBe(start + 1);
+    latest().frame({ type: "resync", event_id: 5 });
+    expect(vaultChangesHeard()).toBe(start + 2);
+  });
+
+  it("has moved before any subscriber hears the change", () => {
+    const counts: Array<number | null> = [];
+    unsubscribe = wsBackend(() => counts.push(vaultChangesHeard()));
+    latest().fire("open");
+    const start = vaultChangesHeard() as number;
+    latest().frame({ type: "vault.changed", event_id: 1 });
+    expect(counts).toEqual([start + 1]);
+  });
+
+  it("knows nothing while the connection is down, and moves on a reconnect", () => {
+    subscribe();
+    const before = vaultChangesHeard() as number;
+    latest().fire("close", { code: 1006 });
+    expect(vaultChangesHeard()).toBeNull();
+    vi.advanceTimersByTime(60_000);
+    latest().fire("open");
+    // Whatever was missed meanwhile, the replay may not have arrived yet.
+    expect(vaultChangesHeard()).not.toBeNull();
+    expect(vaultChangesHeard()).not.toBe(before);
+  });
+
+  it("knows nothing once every subscriber has left", () => {
+    subscribe();
+    unsubscribe?.();
+    unsubscribe = null;
+    expect(vaultChangesHeard()).toBeNull();
+  });
+
+  it("knows nothing while the connection speaks for an earlier identity of the tab", () => {
+    subscribe();
+    clientIdStore.reset();
+    expect(vaultChangesHeard()).toBeNull();
   });
 });

@@ -136,6 +136,17 @@ export type FrontmatterValue = string | number | boolean | null | ReadonlyArray<
 export type Frontmatter = Readonly<Record<string, FrontmatterValue>>;
 
 /**
+ * One key an agent's edit changes in a note's frontmatter: its value as the
+ * agent read it (`from`) and as it proposes it (`to`). A side left out is a
+ * key that was not there, or that the edit removes.
+ */
+export type FrontmatterChange = {
+  readonly key: string;
+  readonly from?: FrontmatterValue;
+  readonly to?: FrontmatterValue;
+};
+
+/**
  * Stable structural identity for the op-log. Captures section + paragraph
  * IDs so renames/reorders don't lose track of what's what. Heading text
  * lives on the wire (routing-visible, same posture as path/frontmatter);
@@ -184,6 +195,9 @@ export type NoteMetadata = {
   readonly unfiled_name?: string;
   /** Present only when the note was created by an accepted agent proposal. */
   readonly origin?: AgentProvenance;
+  /** An import wrote it. Recorded only from when imports began marking their
+   *  notes, so an older imported note reads as made in Superstow. */
+  readonly imported?: true;
   /**
    * A bridge filed this note without review, and its folder is not trusted:
    * it waits in the review queue until the person keeps or removes it.
@@ -378,6 +392,9 @@ export type Bridge = {
   readonly created_at: string;
   readonly last_used_at: string | null;
   readonly revoked_at: string | null;
+  /** The version the bridge last reported; null until it reports one (and
+   *  absent from an older server). */
+  readonly client_version?: string | null;
   /** From the transport, not the server: this page disconnected it and does not
    *  yet know whether that landed. */
   readonly revoke_unconfirmed?: true;
@@ -484,6 +501,9 @@ export type Proposal = {
    *  version n, with its path, frontmatter and summary in `meta`. */
   readonly seal_key?: number;
   readonly meta?: string;
+  /** From the transport, opened from `meta`: an edit's changes to the note's
+   *  frontmatter. Absent when it changes none. */
+  readonly frontmatter_changes?: ReadonlyArray<FrontmatterChange>;
   /** From the transport, not the server: sealed under an older shared key than this
    *  device knows is current, so it is never landed. */
   readonly kept_behind?: true;
@@ -492,10 +512,8 @@ export type Proposal = {
 export type ProposalAcceptRequest = {
   /**
    * Client-supplied ops describing the user's edits in the edit-first
-   * flow. The server resolves note_id from the proposal (target for
-   * edits, or a freshly-minted id for new-note proposals), so the
-   * client doesn't carry it on the wire — matches `NoteCreateRequest.
-   * initial_ops`.
+   * flow. The ops' note is the proposal's target, so they carry no
+   * note_id — matches `NoteCreateRequest.initial_ops`.
    */
   readonly edited_ops?: ReadonlyArray<Omit<Op, "op_id" | "created_at" | "note_id">>;
   /**
@@ -509,6 +527,18 @@ export type ProposalAcceptRequest = {
     readonly payload: string;
     readonly seal_key?: number;
   };
+  /**
+   * A new note's accept only: the note this page made for the proposal. Its id
+   * comes from the content key, so the server cannot work it out; it records
+   * the proposal's agent as the note's origin. Refused on an edit.
+   */
+  readonly note_id?: string;
+};
+
+/** An undo of a new note's accept names the note, so the origin the accept
+ *  recorded comes off again. Ignored for an edit. */
+export type ProposalUndoRequest = {
+  readonly note_id: string;
 };
 
 export type ProposalRejectRequest = {
@@ -565,6 +595,24 @@ export type RuleKind = "folder" | "file";
 export type Access = "private" | "shared" | "trusted";
 
 /**
+ * Whether an agent may propose a new note where no rule covers its path: the
+ * vault root, or a folder with no level. Allowed, it waits for review and once
+ * accepted takes the default level for new notes. Blocked, the bridge refuses it.
+ */
+export type RootProposals = "allow" | "block";
+
+/**
+ * The settings sealed beside the rules, in the person's copy and the bridges'.
+ * `defaultAccess` is the level this browser gives a note or folder it makes
+ * where no rule covers the place: a visible rule, stamped while the account has
+ * paid time. Private, the default, stamps nothing.
+ */
+export type RulesSettings = {
+  readonly rootProposals: RootProposals;
+  readonly defaultAccess: Access;
+};
+
+/**
  * One agent access rule.
  *
  * `folder_path` is the rule key whichever kind it is -- a folder path, or a
@@ -604,8 +652,14 @@ export type McpPairing = {
 /* ─────────────────────── WebSocket events ─────────────────────── */
 
 export type WsEvent =
-  | { readonly type: "proposal.created"; readonly proposal: Proposal }
-  | { readonly type: "proposal.resolved"; readonly proposal: Proposal }
+  // `bridge_id` is present when a bridge caused the event (a proposal it sent,
+  // or a change it saved to a trusted note), absent for a person's own accept,
+  // reject or undo. A bridge's event carries only the proposal's id and status.
+  | { readonly type: "proposal.created"; readonly proposal: Proposal; readonly bridge_id?: string }
+  | { readonly type: "proposal.resolved"; readonly proposal: Proposal; readonly bridge_id?: string }
+  // A bridge was approved or disconnected, from another tab or device.
+  | { readonly type: "bridge.connected"; readonly bridge_id: string }
+  | { readonly type: "bridge.disconnected"; readonly bridge_id: string }
   // `snapshot_id` is present for body/snapshot writes; absent for
   // metadata-only writes (frontmatter / structure / path / type), which now
   // also emit `note.updated`. No consumer reads it.

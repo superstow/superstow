@@ -12,6 +12,7 @@ import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Access, KdfParams } from "@/lib/api/types";
 import { clientIdStore } from "@/lib/client-id";
 import { fingerprintOf } from "@/lib/crypto";
+import { registerOpenEditor } from "@/lib/notes/open-editors";
 import { createTestSessionStore } from "@/lib/session/store";
 import { createHttpTransport } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
@@ -138,6 +139,292 @@ describe("sealed metadata", () => {
     for (const secret of ["archive", "workshop", "plan"]) {
       expect(server.stored()).not.toContain(secret);
     }
+  });
+
+  it("rewrites the frontmatter links a rename breaks, in the same batch", async () => {
+    const plan = await transport.notes.createNote({ body: "a", path: "Launch plan" });
+    const pricing = await transport.notes.createNote({
+      body: "b",
+      path: "Pricing",
+      frontmatter: { project: "[\u005bLaunch plan#Goals|the plan]]", status: "draft" },
+    });
+    const still = await transport.notes.createNote({
+      body: "c",
+      path: "Other",
+      frontmatter: { project: "[\u005bNowhere]]" },
+    });
+
+    const before = batches(server).length;
+    await transport.notes.updateMetadata(plan.note_id, { path: "Go-live plan" });
+    expect(batches(server).length - before).toBe(1);
+
+    const byId = new Map((await transport.notes.list()).map((n) => [n.note_id, n]));
+    expect(byId.get(pricing.note_id)?.frontmatter).toEqual({
+      project: "[\u005bGo-live plan#Goals|the plan]]",
+      status: "draft",
+    });
+    expect(byId.get(still.note_id)?.frontmatter).toEqual({ project: "[\u005bNowhere]]" });
+  });
+
+  it("rewrites the links a rename breaks in notes' text, never in code", async () => {
+    const plan = await transport.notes.createNote({ body: "a", path: "Launch plan" });
+    const body =
+      "See [\u005bLaunch plan#Goals|the plan]] and `[\u005bLaunch plan]]`.\n\n- [\u005bOther]]\n";
+    const pricing = await transport.notes.createNote({ body, path: "Pricing" });
+    const untouched = await transport.notes.createNote({ body: "no links", path: "Other" });
+
+    await transport.notes.updateMetadata(plan.note_id, { path: "Go-live" });
+
+    expect((await transport.notes.readBody(pricing.note_id, { fresh: true })).body).toBe(
+      "See [\u005bGo-live#Goals|the plan]] and `[\u005bLaunch plan]]`.\n\n- [\u005bOther]]\n",
+    );
+    expect((await transport.notes.readBody(untouched.note_id, { fresh: true })).body).toBe(
+      "no links",
+    );
+    expect(server.stored()).not.toContain("Go-live");
+  });
+
+  it("reads the text of the notes asked for, for their links, and keeps it", async () => {
+    const a = await transport.notes.createNote({ body: "see [\u005bB]]", path: "A" });
+    const b = await transport.notes.createNote({ body: "plain", path: "B" });
+    const texts = await transport.notes.textsForLinks([a.note_id]);
+    expect([...texts.bodies]).toEqual([[a.note_id, "see [\u005bB]]"]]);
+    expect(texts.complete).toBe(true);
+    const reads = server.calls.length;
+    const again = await transport.notes.textsForLinks([a.note_id, b.note_id]);
+    expect(again.bodies.get(b.note_id)).toBe("plain");
+    // Only the note not read yet is fetched, and the notes are not listed again.
+    expect(server.calls.slice(reads).map((c) => c.method)).toEqual(["POST"]);
+  });
+
+  it("hands a text rewrite to a note open in an editor rather than saving under it", async () => {
+    const plan = await transport.notes.createNote({ body: "a", path: "Plan" });
+    const open = await transport.notes.createNote({ body: "[\u005bPlan]]", path: "Open" });
+    const taken: string[] = [];
+    const release = registerOpenEditor(open.note_id, (relink) => {
+      taken.push(relink("Plan") ?? "kept");
+    });
+    try {
+      const before = (await transport.notes.readBody(open.note_id, { fresh: true })).snapshotId;
+      await transport.notes.updateMetadata(plan.note_id, { path: "work/Plan B" });
+      expect(taken).toEqual(["Plan B"]);
+      const after = await transport.notes.readBody(open.note_id, { fresh: true });
+      expect(after.snapshotId).toBe(before);
+      expect(after.body).toBe("[\u005bPlan]]");
+    } finally {
+      release();
+    }
+  });
+
+  it("tries a text rewrite again over a note that changed under it", async () => {
+    const plan = await transport.notes.createNote({ body: "a", path: "Plan" });
+    const other = await transport.notes.createNote({ body: "[\u005bPlan]] one", path: "Other" });
+    const first = await transport.notes.readBody(other.note_id, { fresh: true });
+    // Another device writes the note after this tab read it.
+    const patch = transport.notes.patchBody.bind(transport.notes);
+    let raced = false;
+    const spy = vi.spyOn(transport.notes, "patchBody").mockImplementation(async (id, input) => {
+      if (!raced && id === other.note_id) {
+        raced = true;
+        await patch(id, {
+          body: "[\u005bPlan]] two",
+          previousSnapshotId: first.snapshotId,
+          opCount: first.opCount + 1,
+        });
+      }
+      return patch(id, input);
+    });
+    await transport.notes.updateMetadata(plan.note_id, { path: "Plan B" });
+    spy.mockRestore();
+    expect((await transport.notes.readBody(other.note_id, { fresh: true })).body).toBe(
+      "[\u005bPlan B]] two",
+    );
+  });
+
+  it("rewrites links into a folder that moves, and leaves ones that still resolve", async () => {
+    await transport.notes.createNote({ body: "root", path: "Plan" });
+    await transport.notes.createNote({ body: "a", path: "work/Plan" });
+    await transport.notes.createNote({ body: "u", path: "work/Unique" });
+    const r = await transport.notes.createNote({
+      body: "r",
+      path: "home/R",
+      frontmatter: { project: "[\u005bwork/Plan]]", related: ["[\u005bUnique]]"] },
+    });
+
+    await transport.folders.dirs.move("work", "jobs");
+
+    const after = (await transport.notes.list()).find((n) => n.note_id === r.note_id);
+    expect(after?.frontmatter).toEqual({
+      project: "[\u005bjobs/Plan]]",
+      related: ["[\u005bUnique]]"],
+    });
+  });
+
+  it("gives a restored note back the links to its name", async () => {
+    const a = await transport.notes.createNote({ body: "a", path: "a/Plan" });
+    await transport.notes.createNote({ body: "z", path: "zz/Plan" });
+    const r = await transport.notes.createNote({
+      body: "r",
+      path: "Pricing",
+      frontmatter: { project: "[\u005bPlan]]" },
+    });
+    await transport.notes.delete(a.note_id);
+
+    await transport.notes.restore(a.note_id);
+
+    const after = (await transport.notes.list()).find((n) => n.note_id === r.note_id);
+    expect(after?.frontmatter).toEqual({ project: "[\u005bPlan]]" });
+  });
+
+  it("never writes a private note's path into a note agents can read", async () => {
+    await transport.folders.settings.set("work", "shared");
+    await transport.notes.createNote({ body: "h", path: "health/Plan" });
+    await transport.notes.createNote({ body: "p", path: "projects/Plan" });
+    const diet = await transport.notes.createNote({ body: "d", path: "health/Diet" });
+    const shared = await transport.notes.createNote({
+      body: "r",
+      path: "work/R",
+      frontmatter: { project: "[\u005bPlan]]", related: ["[\u005bDiet]]"] },
+    });
+    const own = await transport.notes.createNote({
+      body: "s",
+      path: "notes/S",
+      frontmatter: { project: "[\u005bPlan]]" },
+    });
+
+    // "Plan" now names projects/Plan, so only the path reaches the moved one.
+    await transport.folders.dirs.move("health", "private/health");
+    // "Diet" is unique, so its new bare name is enough.
+    await transport.notes.updateMetadata(diet.note_id, { path: "private/health/Food" });
+
+    const byId = new Map((await transport.notes.list()).map((n) => [n.note_id, n]));
+    expect(byId.get(shared.note_id)?.frontmatter).toEqual({
+      project: "[\u005bPlan]]",
+      related: ["[\u005bFood]]"],
+    });
+    expect(byId.get(own.note_id)?.frontmatter).toEqual({
+      project: "[\u005bprivate/health/Plan]]",
+    });
+  });
+
+  it("never writes a private note's path into text agents can read", async () => {
+    await transport.folders.settings.set("work", "shared");
+    await transport.notes.createNote({ body: "h", path: "health/Plan" });
+    await transport.notes.createNote({ body: "p", path: "projects/Plan" });
+    const diet = await transport.notes.createNote({ body: "d", path: "health/Diet" });
+    const shared = await transport.notes.createNote({
+      body: "See [\u005bPlan]] and [\u005bDiet#Goals|the diet]].",
+      path: "work/R",
+    });
+    const own = await transport.notes.createNote({ body: "See [\u005bPlan]].", path: "notes/S" });
+    const open = await transport.notes.createNote({ body: "[\u005bPlan]]", path: "work/Open" });
+    const taken: string[] = [];
+    const release = registerOpenEditor(open.note_id, (relink) => {
+      taken.push(relink("Plan") ?? "kept");
+    });
+    try {
+      // "Plan" now names projects/Plan, so only the path reaches the moved one.
+      await transport.folders.dirs.move("health", "private/health");
+      // "Diet" is unique, so its new bare name is enough.
+      await transport.notes.updateMetadata(diet.note_id, { path: "private/health/Food" });
+    } finally {
+      release();
+    }
+
+    expect((await transport.notes.readBody(shared.note_id, { fresh: true })).body).toBe(
+      "See [\u005bPlan]] and [\u005bFood#Goals|the diet]].",
+    );
+    expect((await transport.notes.readBody(own.note_id, { fresh: true })).body).toBe(
+      "See [\u005bprivate/health/Plan]].",
+    );
+    // The note open in an editor, with typing maybe unsaved, is given the
+    // same answer: its link is left as it was.
+    expect(taken).not.toContain("private/health/Plan");
+    expect(taken[0]).toBe("kept");
+  });
+
+  it("plans a folder move's links with the rules that hold its notes private", async () => {
+    await transport.folders.settings.set("work", "shared");
+    // A note rule with no note under it yet: the moved note would land on it,
+    // and only the hold the move adds keeps that note private.
+    await transport.folders.settings.set("work/health/Plan", "shared", "file");
+    const plan = await transport.notes.createNote({ body: "h", path: "health/Plan" });
+    await transport.notes.createNote({ body: "p", path: "projects/Plan" });
+    const shared = await transport.notes.createNote({
+      body: "r",
+      path: "work/R",
+      frontmatter: { project: "[[Plan]]" },
+    });
+
+    await transport.folders.dirs.move("health", "work/health");
+
+    const byId = new Map((await transport.notes.list()).map((n) => [n.note_id, n]));
+    expect(server.notes.get(plan.note_id)?.access).toBe("private");
+    expect(byId.get(shared.note_id)?.frontmatter).toEqual({ project: "[[Plan]]" });
+  });
+
+  it("plans filed notes' links with the rules that hold them private", async () => {
+    await transport.folders.settings.set("work", "shared");
+    await transport.notes.createNote({ body: "a", path: "a/Plan" });
+    await transport.notes.createNote({ body: "w", path: "work/Plan" });
+    // Unfiled, "Plan" reaches a/Plan; filed in work, it would reach work/Plan.
+    const loose = await transport.notes.createNote({
+      body: "n",
+      path: "N",
+      frontmatter: { project: "[[Plan]]" },
+    });
+    await transport.notes.updateMetadata(loose.note_id, { path: null });
+
+    await transport.folders.dirs.fileUnfiled("work");
+
+    const after = (await transport.notes.list()).find((n) => n.note_id === loose.note_id);
+    // Filed private, so the path it needs is its own business.
+    expect(server.notes.get(loose.note_id)?.access).toBe("private");
+    expect(after?.frontmatter).toEqual({ project: "[[a/Plan]]" });
+  });
+
+  it("leaves the id where a note agents can read links to a private one", async () => {
+    await transport.folders.settings.set("work", "shared");
+    const plan = await transport.notes.createNote({ body: "a", path: "private/health/Plan" });
+    const shared = await transport.notes.createNote({
+      body: "r",
+      path: "work/R",
+      frontmatter: { project: plan.note_id },
+    });
+    const own = await transport.notes.createNote({
+      body: "s",
+      path: "notes/S",
+      frontmatter: { project: plan.note_id },
+    });
+
+    expect(await transport.notes.migrateIdLinks()).toBe(true);
+    const byId = new Map((await transport.notes.list()).map((n) => [n.note_id, n]));
+    expect(byId.get(shared.note_id)?.frontmatter).toEqual({ project: plan.note_id });
+    expect(byId.get(own.note_id)?.frontmatter).toEqual({ project: "[\u005bPlan]]" });
+  });
+
+  it("turns frontmatter ids of live notes into links by name, once", async () => {
+    const plan = await transport.notes.createNote({ body: "a", path: "Launch plan" });
+    const gone = await transport.notes.createNote({ body: "g", path: "Gone" });
+    await transport.notes.delete(gone.note_id);
+    const pricing = await transport.notes.createNote({
+      body: "b",
+      path: "Pricing",
+      frontmatter: { project: plan.note_id, related: [plan.note_id, "x"], parent: gone.note_id },
+    });
+
+    expect(await transport.notes.migrateIdLinks()).toBe(true);
+    const after = (await transport.notes.list()).find((n) => n.note_id === pricing.note_id);
+    expect(after?.frontmatter).toEqual({
+      project: "[\u005bLaunch plan]]",
+      related: ["[\u005bLaunch plan]]", "x"],
+      parent: gone.note_id,
+    });
+
+    const before = batches(server).length;
+    expect(await transport.notes.migrateIdLinks()).toBe(false);
+    expect(server.stored()).not.toContain("Launch plan");
+    expect(batches(server).length - before).toBeLessThanOrEqual(1);
   });
 
   it("refuses a move onto an occupied folder the way the server used to", async () => {
@@ -437,6 +724,32 @@ describe("sealed metadata", () => {
         );
       }
     }
+  });
+
+  it("seals an import's marker with the note and keeps it through later edits", async () => {
+    const imported = await transport.notes.createNote({
+      body: "b",
+      path: "inbox/from elsewhere",
+      imported: true,
+    });
+    const made = await transport.notes.createNote({ body: "b", path: "inbox/made here" });
+    expect(imported.imported).toBe(true);
+    expect(made).not.toHaveProperty("imported");
+    // Not something the server can read or keep a column of.
+    expect(server.stored()).not.toContain("imported");
+    const create = server.calls.find((c) => c.method === "POST" && c.path === "/notes");
+    expect(Object.keys(create?.body ?? {}).sort()).toEqual(
+      Object.keys(wire.note_create_request).sort(),
+    );
+
+    await transport.notes.updateMetadata(imported.note_id, {
+      path: "work/renamed",
+      frontmatter: { status: "done" },
+    });
+    await transport.folders.settings.set("work", "shared");
+    const listed = new Map((await transport.notes.list()).map((n) => [n.note_id, n]));
+    expect(listed.get(imported.note_id)?.imported).toBe(true);
+    expect(listed.get(made.note_id)).not.toHaveProperty("imported");
   });
 
   it("searches titles, frontmatter and bodies without sending the query", async () => {

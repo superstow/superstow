@@ -35,6 +35,7 @@ import type {
   Proposal,
   ProposalAcceptRequest,
   ProposalRejectRequest,
+  ProposalUndoRequest,
   Session,
   VaultDoc,
 } from "./types";
@@ -66,6 +67,34 @@ export class RequestTimeoutError extends Error {
   constructor(path: string) {
     super(`The server took too long to answer (${path}).`);
     this.name = "RequestTimeoutError";
+  }
+}
+
+/** What a request the caller aborted rejects with: an `AbortError`, as fetch's own. */
+function abortError(signal: AbortSignal): unknown {
+  const reason: unknown = signal.reason;
+  return reason instanceof Error && reason.name === "AbortError"
+    ? reason
+    : new DOMException("The request was aborted.", "AbortError");
+}
+
+/**
+ * The request never got an answer: no network, or the connection dropped
+ * mid-way. fetch says so with a bare TypeError; this names it, so a caller
+ * that waits out a drop does not also wait out a bug. Still a TypeError, with
+ * fetch's own message, as fetch's own is.
+ *
+ * fetch also rejects with a TypeError for a few causes that are not a drop
+ * (a request the page's content policy blocks, mixed content, a bad header
+ * value) and does not say which. Those are named a NetworkError too; a caller
+ * that waits them out still has to offer a way to give up.
+ */
+export class NetworkError extends TypeError {
+  readonly path: string;
+  constructor(path: string, cause: TypeError) {
+    super(cause.message, { cause });
+    this.name = "NetworkError";
+    this.path = path;
   }
 }
 
@@ -111,6 +140,8 @@ export function createApiClient(config: ApiClientConfig) {
     timeoutMs: number | undefined = method === "GET" ? READ_TIMEOUT_MS : undefined,
     /** Restart the deadline on every chunk of the body, so it bounds a stall, not a size. */
     whileArriving = false,
+    /** The caller giving up: the request is aborted and rejects with the abort. */
+    signal?: AbortSignal,
   ): Promise<T> {
     // Stamps the originating tab so the server can skip echoing this client
     // its own `note.updated` events (see lib/client-id.ts).
@@ -120,21 +151,31 @@ export function createApiClient(config: ApiClientConfig) {
     const bearer = config.sessionStore.getBearer();
     if (bearer) headers.authorization = `Bearer ${bearer}`;
 
+    // Outside the try below: a body or URL that will not build is a bug, and
+    // must not be taken for a network drop.
+    const url = buildUrl(path);
+    const sent = body === undefined ? undefined : JSON.stringify(body);
+
     // The deadline covers the body as well as the headers: a large list can
     // stall mid-download just as well as before the response starts.
-    const deadline = timeoutMs === undefined ? null : new AbortController();
+    const deadline = timeoutMs === undefined && !signal ? null : new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const arm = () => {
       clearTimeout(timer);
-      if (deadline) timer = setTimeout(() => deadline.abort(), timeoutMs);
+      if (deadline && timeoutMs !== undefined) {
+        timer = setTimeout(() => deadline.abort(), timeoutMs);
+      }
     };
     arm();
+    const giveUp = () => deadline?.abort(signal?.reason);
+    signal?.addEventListener("abort", giveUp, { once: true });
     try {
-      const res = await fetch(buildUrl(path), {
+      signal?.throwIfAborted();
+      const res = await fetch(url, {
         method,
         credentials: "include",
         headers,
-        body: body === undefined ? undefined : JSON.stringify(body),
+        body: sent,
         ...(deadline ? { signal: deadline.signal } : {}),
       });
 
@@ -143,6 +184,7 @@ export function createApiClient(config: ApiClientConfig) {
         try {
           payload = (await res.json()) as ApiError;
         } catch {
+          if (signal?.aborted) throw abortError(signal);
           if (deadline?.signal.aborted) throw new RequestTimeoutError(path);
           payload = { code: "server_error", message: `HTTP ${res.status}` };
         }
@@ -153,12 +195,17 @@ export function createApiClient(config: ApiClientConfig) {
       if (whileArriving && res.body) return JSON.parse(await readText(res.body, arm)) as T;
       return (await res.json()) as T;
     } catch (err) {
+      // The caller's own abort is not a timeout: it says so as itself.
+      if (signal?.aborted && !(err instanceof ApiErrorResponse)) throw abortError(signal);
       if (deadline?.signal.aborted && !(err instanceof ApiErrorResponse)) {
         throw new RequestTimeoutError(path);
       }
+      // fetch, or reading the body: no answer, as far as this can tell.
+      if (err instanceof TypeError) throw new NetworkError(path, err);
       throw err;
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", giveUp);
     }
   }
 
@@ -214,8 +261,9 @@ export function createApiClient(config: ApiClientConfig) {
           READ_TIMEOUT_MS,
           true,
         ),
-      create: (body: NoteCreateRequest) =>
-        request<NoteRecord>("POST", "/notes", body, LOCKED_WRITE_TIMEOUT_MS),
+      /** `signal` aborts it; abandoned, it may still land (see `LOCKED_WRITE_TIMEOUT_MS`). */
+      create: (body: NoteCreateRequest, signal?: AbortSignal) =>
+        request<NoteRecord>("POST", "/notes", body, LOCKED_WRITE_TIMEOUT_MS, false, signal),
       /** A save: no deadline, see `READ_TIMEOUT_MS`. */
       patch: (noteId: string, body: NotePatchRequest) =>
         request<NoteSnapshot>("PATCH", `/notes/${noteId}`, body),
@@ -251,6 +299,7 @@ export function createApiClient(config: ApiClientConfig) {
         bridgeId: string,
         wrappedSharedKey: string,
         sharedKeyVersion: number,
+        label?: string,
       ) =>
         request<Bridge>(
           "POST",
@@ -259,9 +308,12 @@ export function createApiClient(config: ApiClientConfig) {
             bridge_id: bridgeId,
             wrapped_shared_key: wrappedSharedKey,
             shared_key_version: sharedKeyVersion,
+            ...(label === undefined ? {} : { label }),
           },
           LOCKED_WRITE_TIMEOUT_MS,
         ),
+      rename: (bridgeId: string, label: string) =>
+        request<Bridge>("PATCH", `/bridges/${encodeURIComponent(bridgeId)}`, { label }),
       revoke: (bridgeId: string) =>
         request<void>(
           "DELETE",
@@ -283,7 +335,8 @@ export function createApiClient(config: ApiClientConfig) {
       reject: (proposalId: string, body: ProposalRejectRequest) =>
         request<Proposal>("POST", `/proposals/${proposalId}/reject`, body),
       dismiss: (proposalId: string) => request<void>("DELETE", `/proposals/${proposalId}`),
-      undo: (proposalId: string) => request<Proposal>("POST", `/proposals/${proposalId}/undo`),
+      undo: (proposalId: string, body?: ProposalUndoRequest) =>
+        request<Proposal>("POST", `/proposals/${proposalId}/undo`, body),
     },
   } as const;
 }

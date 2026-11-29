@@ -5,7 +5,7 @@
 
 import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TopBar } from "@/components/chrome/TopBar";
 import { WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
 import { takeNewNote } from "@/lib/notes/new-note";
@@ -14,7 +14,7 @@ import { _resetPendingCountForTests } from "@/lib/proposals/pending-count";
 import { WORKSPACE_HOME } from "@/lib/routes";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
-import { seed } from "../../../support/fake-transport";
+import { seed, store } from "../../../support/fake-transport";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 import { createWorkspaceUi } from "../../../support/workspace-ui";
 
@@ -27,6 +27,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   sessionStore.signOut();
   lockForTest();
 });
@@ -69,6 +70,70 @@ describe("TopBar", () => {
       { timeout: 3000 },
     );
     expect(chip).toHaveAttribute("href", "/reviewing");
+    expect(chip).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("keeps the count's name when a narrow screen shows only the number", async () => {
+    const waiting = (await transport.proposals.list("pending")).length;
+    renderBar();
+    const chip = await screen.findByRole(
+      "link",
+      { name: `${waiting} to review` },
+      { timeout: 3000 },
+    );
+    // On a narrow screen the stylesheet hides the words so the bar fits;
+    // jsdom applies no media queries, so hide them here as it would.
+    const label = chip.querySelector<HTMLElement>(".topbar-chip__label");
+    expect(label).toHaveTextContent("to review");
+    if (label) label.style.display = "none";
+    expect(chip).toHaveTextContent(String(waiting));
+    expect(chip).toHaveAccessibleName(`${waiting} to review`);
+  });
+
+  it("keeps the review entry with an empty queue, disabled and saying so", async () => {
+    store.proposals.clear();
+    renderBar();
+    const chip = await screen.findByRole(
+      "button",
+      { name: "Nothing to review" },
+      { timeout: 3000 },
+    );
+    expect(chip).toHaveAttribute("aria-disabled", "true");
+    expect(chip).toHaveAttribute("title", "The review queue is empty");
+    expect(screen.queryByRole("link", { name: /review/ })).toBeNull();
+  });
+
+  it("keeps the empty entry's name when a narrow screen shows only its icon", async () => {
+    store.proposals.clear();
+    renderBar();
+    const chip = await screen.findByRole(
+      "button",
+      { name: "Nothing to review" },
+      { timeout: 3000 },
+    );
+    // On a narrow screen the stylesheet hides the words and shows an icon;
+    // jsdom applies no media queries, so hide the words here as it would.
+    const label = chip.querySelector<HTMLElement>(".topbar-chip__label");
+    expect(label).not.toBeNull();
+    if (label) label.style.display = "none";
+    expect(chip.querySelector('.topbar-chip__icon[aria-hidden="true"]')).not.toBeNull();
+    expect(chip).toHaveAccessibleName("Nothing to review");
+  });
+
+  it("claims nothing about the queue until the count has loaded", async () => {
+    let settle: (rows: never[]) => void = () => {};
+    vi.spyOn(transport.proposals, "list").mockReturnValue(
+      new Promise((resolve) => {
+        settle = resolve;
+      }),
+    );
+    renderBar();
+    // The count must start unknown, not 0: a 0 would flash the empty state
+    // before the queue has loaded.
+    expect(screen.queryByText("Nothing to review")).toBeNull();
+    expect(screen.queryByText(/to review$/)).toBeNull();
+    settle([]);
+    expect(await screen.findByText("Nothing to review")).toBeInTheDocument();
   });
 
   it("toggles the explorer and says which way it will go", () => {

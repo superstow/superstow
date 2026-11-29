@@ -22,7 +22,7 @@ import { createToastStack, ToastStack } from "@/components/primitives/Toast";
 import { TreeIndent } from "@/components/primitives/TreeIndent";
 import type { Access, FolderSetting, NoteMetadata, RuleKind } from "@/lib/api/types";
 import { mayMarkTrusted } from "@/lib/billing/plans";
-import { useBillingSummary } from "@/lib/billing/use-billing-summary";
+import { refreshBillingSummary, useBillingSummary } from "@/lib/billing/use-billing-summary";
 import { useStorageReadout } from "@/lib/billing/use-storage-readout";
 import {
   type AccessMarkSpec,
@@ -30,7 +30,14 @@ import {
   levelInfo,
   moveNotice,
 } from "@/lib/folders/access-levels";
-import { type MoveEffect, planMoveRules } from "@/lib/folders/plan";
+import {
+  fileUnfiledPaths,
+  folderMovePaths,
+  type MoveEffect,
+  planFolderMoveRules,
+  planNoteMoveRules,
+  type SamePathNarrowing,
+} from "@/lib/folders/plan";
 import {
   createFolderSettingsStore,
   enableFolderSettingsOnClient,
@@ -47,6 +54,7 @@ import {
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { createEmptyNote } from "@/lib/notes/create-note";
 import { displayNameFromPath, noteDisplayName } from "@/lib/notes/display-name";
+import { nameRefusal, noteAlreadyThere, takenPath } from "@/lib/notes/links";
 import {
   copyPath,
   isInSubtree,
@@ -56,14 +64,16 @@ import {
   NAME_HAS_SEPARATOR,
   parentFolder,
   rewriteDescendantPath,
+  TakenPaths,
   withAncestors,
   withLeaf,
 } from "@/lib/notes/paths";
 import {
-  applyNoteMetadata,
-  clearNoteOverlay,
+  applyPathChanges,
+  clearNoteOverlays,
   createNotesStore,
   enableNotesOnClient,
+  reconcileNotes,
   refetchNotes,
 } from "@/lib/notes/store";
 import {
@@ -89,7 +99,7 @@ import {
   getExpandedFolders,
 } from "@/lib/theme";
 import { ApiErrorResponse, transport } from "@/lib/transport";
-import { heldLatest } from "@/lib/ui/held-latest";
+import { heldLatest, loadedLatest } from "@/lib/ui/held-latest";
 import { isMenuKey } from "@/lib/ui/workspace-layout";
 import { DeleteFolderDialog } from "./DeleteFolderDialog";
 import { DeleteNoteDialog } from "./DeleteNoteDialog";
@@ -176,7 +186,11 @@ export function Sidebar(props: Props) {
   // and vice versa. Read through `heldLatest` (the explorer-reactivity
   // guardrail): a refetch never suspends the root <Suspense>, and a failed one
   // keeps the rules already held.
-  const folderRules = heldLatest(createFolderSettingsStore().resource, []);
+  const folderSettings = createFolderSettingsStore().resource;
+  const folderRules = heldLatest(folderSettings, []);
+  // The same, but null until they first load: a move shows no link rewrites
+  // before then, because which notes agents can read is not known.
+  const loadedRules = loadedLatest(folderSettings);
   // The rules as the client resolves them, for labelling. The engine resolves
   // its own copy for anything that guards data; a wrong answer here is a wrong
   // label, never a disclosure.
@@ -385,7 +399,7 @@ export function Sidebar(props: Props) {
     if (!note) return;
     try {
       const snapshot = await transport.notes.readBody(noteId);
-      const taken = new Set(liveNotes().flatMap((n) => (n.path ? [n.path] : [])));
+      const taken = new TakenPaths(liveNotes().map((n) => n.path));
       const created = await transport.notes.createNote({
         body: snapshot?.body ?? "",
         ...(note.path ? { path: copyPath(note.path, taken) } : {}),
@@ -403,10 +417,12 @@ export function Sidebar(props: Props) {
     setMutationError(null);
     const under = liveNotes().filter((n) => isUnderPath(n.path, folderPath));
     // A trashed folder still holds its name: restoring it would land on a copy.
-    const taken = withAncestors([
-      ...folderMarkers().map((f) => f.folder_path),
-      ...liveNotes().flatMap((n) => (n.path ? [n.path] : [])),
-    ]);
+    const taken = new TakenPaths(
+      withAncestors([
+        ...folderMarkers().map((f) => f.folder_path),
+        ...liveNotes().flatMap((n) => (n.path ? [n.path] : [])),
+      ]),
+    );
     const suffix = copyPath(folderPath, taken);
     try {
       await transport.folders.dirs.create(suffix);
@@ -472,7 +488,9 @@ export function Sidebar(props: Props) {
       return;
     }
     try {
-      await transport.folders.dirs.create(full);
+      // Made by hand: where no rule covers it, it takes the default level. A
+      // copy, or a folder made to move into, holds what is already there.
+      await transport.folders.dirs.create(full, { stampDefault: true });
       void refetchFolders();
     } catch (err) {
       setMutationError(messageFor(err, "Couldn't create folder."));
@@ -570,7 +588,12 @@ export function Sidebar(props: Props) {
       setMutationError(issue.reason);
       return;
     }
-    const held = mayRead(resolveAccess(name, accessRules()));
+    const taken = takenPathRefusal(fileUnfiledPaths(liveNotes(), name));
+    if (taken) {
+      setMutationError(taken);
+      return;
+    }
+    const held = mayRead(resolveAccess(name, accessRules(), "folder"));
     await transport.folders.dirs.fileUnfiled(name);
     openFolder(name);
     refetchNotes();
@@ -584,10 +607,41 @@ export function Sidebar(props: Props) {
     }
   }
 
+  // Why another note in the way refuses these moves, or null when none is.
+  function takenPathRefusal(moves: ReadonlyMap<string, string | null>): string | null {
+    const taken = takenPath(liveNotes(), moves);
+    return taken === null ? null : noteAlreadyThere(taken);
+  }
+
+  // Why a rename is refused before it starts, shown beside the box, which stays
+  // open: a name links can't reach, or one another note already has there.
+  // The other refusals are said under the tree, as the rename runs.
+  function renameRefusal(target: MenuTarget, leaf: string): string | null {
+    if (leaf.length === 0 || leaf.includes("/")) return null;
+    if (target.kind === "note") {
+      const path = withLeaf(target.currentPath, leaf);
+      if (path === target.currentPath) return null;
+      return nameRefusal(leaf) ?? takenPathRefusal(new Map([[target.noteId, path]]));
+    }
+    if (target.folderPath === UNFILED) {
+      return leaf === UNFILED ? null : takenPathRefusal(fileUnfiledPaths(liveNotes(), leaf));
+    }
+    const next = withLeaf(target.folderPath, leaf);
+    if (next === target.folderPath || next === UNFILED) return null;
+    return takenPathRefusal(folderMovePaths(liveNotes(), target.folderPath, next));
+  }
+
   // Rename edits the name only; the note stays in its folder (Move moves it).
-  // An emptied name reverts rather than unfiling the note.
-  async function commitRename(target: MenuTarget, raw: string) {
-    const leaf = raw.trim();
+  // An emptied name reverts rather than unfiling the note. Returns why the
+  // name is refused, for the box to show, or null once the rename is under way.
+  function commitRename(target: MenuTarget, raw: string): string | null {
+    const refused = renameRefusal(target, raw.trim());
+    if (refused) return refused;
+    void runRename(target, raw.trim());
+    return null;
+  }
+
+  async function runRename(target: MenuTarget, leaf: string) {
     setEditing(null);
     setMutationError(null);
     try {
@@ -637,39 +691,53 @@ export function Sidebar(props: Props) {
         ? null
         : moveNotePath(note.path ?? noteDisplayName(note), targetFolder);
     if (next === note.path) return; // already there
-    const effect = moveEffect(note.path, next, "file");
-    if (effect === undefined) return;
+    const move = planMove((rules) =>
+      planNoteMoveRules(rules, store.allNotes(), noteId, note.path, next),
+    );
+    if (move === undefined) return;
     const errors = validatePath(next);
     if (errors.length > 0) {
       setMutationError(errors[0]?.reason ?? null);
       return;
     }
-    applyNoteMetadata(noteId, {
-      path: next,
-      ...(next === null ? { unfiled_name: noteDisplayName(note) } : {}),
-    });
+    const taken = takenPathRefusal(new Map([[noteId, next]]));
+    if (taken) {
+      setMutationError(taken);
+      return;
+    }
+    // The links the move would break are rewritten with it, here as in the write.
+    const overlaid = applyPathChanges(
+      store.allNotes(),
+      new Map([
+        [noteId, { path: next, ...(next === null ? { unfiled_name: noteDisplayName(note) } : {}) }],
+      ]),
+      loadedRules() === null ? null : move.rules,
+    );
     revealFolder(targetFolder);
     try {
       await transport.notes.updateMetadata(noteId, { path: next });
-      // No refetchNotes on success — the overlay is authoritative and the
-      // realtime reconcile handles other tabs. Keeps the move flash-free.
-      announceMove(effect, next ?? noteDisplayName(note), targetFolder);
+      // No refetchNotes on success: the overlay stays until a fresh list of
+      // what was written lands, which keeps the move flash-free.
+      reconcileNotes(overlaid);
+      announceMove(move.effect, next ?? noteDisplayName(note), targetFolder);
     } catch (err) {
-      clearNoteOverlay(noteId);
+      clearNoteOverlays(overlaid);
       refetchNotes();
       setMutationError(messageFor(err, "Move failed."));
     }
   }
 
-  // What a move would do to the item's level, or undefined when it cannot be
-  // done (a folder and a note cannot hold a level on the same path).
-  function moveEffect(
-    from: string | null,
-    to: string | null,
-    kind: RuleKind,
-  ): MoveEffect | null | undefined {
+  // The rules a move would leave, as the write plans them, and what it would do
+  // to the item's level; undefined when it cannot be done (a folder and a note
+  // cannot hold a level on the same path).
+  function planMove(
+    plan: (rules: ReadonlyArray<FolderSetting>) => {
+      readonly rules: ReadonlyArray<FolderSetting>;
+      readonly effect: MoveEffect | null;
+    },
+  ) {
     try {
-      return planMoveRules(folderRules(), from, to, kind).effect;
+      return plan(folderRules());
     } catch (err) {
       setMutationError(messageFor(err, "Move failed."));
       return undefined;
@@ -723,8 +791,15 @@ export function Sidebar(props: Props) {
       setMutationError(errors[0]?.reason ?? null);
       return;
     }
-    const effect = moveEffect(srcPath, newFolderPath, "folder");
-    if (effect === undefined) return;
+    const taken = takenPathRefusal(folderMovePaths(liveNotes(), srcPath, newFolderPath));
+    if (taken) {
+      setMutationError(taken);
+      return;
+    }
+    const move = planMove((rules) =>
+      planFolderMoveRules(rules, store.allNotes(), srcPath, newFolderPath),
+    );
+    if (move === undefined) return;
     // Capture descendant moves BEFORE applying the overlay (liveNotes merges
     // the overlay, so reading after would see the new paths).
     const moves = liveNotes()
@@ -735,7 +810,11 @@ export function Sidebar(props: Props) {
         to: rewriteDescendantPath(n.path, srcPath, newFolderPath),
       }))
       .filter((m) => m.to !== m.from);
-    for (const m of moves) applyNoteMetadata(m.noteId, { path: m.to });
+    const overlaid = applyPathChanges(
+      store.allNotes(),
+      new Map(moves.map((m) => [m.noteId, { path: m.to }])),
+      loadedRules() === null ? null : move.rules,
+    );
     // Show it where it landed: a drop into a closed folder otherwise looks
     // like the folder vanished.
     moveOpenFolders(srcPath, newFolderPath);
@@ -744,14 +823,15 @@ export function Sidebar(props: Props) {
     try {
       // Atomic on the server: one transaction moves the marker AND rewrites
       // every descendant note path — no partial-move window. The optimistic
-      // overlays above keep the tree current and stay authoritative for the
-      // notes; refetchFolders reflects the moved marker (flash-free via
-      // folderMarkers).
+      // overlays above keep the tree current until a fresh list of what was
+      // written replaces them; refetchFolders reflects the moved marker
+      // (flash-free via folderMarkers).
       await transport.folders.dirs.move(srcPath, newFolderPath);
+      reconcileNotes(overlaid);
       void refetchFolders();
-      announceMove(effect, newFolderPath, targetFolder);
+      announceMove(move.effect, newFolderPath, targetFolder);
     } catch (err) {
-      for (const m of moves) clearNoteOverlay(m.noteId);
+      clearNoteOverlays(overlaid);
       moveOpenFolders(newFolderPath, srcPath);
       moveFolderBookmarks(newFolderPath, srcPath);
       void refetchFolders();
@@ -963,7 +1043,7 @@ export function Sidebar(props: Props) {
         r.access === "private" &&
         !had.has(r.folder_path) &&
         isUnderPath(r.folder_path, scope) &&
-        mayRead(resolveAccess(parentFolder(r.folder_path), resolved)),
+        mayRead(resolveAccess(parentFolder(r.folder_path), resolved, "folder")),
     );
     const [only] = held;
     if (!only) return;
@@ -980,6 +1060,12 @@ export function Sidebar(props: Props) {
     });
   }
 
+  // A folder and a note of one name that a restore left at the stricter of
+  // their levels: say which one gave way, and how to change it back.
+  function announceNarrowed(narrowed: ReadonlyArray<SamePathNarrowing> = []) {
+    for (const { path, effect } of narrowed) announceMove(effect, path, parentFolder(path));
+  }
+
   async function restoreTrashNote(noteId: string) {
     setMutationError(null);
     try {
@@ -987,16 +1073,22 @@ export function Sidebar(props: Props) {
       // delete), restoring the note must NOT resurrect that folder — bring it
       // back to Unfiled, keeping its name. A note trashed on its own (folder
       // still live) restores into that folder unchanged.
+      // One write: a path another note took meanwhile gives the next free name.
       const note = store.allNotes().find((n) => n.note_id === noteId);
       const unfile = note?.path != null && ancestorFolderTrashed(note.path);
       const rulesBefore = await transport.folders.settings.list();
-      await transport.notes.restore(noteId);
-      const finalPath = unfile && note?.path ? leafName(note.path) : (note?.path ?? null);
-      if (unfile && finalPath) {
-        await transport.notes.updateMetadata(noteId, { path: finalPath });
-      }
+      const restored = await transport.notes.restore(noteId, { unfile });
+      const wanted = unfile && note?.path ? leafName(note.path) : (note?.path ?? null);
+      const finalPath = restored.path;
       refetchNotes();
+      if (finalPath && wanted !== null && finalPath !== wanted) {
+        moveToasts.push({
+          message: `A note named "${displayNameFromPath(wanted) ?? wanted}" is already there, so it came back as "${displayNameFromPath(finalPath) ?? finalPath}".`,
+          durationMs: 8000,
+        });
+      }
       if (finalPath) await announceRestore(rulesBefore, finalPath);
+      announceNarrowed(restored.narrowed);
     } catch (err) {
       setMutationError(messageFor(err, "Restore failed."));
     }
@@ -1007,6 +1099,7 @@ export function Sidebar(props: Props) {
     try {
       await transport.notes.purge(noteId);
       refetchNotes();
+      refreshBillingSummary();
     } catch (err) {
       setMutationError(messageFor(err, "Delete permanently failed."));
     }
@@ -1016,10 +1109,11 @@ export function Sidebar(props: Props) {
     setMutationError(null);
     try {
       const rulesBefore = await transport.folders.settings.list();
-      await transport.folders.dirs.restore(folderPath);
+      const restored = await transport.folders.dirs.restore(folderPath);
       refetchNotes();
       void refetchFolders();
       await announceRestore(rulesBefore, folderPath);
+      announceNarrowed(restored.narrowed);
     } catch (err) {
       setMutationError(messageFor(err, "Restore failed."));
     }
@@ -1030,6 +1124,7 @@ export function Sidebar(props: Props) {
     try {
       await transport.folders.dirs.purge(folderPath);
       void refetchFolders();
+      refreshBillingSummary();
     } catch (err) {
       setMutationError(messageFor(err, "Delete permanently failed."));
     }
@@ -1050,6 +1145,9 @@ export function Sidebar(props: Props) {
       void refetchFolders();
     } catch (err) {
       setMutationError(messageFor(err, "Empty trash failed."));
+    } finally {
+      // Whatever went before a failure is gone for good, so usage dropped.
+      refreshBillingSummary();
     }
   }
 
@@ -1616,7 +1714,7 @@ type ProjectTreeNodeProps = {
   onToggleFolder: (path: string) => void;
   activeId: string | null;
   editing: MenuTarget | null;
-  onCommitRename: (target: MenuTarget, v: string) => void;
+  onCommitRename: (target: MenuTarget, v: string) => string | null;
   onCancelRename: () => void;
   onOpenMenu: (e: MouseEvent | KeyboardEvent, target: MenuTarget) => void;
   onCreate: (e: MouseEvent, folderPath: string) => void;
@@ -1718,7 +1816,7 @@ type NoteListItemProps = {
   depth: number;
   activeId: string | null;
   editing: MenuTarget | null;
-  onCommitRename: (target: MenuTarget, v: string) => void;
+  onCommitRename: (target: MenuTarget, v: string) => string | null;
   onCancelRename: () => void;
   onOpenMenu: (e: MouseEvent | KeyboardEvent, target: MenuTarget) => void;
   onNoteDragStart: (e: DragEvent, noteId: string) => void;
@@ -1786,21 +1884,22 @@ function NoteListItem(props: NoteListItemProps) {
 function RenameInput(props: {
   depth: number;
   initial: string;
-  onCommit: (value: string) => void;
+  /** Returns why the name is refused, shown under the box, which stays open. */
+  onCommit: (value: string) => string | null;
   onCancel: () => void;
 }) {
   let inputRef: HTMLInputElement | undefined;
   const [value, setValue] = createSignal(props.initial);
-  const [refused, setRefused] = createSignal(false);
+  const [refused, setRefused] = createSignal<string | null>(null);
 
   function onKeyDown(e: KeyboardEvent) {
     if (e.key === "/") {
       // A name is one segment: refuse the separator as it is typed.
       e.preventDefault();
-      setRefused(true);
+      setRefused(NAME_HAS_SEPARATOR);
     } else if (e.key === "Enter") {
       e.preventDefault();
-      props.onCommit(value());
+      setRefused(props.onCommit(value()));
     } else if (e.key === "Escape") {
       e.preventDefault();
       props.onCancel();
@@ -1836,7 +1935,7 @@ function RenameInput(props: {
           class="m-0 py-1 pl-6 font-sans text-caption text-danger"
           role="alert"
         >
-          {NAME_HAS_SEPARATOR}
+          {refused()}
         </p>
       </Show>
     </div>

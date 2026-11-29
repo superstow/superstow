@@ -10,6 +10,7 @@ import { type SaveState, SaveStatus } from "@/components/primitives/SaveStatus";
 import type { NoteStructure } from "@/lib/api/types";
 import { loadMarkdown, type SourceMap, spliceMarkdown } from "@/lib/editor/splice";
 import { createEditor, type EditorHandle } from "@/lib/editor/view";
+import { registerOpenEditor } from "@/lib/notes/open-editors";
 import { mergeStructure } from "@/lib/notes/sections";
 import {
   clearUnsavedEdit,
@@ -22,10 +23,18 @@ import { EnvelopeError, type EnvelopeErrorCode } from "@/lib/transport/errors";
 import { DocumentSurface } from "./DocumentSurface";
 import { EditorHeader } from "./EditorHeader";
 import { createToolbarBinding } from "./EditorToolbar";
+import { createLinkSuggest, editorSuggest } from "./LinkSuggest";
+import { editorEmbeds, editorLinks, type NoteLinks } from "./note-links";
 import { NOTE_META_LINE } from "./note-typography";
 import { PaperSheet } from "./PaperSheet";
 
 const SAVE_DEBOUNCE_MS = 1500;
+/// What takes a click itself, so a click on it is never moved into the text:
+/// the text (its links and checkboxes included), the title, and any control.
+/// A link to a note is an uneditable atom inside the text, so it matches too
+/// and its click reaches the editor, which opens it.
+const TAKES_ITS_OWN_CLICK =
+  "a, button, input, textarea, select, label, summary, [role='button'], [contenteditable]";
 /// How long a closed editor waits on an unanswered save before giving up on
 /// it and keeping the text. An open editor keeps waiting, and says so: the
 /// request is not cancelled and may still land, and a second save sent beside
@@ -51,6 +60,8 @@ type Props = {
   meta?: JSX.Element;
   /** Shown between the meta line and the text (e.g. an agent's proposals). */
   beforeBody?: JSX.Element;
+  /** Shown below the text, where its arrival cannot move what is being typed. */
+  afterBody?: JSX.Element;
   /** When the note was last written, until this editor saves it. */
   lastSavedAt?: Date | null;
   /** Told whether everything typed has been saved, as that changes. */
@@ -62,6 +73,11 @@ type Props = {
   onConflictReload?: () => void;
   /** Offer "Keep mine" on the conflict card, as well as "Discard mine". */
   onConflictKeepMine?: boolean;
+  /** Opens and marks the links in the text. Without it they are inert. */
+  links?: NoteLinks;
+  /** A heading to open the note at (a link's `#Heading`): the top when the
+   *  note has none by that name. */
+  openAtHeading?: string | null;
 };
 
 /**
@@ -123,6 +139,7 @@ export function NoteEditor(props: Props) {
   /// with each top-level block's range in it. Set on mount.
   let sourceMap: SourceMap = loadMarkdown("").map;
   let unregisterFlush: (() => void) | undefined;
+  let releaseOpen: (() => void) | undefined;
   /// Gives up on the save on the wire. Set while one is.
   let abandonSave: (() => void) | null = null;
   /// The last save given up on, which may still land. A save on the same base
@@ -431,24 +448,55 @@ export function NoteEditor(props: Props) {
     scheduleSave();
   }
 
+  /// A click on the blank page from the top of the text down, below it or
+  /// beside a line, starts editing there. Above the text sit the meta line,
+  /// the title and any cards, which keep their clicks as they are.
+  function clickBlankPage(event: MouseEvent & { currentTarget: HTMLDivElement }) {
+    if (event.defaultPrevented || event.button !== 0 || !editor || !containerRef) return;
+    const target = event.target;
+    if (!(target instanceof Element) || !event.currentTarget.contains(target)) return;
+    if (target.closest(TAKES_ITS_OWN_CLICK)) return;
+    if (event.clientY < containerRef.getBoundingClientRect().top) return;
+    // A drag that selected something is a selection, not a click to type.
+    if (window.getSelection()?.isCollapsed === false) return;
+    editor.focusAt(event.clientX, event.clientY);
+  }
+
   function handleSaveShortcut(): boolean {
     // Mod-S returns true to swallow the browser's native save dialog.
     void flushSave();
     return true;
   }
 
+  // Notes to link to, listed under the caret as a link is typed.
+  const suggestSource = props.links?.suggest;
+  const suggest = suggestSource ? createLinkSuggest(suggestSource) : undefined;
+
   onMount(() => {
     if (!containerRef) return;
     const loaded = loadMarkdown(props.initialSnapshot.body);
     sourceMap = loaded.map;
+    const links = editorLinks(() => props.links);
+    const suggestHandlers = suggest ? editorSuggest(suggest) : undefined;
+    const embeds = editorEmbeds(() => props.links);
     editor = createEditor({
       container: containerRef,
       initialDoc: loaded.doc,
       onChange: handleDocChange,
       onStateChange: toolbar.onStateChange,
       onSaveShortcut: handleSaveShortcut,
+      ...(links ? { links } : {}),
+      ...(suggestHandlers ? { suggest: suggestHandlers } : {}),
+      ...(embeds ? { embeds } : {}),
     });
     toolbar.attach(editor);
+    // A rename elsewhere in this tab rewrites links here, in the doc, where
+    // the next save carries it with any typing not saved yet.
+    releaseOpen = registerOpenEditor(props.initialSnapshot.noteId, (relink) => {
+      editor?.relink(relink);
+    });
+    const heading = props.openAtHeading;
+    if (heading) requestAnimationFrame(() => editor?.scrollToHeading(heading));
     unregisterFlush = registerEditorFlush(() =>
       pendingDoc !== null || inFlight !== null ? flushSave() : undefined,
     );
@@ -490,6 +538,7 @@ export function NoteEditor(props: Props) {
     if (inFlight === null) unregisterFlush?.();
     // Closed with a save already stalled: nothing left to wait on it for.
     if (stalled()) abandonSave?.();
+    releaseOpen?.();
     editor?.destroy();
     toolbar.attach(null);
   });
@@ -550,6 +599,25 @@ export function NoteEditor(props: Props) {
 
   createEffect(on(state, (s) => props.onSavedStateChange?.(s === "idle" || s === "saved")));
 
+  // The notes changed, so what each link names may have: mark them again.
+  createEffect(
+    on(
+      () => props.links?.resolves(),
+      () => editor?.refreshLinks(),
+      { defer: true },
+    ),
+  );
+
+  // The notes changed, or text an embed waits for landed: draw again the
+  // embeds that show something else now.
+  createEffect(
+    on(
+      () => props.links?.embeds.changed(),
+      () => editor?.refreshEmbeds(),
+      { defer: true },
+    ),
+  );
+
   // The "saved" state auto-fades to "idle" after a beat so the indicator
   // doesn't sit lit forever between edits.
   createEffect(() => {
@@ -563,6 +631,7 @@ export function NoteEditor(props: Props) {
   return (
     <div class="flex flex-col h-full min-h-0">
       <EditorHeader toolbar={toolbar.toolbar()} />
+      {suggest && <suggest.List />}
       {/* The save status sits in the shell's top bar; outside a shell (tests,
           embeds) it stays with the editor. */}
       <Show
@@ -577,7 +646,7 @@ export function NoteEditor(props: Props) {
       </Show>
 
       {/* ── Scroll region: the document sits on the shared paper sheet. ── */}
-      <DocumentScroll>
+      <DocumentScroll onClick={clickBlankPage}>
         <PaperSheet>
           <Show when={state() === "conflict"}>
             <Card elevation="flat" tone="danger" padding="sm" class="mb-6">
@@ -737,6 +806,8 @@ export function NoteEditor(props: Props) {
               data-testid="note-editor-surface"
             />
           </DocumentSurface>
+
+          {props.afterBody}
         </PaperSheet>
       </DocumentScroll>
     </div>

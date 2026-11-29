@@ -38,6 +38,24 @@ export function createFolderSettingsStore(): FolderSettingsStore {
 }
 
 /**
+ * One setting that lives in the rules document (root proposals, the default
+ * level): refetched with the rules, on the same signals. `saved` sets the value
+ * just written, so it shows while the read after the write is still on its way.
+ */
+export function createRuleSettingResource<T extends string>(
+  read: () => Promise<T>,
+): {
+  readonly resource: Resource<T>;
+  readonly saved: (value: T) => void;
+} {
+  const [resource, { mutate }] = createResource(
+    () => (!isServer && enabled() ? refetchTrigger() : null),
+    () => read(),
+  );
+  return { resource, saved: (value) => void mutate(() => value) };
+}
+
+/**
  * Flip the global enabled flag so every folder-settings resource starts
  * fetching. Idempotent; safe to call on every consumer's `onMount`.
  */

@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@solidjs/testing-library";
-import { createRoot } from "solid-js";
+import { createRoot, createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createToastStack, ToastStack } from "@/components/primitives/Toast";
+import { createToastStack, type ToastItem, ToastStack } from "@/components/primitives/Toast";
 
 describe("ToastStack", () => {
   beforeEach(() => {
@@ -120,5 +120,91 @@ describe("createToastStack controller", () => {
       expect(id).toBe("fixed-id");
       dispose();
     });
+  });
+});
+
+/**
+ * A toast sits over the bottom of the screen. On a phone it spans nearly the
+ * whole width, so whatever the page shows there (the Approve button on
+ * /connect, the last button in Settings) was under it and a tap landed on the
+ * toast. The stack publishes the room it takes as `--toast-room` on the root,
+ * so the page can leave that room free.
+ */
+describe("ToastStack room", () => {
+  const room = () => document.documentElement.style.getPropertyValue("--toast-room");
+  let resize: Array<() => void> = [];
+
+  beforeEach(() => {
+    resize = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private cb: () => void) {}
+        observe() {
+          resize.push(this.cb);
+        }
+        disconnect() {
+          resize = resize.filter((cb) => cb !== this.cb);
+        }
+        unobserve() {}
+      },
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  function stackHeight(px: number) {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const h = this.dataset.testid === "toast-stack" ? px : 0;
+      return { top: 0, bottom: h, left: 0, right: 0, width: 0, height: h, x: 0, y: 0 } as DOMRect;
+    });
+  }
+
+  it("claims its height, plus a gap, while a toast shows and gives it back after", () => {
+    stackHeight(60);
+    const [toasts, setToasts] = createSignal<ToastItem[]>([
+      { id: "v", message: "A new version is ready.", durationMs: Infinity },
+    ]);
+    render(() => <ToastStack toasts={toasts()} onDismiss={() => {}} />);
+    expect(room()).toBe("68px");
+
+    setToasts([]);
+    expect(room()).toBe("");
+  });
+
+  it("follows the stack as it grows", () => {
+    stackHeight(60);
+    render(() => (
+      <ToastStack
+        toasts={[{ id: "v", message: "One", durationMs: Infinity }]}
+        onDismiss={() => {}}
+      />
+    ));
+    stackHeight(120);
+    for (const cb of resize) cb();
+    expect(room()).toBe("128px");
+  });
+
+  it("keeps the room while another stack still shows", () => {
+    stackHeight(60);
+    const [first, setFirst] = createSignal<ToastItem[]>([
+      { id: "a", message: "One", durationMs: Infinity },
+    ]);
+    render(() => (
+      <>
+        <ToastStack toasts={first()} onDismiss={() => {}} />
+        <ToastStack
+          toasts={[{ id: "b", message: "Two", durationMs: Infinity }]}
+          onDismiss={() => {}}
+        />
+      </>
+    ));
+    setFirst([]);
+    expect(room()).toBe("68px");
   });
 });

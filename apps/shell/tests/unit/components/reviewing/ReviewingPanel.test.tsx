@@ -5,12 +5,14 @@
  */
 
 import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createRoot } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
 import { carryToQueue } from "@/components/reviewing/left-note";
 import { HISTORY_LIMIT, ReviewingPanel } from "@/components/reviewing/ReviewingPanel";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { _resetShortcutRegistryForTests } from "@/lib/keyboard/registry";
+import { _resetNotesStoreForTests, createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
 import { _resetMockBusForTests, publish } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
@@ -34,6 +36,7 @@ beforeEach(() => {
   lockForTest();
   _resetShortcutRegistryForTests();
   _resetMockBusForTests();
+  _resetNotesStoreForTests();
   seed();
 });
 
@@ -42,6 +45,7 @@ afterEach(() => {
   lockForTest();
   _resetShortcutRegistryForTests();
   _resetMockBusForTests();
+  _resetNotesStoreForTests();
   vi.restoreAllMocks();
 });
 
@@ -453,6 +457,77 @@ describe("ReviewingPanel — action loop", () => {
     const toast = await screen.findByTestId("toast");
     expect(toast).toHaveTextContent("Accepted.");
     expect(within(toast).getByRole("button", { name: "Undo" })).toBeInTheDocument();
+  });
+
+  // The server does not send a tab the events for its own writes; clearing the
+  // fake's bus once the explorer has listed stops its echo, as the server would.
+  it("a new note accepted from the queue shows in the explorer in its folder", async () => {
+    await unlockForTest();
+    const p = store.proposals.get("prop-002");
+    if (!p) throw new Error("seed proposal prop-002 is missing");
+    store.proposals.set("prop-002", { ...p, path: "specs/error-handling" });
+
+    const explorer = await createRoot(async (dispose) => {
+      onTestFinished(dispose);
+      const notes = createNotesStore();
+      enableNotesOnClient();
+      await vi.waitFor(() => expect(notes.listed()).toBe(true), { timeout: 3000 });
+      return notes;
+    });
+    render(() => <ReviewingPanel />);
+    const card = await waitFor(
+      () => screen.getByText(/Proposed new note: error handling spec/).closest("li") as HTMLElement,
+      { timeout: 5000 },
+    );
+    _resetMockBusForTests();
+    expect(explorer.liveNotes().some((n) => n.path === "specs/error-handling")).toBe(false);
+
+    fireEvent.click(within(card).getByRole("button", { name: /^Accept$/ }));
+
+    await vi.waitFor(
+      () => expect(explorer.liveNotes().some((n) => n.path === "specs/error-handling")).toBe(true),
+      { timeout: 3000 },
+    );
+  });
+
+  // With no reload: the list the drawer reads carries the agent that proposed
+  // the note, and an undo takes it off again.
+  it("a new note accepted from the queue lists its agent as its origin, until an undo", async () => {
+    await unlockForTest();
+    const p = store.proposals.get("prop-002");
+    if (!p) throw new Error("seed proposal prop-002 is missing");
+    store.proposals.set("prop-002", { ...p, path: "specs/error-handling" });
+    const explorer = await createRoot(async (dispose) => {
+      onTestFinished(dispose);
+      const notes = createNotesStore();
+      enableNotesOnClient();
+      await vi.waitFor(() => expect(notes.listed()).toBe(true), { timeout: 3000 });
+      return notes;
+    });
+    const accepted = () => explorer.liveNotes().find((n) => n.path === "specs/error-handling");
+    render(() => <ReviewingPanel />);
+    const card = await waitFor(
+      () => screen.getByText(/Proposed new note: error handling spec/).closest("li") as HTMLElement,
+      { timeout: 5000 },
+    );
+    _resetMockBusForTests();
+
+    fireEvent.click(within(card).getByRole("button", { name: /^Accept$/ }));
+
+    await vi.waitFor(() => expect(accepted()?.origin?.pairing_id).toBe(p.pairing_id), {
+      timeout: 3000,
+    });
+    const undo = await within(await screen.findByTestId("toast")).findByRole("button", {
+      name: "Undo",
+    });
+    fireEvent.click(undo);
+    await vi.waitFor(
+      () => {
+        expect(accepted()).toBeDefined();
+        expect(accepted()?.origin).toBeUndefined();
+      },
+      { timeout: 3000 },
+    );
   });
 
   it("clicking Undo on the toast restores the card to the queue", async () => {

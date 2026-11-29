@@ -415,6 +415,59 @@ describe("HttpTransport", () => {
     key.fill(0);
   });
 
+  it("names the note a new-note accept made, so the server records the agent as its origin", async () => {
+    const key = await contentKeyFromServer();
+    const item = {
+      proposal: proposal({}, "agent wrote this", key),
+      body: "agent wrote this",
+    } as unknown as DecryptedProposal;
+
+    const noteId = await transport.proposals.accept(item);
+
+    const accept = server.calls.find((c) => c.path === "/proposals/prop_1/accept");
+    expect(accept?.body).toEqual({ note_id: noteId });
+    // Listed straight after, as the review queue's refresh does: no reload.
+    const listed = (await transport.notes.list()).find((n) => n.note_id === noteId);
+    expect(listed?.origin).toEqual({ pairing_id: "pair_1" });
+    key.fill(0);
+  });
+
+  it("an undo of a new note's accept names the note, so its origin comes off again", async () => {
+    const key = await contentKeyFromServer();
+    const item = {
+      proposal: proposal({}, "agent wrote this", key),
+      body: "agent wrote this",
+    } as unknown as DecryptedProposal;
+    const noteId = await transport.proposals.accept(item);
+
+    await transport.proposals.undo("prop_1");
+
+    const undo = server.calls.find((c) => c.path === "/proposals/prop_1/undo");
+    expect(undo?.body).toEqual({ note_id: noteId });
+    const listed = (await transport.notes.list()).find((n) => n.note_id === noteId);
+    expect(listed?.origin).toBeUndefined();
+    // Reopened, it can be accepted onto the same note again.
+    expect(await transport.proposals.accept(item)).toBe(noteId);
+    key.fill(0);
+  });
+
+  it("an undo of an edit's accept names no note", async () => {
+    const key = await contentKeyFromServer();
+    const target = await transport.notes.createNote({ body: "before" });
+    server.acceptsFor(target.note_id);
+    const item = {
+      proposal: proposal({ target_note_id: target.note_id }, "after", key),
+      body: "after",
+    } as unknown as DecryptedProposal;
+    await transport.proposals.accept(item);
+
+    await transport.proposals.undo("prop_1");
+
+    const undo = server.calls.find((c) => c.path === "/proposals/prop_1/undo");
+    expect(undo?.body).toBeUndefined();
+    key.fill(0);
+  });
+
   it("accepts an edit with a sealed `payload` head snapshot", async () => {
     const key = await contentKeyFromServer();
     const target = await transport.notes.createNote({ body: "before" });
@@ -455,6 +508,82 @@ describe("HttpTransport", () => {
     );
     expect(new TextDecoder().decode(opened)).toBe("reviewed body");
     key.fill(0);
+  });
+
+  describe("an accept from a page another device has since saved past", () => {
+    // These guard the client side only: the transport surfaces the 409, sends
+    // one accept with no retry, and seals the proposal's text, not the page's
+    // cached body. The fake server compares body text, while the real server
+    // compares snapshot lineage; that server check is covered by the Rust test
+    // a_reseal_or_rename_is_not_an_edit_to_a_proposal_that_read_the_body in
+    // crates/superstow-server/tests/bridges.rs.
+    /** A note this device opened and never reads again. */
+    async function openHere(): Promise<string> {
+      const target = await transport.notes.createNote({ body: "first text" });
+      expect((await transport.notes.readBody(target.note_id)).body).toBe("first text");
+      return target.note_id;
+    }
+
+    /** A second device saves over the note. */
+    async function saveElsewhere(noteId: string): Promise<Transport> {
+      const other = makeTransport();
+      await other.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
+      const opened = await other.notes.readBody(noteId);
+      await other.notes.patchBody(noteId, {
+        body: "typed on the other device",
+        opCount: opened.opCount + 1,
+        previousSnapshotId: opened.snapshotId,
+      });
+      return other;
+    }
+
+    it("stops at the conflict when the agent read the older text", async () => {
+      const key = await contentKeyFromServer();
+      const noteId = await openHere();
+      // The agent read the text this device shows.
+      server.acceptsFor(noteId);
+      const other = await saveElsewhere(noteId);
+      const p = proposal({ target_note_id: noteId }, "first text, edited", key);
+
+      const refused = await transport.proposals
+        .accept({ proposal: p, body: "first text, edited" } as never)
+        .then(
+          () => null,
+          (e: unknown) => e,
+        );
+
+      // The conflict the review screens show, not a quiet overwrite.
+      expect(refused).toBeInstanceOf(ApiErrorResponse);
+      expect(refused).toMatchObject({ status: 409, code: "conflict" });
+      expect(server.calls.filter((c) => c.path === "/proposals/prop_1/accept")).toHaveLength(1);
+      expect((await other.notes.readBody(noteId, { fresh: true })).body).toBe(
+        "typed on the other device",
+      );
+      expect((await transport.notes.readBody(noteId, { fresh: true })).body).toBe(
+        "typed on the other device",
+      );
+      other.lock();
+      key.fill(0);
+    });
+
+    it("writes the agent's text, never this page's older one, when the agent read the newer", async () => {
+      const key = await contentKeyFromServer();
+      const noteId = await openHere();
+      const other = await saveElsewhere(noteId);
+      // The agent read the head the other device saved, and built on it.
+      server.acceptsFor(noteId);
+      const agentText = "typed on the other device, and an agent's line";
+      const p = proposal({ target_note_id: noteId }, agentText, key);
+
+      await transport.proposals.accept({ proposal: p, body: agentText } as never);
+
+      expect((await other.notes.readBody(noteId, { fresh: true })).body).toBe(agentText);
+      const here = (await transport.notes.readBody(noteId, { fresh: true })).body;
+      expect(here).toBe(agentText);
+      expect(here).not.toBe("first text");
+      other.lock();
+      key.fill(0);
+    });
   });
 
   it("accepts an edit reading the documents, not the note, again first", async () => {

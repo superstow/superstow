@@ -12,9 +12,12 @@ import {
   parseEnvFile,
   productionEnv,
   REQUIRED_FOR_PUBLIC_SITE,
+  SOURCE_SETTING,
 } from "../../../build/site-settings";
 
-const complete = Object.fromEntries(REQUIRED_FOR_PUBLIC_SITE.map((name) => [name, "set"]));
+const complete = Object.fromEntries(
+  [...REQUIRED_FOR_PUBLIC_SITE, SOURCE_SETTING].map((name) => [name, "set"]),
+);
 
 describe("missingSiteSettings", () => {
   it("asks nothing of a build that is not the public site", () => {
@@ -34,6 +37,18 @@ describe("missingSiteSettings", () => {
 
   it("passes a public build with everything set", () => {
     expect(missingSiteSettings({ SUPERSTOW_PUBLIC_SITE: "1", ...complete })).toEqual([]);
+  });
+
+  it("needs no source address while the source is private", () => {
+    const { VITE_SOURCE_URL: _, ...rest } = complete;
+    expect(missingSiteSettings({ SUPERSTOW_PUBLIC_SITE: "1", ...rest }, false)).toEqual([]);
+  });
+
+  it("needs the source address once the source is public", () => {
+    const { VITE_SOURCE_URL: _, ...rest } = complete;
+    expect(missingSiteSettings({ SUPERSTOW_PUBLIC_SITE: "1", ...rest }, true)).toEqual([
+      "VITE_SOURCE_URL",
+    ]);
   });
 });
 

@@ -29,6 +29,12 @@ describe("every client runs the same bridge command", () => {
     );
   });
 
+  it("Grok Build adds it from the terminal, the server command after --", () => {
+    expect(setups.find((s) => s.client === "grok-build")?.snippet).toBe(
+      `grok mcp add superstow -- ${command.join(" ")}`,
+    );
+  });
+
   it("OpenCode takes it as a local server with the command as one array", () => {
     const config = JSON.parse(setups.find((s) => s.client === "opencode")?.snippet ?? "{}");
     expect(config.mcp.superstow).toEqual({ type: "local", command, enabled: true });

@@ -8,12 +8,19 @@
  * refetches it triggers, by the number of subscribers. The connection opens
  * with the first subscriber and closes with the last.
  *
- * The first connect replays from the start. A reconnect resumes from the newest
- * `event_id` seen, so it gets only what was missed; if the server no longer
+ * The first connect replays from the start, and subscribers are told those
+ * replayed events are history (the server marks each one `replayed`), so a
+ * subscriber announcing new things stays quiet about them. A reconnect
+ * resumes from the newest `event_id` seen, so it gets only what was missed,
+ * and that is not history: this tab was away for it. If the server no longer
  * holds that event it sends `resync`, which subscribers treat as "re-read
  * everything", rather than a replay that looks complete and is not. This
  * tab's own writes are not echoed back, but their ids are, as `cursor`
  * frames, so the resume point keeps up when this tab is the only writer.
+ *
+ * The server listens for live events before it reads the replay, so an event
+ * committed in between comes twice, replayed and then live. The second copy
+ * is dropped: a subscriber that counts events would otherwise count it twice.
  *
  * Authenticates with the session cookie
  * the server sets at login: a browser WebSocket cannot carry an Authorization
@@ -22,15 +29,20 @@
 
 import type { WsEvent } from "@/lib/api/types";
 import { clientIdStore } from "@/lib/client-id";
-import type { RealtimeBackend, WsEventHandler } from "./types";
+import type { Delivery, RealtimeBackend, WsEventHandler } from "./types";
 
 const KNOWN_TYPES = new Set<string>([
   "note.updated",
   "vault.changed",
   "proposal.created",
   "proposal.resolved",
+  "bridge.connected",
+  "bridge.disconnected",
   "resync",
 ]);
+
+const LIVE: Delivery = { history: false };
+const HISTORY: Delivery = { history: true };
 
 const BASE_DELAY = 1000;
 const MAX_DELAY = 30_000;
@@ -66,6 +78,37 @@ let reannouncing = false;
  *  resumes. 0 means "replay from the start". Reset whenever the subscribers'
  *  state is: when the last one leaves, and when the tab's identity changes. */
 let lastEventId = 0;
+/** Whether `ws` is open and has said hello: what it is sent from then on
+ *  reaches the subscribers. */
+let live = false;
+/** Whether `ws` is the first connection since the subscribers' state was
+ *  last reset, so the events it replays are history rather than what this tab
+ *  missed. Not read off `lastEventId`: a first connection that heard nothing
+ *  leaves it at 0, and what its successor replays was still missed. */
+let freshStart = false;
+/** Whether a connection has said hello since the subscribers' state was last
+ *  reset. Cleared wherever `lastEventId` goes back to 0. */
+let started = false;
+/** The ids `ws` has replayed, so the live copy of one is not delivered again.
+ *  At most one replay's worth; emptied as each connection opens. */
+const replayedIds = new Set<number>();
+/** How many changes to the vault as a whole this tab has been told of: each
+ *  `vault.changed`, each `resync`, and each connection opened, since a
+ *  reconnect may have missed some that its replay has not delivered yet. Only
+ *  ever goes up. */
+let changes = 0;
+
+/**
+ * A count that moves whenever the server may have changed the vault's sealed
+ * documents (folders, rules, bridges, the shared key), or null while this tab
+ * cannot hear it: no connection open, or one still speaking for the tab's
+ * earlier identity. A reader that saw the same number before can reuse what it
+ * read then; on null it has to read again. Moves before any subscriber is told,
+ * so a subscriber that re-reads on the event never gets the earlier read back.
+ */
+export function vaultChangesHeard(): number | null {
+  return live && helloClientId === clientIdStore.get() ? changes : null;
+}
 
 function scheduleReconnect(): void {
   const base = Math.min(BASE_DELAY * 2 ** retryCount, MAX_DELAY);
@@ -80,14 +123,20 @@ function connect(): void {
 
   const socket = new WebSocket(wsUrl());
   ws = socket;
+  live = false;
 
   socket.addEventListener("open", () => {
     retryCount = 0;
     // The server's `recv_hello` requires this frame before it streams events.
     helloClientId = clientIdStore.get();
+    freshStart = !started;
+    started = true;
+    replayedIds.clear();
     socket.send(
       JSON.stringify({ type: "hello", since_event_id: lastEventId, client_id: helloClientId }),
     );
+    changes++;
+    live = true;
   });
 
   socket.addEventListener("message", (ev) => {
@@ -96,14 +145,18 @@ function connect(): void {
       // new one, replaying from the start: that covers this frame.
       reannouncing = true;
       lastEventId = 0;
+      started = false;
       socket.close(1000);
       return;
     }
     try {
       const raw: unknown = JSON.parse(ev.data as string);
-      const frame = raw as { type?: unknown; event_id?: unknown } | null;
+      const frame = raw as { type?: unknown; event_id?: unknown; replayed?: unknown } | null;
       const id = frame?.event_id;
-      if (typeof id === "number" && Number.isSafeInteger(id) && id >= 0) {
+      const hasId = typeof id === "number" && Number.isSafeInteger(id) && id >= 0;
+      if (hasId) {
+        if (frame?.replayed === true) replayedIds.add(id);
+        else if (replayedIds.delete(id)) return; // already delivered, replayed
         // A resync names where to resume, even below the old cursor (a reset
         // database). Otherwise live events can arrive slightly out of id
         // order, so the cursor only moves forward and no frame is dropped
@@ -116,7 +169,10 @@ function connect(): void {
         "type" in raw &&
         KNOWN_TYPES.has((raw as { type: string }).type)
       ) {
-        for (const handler of handlers) handler(raw as WsEvent);
+        const type = (raw as { type: string }).type;
+        if (type === "vault.changed" || type === "resync") changes++;
+        const delivery = freshStart && frame?.replayed === true ? HISTORY : LIVE;
+        for (const handler of handlers) handler(raw as WsEvent, delivery);
       }
     } catch {
       console.warn("[realtime] unparseable frame", ev.data);
@@ -126,6 +182,7 @@ function connect(): void {
   socket.addEventListener("close", (ev) => {
     if (ws !== socket) return; // superseded
     ws = null;
+    live = false;
     helloClientId = null;
     if (handlers.size === 0) return;
     // 4401/4403: auth failure — reconnecting won't help.
@@ -155,9 +212,12 @@ export const wsBackend: RealtimeBackend = (handler) => {
     }
     const socket = ws;
     ws = null;
+    live = false;
     helloClientId = null;
     reannouncing = false;
     lastEventId = 0;
+    started = false;
+    replayedIds.clear();
     socket?.close(1000);
   };
 };

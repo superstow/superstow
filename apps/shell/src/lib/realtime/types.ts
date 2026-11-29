@@ -11,7 +11,15 @@
 
 import type { WsEvent } from "@/lib/api/types";
 
-export type WsEventHandler = (event: WsEvent) => void;
+/** How an event reached this tab. */
+export interface Delivery {
+  /** True for an event the connection replayed on a fresh start: history this
+   *  tab is catching up on, not something that just happened. A reconnect's
+   *  replay is not history: it is what this tab missed while away. */
+  readonly history: boolean;
+}
+
+export type WsEventHandler = (event: WsEvent, delivery: Delivery) => void;
 
 /**
  * The swappable channel a `Realtime` composes: given a handler, it opens a
@@ -24,4 +32,8 @@ export interface Realtime {
   /** Subscribe to the event stream. Returns an unsubscribe — call it from
    *  `onCleanup` so the listener doesn't outlive its surface. */
   subscribeToEvents(handler: WsEventHandler): () => void;
+  /** A count that moves whenever the server may have changed the vault's sealed
+   *  documents, or null while this tab cannot hear that. Equal to an earlier
+   *  answer: nothing has changed them since. */
+  vaultChangesHeard(): number | null;
 }

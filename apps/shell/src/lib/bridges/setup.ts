@@ -26,6 +26,7 @@ export const BRIDGE_SOURCE_BINARY = "target/release/superstow-bridge";
 export type AgentClient =
   | "claude-code"
   | "codex"
+  | "grok-build"
   | "opencode"
   | "cursor"
   | "claude-desktop"
@@ -82,6 +83,13 @@ export function clientSetups(origin: string): ReadonlyArray<ClientSetup> {
       group: "coding",
       where: "Run in a terminal",
       snippet: `codex mcp add superstow -- ${command}`,
+    },
+    {
+      client: "grok-build",
+      label: "Grok Build",
+      group: "coding",
+      where: "Run in a terminal",
+      snippet: `grok mcp add superstow -- ${command}`,
     },
     {
       client: "opencode",

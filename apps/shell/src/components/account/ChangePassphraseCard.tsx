@@ -116,11 +116,7 @@ export function ChangePassphraseCard(props: Props) {
         </>
       }
     >
-      <form
-        class="flex flex-col gap-4 max-w-sm"
-        onSubmit={onSubmit}
-        data-testid="change-passphrase"
-      >
+      <form class="flex flex-col gap-4" onSubmit={onSubmit} data-testid="change-passphrase">
         <SettingField for="pp-current" label="Current passphrase">
           <Input
             id="pp-current"

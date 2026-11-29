@@ -35,24 +35,63 @@ function ruleCovers(rule: AccessRule, path: string): boolean {
   return rule.kind === "file" ? path === rule.folderPath : covers(rule.folderPath, path);
 }
 
-/** The covering rule with the longest key, or null when none covers `path`. */
-export function nearestRule(path: string, rules: ReadonlyArray<AccessRule>): AccessRule | null {
+/**
+ * The levels from most private to most open. The one ordering every
+ * comparison of levels uses, so a tie and a "does this open it wider" check
+ * cannot disagree about which way is safer.
+ */
+export const ACCESS_RANK: Readonly<Record<Access, number>> = { private: 0, shared: 1, trusted: 2 };
+
+/** Whether `rule` decides `path` before `best`: a longer key, or on one key
+ *  (a folder rule and a note rule) the more private level. */
+function decidesBefore(rule: AccessRule, best: AccessRule): boolean {
+  const longer = rule.folderPath.length - best.folderPath.length;
+  return longer !== 0 ? longer > 0 : ACCESS_RANK[rule.access] < ACCESS_RANK[best.access];
+}
+
+/** `nearestRule`, with the rules `skip` names left out. */
+function nearestOf(
+  path: string,
+  rules: ReadonlyArray<AccessRule>,
+  skip: (rule: AccessRule) => boolean,
+): AccessRule | null {
   let best: AccessRule | null = null;
   for (const rule of rules) {
-    if (!ruleCovers(rule, path)) continue;
-    if (best === null || rule.folderPath.length > best.folderPath.length) best = rule;
+    if (skip(rule) || !ruleCovers(rule, path)) continue;
+    if (best === null || decidesBefore(rule, best)) best = rule;
   }
   return best;
+}
+
+const keepAll = () => false;
+
+/**
+ * The covering rule with the longest key, or null when none covers `path`.
+ * When a folder rule and a note rule share that key, the more private one
+ * decides, whatever order the rules come in: the safe answer to a pair that
+ * should never exist.
+ */
+export function nearestRule(path: string, rules: ReadonlyArray<AccessRule>): AccessRule | null {
+  return nearestOf(path, rules, keepAll);
 }
 
 /**
  * The level at `path`. **Nearest covering rule wins**, in either direction. No
  * covering rule means private, and so does an unfiled note: the absence of a
  * decision is a refusal, never a permission.
+ *
+ * `kind` says what is at `path`. A note (the default) is decided by every
+ * rule, so a folder rule on its own key counts. A folder ignores note rules,
+ * which never reach past their own note: a note rule on the folder's name says
+ * nothing about the folder.
  */
-export function resolveAccess(path: string | null, rules: ReadonlyArray<AccessRule>): Access {
+export function resolveAccess(
+  path: string | null,
+  rules: ReadonlyArray<AccessRule>,
+  kind: RuleKind = "file",
+): Access {
   if (path === null) return "private";
-  return nearestRule(path, rules)?.access ?? "private";
+  return nearestOf(path, rules, notForRow(kind))?.access ?? "private";
 }
 
 /** Whether agents may read at this level. */
@@ -71,23 +110,33 @@ export type AccessState = {
 };
 
 /**
+ * The rules that never decide a row of `kind`. A note rule reaches only its
+ * own note, so it says nothing about the folder of the same name.
+ */
+function notForRow(kind: RuleKind): (rule: AccessRule) => boolean {
+  return kind === "folder" ? (r) => r.kind === "file" : keepAll;
+}
+
+/**
  * The state to label a row with, folder or note.
  *
  * A note's own rule is a file rule and a folder's own rule is a folder rule, so
  * the key alone is not enough to find "the rule for this row": a folder rule on
  * `work/report` and a file rule on `work/report` are different rules about
- * different things. `kind` disambiguates.
+ * different things. `kind` disambiguates. The level is what the row resolves
+ * to, so a note with its own rule beside a more private folder rule on the same
+ * key shows the level it is sealed at, not the rule's.
  */
 export function accessStateOf(
   key: string,
   rules: ReadonlyArray<AccessRule>,
   kind: RuleKind = "folder",
 ): AccessState {
-  const own = rules.find((r) => r.folderPath === key && r.kind === kind);
-  if (own !== undefined) return { level: own.access, own: true, from: null };
-  const inherited = nearestRule(key, rules);
-  return inherited
-    ? { level: inherited.access, own: false, from: inherited.folderPath }
+  const own = rules.some((r) => r.folderPath === key && r.kind === kind);
+  const decides = nearestOf(key, rules, notForRow(kind));
+  if (own) return { level: decides?.access ?? "private", own: true, from: null };
+  return decides
+    ? { level: decides.access, own: false, from: decides.folderPath }
     : { level: "private", own: false, from: null };
 }
 
@@ -101,9 +150,10 @@ export function parentLevelOf(
   rules: ReadonlyArray<AccessRule>,
   kind: RuleKind = "folder",
 ): Access {
-  return resolveAccess(
-    key,
-    rules.filter((r) => !(r.folderPath === key && r.kind === kind)),
+  const skip = notForRow(kind);
+  return (
+    nearestOf(key, rules, (r) => skip(r) || (r.folderPath === key && r.kind === kind))?.access ??
+    "private"
   );
 }
 

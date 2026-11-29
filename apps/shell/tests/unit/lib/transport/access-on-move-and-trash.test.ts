@@ -5,8 +5,16 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApiClient } from "@/lib/api/client";
-import type { KdfParams } from "@/lib/api/types";
+import type { FolderSetting, KdfParams } from "@/lib/api/types";
 import { clientIdStore } from "@/lib/client-id";
+import {
+  adForVaultDoc,
+  decryptEnvelope,
+  deriveKek,
+  sharedKeyFor,
+  unwrapContentKey,
+} from "@/lib/crypto";
+import { decodeRules } from "@/lib/folders/vault-docs";
 import { createTestSessionStore } from "@/lib/session/store";
 import { createHttpTransport } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
@@ -49,6 +57,27 @@ describe("agent access through moves and the trash", () => {
   const rulePaths = async () =>
     (await transport.folders.settings.list()).map((r) => `${r.folder_path}:${r.access}`).sort();
 
+  /** The rules as sealed for bridges, under the current shared key. */
+  async function bridgeRules(): Promise<ReadonlyArray<FolderSetting>> {
+    const doc = server.docs.get("shared_rules");
+    if (!doc) throw new Error("no shared rules");
+    const door = server.wraps[0];
+    if (!door) throw new Error("the account has no door");
+    const kek = await deriveKek("correct horse battery staple", door.kdf_params);
+    const key = await unwrapContentKey(door.wrapped_key, kek, "ACRN-TEST-0001");
+    try {
+      return decodeRules(
+        decryptEnvelope(
+          doc.payload,
+          sharedKeyFor(key, server.sharedKeyVersion()),
+          adForVaultDoc("shared_rules", doc.version),
+        ),
+      );
+    } finally {
+      key.fill(0);
+    }
+  }
+
   describe("the trash", () => {
     it("clears a note's level, so a new note at the path cannot pick it up", async () => {
       const note = await transport.notes.createNote({ body: "x", path: "n" });
@@ -76,13 +105,26 @@ describe("agent access through moves and the trash", () => {
       const note = await transport.notes.createNote({ body: "x", path: "n" });
       await transport.folders.settings.set("n", "trusted", "file");
       await transport.notes.delete(note.note_id);
-      await transport.notes.createNote({ body: "y", path: "n" });
       await transport.folders.settings.set("n", "private", "file");
 
       await transport.notes.restore(note.note_id);
 
       expect(await rulePaths()).toEqual(["n:private"]);
       expect(server.notes.get(note.note_id)?.access).toBe("private");
+    });
+
+    it("a note restored under the next free name keeps its own level, not the path's", async () => {
+      const note = await transport.notes.createNote({ body: "x", path: "n" });
+      await transport.folders.settings.set("n", "trusted", "file");
+      await transport.notes.delete(note.note_id);
+      const fresh = await transport.notes.createNote({ body: "y", path: "n" });
+      await transport.folders.settings.set("n", "private", "file");
+
+      const restored = await transport.notes.restore(note.note_id);
+
+      expect(restored.path).toBe("n 2");
+      expect(await rulePaths()).toEqual(["n 2:trusted", "n:private"]);
+      expect(server.notes.get(fresh.note_id)?.access).toBe("private");
     });
 
     it("never opens a private note in a shared folder on its way out or back", async () => {
@@ -295,6 +337,181 @@ describe("agent access through moves and the trash", () => {
       expect(server.notes.get(b.note_id)).toMatchObject({ access: "private", seal_key: 0 });
     });
 
+    describe("a folder and a note of one name meeting on a restore", () => {
+      const bridgePaths = async () => (await bridgeRules()).map((r) => r.folder_path).sort();
+
+      it("a shared folder restored beside a private note of its name narrows to private", async () => {
+        const inner = await transport.notes.createNote({ body: "a", path: "x/a" });
+        await transport.folders.settings.set("x", "shared");
+        await transport.folders.dirs.delete("x");
+        const named = await transport.notes.createNote({ body: "n", path: "x" });
+
+        const restored = await transport.folders.dirs.restore("x");
+
+        expect(restored.narrowed).toEqual([{ path: "x", effect: "folder-now-private" }]);
+        expect(server.notes.get(named.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+        expect(server.notes.get(inner.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+        expect(await transport.folders.settings.list()).toEqual([
+          { folder_path: "x", access: "private", kind: "folder" },
+        ]);
+        expect(await bridgePaths()).toEqual([]);
+      });
+
+      it("a private note restored beside a shared folder of its name narrows the folder", async () => {
+        const named = await transport.notes.createNote({ body: "n", path: "x" });
+        await transport.notes.delete(named.note_id);
+        const inner = await transport.notes.createNote({ body: "a", path: "x/a" });
+        await transport.folders.settings.set("x", "shared");
+
+        const restored = await transport.notes.restore(named.note_id);
+
+        expect(restored.narrowed).toEqual([{ path: "x", effect: "folder-now-private" }]);
+        expect(server.notes.get(named.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+        expect(server.notes.get(inner.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+        expect(await transport.folders.settings.list()).toEqual([
+          { folder_path: "x", access: "private", kind: "folder" },
+        ]);
+        expect(await bridgePaths()).toEqual([]);
+      });
+
+      it("a private folder restored beside a shared note of its name keeps private, naming nothing inside", async () => {
+        await transport.folders.settings.set("p", "shared");
+        const inner = await transport.notes.createNote({ body: "a", path: "p/x/a" });
+        await transport.folders.settings.set("p/x", "private");
+        await transport.folders.dirs.delete("p/x");
+        const named = await transport.notes.createNote({ body: "n", path: "p/x" });
+        await transport.folders.settings.set("p/x", "shared", "file");
+
+        const restored = await transport.folders.dirs.restore("p/x");
+
+        expect(restored.narrowed).toEqual([{ path: "p/x", effect: "note-now-private" }]);
+        expect(server.notes.get(named.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+        expect(server.notes.get(inner.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+        expect(await rulePaths()).toEqual(["p/x:private", "p:shared"]);
+        expect(await bridgePaths()).toEqual(["p", "p/x"]);
+      });
+
+      it("a shared note restored beside a private folder of its name narrows, and says so", async () => {
+        await transport.folders.settings.set("p", "shared");
+        const named = await transport.notes.createNote({ body: "n", path: "p/x" });
+        await transport.folders.settings.set("p/x", "shared", "file");
+        await transport.notes.delete(named.note_id);
+        const inner = await transport.notes.createNote({ body: "a", path: "p/x/a" });
+        await transport.folders.settings.set("p/x", "private");
+
+        const restored = await transport.notes.restore(named.note_id);
+
+        expect(restored.narrowed).toEqual([{ path: "p/x", effect: "note-now-private" }]);
+        expect(server.notes.get(named.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+        expect(server.notes.get(inner.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+        expect(await rulePaths()).toEqual(["p/x:private", "p:shared"]);
+      });
+
+      it("narrows nothing when both are private", async () => {
+        const named = await transport.notes.createNote({ body: "n", path: "x" });
+        await transport.notes.delete(named.note_id);
+        await transport.notes.createNote({ body: "a", path: "x/a" });
+        await transport.folders.settings.set("x", "private");
+
+        const restored = await transport.notes.restore(named.note_id);
+
+        expect(restored.narrowed ?? []).toEqual([]);
+        expect(await rulePaths()).toEqual(["x:private"]);
+      });
+
+      it("a shared folder restored beside a trusted note of its name keeps shared, and the note narrows", async () => {
+        await transport.folders.settings.set("p", "trusted");
+        const inner = await transport.notes.createNote({ body: "a", path: "p/x/a" });
+        await transport.folders.settings.set("p/x", "shared");
+        await transport.folders.dirs.delete("p/x");
+        const named = await transport.notes.createNote({ body: "n", path: "p/x" });
+        await transport.folders.settings.set("p/x", "trusted", "file");
+
+        const restored = await transport.folders.dirs.restore("p/x");
+
+        expect(restored.narrowed).toEqual([{ path: "p/x", effect: "note-now-shared" }]);
+        expect(server.notes.get(named.note_id)).toMatchObject({ access: "shared" });
+        expect(server.notes.get(inner.note_id)).toMatchObject({ access: "shared" });
+        expect(await transport.folders.settings.list()).toContainEqual({
+          folder_path: "p/x",
+          access: "shared",
+          kind: "folder",
+        });
+        expect(await rulePaths()).toEqual(["p/x:shared", "p:trusted"]);
+        expect(await bridgePaths()).toEqual(["p", "p/x"]);
+      });
+
+      for (const own of [false, true]) {
+        it(`a trusted folder restored beside a live shared note of its name narrows to shared (own rule: ${own})`, async () => {
+          await transport.folders.settings.set("p", "shared");
+          const inner = await transport.notes.createNote({ body: "a", path: "p/x/a" });
+          await transport.folders.settings.set("p/x", "trusted");
+          await transport.folders.dirs.delete("p/x");
+          const named = await transport.notes.createNote({ body: "n", path: "p/x" });
+          if (own) await transport.folders.settings.set("p/x", "shared", "file");
+
+          const restored = await transport.folders.dirs.restore("p/x");
+
+          expect(restored.narrowed).toEqual([{ path: "p/x", effect: "folder-now-shared" }]);
+          expect(server.notes.get(named.note_id)).toMatchObject({ access: "shared" });
+          expect(server.notes.get(inner.note_id)).toMatchObject({ access: "shared" });
+          expect(await rulePaths()).toEqual(["p/x:shared", "p:shared"]);
+          expect(await bridgePaths()).toEqual(["p", "p/x"]);
+        });
+      }
+
+      it("a shared note restored beside a trusted folder of its name narrows the folder", async () => {
+        await transport.folders.settings.set("p", "shared");
+        const named = await transport.notes.createNote({ body: "n", path: "p/x" });
+        await transport.notes.delete(named.note_id);
+        const inner = await transport.notes.createNote({ body: "a", path: "p/x/a" });
+        await transport.folders.settings.set("p/x", "trusted");
+
+        const restored = await transport.notes.restore(named.note_id);
+
+        expect(restored.narrowed).toEqual([{ path: "p/x", effect: "folder-now-shared" }]);
+        expect(server.notes.get(named.note_id)).toMatchObject({ access: "shared" });
+        expect(server.notes.get(inner.note_id)).toMatchObject({ access: "shared" });
+        expect(await rulePaths()).toEqual(["p/x:shared", "p:shared"]);
+      });
+
+      it("a live shared note made inside a trusted folder while it was trashed stays shared", async () => {
+        await transport.folders.settings.set("p", "shared");
+        const inner = await transport.notes.createNote({ body: "a", path: "p/x/a" });
+        await transport.folders.settings.set("p/x", "trusted");
+        await transport.folders.dirs.delete("p/x");
+        const made = await transport.notes.createNote({ body: "new", path: "p/x/new" });
+        expect(server.notes.get(made.note_id)).toMatchObject({ access: "shared" });
+
+        const restored = await transport.folders.dirs.restore("p/x");
+
+        expect(restored.narrowed ?? []).toEqual([]);
+        expect(server.notes.get(inner.note_id)).toMatchObject({ access: "trusted" });
+        expect(server.notes.get(made.note_id)).toMatchObject({ access: "shared" });
+        expect(await rulePaths()).toEqual(["p/x/new:shared", "p/x:trusted", "p:shared"]);
+      });
+
+      it("narrows nothing when both are open at the same level", async () => {
+        await transport.folders.settings.set("p", "trusted");
+        await transport.folders.settings.set("p/x", "shared");
+        await transport.folders.dirs.delete("p/x");
+        const named = await transport.notes.createNote({ body: "n", path: "p/x" });
+        await transport.folders.settings.set("p/x", "shared", "file");
+
+        const restored = await transport.folders.dirs.restore("p/x");
+
+        expect(restored.narrowed ?? []).toEqual([]);
+        expect(server.notes.get(named.note_id)).toMatchObject({ access: "shared" });
+        // The folder keeps its own shared level, not its trusted parent's.
+        expect(await transport.folders.settings.list()).toContainEqual({
+          folder_path: "p/x",
+          access: "shared",
+          kind: "folder",
+        });
+        expect(await rulePaths()).toEqual(["p/x:shared", "p:trusted"]);
+      });
+    });
+
     it("a folder made again at the path does not get the trashed one's level", async () => {
       await transport.folders.dirs.create("work");
       await transport.folders.settings.set("work", "shared");
@@ -381,6 +598,20 @@ describe("agent access through moves and the trash", () => {
       expect(wasPrivate.size).toBeGreaterThan(0);
       expect(ids.length).toBeGreaterThan(0);
     });
+
+    // The folder rule on a note's own path decides the note when it is sealed,
+    // so a move reads its level the same way.
+    it("keeps a note at a private folder's own path private when it moves", async () => {
+      await transport.folders.settings.set("open", "shared");
+      await transport.folders.settings.set("top", "trusted");
+      await transport.folders.settings.set("top/shut", "private");
+      const note = await transport.notes.createNote({ body: "x", path: "top/shut" });
+      expect(server.notes.get(note.note_id)?.access).toBe("private");
+
+      await transport.notes.updateMetadata(note.note_id, { path: "open/moved" });
+
+      expect(server.notes.get(note.note_id)?.access).toBe("private");
+    });
   });
 
   describe("taking a note out of its folder", () => {
@@ -464,6 +695,42 @@ describe("agent access through moves and the trash", () => {
       await transport.folders.dirs.move("diary", "open/diary");
 
       expect(server.notes.get(note.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+    });
+
+    it("a folder moved beside its same-named shared note narrows the note to private", async () => {
+      await transport.folders.settings.set("open", "shared");
+      const named = await transport.notes.createNote({ body: "x", path: "x" });
+      await transport.folders.settings.set("x", "shared", "file");
+      const inner = await transport.notes.createNote({ body: "y", path: "x/a" });
+      const deep = await transport.notes.createNote({ body: "z", path: "x/sub/b" });
+
+      await transport.folders.dirs.move("x", "open/x");
+
+      expect(server.notes.get(named.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+      expect(server.notes.get(inner.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+      expect(server.notes.get(deep.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+      expect(await transport.folders.settings.list()).toEqual(
+        expect.arrayContaining([{ folder_path: "open/x", access: "private", kind: "folder" }]),
+      );
+      expect(await rulePaths()).toEqual(["open/x:private", "open:shared"]);
+      // Bridges learn no name inside the folder.
+      expect((await bridgeRules()).map((r) => r.folder_path).sort()).toEqual(["open", "open/x"]);
+    });
+
+    it("a folder moved beside its same-named private note stays private under one rule", async () => {
+      await transport.folders.settings.set("open", "shared");
+      const named = await transport.notes.createNote({ body: "x", path: "x" });
+      await transport.folders.settings.set("x", "private", "file");
+      const inner = await transport.notes.createNote({ body: "y", path: "x/a" });
+
+      await transport.folders.dirs.move("x", "open/x");
+
+      expect(server.notes.get(named.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+      expect(server.notes.get(inner.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+      expect(await transport.folders.settings.list()).toEqual(
+        expect.arrayContaining([{ folder_path: "open/x", access: "private", kind: "folder" }]),
+      );
+      expect(await rulePaths()).toEqual(["open/x:private", "open:shared"]);
     });
 
     it("a shared note moved into a private folder is taken back from agents", async () => {
