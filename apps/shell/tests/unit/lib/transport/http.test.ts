@@ -511,6 +511,12 @@ describe("HttpTransport", () => {
   });
 
   describe("an accept from a page another device has since saved past", () => {
+    // These guard the client side only: the transport surfaces the 409, sends
+    // one accept with no retry, and seals the proposal's text, not the page's
+    // cached body. The fake server compares body text, while the real server
+    // compares snapshot lineage; that server check is covered by the Rust test
+    // a_reseal_or_rename_is_not_an_edit_to_a_proposal_that_read_the_body in
+    // crates/superstow-server/tests/bridges.rs.
     /** A note this device opened and never reads again. */
     async function openHere(): Promise<string> {
       const target = await transport.notes.createNote({ body: "first text" });
@@ -572,6 +578,9 @@ describe("HttpTransport", () => {
       await transport.proposals.accept({ proposal: p, body: agentText } as never);
 
       expect((await other.notes.readBody(noteId, { fresh: true })).body).toBe(agentText);
+      const here = (await transport.notes.readBody(noteId, { fresh: true })).body;
+      expect(here).toBe(agentText);
+      expect(here).not.toBe("first text");
       other.lock();
       key.fill(0);
     });
