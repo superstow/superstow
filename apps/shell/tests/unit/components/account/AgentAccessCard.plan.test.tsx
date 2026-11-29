@@ -87,6 +87,36 @@ describe("AgentAccessCard by plan", () => {
     expect(notice).toHaveTextContent(/paid time has ended/);
   });
 
+  it("offers Shared and Trusted as the default level only with paid time", async () => {
+    summary = base;
+    render(() => <AgentAccessCard />);
+    await screen.findByRole("radiogroup", { name: "Default level for new notes" });
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Shared" })).toBeDisabled());
+    expect(screen.getByRole("radio", { name: "Trusted" })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: "Private" })).toBeEnabled();
+  });
+
+  it("lets a paid account pick Shared or Trusted", async () => {
+    summary = { ...base, plan: "paid", paid_through_at: "2099-01-01T00:00:00Z" };
+    render(() => <AgentAccessCard />);
+    await screen.findByRole("radiogroup", { name: "Default level for new notes" });
+    await screen.findByText(/their changes land straight away/);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByRole("radio", { name: "Trusted" })).toBeEnabled();
+    expect(screen.getByRole("radio", { name: "Shared" })).toBeEnabled();
+  });
+
+  it("says new notes are private once paid time ends on a shared default", async () => {
+    summary = { ...base, paid_through_at: "2020-01-01T00:00:00Z" };
+    await transport.folders.settings.setDefaultAccess("shared");
+    render(() => <AgentAccessCard />);
+    const notice = await screen.findByTestId("default-level-lapsed");
+    expect(notice).toHaveTextContent(/new notes are private/);
+    // Still the level they chose, so adding time brings it back.
+    expect(screen.getByRole("radio", { name: "Shared" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Private" })).toBeEnabled();
+  });
+
   it("does not lose the page when the rules fail to refresh after paid time ends", async () => {
     summary = { ...base, paid_through_at: "2020-01-01T00:00:00Z" };
     await transport.folders.settings.set("decisions", "trusted");

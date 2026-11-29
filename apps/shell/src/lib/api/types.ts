@@ -602,6 +602,17 @@ export type Access = "private" | "shared" | "trusted";
 export type RootProposals = "allow" | "block";
 
 /**
+ * The settings sealed beside the rules, in the person's copy and the bridges'.
+ * `defaultAccess` is the level this browser gives a note or folder it makes
+ * where no rule covers the place: a visible rule, stamped while the account has
+ * paid time. Private, the default, stamps nothing.
+ */
+export type RulesSettings = {
+  readonly rootProposals: RootProposals;
+  readonly defaultAccess: Access;
+};
+
+/**
  * One agent access rule.
  *
  * `folder_path` is the rule key whichever kind it is -- a folder path, or a

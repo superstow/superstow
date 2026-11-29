@@ -21,7 +21,7 @@ export async function createLinkedNote(link: Pick<Link, "target">): Promise<Note
   const refused = nameRefusal(displayNameFromPath(path) ?? path);
   if (refused) throw new LinkedNoteError(refused);
   try {
-    const made = await transport.notes.createNote({ body: "", path });
+    const made = await transport.notes.createNote({ body: "", path, stampDefault: true });
     refetchNotes();
     return made;
   } catch (err) {

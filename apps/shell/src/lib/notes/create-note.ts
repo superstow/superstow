@@ -27,6 +27,9 @@ export async function createEmptyNote(
   const created = await transport.notes.createNote({
     body: "",
     path: folder ? firstFreePath(`${folder}/untitled`, taken) : undefined,
+    // Where no rule covers it, it takes the default level for new notes. With no
+    // folder it has no place, and stays private like any unfiled note.
+    stampDefault: true,
   });
   refetchNotes();
   markNewNote(created.note_id);

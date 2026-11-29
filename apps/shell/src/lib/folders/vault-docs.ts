@@ -6,7 +6,14 @@
  * and back, refusing anything malformed rather than half-reading it.
  */
 
-import type { Access, Folder, FolderSetting, RootProposals, RuleKind } from "@/lib/api/types";
+import type {
+  Access,
+  Folder,
+  FolderSetting,
+  RootProposals,
+  RuleKind,
+  RulesSettings,
+} from "@/lib/api/types";
 import { isApprovalSecret } from "@/lib/bridge-approval";
 import { canonicalPublicKey } from "@/lib/crypto/bridge";
 
@@ -78,23 +85,33 @@ export function decodeFolders(bytes: Uint8Array): ReadonlyArray<Folder> {
   });
 }
 
-/** The rules and the root proposals setting, which travel in one document. */
-export type RulesDoc = {
-  readonly rules: ReadonlyArray<FolderSetting>;
-  readonly rootProposals: RootProposals;
+/** What a rules document without a setting means: proposals allowed at the
+ *  root, and nothing new shared by default. */
+export const DEFAULT_RULES_SETTINGS: RulesSettings = {
+  rootProposals: "allow",
+  defaultAccess: "private",
 };
 
-/** The rules, and the setting beside them: both copies of the rules carry it, the
- *  bridges' too, since a bridge decides where an agent may propose. */
+/** The rules and the settings beside them, which travel in one document. */
+export type RulesDoc = {
+  readonly rules: ReadonlyArray<FolderSetting>;
+  readonly settings: RulesSettings;
+};
+
+/** The rules, and the settings beside them: both copies of the rules carry them,
+ *  the bridges' too, since a bridge decides where an agent may propose. A setting
+ *  not given is written at its default. */
 export function encodeRules(
   rules: ReadonlyArray<FolderSetting>,
-  rootProposals: RootProposals = "allow",
+  settings: Partial<RulesSettings> = {},
 ): Uint8Array {
+  const { rootProposals, defaultAccess } = { ...DEFAULT_RULES_SETTINGS, ...settings };
   return encoder.encode(
     JSON.stringify({
       v: DOC_VERSION,
       rules: rules.map((r) => ({ folder_path: r.folder_path, kind: r.kind, access: r.access })),
       root_proposals: rootProposals,
+      default_access: defaultAccess,
     }),
   );
 }
@@ -119,16 +136,42 @@ export function decodeRules(bytes: Uint8Array): ReadonlyArray<FolderSetting> {
   return decodeRulesDoc(bytes).rules;
 }
 
-/** The rules and the setting beside them. A document from before the setting
- *  has none, which allows them. */
+/** One setting beside the rules: absent is its default, and a value this app
+ *  does not know is refused rather than read as any. */
+function readSetting<T extends string>(
+  raw: unknown,
+  known: ReadonlySet<string>,
+  fallback: T,
+  name: string,
+): T {
+  if (raw === undefined) return fallback;
+  if (typeof raw !== "string" || !known.has(raw)) {
+    throw new VaultDocError(`the rules document's ${name} setting is malformed`);
+  }
+  return raw as T;
+}
+
+/** The rules and the settings beside them. A document from before a setting has
+ *  none, which reads as its default. */
 export function decodeRulesDoc(bytes: Uint8Array): RulesDoc {
   const raw = readRaw(bytes, "rules");
   const rules = (raw.rules as ReadonlyArray<unknown>).map(readRule);
-  const root = raw.root_proposals;
-  if (root !== undefined && (typeof root !== "string" || !ROOT_PROPOSALS.has(root))) {
-    throw new VaultDocError("the rules document's root proposals setting is malformed");
-  }
-  return { rules, rootProposals: (root as RootProposals | undefined) ?? "allow" };
+  return { rules, settings: readSettings(raw.root_proposals, raw.default_access) };
+}
+
+function readSettings(root: unknown, level: unknown): RulesSettings {
+  const d = DEFAULT_RULES_SETTINGS;
+  return {
+    rootProposals: readSetting(root, ROOT_PROPOSALS, d.rootProposals, "root proposals"),
+    defaultAccess: readSetting(level, ACCESS, d.defaultAccess, "default level"),
+  };
+}
+
+/** The settings as this app keeps them elsewhere (this device's record), checked
+ *  the same way. */
+export function decodeRulesSettings(v: unknown): RulesSettings {
+  if (!isRecord(v)) throw new VaultDocError("the rules settings are malformed");
+  return readSettings(v.rootProposals, v.defaultAccess);
 }
 
 /** One bridge this account approved: its id, the key this page approved, and the

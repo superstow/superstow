@@ -101,6 +101,27 @@ describe("AgentAccessCard", () => {
     expect(screen.queryByText(/no level set/)).toBeNull();
   });
 
+  it("starts new notes private until the person picks a default level", async () => {
+    render(() => <AgentAccessCard />);
+    const group = await screen.findByRole("radiogroup", { name: "Default level for new notes" });
+    const priv = screen.getByRole("radio", { name: "Private" });
+    await waitFor(() => expect(priv).toBeChecked());
+    expect(group).toHaveAccessibleDescription(/only what you make from now on/);
+
+    fireEvent.click(screen.getByRole("radio", { name: "Shared" }));
+    await waitFor(async () =>
+      expect(await transport.folders.settings.defaultAccess()).toBe("shared"),
+    );
+    expect(screen.getByRole("radio", { name: "Shared" })).toBeChecked();
+  });
+
+  it("says accepted root proposals take the default level, not that they stay private", async () => {
+    render(() => <AgentAccessCard />);
+    const group = await screen.findByRole("radiogroup", { name: "Root proposals" });
+    expect(group).toHaveAccessibleDescription(/default level for new notes/);
+    expect(group).not.toHaveAccessibleDescription(/stay private/);
+  });
+
   it("does not list what has a level: the explorer shows that", async () => {
     await transport.folders.settings.set("captures", "shared");
     render(() => <AgentAccessCard />);

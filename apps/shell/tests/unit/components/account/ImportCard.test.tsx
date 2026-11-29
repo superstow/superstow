@@ -100,6 +100,33 @@ const manifestOf = (...paths: string[]) =>
     notes: paths.map((path, i) => ({ id: `existing-${i}`, path, refs: {} })),
   });
 
+describe("ImportCard and the default level for new notes", () => {
+  it("says how many notes and folders the default shares, before anything is sent", async () => {
+    await transport.folders.settings.setDefaultAccess("shared");
+    const { container } = render(() => <ImportCard />);
+    await toPreview(container, 3);
+    const line = await screen.findByTestId("import-default-level");
+    expect(line).toHaveTextContent(/3 notes/);
+    expect(line).toHaveTextContent(/shared with agents/i);
+  });
+
+  it("says nothing of sharing while the default is private", async () => {
+    const { container } = render(() => <ImportCard />);
+    await toPreview(container, 3);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByTestId("import-default-level")).toBeNull();
+  });
+
+  it("asks every note it makes to take the default", async () => {
+    const create = vi.spyOn(transport.notes, "createNote");
+    const { container } = render(() => <ImportCard />);
+    await toPreview(container, 2);
+    fireEvent.click(screen.getByRole("button", { name: /^Import 2 notes$/ }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+    for (const [input] of create.mock.calls) expect(input.stampDefault).toBe(true);
+  });
+});
+
 describe("ImportCard progress", () => {
   it("shows nothing until an import is running", async () => {
     const { container } = render(() => <ImportCard />);

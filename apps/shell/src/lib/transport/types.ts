@@ -93,6 +93,8 @@ export interface CreateNoteInput {
   readonly attempt?: CreateAttempt;
   /** Gives the create up: the request is aborted. Abandoned, it may still land. */
   readonly signal?: AbortSignal;
+  /** See `StampDefault`. */
+  readonly stampDefault?: true;
 }
 
 /** One create's tries: see `CreateNoteInput.attempt`. Written by the store. */
@@ -354,7 +356,7 @@ export interface LocalSealer {
 /** Folder markers: the tree, plus the trash lifecycle. */
 export interface FolderDirsGateway {
   list(opts?: { include_deleted?: boolean }): Promise<ReadonlyArray<Folder>>;
-  create(folderPath: string): Promise<Folder>;
+  create(folderPath: string, opts?: StampDefault): Promise<Folder>;
   delete(folderPath: string): Promise<void>;
   restore(folderPath: string): Promise<Folder>;
   /** The atomic cascading move; an occupied destination is a conflict. */
@@ -379,7 +381,29 @@ export interface FolderSettingsGateway {
   /** Whether an agent may propose a new note where no rule covers its path. */
   rootProposals(): Promise<RootProposals>;
   setRootProposals(value: RootProposals): Promise<void>;
+  /** The level a note or folder made where no rule covers it is given. */
+  defaultAccess(): Promise<Access>;
+  setDefaultAccess(value: Access): Promise<void>;
+  /** What the default would share of new notes at these paths, made in order:
+   *  the level it would give them (private while there is no paid time, or
+   *  while the plan cannot be read), and how many notes and folders. */
+  previewDefaultLevel(paths: ReadonlyArray<string>): Promise<DefaultLevelPreview>;
 }
+
+/** What the default level would share of an import. */
+export type DefaultLevelPreview = {
+  readonly level: Access;
+  readonly notes: number;
+  readonly folders: number;
+};
+
+/**
+ * Ask for the default level for new notes. Given on what the person makes (a
+ * note, a folder, an import), never on a copy or a folder made to move into:
+ * those hold what is already there. Where a rule covers the place, the default
+ * is private, or there is no paid time, nothing is stamped.
+ */
+export type StampDefault = { readonly stampDefault?: true };
 
 export interface FoldersGateway {
   readonly dirs: FolderDirsGateway;

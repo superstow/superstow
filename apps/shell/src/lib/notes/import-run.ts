@@ -156,6 +156,8 @@ export async function startImport(
             path,
             frontmatter,
             imported: true,
+            // Where nothing covers it, a note takes the default level for new notes.
+            stampDefault: true,
             attempt,
             signal: cancel.signal,
           }),

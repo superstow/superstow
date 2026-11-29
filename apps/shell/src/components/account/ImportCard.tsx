@@ -1,5 +1,15 @@
-import { createEffect, createMemo, createSignal, createUniqueId, For, on, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createResource,
+  createSignal,
+  createUniqueId,
+  For,
+  on,
+  Show,
+} from "solid-js";
 import { Button } from "@/components/primitives/Button";
+import { ACCESS_LEVELS } from "@/lib/folders/access-levels";
 import {
   activeImport,
   clearFinishedImport,
@@ -446,6 +456,12 @@ function PreviewState(props: {
     return new Set(props.plan.notes.filter((n) => ids.has(n.sourcePath)).map((n) => n.sourcePath));
   });
   const toCreate = () => props.plan.notes.length - present().size;
+  // What the default level for new notes shares of the notes this run makes, in
+  // the order it makes them. Not known, or nothing: no line.
+  const [shares] = createResource(
+    () => props.plan.notes.filter((n) => !present().has(n.sourcePath)).map((n) => n.path),
+    (paths) => transport.folders.settings.previewDefaultLevel(paths).catch(() => null),
+  );
   const refTargets = (note: ImportPlan["notes"][number]) => frontmatterLinks(note.frontmatter);
 
   return (
@@ -503,6 +519,21 @@ function PreviewState(props: {
           </For>
         </div>
       </div>
+
+      <Show when={shares.latest}>
+        {(s) => (
+          <Show when={s().notes > 0}>
+            <p class="m-0 font-sans text-ui text-fg-secondary" data-testid="import-default-level">
+              Your default level for new notes is{" "}
+              {ACCESS_LEVELS.find((l) => l.access === s().level)?.label ?? s().level}, so{" "}
+              {countOf(s().notes, "note")}
+              <Show when={s().folders > 0}> and {countOf(s().folders, "folder")}</Show> will be
+              shared with agents. Change it under Agent access before you import to keep them
+              private.
+            </p>
+          </Show>
+        )}
+      </Show>
 
       <NoticeList
         title="Not imported"
@@ -814,4 +845,9 @@ function FailureList(props: { failures: ReadonlyArray<ImportFailure> }) {
       </Show>
     </div>
   );
+}
+
+/** "1 note", "3 notes". */
+function countOf(n: number, noun: string): string {
+  return `${formatCount(n)} ${noun}${n === 1 ? "" : "s"}`;
 }

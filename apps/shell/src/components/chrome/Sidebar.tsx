@@ -487,7 +487,9 @@ export function Sidebar(props: Props) {
       return;
     }
     try {
-      await transport.folders.dirs.create(full);
+      // Made by hand: where no rule covers it, it takes the default level. A
+      // copy, or a folder made to move into, holds what is already there.
+      await transport.folders.dirs.create(full, { stampDefault: true });
       void refetchFolders();
     } catch (err) {
       setMutationError(messageFor(err, "Couldn't create folder."));

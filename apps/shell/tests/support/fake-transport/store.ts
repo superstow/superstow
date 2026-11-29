@@ -101,6 +101,8 @@ export type Store = {
   folderSettings: Map<string, FakeFolderSetting>;
   /** Whether agents may propose where no rule covers the path. */
   rootProposals: import("@/lib/api/types").RootProposals;
+  /** The level new notes are given where no rule covers them. */
+  defaultAccess: import("@/lib/api/types").Access;
   pairings: Map<string, FakePairing>;
   sessions: Map<string, import("@/lib/api/types").Session>;
   drafts: Map<
@@ -130,6 +132,7 @@ function freshStore(): Store {
     folders: new Map(),
     folderSettings: new Map(),
     rootProposals: "allow",
+    defaultAccess: "private",
     pairings: new Map(),
     sessions: new Map(),
     drafts: new Map(),

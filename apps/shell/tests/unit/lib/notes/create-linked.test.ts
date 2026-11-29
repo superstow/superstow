@@ -29,7 +29,8 @@ describe("createLinkedNote", () => {
 
   it("makes a note at the path a link gives", async () => {
     const made = await createLinkedNote({ target: "work/Plan" });
-    expect(createNote).toHaveBeenCalledWith({ body: "", path: "work/Plan" });
+    // A note the person makes: where no rule covers it, it takes the default level.
+    expect(createNote).toHaveBeenCalledWith({ body: "", path: "work/Plan", stampDefault: true });
     expect(made.path).toBe("work/Plan");
   });
 });
