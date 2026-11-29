@@ -153,12 +153,35 @@ fn open_browser(url: &str) -> bool {
 /// SSH) `xdg-open` can start and exit having opened nothing, so the link is shown
 /// as well, to a terminal only. An agent's MCP client keeps this process's stderr
 /// in its logs, and the approval secret in the link goes in no log: there the
-/// person is sent to a terminal for it.
-fn show_approval(url: &str, code: &str, typed: &str) {
+/// person is sent to a terminal for it. `connect` with no terminal is most often
+/// an agent running it for the person, so it is not told to run `connect`.
+fn show_approval(url: &str, code: &str, typed: &str, connecting: bool) {
     let to_terminal = std::io::stderr().is_terminal();
-    for line in approval_lines(url, code, typed, to_terminal) {
+    let lines = if connecting && !to_terminal {
+        connect_log_lines(url, code)
+    } else {
+        approval_lines(url, code, typed, to_terminal)
+    };
+    for line in lines {
         eprintln!("{line}");
     }
+}
+
+/// What `connect` says when its output is not a terminal: the short code, and the
+/// page's address up to the `#`, so whoever reads it can name the page without
+/// holding the secret that comes after.
+fn connect_log_lines(url: &str, code: &str) -> Vec<String> {
+    let page = url.split_once('#').map_or(url, |(page, _)| page);
+    vec![
+        format!(
+            "The short code: {code}. Type its last five characters on the page that opened to confirm."
+        ),
+        format!("The approval page: {page}"),
+        "This output is not a terminal, so the full address is not shown here. Send the person \
+         to that page in the browser window that opened, or have them run \
+         `superstow-bridge connect` in their own terminal, where the full address is shown."
+            .into(),
+    ]
 }
 
 fn approval_lines(url: &str, code: &str, typed: &str, to_terminal: bool) -> Vec<String> {
@@ -316,7 +339,12 @@ impl Live {
         self.save()?;
         let url = self.approval_url(&fingerprint, &secret);
         self.browser_opened = (self.open)(&url);
-        show_approval(&url, &fingerprint, &approval_code(&fingerprint, &secret));
+        show_approval(
+            &url,
+            &fingerprint,
+            &approval_code(&fingerprint, &secret),
+            self.connecting,
+        );
         // The code stays out of the tool result: the agent, its provider and
         // anything steering it would see it, and anyone holding it can
         // approve this bridge onto their own account.
@@ -378,7 +406,7 @@ impl Live {
     /// to show the address on.
     fn show_pending(&self) -> Result<(), String> {
         if let Some((url, code, typed)) = self.pending_approval()? {
-            show_approval(&url, &code, &typed);
+            show_approval(&url, &code, &typed, self.connecting);
         }
         Ok(())
     }
