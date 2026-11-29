@@ -21,6 +21,8 @@ export function SettingsCard(props: {
   /** Right of the title: a button or link that acts on the whole card. */
   readonly actions?: JSX.Element;
   readonly id?: string;
+  /** Added to the card's own classes, for a card's place on the page. */
+  readonly class?: string;
   readonly "data-testid"?: string;
   readonly children?: JSX.Element;
 }) {
@@ -28,7 +30,12 @@ export function SettingsCard(props: {
   const actions = children(() => props.actions);
   const content = children(() => props.children);
   return (
-    <Card elevation="flat" class="gap-5" id={props.id} data-testid={props["data-testid"]}>
+    <Card
+      elevation="flat"
+      class={props.class ? `gap-5 ${props.class}` : "gap-5"}
+      id={props.id}
+      data-testid={props["data-testid"]}
+    >
       {/* The description runs under the title row, not beside the actions,
           so it spans the card like the content below it. */}
       <div class="flex flex-col gap-1 min-w-0">

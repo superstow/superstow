@@ -33,6 +33,12 @@ keep running.
 2. The first time the agent uses superstow, the bridge opens your browser on
    **Approve a bridge** and prints a ten-character code. Check that the code on
    the page is the one the bridge printed, then approve.
+
+   If an agent runs `superstow-bridge connect` for you, it sees the short code
+   and the page's address, but not the full approval address: that is shown
+   only in a terminal, because whoever holds it can approve the bridge onto
+   their own account. Approve in the browser window that opened, or run
+   `superstow-bridge connect` in your own terminal to see the full address.
 3. Ask the agent again. It can now read what you shared.
 
 Until the npm package is published, build it from source instead:
