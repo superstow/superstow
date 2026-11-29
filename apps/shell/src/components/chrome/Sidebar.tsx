@@ -99,12 +99,21 @@ import {
   getExpandedFolders,
 } from "@/lib/theme";
 import { ApiErrorResponse, transport } from "@/lib/transport";
+import { createArmedAction } from "@/lib/ui/armed-action";
 import { heldLatest, loadedLatest } from "@/lib/ui/held-latest";
 import { isMenuKey } from "@/lib/ui/workspace-layout";
 import { DeleteFolderDialog } from "./DeleteFolderDialog";
 import { DeleteNoteDialog } from "./DeleteNoteDialog";
 import { MoveToDialog } from "./MoveToDialog";
 import { ShareFolderDialog } from "./ShareFolderDialog";
+
+/** The armed-action key for "Empty trash"; a bin row's key is `trashItemKey`. */
+const EMPTY_TRASH_KEY = "empty-trash";
+
+/** One key per bin row. A folder and a note can share a path, so the kind leads. */
+function trashItemKey(item: TrashItem): string {
+  return item.kind === "folder" ? `folder:${item.path}` : `note:${item.note_id}`;
+}
 
 type Props = {
   /** Lock-the-vault handler forwarded from the route. */
@@ -1151,6 +1160,31 @@ export function Sidebar(props: Props) {
     }
   }
 
+  // Deleting for good takes a second click: the first arms the button, and
+  // Escape, the pointer or focus leaving, or a few seconds disarm it. One
+  // target is armed at a time, a bin row or the whole bin, and every purge
+  // button waits while one runs. The purges report their own failures
+  // (setMutationError), so the helper's message never shows.
+  const purge = createArmedAction(async (key) => {
+    if (key === EMPTY_TRASH_KEY) return emptyTrash();
+    const item = folderTree().trash.find((t) => trashItemKey(t) === key);
+    if (item?.kind === "folder") return purgeTrashFolder(item.path);
+    if (item) return purgeTrashNote(item.note_id);
+  }, "Delete failed.");
+  const purging = () => purge.pendingId() !== null;
+  // Spread on a purge button, so each way of moving away disarms only it. The
+  // keydown listens on the button itself (not delegated), so the Escape that
+  // disarms stops there and does not also close a drawer or clear a selection.
+  const disarmOn = (key: string) => ({
+    "on:keydown": (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || purge.armedId() !== key) return;
+      e.stopPropagation();
+      purge.disarm(key);
+    },
+    onMouseLeave: () => purge.disarm(key),
+    onBlur: () => purge.disarm(key),
+  });
+
   function menuItemsFor(target: MenuTarget, anchor: { x: number; y: number }): ContextMenuItem[] {
     if (target.kind === "folder") {
       const folderPath = target.folderPath;
@@ -1335,6 +1369,9 @@ export function Sidebar(props: Props) {
       <For each={items}>
         {(item) => {
           const isFolder = item.kind === "folder";
+          const name = isFolder ? item.path : item.name;
+          const key = trashItemKey(item);
+          const armed = () => purge.armedId() === key;
           return (
             <div class="group flex items-center gap-1 px-2 py-1">
               <span
@@ -1345,15 +1382,13 @@ export function Sidebar(props: Props) {
                 }}
                 aria-hidden="true"
               />
-              <span class="flex-1 truncate font-sans text-caption text-fg">
-                {isFolder ? item.path : item.name}
-              </span>
+              <span class="flex-1 truncate font-sans text-caption text-fg">{name}</span>
               <div class="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-fast">
                 <button
                   type="button"
                   class="inline-flex p-[3px] rounded-sm border-none bg-transparent text-fg-tertiary hover:text-fg focus-ring"
                   title="Restore"
-                  aria-label={`Restore ${isFolder ? item.path : item.name}`}
+                  aria-label={`Restore ${name}`}
                   onClick={() =>
                     isFolder
                       ? void restoreTrashFolder(item.path)
@@ -1365,13 +1400,24 @@ export function Sidebar(props: Props) {
                 <button
                   type="button"
                   class="inline-flex p-[3px] rounded-sm border-none bg-transparent text-danger hover:text-danger focus-ring"
-                  title="Delete permanently"
-                  aria-label={`Delete ${isFolder ? item.path : item.name} permanently`}
-                  onClick={() =>
-                    isFolder ? void purgeTrashFolder(item.path) : void purgeTrashNote(item.note_id)
+                  title={armed() ? "Click again to delete permanently" : "Delete permanently"}
+                  aria-label={
+                    armed()
+                      ? `Click again to delete ${name} permanently`
+                      : `Delete ${name} permanently`
                   }
+                  disabled={purging()}
+                  onClick={() => purge.click(key)}
+                  {...disarmOn(key)}
                 >
-                  <span class="i-iconoir-trash icon-xs" aria-hidden="true" />
+                  <Show
+                    when={armed()}
+                    fallback={<span class="i-iconoir-trash icon-xs" aria-hidden="true" />}
+                  >
+                    <span class="px-0.5 font-sans text-caption whitespace-nowrap">
+                      Click again to delete
+                    </span>
+                  </Show>
                 </button>
               </div>
             </div>
@@ -1463,8 +1509,8 @@ export function Sidebar(props: Props) {
             fallback={
               /* ── Trash bin ── */
               <div class="flex flex-col gap-2 px-3 py-1">
-                <div class="flex items-center justify-between">
-                  <div class="flex items-center gap-2">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex min-w-0 items-center gap-2">
                     <button
                       type="button"
                       class="inline-flex p-[3px] rounded-sm border-none bg-transparent text-fg-tertiary hover:text-fg focus-ring"
@@ -1475,17 +1521,23 @@ export function Sidebar(props: Props) {
                       <span class="i-iconoir-arrow-left icon-sm" aria-hidden="true" />
                     </button>
                     <span class="font-sans text-sm font-medium text-fg">Trash</span>
-                    <span class="font-mono text-caption text-fg-tertiary tabular-nums">
+                    <span class="truncate font-mono text-caption text-fg-tertiary tabular-nums">
                       {trashCount()} {trashCount() === 1 ? "item" : "items"}
                     </span>
                   </div>
                   <Show when={trashCount() > 0}>
                     <button
                       type="button"
-                      class="font-sans text-caption text-danger hover:text-danger bg-transparent border-none cursor-pointer focus-ring"
-                      onClick={() => void emptyTrash()}
+                      class="font-sans text-caption text-danger hover:text-danger bg-transparent border-none cursor-pointer whitespace-nowrap focus-ring"
+                      disabled={purging()}
+                      onClick={() => purge.click(EMPTY_TRASH_KEY)}
+                      {...disarmOn(EMPTY_TRASH_KEY)}
                     >
-                      Empty trash
+                      {purge.pendingId() === EMPTY_TRASH_KEY
+                        ? "Emptying…"
+                        : purge.armedId() === EMPTY_TRASH_KEY
+                          ? "Click again to empty trash"
+                          : "Empty trash"}
                     </button>
                   </Show>
                 </div>
