@@ -1053,6 +1053,50 @@ describe("Sidebar", () => {
     vi.restoreAllMocks();
   });
 
+  it("says which one gave way when a restored folder meets a private note of its name", async () => {
+    await transport.folders.dirs.delete("decisions");
+    // The real transport narrows the folder; the fake one restores plainly.
+    const restore = transport.folders.dirs.restore;
+    vi.spyOn(transport.folders.dirs, "restore").mockImplementation(async (path) => ({
+      ...(await restore(path)),
+      narrowed: [{ path: "decisions", effect: "folder-now-private" }],
+    }));
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByTestId("trash-toggle")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    fireEvent.click(screen.getByTestId("trash-toggle"));
+    fireEvent.click(await screen.findByRole("button", { name: /Restore decisions/i }));
+
+    expect(await screen.findByTestId("toast")).toHaveTextContent(
+      'The folder "decisions" is now private, because the note "decisions" is private. Rename one of them to share the folder again.',
+    );
+    vi.restoreAllMocks();
+  });
+
+  it("says which one gave way when a restored note meets a private folder of its name", async () => {
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    await transport.notes.delete("note-002");
+    const restore = transport.notes.restore;
+    vi.spyOn(transport.notes, "restore").mockImplementation(async (id) => ({
+      ...(await restore(id)),
+      narrowed: [{ path: "decisions/mock-layer", effect: "note-now-private" }],
+    }));
+    refetchNotes();
+
+    fireEvent.click(await screen.findByTestId("trash-toggle"));
+    fireEvent.click(await screen.findByRole("button", { name: /Restore mock-layer/i }));
+
+    expect(await screen.findByTestId("toast")).toHaveTextContent(
+      'The note "mock-layer" is now private, because the folder "mock-layer" kept its private level in "decisions". Rename one of them to share the note again.',
+    );
+    vi.restoreAllMocks();
+  });
+
   it("says nothing when a restore has nothing to hold", async () => {
     renderAt("/welcome", () => <Sidebar />);
     await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {

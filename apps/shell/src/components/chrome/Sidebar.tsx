@@ -36,6 +36,7 @@ import {
   type MoveEffect,
   planFolderMoveRules,
   planNoteMoveRules,
+  type SamePathNarrowing,
 } from "@/lib/folders/plan";
 import {
   createFolderSettingsStore,
@@ -1057,6 +1058,12 @@ export function Sidebar(props: Props) {
     });
   }
 
+  // A folder and a note of one name that a restore made private together:
+  // say which one gave way, and how to share it again.
+  function announceNarrowed(narrowed: ReadonlyArray<SamePathNarrowing> = []) {
+    for (const { path, effect } of narrowed) announceMove(effect, path, parentFolder(path));
+  }
+
   async function restoreTrashNote(noteId: string) {
     setMutationError(null);
     try {
@@ -1079,6 +1086,7 @@ export function Sidebar(props: Props) {
         });
       }
       if (finalPath) await announceRestore(rulesBefore, finalPath);
+      announceNarrowed(restored.narrowed);
     } catch (err) {
       setMutationError(messageFor(err, "Restore failed."));
     }
@@ -1099,10 +1107,11 @@ export function Sidebar(props: Props) {
     setMutationError(null);
     try {
       const rulesBefore = await transport.folders.settings.list();
-      await transport.folders.dirs.restore(folderPath);
+      const restored = await transport.folders.dirs.restore(folderPath);
       refetchNotes();
       void refetchFolders();
       await announceRestore(rulesBefore, folderPath);
+      announceNarrowed(restored.narrowed);
     } catch (err) {
       setMutationError(messageFor(err, "Restore failed."));
     }

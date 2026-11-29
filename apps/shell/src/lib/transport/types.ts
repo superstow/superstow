@@ -34,7 +34,15 @@ import type {
   RuleKind,
   Session,
 } from "@/lib/api/types";
+import type { SamePathNarrowing } from "@/lib/folders/plan";
 import type { EnvelopeErrorCode } from "./errors";
+
+/**
+ * What a restore brought back. Where a folder and a note of one name meet on
+ * it and one of them is private, both end up private under one rule, and
+ * `narrowed` says which of them gave way, so the screen can say so.
+ */
+export type Restored<T> = T & { readonly narrowed?: ReadonlyArray<SamePathNarrowing> };
 
 /**
  * What `unlock` accepts: a passphrase, plus, on the web, the account id and
@@ -154,7 +162,7 @@ export interface NotesGateway {
   /** Bring a note back from the trash, at its path, or with `unfile` at its
    *  name at the top level. A path another live note took meanwhile, compared
    *  ignoring case, gives the next free name: the result says where it went. */
-  restore(noteId: string, opts?: { readonly unfile?: boolean }): Promise<NoteMetadata>;
+  restore(noteId: string, opts?: { readonly unfile?: boolean }): Promise<Restored<NoteMetadata>>;
   delete(noteId: string): Promise<void>;
   /** Keep a note a bridge filed outside a trusted folder where it is, at the
    *  level its folder gives it, and stop flagging it. */
@@ -355,7 +363,7 @@ export interface FolderDirsGateway {
   list(opts?: { include_deleted?: boolean }): Promise<ReadonlyArray<Folder>>;
   create(folderPath: string): Promise<Folder>;
   delete(folderPath: string): Promise<void>;
-  restore(folderPath: string): Promise<Folder>;
+  restore(folderPath: string): Promise<Restored<Folder>>;
   /** The atomic cascading move; an occupied destination is a conflict. */
   move(from: string, to: string): Promise<Folder>;
   /** File every live note with no folder into this folder, in one change. */

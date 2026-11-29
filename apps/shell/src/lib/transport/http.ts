@@ -71,6 +71,7 @@ import {
   planFolderTrash,
   planNoteMoveRules,
   planNotesRestore,
+  type SamePathNarrowing,
   setRule,
 } from "@/lib/folders/plan";
 import { rulesFrom } from "@/lib/folders/sharing";
@@ -129,6 +130,7 @@ import type {
   PairingsGateway,
   PatchBodyInput,
   ProposalBodyResult,
+  Restored,
   SearchResult,
   Transport,
   UnlockSecret,
@@ -270,7 +272,11 @@ function restoreNoteEdits(
   noteIds: ReadonlyArray<string>,
   rules: ReadonlyArray<FolderSetting>,
   at: ReadonlyMap<string, string> = new Map(),
-): { readonly notes: ReadonlyArray<NoteEdit>; readonly rules: ReadonlyArray<FolderSetting> } {
+): {
+  readonly notes: ReadonlyArray<NoteEdit>;
+  readonly rules: ReadonlyArray<FolderSetting>;
+  readonly narrowed: ReadonlyArray<SamePathNarrowing>;
+} {
   const live = planNotes(s);
   const wantedOf = new Map<string, string | null>();
   for (const noteId of noteIds) {
@@ -311,7 +317,15 @@ function restoreNoteEdits(
     const { trashed_access: _kept, ...kept } = current.meta;
     return { noteId, trashed: false, meta: moves ? patchMeta(kept, { path }) : kept };
   });
-  return { notes, rules: planNotesRestore(rules, planNotes(s), restoring) };
+  return { notes, ...planNotesRestore(rules, planNotes(s), restoring) };
+}
+
+/** A restore's result, naming what gave way only when something did. */
+function restored<T extends object>(
+  value: T,
+  narrowed: ReadonlyArray<SamePathNarrowing>,
+): Restored<T> {
+  return { ...value, ...(narrowed.length > 0 ? { narrowed } : {}) };
 }
 
 function patchMeta(current: NoteMeta, patch: Record<string, unknown>): NoteMeta {
@@ -1113,8 +1127,13 @@ export function createHttpTransport({
       return wrote;
     },
 
-    async restore(noteId: string, opts?: { readonly unfile?: boolean }): Promise<NoteMetadata> {
+    async restore(
+      noteId: string,
+      opts?: { readonly unfile?: boolean },
+    ): Promise<Restored<NoteMetadata>> {
       const track: MoveTrack = { move: null };
+      // Set by the planning that was written: a mutate can plan more than once.
+      let narrowed: ReadonlyArray<SamePathNarrowing> = [];
       await vault.mutate((s) => {
         const current = s.notes.get(noteId);
         if (!current?.record.deleted_at) {
@@ -1122,14 +1141,16 @@ export function createHttpTransport({
         }
         const path = current.meta.path;
         const at = new Map(opts?.unfile && path !== null ? [[noteId, leafName(path)]] : []);
-        const { notes, rules } = restoreNoteEdits(s, [noteId], s.rules, at);
+        const plan = restoreNoteEdits(s, [noteId], s.rules, at);
+        const { notes, rules } = plan;
+        narrowed = plan.narrowed;
         return {
           notes: withLinkRewrites(s, notes, rules, track),
           ...(rules !== s.rules ? { rules } : {}),
         };
       });
       await relinkTexts(track);
-      return written(noteId);
+      return restored(written(noteId), narrowed);
     },
 
     async delete(noteId: string): Promise<void> {
@@ -1981,12 +2002,16 @@ export function createHttpTransport({
           { fresh: true },
         );
       },
-      async restore(folderPath: string): Promise<Folder> {
+      async restore(folderPath: string): Promise<Restored<Folder>> {
         const track: MoveTrack = { move: null };
+        // Set by the planning that was written: a mutate can plan more than once.
+        let narrowed: ReadonlyArray<SamePathNarrowing> = [];
         await vault.mutate(
           (s) => {
             const plan = planFolderRestore(planNotes(s), s.folders, s.rules, folderPath);
-            const { notes, rules } = restoreNoteEdits(s, plan.restoreNotes, plan.rules);
+            const edits = restoreNoteEdits(s, plan.restoreNotes, plan.rules);
+            const { notes, rules } = edits;
+            narrowed = [...plan.narrowed, ...edits.narrowed];
             return {
               notes: withLinkRewrites(s, notes, rules, track),
               folders: plan.folders,
@@ -1996,7 +2021,7 @@ export function createHttpTransport({
           { fresh: true },
         );
         await relinkTexts(track);
-        return { folder_path: folderPath, deleted_at: null };
+        return restored({ folder_path: folderPath, deleted_at: null }, narrowed);
       },
       async move(from: string, to: string): Promise<Folder> {
         const track: MoveTrack = { move: null };

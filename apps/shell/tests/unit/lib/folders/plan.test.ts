@@ -16,6 +16,7 @@ import {
   planFolderTrash,
   planMoveRules,
   planNoteMoveRules,
+  planNotesRestore,
   pruneExpiredFolders,
   rulesForBridges,
   setRule,
@@ -560,6 +561,134 @@ describe("a folder moved beside a same-named note with its own level", () => {
     // letting the folder open up there would widen a level the person set.
     const rules = [rule("p", "shared"), rule("p/x", "private"), rule("p/y", "shared", "file")];
     expect(code(() => planFolderMoveRules(rules, [], "p/x", "p/y"))).toBe("conflict");
+  });
+});
+
+describe("a restore where a folder and a note of one name meet", () => {
+  // One key holds one rule, and a folder rule decides the note on its key too.
+  // Where one of the two is private, a private folder rule takes the key and
+  // the open one narrows to private, named so the screen can say so.
+  const now = "2026-10-10T00:00:00Z";
+  const levelOf = (next: ReadonlyArray<FolderSetting>, path: string, kind?: "folder") =>
+    resolveAccess(path, rulesFrom(next), kind);
+  const bridgePaths = (next: ReadonlyArray<FolderSetting>) =>
+    rulesForBridges(next)
+      .map((r) => r.folder_path)
+      .sort();
+  const trashed = (path: string, kept: ReadonlyArray<FolderSetting>): Folder => ({
+    folder_path: path,
+    deleted_at: now,
+    trashed_rules: kept,
+  });
+
+  describe("restoring a folder", () => {
+    it("narrows a shared folder to private beside a private note of its name", () => {
+      // The note has no rule: at the top level it is private by default.
+      const plan = planFolderRestore(
+        [note("named", "x"), note("inner", "x/a", now)],
+        [trashed("x", [rule("x", "shared")])],
+        [],
+        "x",
+      );
+      expect(plan.rules).toEqual([rule("x", "private")]);
+      expect(levelOf(plan.rules, "x")).toBe("private");
+      expect(levelOf(plan.rules, "x", "folder")).toBe("private");
+      expect(levelOf(plan.rules, "x/a")).toBe("private");
+      expect(plan.narrowed).toEqual([{ path: "x", effect: "folder-now-private" }]);
+      expect(bridgePaths(plan.rules)).toEqual([]);
+    });
+
+    it("narrows a shared or trusted folder beside a note held private by its own rule", () => {
+      for (const level of ["shared", "trusted"] as const) {
+        const plan = planFolderRestore(
+          [note("named", "p/x"), note("inner", "p/x/a", now)],
+          [trashed("p/x", [rule("p/x", level)])],
+          [rule("p", "shared"), rule("p/x", "private", "file")],
+          "p/x",
+        );
+        expect(plan.rules).toEqual([rule("p", "shared"), rule("p/x", "private")]);
+        expect(levelOf(plan.rules, "p/x", "folder")).toBe("private");
+        expect(levelOf(plan.rules, "p/x/a")).toBe("private");
+        expect(plan.narrowed).toEqual([{ path: "p/x", effect: "folder-now-private" }]);
+        // The note's private rule already named the key to bridges.
+        expect(bridgePaths(plan.rules)).toEqual(["p", "p/x"]);
+      }
+    });
+
+    it("keeps a private folder private beside a shared note, which narrows", () => {
+      const plan = planFolderRestore(
+        [note("named", "p/x"), note("inner", "p/x/a", now)],
+        [trashed("p/x", [rule("p/x", "private")])],
+        [rule("p", "shared"), rule("p/x", "shared", "file")],
+        "p/x",
+      );
+      expect(plan.rules).toEqual([rule("p", "shared"), rule("p/x", "private")]);
+      expect(levelOf(plan.rules, "p/x")).toBe("private");
+      expect(levelOf(plan.rules, "p/x", "folder")).toBe("private");
+      expect(levelOf(plan.rules, "p/x/a")).toBe("private");
+      expect(plan.narrowed).toEqual([{ path: "p/x", effect: "note-now-private" }]);
+      expect(bridgePaths(plan.rules)).toEqual(["p", "p/x"]);
+    });
+
+    it("narrows nothing when both are private", () => {
+      const plan = planFolderRestore(
+        [note("named", "p/x"), note("inner", "p/x/a", now)],
+        [trashed("p/x", [rule("p/x", "private")])],
+        [rule("p", "shared"), rule("p/x", "private", "file")],
+        "p/x",
+      );
+      expect(plan.rules).toEqual([rule("p", "shared"), rule("p/x", "private")]);
+      expect(levelOf(plan.rules, "p/x/a")).toBe("private");
+      expect(plan.narrowed).toEqual([]);
+    });
+
+    it("narrows nothing when both are open at the same level", () => {
+      const rules = [rule("p", "shared"), rule("p/x", "shared", "file")];
+      const plan = planFolderRestore(
+        [note("named", "p/x")],
+        [trashed("p/x", [rule("p/x", "shared")])],
+        rules,
+        "p/x",
+      );
+      expect(plan.rules).toEqual(rules);
+      expect(plan.narrowed).toEqual([]);
+    });
+
+    it("narrows nothing on a plain restore", () => {
+      const plan = planFolderRestore(
+        [note("inner", "x/a", now)],
+        [trashed("x", [rule("x", "shared")])],
+        [],
+        "x",
+      );
+      expect(plan.rules).toEqual([rule("x", "shared")]);
+      expect(plan.narrowed).toEqual([]);
+    });
+  });
+
+  describe("restoring a note", () => {
+    const restoring = (before: "private" | "shared", own?: "private" | "shared") => [
+      { note_id: "named", path: "x", before, ...(own ? { own } : {}) },
+    ];
+    const notes = [note("named", "x", now), note("inner", "x/a")];
+
+    it("narrows a shared folder to private when a private note of its name comes back", () => {
+      for (const own of [undefined, "private"] as const) {
+        const plan = planNotesRestore([rule("x", "shared")], notes, restoring("private", own));
+        expect(plan.rules).toEqual([rule("x", "private")]);
+        expect(levelOf(plan.rules, "x")).toBe("private");
+        expect(levelOf(plan.rules, "x/a")).toBe("private");
+        expect(plan.narrowed).toEqual([{ path: "x", effect: "folder-now-private" }]);
+        expect(bridgePaths(plan.rules)).toEqual([]);
+      }
+    });
+
+    it("narrows nothing when both are private, or both open", () => {
+      const shut = planNotesRestore([rule("x", "private")], notes, restoring("private"));
+      expect(shut).toEqual({ rules: [rule("x", "private")], narrowed: [] });
+      const open = planNotesRestore([rule("x", "shared")], notes, restoring("shared", "shared"));
+      expect(open).toEqual({ rules: [rule("x", "shared")], narrowed: [] });
+    });
   });
 });
 
