@@ -413,9 +413,50 @@ function holdPrivate(
   kind: RuleKind,
   before: Access,
 ): ReadonlyArray<FolderSetting> {
-  return before === "private" && mayRead(resolveAccess(key, rulesFrom(rules), kind))
-    ? holdLevel(rules, key, kind, "private")
-    : rules;
+  return needsHold(rules, key, kind, before) ? holdLevel(rules, key, kind, "private") : rules;
+}
+
+/** Whether `holdPrivate` would hold the item: private before, readable at `key`. */
+function needsHold(
+  rules: ReadonlyArray<FolderSetting>,
+  key: string,
+  kind: RuleKind,
+  before: Access,
+): boolean {
+  return before === "private" && mayRead(resolveAccess(key, rulesFrom(rules), kind));
+}
+
+/**
+ * `holdPrivate` for a folder moved from `from` to `to`, where the note of the
+ * same name may have brought its own rule to `to`. One key holds one rule, and
+ * a folder rule decides the note on its key too, so the note's rule gives way
+ * to one private folder rule. The folder and everything inside stay private,
+ * and nothing inside is named to bridges. A shared or trusted note narrows to
+ * private with it (`narrowed`): nothing opens wider than the person set it.
+ *
+ * A note rule at `to` that did not come from `from` is left to `holdLevel`,
+ * which refuses: it was set about that place on purpose.
+ */
+function holdMovedFolder(
+  before: ReadonlyArray<FolderSetting>,
+  rules: ReadonlyArray<FolderSetting>,
+  from: string,
+  to: string,
+): { readonly rules: ReadonlyArray<FolderSetting>; readonly narrowed: boolean } {
+  const was = resolveAccess(from, rulesFrom(before), "folder");
+  if (!needsHold(rules, to, "folder", was)) return { rules, narrowed: false };
+  const carried =
+    !before.some((r) => r.folder_path === to) &&
+    before.some((r) => r.folder_path === from && r.kind === "file");
+  const note = carried ? rules.find((r) => r.folder_path === to && r.kind === "file") : undefined;
+  if (note === undefined) {
+    return { rules: holdLevel(rules, to, "folder", "private"), narrowed: false };
+  }
+  const held: FolderSetting = { folder_path: to, kind: "folder", access: "private" };
+  return {
+    rules: [...rules.filter((r) => r !== note), held],
+    narrowed: note.access !== "private",
+  };
 }
 
 /**
@@ -488,14 +529,21 @@ export function restoreRules(
 
 /** What a move did to an item's level, for telling the person. Null when it
  *  did nothing they need to hear about. */
-export type MoveEffect = "stayed-private" | "now-private" | "inside-now-private" | "now-trusted";
+export type MoveEffect =
+  | "stayed-private"
+  | "now-private"
+  | "inside-now-private"
+  | "now-trusted"
+  | "note-now-private";
 
 /**
  * The rules after moving a folder or note, which respect Private so that a
  * move cannot leak:
  *
  * - A private item moved into something agents can read stays private, with a
- *   rule of its own.
+ *   rule of its own. A folder whose same-named note brought a shared or
+ *   trusted rule to its new key keeps that key private too, and the note
+ *   narrows to private with it (`note-now-private`).
  * - Anything moved into a private folder becomes private, along with what is
  *   inside it: rules on shared or trusted items in there are dropped.
  * - Otherwise an item's own rule follows it, and without one it takes its new
@@ -527,8 +575,15 @@ export function planMoveRules(
   // own path decides too. A folder's level ignores a note's rule on the
   // folder's name, which says nothing of the folder.
   const before = resolveAccess(from, rulesFrom(rules), kind);
-  const held = holdPrivate(moved, to, kind, before);
-  if (held !== moved) return { rules: held, effect: "stayed-private" };
+  if (kind === "folder" && from !== null) {
+    const hold = holdMovedFolder(rules, moved, from, to);
+    if (hold.rules !== moved) {
+      return { rules: hold.rules, effect: hold.narrowed ? "note-now-private" : "stayed-private" };
+    }
+  } else {
+    const held = holdPrivate(moved, to, kind, before);
+    if (held !== moved) return { rules: held, effect: "stayed-private" };
+  }
 
   const fromParent = parentFolder(from);
   const toParent = parentFolder(to);

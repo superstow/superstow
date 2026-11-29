@@ -897,6 +897,29 @@ describe("Sidebar", () => {
     );
   });
 
+  it("moves a folder beside its same-named shared note, and says the note is now private", async () => {
+    await transport.folders.settings.set("captures", "shared");
+    await transport.notes.createNote({ body: "", path: "decisions" });
+    await transport.folders.settings.set("decisions", "shared", "file");
+    applyExpandedFolders(new Set(["decisions"]));
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    const folderRow = screen
+      .getAllByText("decisions")
+      .map((el) => el.closest("button"))
+      .find((b) => b?.hasAttribute("aria-expanded")) as HTMLButtonElement;
+
+    fireEvent.dragStart(folderRow);
+    fireEvent.dragOver(rowButton("captures"));
+    fireEvent.drop(rowButton("captures"));
+
+    expect(await screen.findByTestId("toast")).toHaveTextContent(
+      'The note "decisions" is now private, because the folder "decisions" kept its private level in "captures". Rename one of them to share the note again.',
+    );
+  });
+
   it("renaming Unfiled files its notes in a folder of that name", async () => {
     const note = await transport.notes.createNote({ body: "x" });
     renderAt("/welcome", () => <Sidebar />);

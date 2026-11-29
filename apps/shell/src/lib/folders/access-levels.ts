@@ -59,6 +59,9 @@ export function moveNotice(effect: MoveEffect, name: string, dest: string | null
       return `Everything in "${name}" is now private, because "${dest}" is private.`;
     case "now-trusted":
       return `"${name}" is now trusted, like "${dest}". Agents' changes to it land without review.`;
+    // A folder and its same-named note share one key, and the folder kept it.
+    case "note-now-private":
+      return `The note "${name}" is now private, because the folder "${name}" kept its private level${dest === null ? "" : ` in "${dest}"`}. Rename one of them to share the note again.`;
   }
 }
 
