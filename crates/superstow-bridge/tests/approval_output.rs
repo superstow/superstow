@@ -1,46 +1,21 @@
-//! What the real program writes to stderr when that is not a terminal, as under an
-//! agent's MCP client, which keeps it in a log.
+//! What the real program writes to stderr as `connect` when that is not a
+//! terminal, as when an agent runs it for the person and reads its output.
+//!
+//! These run `connect` only. What the bridge writes under an agent's MCP client,
+//! which keeps stderr in a log, is covered by the unit tests beside
+//! `approval_lines` in `src/main.rs`: `only_a_terminal_is_shown_the_secret` and
+//! `the_lines_are_picked_by_the_run_and_where_they_go`.
 
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
 
 const SECRET: &str = "TESTSECRET000000";
 
+/// The approval secret a waiting request was made with is printed nowhere in
+/// `connect`'s output, in the address or in the whole code.
 #[test]
 fn a_log_never_gets_the_approval_secret() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dir.path().join("state.json"),
-        serde_json::json!({
-            "server": "https://127.0.0.1:1",
-            "secret_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-            "pending": { "request_id": "breq_1", "poll_secret": "s",
-                         "expires_at": "2099-01-01T00:00:00Z" },
-            "approval_secret": SECRET,
-        })
-        .to_string(),
-    )
-    .unwrap();
-
-    let mut child = Command::new(env!("CARGO_BIN_EXE_superstow-bridge"))
-        .arg("--home")
-        .arg(dir.path())
-        .arg("connect")
-        .env_remove("SUPERSTOW_SERVER")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stderr = BufReader::new(child.stderr.take().unwrap());
-    // The waiting request is shown first, before the first poll fails.
-    let mut output = String::new();
-    while !output.contains("superstow-bridge connect") && !output.contains("If the address") {
-        assert_ne!(stderr.read_line(&mut output).unwrap(), 0, "{output}");
-    }
-    child.kill().unwrap();
-    child.wait().unwrap();
-    stderr.read_to_string(&mut output).unwrap();
+    let output = connect_output_until("superstow-bridge connect");
 
     assert!(output.contains("The short code"), "{output}");
     assert!(!output.contains(SECRET), "{output}");

@@ -203,6 +203,10 @@ export function ApproveBridge() {
           </form>
         </Show>
 
+        {/* Outside the live region: focus moves to its heading, which announces it,
+            and inside it a screen reader would read it a second time. */}
+        <Show when={approved()}>{(bridge) => <Connected bridge={bridge()} />}</Show>
+
         <div class={approved() ? "" : "mt-6"} aria-live="polite">
           <Switch>
             <Match when={stage().kind === "looking"}>
@@ -306,7 +310,6 @@ export function ApproveBridge() {
                 </div>
               )}
             </Match>
-            <Match when={approved()}>{(bridge) => <Connected bridge={bridge()} />}</Match>
             <Match when={denied()}>
               {(denial) => (
                 <p class="font-sans text-caption text-fg-secondary m-0">

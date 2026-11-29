@@ -134,6 +134,10 @@ describe("ApproveBridge", () => {
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
 
     const done = await screen.findByTestId("bridge-approved");
+    // The pressed button has gone, so focus moves to the heading, which is what
+    // announces the panel: it sits outside the live region, so it is not read twice.
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Bridge connected" }));
+    expect(done.closest("[aria-live]")).toBeNull();
     // Named as it is now listed, with the next step and where to find it.
     expect(done).toHaveTextContent(/"work laptop" is connected/);
     expect(done).toHaveTextContent(/Go back to your agent/);

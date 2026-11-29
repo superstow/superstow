@@ -151,36 +151,57 @@ fn open_browser(url: &str) -> bool {
 
 /// Say how to approve this bridge. On a machine with no display (a server over
 /// SSH) `xdg-open` can start and exit having opened nothing, so the link is shown
-/// as well, to a terminal only. An agent's MCP client keeps this process's stderr
-/// in its logs, and the approval secret in the link goes in no log: there the
-/// person is sent to a terminal for it. `connect` with no terminal is most often
-/// an agent running it for the person, so it is not told to run `connect`.
-fn show_approval(url: &str, code: &str, typed: &str, connecting: bool) {
+/// as well, to a terminal only.
+fn show_approval(url: &str, code: &str, typed: &str, connecting: bool, browser_opened: bool) {
     let to_terminal = std::io::stderr().is_terminal();
-    let lines = if connecting && !to_terminal {
-        connect_log_lines(url, code)
+    for line in lines_for(url, code, typed, connecting, to_terminal, browser_opened) {
+        eprintln!("{line}");
+    }
+}
+
+/// What a run says about approving it, by who runs it and where its output goes.
+/// A terminal gets the full address. An agent's MCP client keeps this process's
+/// stderr in its logs, and the approval secret in the link goes in no log: there
+/// the person is sent to a terminal for it. `connect` with no terminal is most
+/// often an agent running it for the person, so it is not told to run `connect`.
+fn lines_for(
+    url: &str,
+    code: &str,
+    typed: &str,
+    connecting: bool,
+    to_terminal: bool,
+    browser_opened: bool,
+) -> Vec<String> {
+    if connecting && !to_terminal {
+        connect_log_lines(url, code, browser_opened)
     } else {
         approval_lines(url, code, typed, to_terminal)
-    };
-    for line in lines {
-        eprintln!("{line}");
     }
 }
 
 /// What `connect` says when its output is not a terminal: the short code, and the
 /// page's address up to the `#`, so whoever reads it can name the page without
-/// holding the secret that comes after.
-fn connect_log_lines(url: &str, code: &str) -> Vec<String> {
+/// holding the secret that comes after. A window that opened is named only when
+/// a browser could open.
+fn connect_log_lines(url: &str, code: &str, browser_opened: bool) -> Vec<String> {
     let page = url.split_once('#').map_or(url, |(page, _)| page);
+    let (on_page, next) = if browser_opened {
+        (
+            "the page that opened",
+            "Send the person to that page in the browser window that opened, or have them run \
+             `superstow-bridge connect` in their own terminal, where the full address is shown.",
+        )
+    } else {
+        (
+            "the approval page",
+            "Have the person run `superstow-bridge connect` in their own terminal, where the \
+             full address is shown: no browser could open on this machine.",
+        )
+    };
     vec![
-        format!(
-            "The short code: {code}. Type its last five characters on the page that opened to confirm."
-        ),
+        format!("The short code: {code}. Type its last five characters on {on_page} to confirm."),
         format!("The approval page: {page}"),
-        "This output is not a terminal, so the full address is not shown here. Send the person \
-         to that page in the browser window that opened, or have them run \
-         `superstow-bridge connect` in their own terminal, where the full address is shown."
-            .into(),
+        format!("This output is not a terminal, so the full address is not shown here. {next}"),
     ]
 }
 
@@ -344,6 +365,7 @@ impl Live {
             &fingerprint,
             &approval_code(&fingerprint, &secret),
             self.connecting,
+            self.browser_opened,
         );
         // The code stays out of the tool result: the agent, its provider and
         // anything steering it would see it, and anyone holding it can
@@ -406,7 +428,7 @@ impl Live {
     /// to show the address on.
     fn show_pending(&self) -> Result<(), String> {
         if let Some((url, code, typed)) = self.pending_approval()? {
-            show_approval(&url, &code, &typed, self.connecting);
+            show_approval(&url, &code, &typed, self.connecting, self.browser_opened);
         }
         Ok(())
     }
@@ -1540,6 +1562,56 @@ mod tests {
         assert!(logged.contains("superstow-bridge connect"), "{logged}");
         let shown = approval_lines(url, "AAAAA-BBBBB", typed, true).join("\n");
         assert!(shown.contains(url) && shown.contains(typed), "{shown}");
+    }
+
+    /// Who runs the bridge and where its output goes pick what it says. An agent's
+    /// MCP client logging stderr gets the same lines as ever; `connect` in a log
+    /// names the page without the secret and does not send its reader in a circle,
+    /// and only names a window that opened when a browser could open.
+    #[test]
+    fn the_lines_are_picked_by_the_run_and_where_they_go() {
+        let (url, code, typed) = (
+            "https://example.test/connect?code=AAAAA-BBBBB#s=SECRET",
+            "AAAAA-BBBBB",
+            "AAAAA-BBBBB-SECR-ET",
+        );
+        for browser_opened in [true, false] {
+            for connecting in [true, false] {
+                assert_eq!(
+                    lines_for(url, code, typed, connecting, true, browser_opened),
+                    approval_lines(url, code, typed, true),
+                    "a terminal is always shown the full address"
+                );
+            }
+            assert_eq!(
+                lines_for(url, code, typed, false, false, browser_opened),
+                approval_lines(url, code, typed, false),
+                "an MCP log is unchanged"
+            );
+            let logged = lines_for(url, code, typed, true, false, browser_opened).join("\n");
+            assert!(
+                !logged.contains("SECR") && !logged.contains("#s="),
+                "{logged}"
+            );
+            assert!(logged.contains("The short code: AAAAA-BBBBB."), "{logged}");
+            assert!(
+                logged.contains("https://example.test/connect?code=AAAAA-BBBBB\n"),
+                "{logged}"
+            );
+            assert!(
+                logged.contains("run `superstow-bridge connect` in their own terminal"),
+                "{logged}"
+            );
+            assert!(
+                !logged.contains("in a terminal for the address"),
+                "{logged}"
+            );
+        }
+        let opened = lines_for(url, code, typed, true, false, true).join("\n");
+        assert!(opened.contains("browser window that opened"), "{opened}");
+        let none = lines_for(url, code, typed, true, false, false).join("\n");
+        assert!(!none.contains("that opened"), "{none}");
+        assert!(none.contains("no browser could open"), "{none}");
     }
 
     /// The page a link opens asks for the short code's last five characters, so

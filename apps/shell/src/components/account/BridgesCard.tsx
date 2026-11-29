@@ -64,6 +64,7 @@ export function BridgesCard() {
     <SettingsCard
       title="Bridges"
       id="bridges"
+      class="scroll-mt-6"
       actions={
         <A href="/connect" class="no-underline">
           <Button variant="secondary" size="sm">

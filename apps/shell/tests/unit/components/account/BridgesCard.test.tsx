@@ -61,6 +61,9 @@ describe("BridgesCard", () => {
     const card = container.querySelector("#bridges");
     expect(card).not.toBeNull();
     expect(card).toHaveTextContent("Bridges");
+    // Landing there leaves a margin above the card rather than putting it flush
+    // against the top of the window.
+    expect(card).toHaveClass("scroll-mt-6");
   });
 
   it("a connected bridge says nothing of the kind", async () => {
