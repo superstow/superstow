@@ -110,12 +110,10 @@ impl State {
     }
 }
 
-/// Where the state file lives: `$SUPERSTOW_BRIDGE_HOME`, else the platform's
-/// per-user config directory.
+/// Where the state file lives when neither `--home` nor
+/// `$SUPERSTOW_BRIDGE_HOME` names a place (the command line reads both): the
+/// platform's per-user config directory.
 pub fn default_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("SUPERSTOW_BRIDGE_HOME") {
-        return PathBuf::from(dir);
-    }
     if cfg!(windows) {
         if let Some(appdata) = std::env::var_os("APPDATA") {
             return PathBuf::from(appdata).join("superstow-bridge");

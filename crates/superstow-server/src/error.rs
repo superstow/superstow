@@ -19,13 +19,11 @@ use thiserror::Error;
 #[serde(rename_all = "snake_case")]
 pub enum ApiErrorCode {
     NotAuthenticated,
-    NotAuthorized,
     NotFound,
     RateLimited,
     InvalidInput,
     Conflict,
     PassphraseTooWeak,
-    AccountLapsed,
     AccountClosed,
     DecryptionFailed,
     /// A note write from an account with no key wrap: the content key that
@@ -154,16 +152,13 @@ fn retry_after_secs(wait: Duration) -> u64 {
 /// Behaviour must match what the handlers produced inline before the engine
 /// extraction — in particular a `Conflict` whose `details` is JSON `null`
 /// surfaces with no `details` key (note create/patch), while a non-null
-/// `details` is carried through verbatim (proposal accept's `ConflictDetails`).
+/// `details` is carried through verbatim (proposal accept's conflict details).
 impl From<superstow_engine::EngineError> for ApiError {
     fn from(err: superstow_engine::EngineError) -> Self {
         use superstow_engine::EngineError;
         match err {
             EngineError::NotFound(m) => ApiError::not_found(m),
             EngineError::InvalidInput(m) => ApiError::invalid_input(m),
-            EngineError::NotAuthorized(m) => {
-                ApiError::new(StatusCode::FORBIDDEN, ApiErrorCode::NotAuthorized, m)
-            }
             EngineError::PassphraseTooWeak(m) => ApiError::passphrase_too_weak(m),
             EngineError::NotAuthenticated(m) => ApiError::not_authenticated(m),
             EngineError::RateLimited(m) => ApiError::rate_limited(m),

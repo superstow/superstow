@@ -165,57 +165,6 @@ pub struct Op {
     pub provenance: Option<AgentProvenance>,
 }
 
-/// Client may supply `note_id` and `snapshot_id` so the AD envelope can be
-/// built before the request is sent (required for E2E-encrypted content).
-/// When absent the server mints both. `created_at` is always server-minted.
-#[derive(Debug, Clone, Deserialize)]
-pub struct InitialSnapshot {
-    pub snapshot_id: Option<String>,
-    /// What the client hands over: sealed bytes from the web client. The
-    /// neutral name matches the engine's, which stores what it is handed.
-    pub payload: String,
-    pub nonce: String,
-    pub associated_data: String,
-    pub op_count: i64,
-}
-
-/// `Omit<Op, "op_id" | "created_at" | "note_id">` — server mints op_id.
-#[derive(Debug, Clone, Deserialize)]
-pub struct OpInput {
-    pub kind: String,
-    pub payload_ciphertext: String,
-    pub nonce: String,
-    pub associated_data: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct NoteCreateRequest {
-    /// Client-supplied note_id. When present the server validates uniqueness
-    /// and format; when absent the server mints one via `new_note_id()`.
-    pub note_id: Option<String>,
-    pub initial_snapshot: InitialSnapshot,
-    pub initial_ops: Vec<OpInput>,
-}
-
-/// `Omit<NoteSnapshot, "created_at" | "note_id">` — client supplies
-/// `snapshot_id` because the AD envelope is built from it.
-#[derive(Debug, Clone, Deserialize)]
-pub struct PatchSnapshot {
-    pub snapshot_id: String,
-    /// See [`InitialSnapshot::payload`].
-    pub payload: String,
-    pub nonce: String,
-    pub associated_data: String,
-    pub op_count: i64,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct NotePatchRequest {
-    pub snapshot: PatchSnapshot,
-    pub ops: Vec<OpInput>,
-    pub previous_snapshot_id: String,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 pub struct NoteListQuery {
     /// Accepts "1" or "true"; anything else (or absent) means false.
@@ -481,39 +430,10 @@ pub struct ProposalListQuery {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct ProposalAcceptRequest {
-    pub edited_ops: Option<Vec<OpInput>>,
-    /// The accepted edit's body re-sealed under the snapshot AD, so the note's
-    /// head snapshot reflects the edit (reads decrypt the latest snapshot). The
-    /// client mints this because the server can't re-key the op ciphertext under
-    /// E2EE. Omitted for new-note accepts (they already create a snapshot).
-    pub materialized_snapshot: Option<SnapshotInput>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct SnapshotInput {
-    pub snapshot_id: String,
-    /// See [`InitialSnapshot::payload`].
-    pub payload: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
 pub struct ProposalRejectRequest {
     pub reason_ciphertext: Option<String>,
     pub nonce: Option<String>,
     pub associated_data: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ChangedParagraph {
-    pub paragraph_id: String,
-    pub preview: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ConflictDetails {
-    pub current_head_op_id: String,
-    pub changed_paragraphs: Vec<ChangedParagraph>,
 }
 
 #[derive(Debug, Clone, Serialize)]
