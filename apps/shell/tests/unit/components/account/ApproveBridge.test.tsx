@@ -23,9 +23,9 @@ const request: BridgeRequest = {
 
 const bridges = {
   find: vi.fn(async (_code: string): Promise<BridgeRequest | null> => request),
-  approve: vi.fn(async () => ({
+  approve: vi.fn(async (_request: BridgeRequest, _secret: string, label?: string) => ({
     bridge_id: "pair_1",
-    label: request.label,
+    label: label ?? request.label,
     public_key: "pk",
     fingerprint: request.fingerprint,
     shared_key_version: 1,
@@ -123,6 +123,28 @@ describe("ApproveBridge", () => {
     await waitFor(() => expect(screen.getByTestId("bridge-approved")).toBeInTheDocument());
     expect(bridges.approve).toHaveBeenCalledWith(request, SECRET, "bridge on laptop");
     expect(approvalSecretFor("KG48S-00QZX")).toBeNull();
+  });
+
+  it("after an approve, says the bridge is connected by its name and what to do next", async () => {
+    openedByLink("KG48S-00QZX");
+    renderAt("/connect?code=KG48S-00QZX");
+    confirmCode("00QZX");
+    await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
+    fireEvent.input(screen.getByLabelText("Name it"), { target: { value: "work laptop" } });
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+
+    const done = await screen.findByTestId("bridge-approved");
+    // Named as it is now listed, with the next step and where to find it.
+    expect(done).toHaveTextContent(/"work laptop" is connected/);
+    expect(done).toHaveTextContent(/Go back to your agent/);
+    expect(screen.getByRole("link", { name: /Settings, Bridges/ })).toHaveAttribute(
+      "href",
+      "/settings#bridges",
+    );
+    // The form is done with: nothing on the page asks for a code any more.
+    expect(screen.queryByTestId("bridge-code")).toBeNull();
+    expect(screen.queryByTestId("bridge-code-confirm")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Find" })).toBeNull();
   });
 
   it("names the bridge as the person chooses, starting from the label it asked with", async () => {
