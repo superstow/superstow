@@ -1,11 +1,38 @@
 use std::str::FromStr;
 use std::time::Duration;
 
+use sqlx::migrate::{Migration, Migrator};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 
 use crate::error::DbError;
 
 pub type DbPool = sqlx::SqlitePool;
+
+/// Every migration this build carries, embedded at compile time.
+static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
+
+/// The forward migrations this build carries, oldest first.
+fn up_migrations() -> impl DoubleEndedIterator<Item = &'static Migration> {
+    MIGRATOR
+        .iter()
+        .filter(|m| !m.migration_type.is_down_migration())
+}
+
+/// A migration this build carries that a database has not applied yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingMigration {
+    pub version: i64,
+    pub description: String,
+}
+
+impl From<&Migration> for PendingMigration {
+    fn from(m: &Migration) -> Self {
+        Self {
+            version: m.version,
+            description: m.description.to_string(),
+        }
+    }
+}
 
 /// Connect to a SQLite database, applying the standard PRAGMA set:
 /// WAL journal, NORMAL sync, foreign keys, 5s busy timeout, in-memory
@@ -29,6 +56,26 @@ pub async fn connect(database_url: &str) -> Result<DbPool, DbError> {
 
     let pool = SqlitePoolOptions::new()
         .max_connections(8)
+        .connect_with(options)
+        .await?;
+    Ok(pool)
+}
+
+/// Open an existing SQLite database read-only, for inspection that must not
+/// change its contents. Unlike [`connect`] it never creates the file and sets
+/// no journal mode (switching to WAL writes the file header).
+///
+/// On a WAL database SQLite still needs the `-wal` and `-shm` files to read,
+/// so it may create them beside the database. Open it as the user the server
+/// runs as, or those files can end up owned by someone the server cannot
+/// write as.
+pub async fn connect_read_only(database_url: &str) -> Result<DbPool, DbError> {
+    let options = SqliteConnectOptions::from_str(database_url)?
+        .read_only(true)
+        .create_if_missing(false)
+        .busy_timeout(Duration::from_secs(5));
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
         .connect_with(options)
         .await?;
     Ok(pool)
@@ -60,8 +107,81 @@ pub async fn ping(pool: &DbPool) -> bool {
 
 /// Run all pending migrations against `pool`. Idempotent.
 pub async fn run_migrations(pool: &DbPool) -> Result<(), DbError> {
-    sqlx::migrate!("./migrations").run(pool).await?;
+    MIGRATOR.run(pool).await?;
     Ok(())
+}
+
+/// The migrations [`run_migrations`] would apply, in order, without applying
+/// anything. Read-only, so it works on a pool from [`connect_read_only`].
+///
+/// Fails where [`run_migrations`] would refuse to start: a migration left
+/// half-applied, an applied migration this build does not carry, or one
+/// edited since it was applied.
+pub async fn pending_migrations(pool: &DbPool) -> Result<Vec<PendingMigration>, DbError> {
+    use std::collections::{HashMap, HashSet};
+
+    use sqlx::migrate::{Migrate, MigrateError};
+
+    let mut conn = pool.acquire().await?;
+    // `run_migrations` creates the bookkeeping table on first use; a database
+    // without it has applied nothing.
+    let (tracked,): (bool,) = sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master \
+         WHERE type = 'table' AND name = '_sqlx_migrations')",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    let applied = if tracked {
+        if let Some(version) = conn.dirty_version().await? {
+            return Err(MigrateError::Dirty(version).into());
+        }
+        conn.list_applied_migrations().await?
+    } else {
+        Vec::new()
+    };
+
+    // Same order as sqlx: an applied version this build does not carry is
+    // reported before an edited migration.
+    let carried: HashSet<i64> = up_migrations().map(|m| m.version).collect();
+    if let Some(version) = applied
+        .iter()
+        .map(|m| m.version)
+        .filter(|v| !carried.contains(v))
+        .min()
+    {
+        return Err(MigrateError::VersionMissing(version).into());
+    }
+
+    let applied: HashMap<_, _> = applied
+        .into_iter()
+        .map(|m| (m.version, m.checksum))
+        .collect();
+    let mut pending = Vec::new();
+    for m in up_migrations() {
+        match applied.get(&m.version) {
+            Some(checksum) if *checksum != m.checksum => {
+                return Err(MigrateError::VersionMismatch(m.version).into());
+            }
+            Some(_) => {}
+            None => pending.push(m.into()),
+        }
+    }
+    Ok(pending)
+}
+
+/// Apply every migration except the newest, and return the one left pending.
+/// For tests that need a database one migration behind this build.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn run_migrations_but_latest(pool: &DbPool) -> Result<PendingMigration, DbError> {
+    use sqlx::migrate::Migrate;
+
+    let latest = up_migrations().next_back().expect("at least one migration");
+    let mut conn = pool.acquire().await?;
+    conn.ensure_migrations_table().await?;
+    for m in up_migrations().filter(|m| m.version < latest.version) {
+        conn.apply(m).await?;
+    }
+    Ok(latest.into())
 }
 
 /// Create an in-memory pool with migrations applied. Intended for tests
@@ -93,6 +213,92 @@ mod tests {
         // Running again must not error or duplicate-apply.
         run_migrations(&pool).await.unwrap();
         run_migrations(&pool).await.unwrap();
+    }
+
+    /// An in-memory pool with no migrations applied.
+    async fn bare_pool() -> DbPool {
+        SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::from_str("sqlite::memory:").unwrap())
+            .await
+            .unwrap()
+    }
+
+    fn up_count() -> usize {
+        up_migrations().count()
+    }
+
+    #[tokio::test]
+    async fn pending_migrations_is_empty_on_a_current_schema() {
+        let pool = test_pool().await;
+        assert!(pending_migrations(&pool).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn pending_migrations_lists_all_on_an_untracked_database() {
+        let pool = bare_pool().await;
+        let pending = pending_migrations(&pool).await.unwrap();
+        assert_eq!(pending.len(), up_count());
+        let (tables,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM sqlite_master")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(tables, 0, "listing must not create the bookkeeping table");
+    }
+
+    #[tokio::test]
+    async fn pending_migrations_lists_the_one_left_behind() {
+        let pool = bare_pool().await;
+        let latest = run_migrations_but_latest(&pool).await.unwrap();
+        assert_eq!(pending_migrations(&pool).await.unwrap(), vec![latest]);
+    }
+
+    #[tokio::test]
+    async fn pending_migrations_refuses_what_run_migrations_refuses() {
+        use sqlx::migrate::MigrateError;
+
+        let edited = test_pool().await;
+        sqlx::query("UPDATE _sqlx_migrations SET checksum = x'00' WHERE version = 1")
+            .execute(&edited)
+            .await
+            .unwrap();
+        assert!(matches!(
+            pending_migrations(&edited).await,
+            Err(DbError::Migrate(MigrateError::VersionMismatch(1)))
+        ));
+
+        let unknown = test_pool().await;
+        sqlx::query(
+            "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) \
+             VALUES (999999, 'from a newer build', TRUE, x'00', 0)",
+        )
+        .execute(&unknown)
+        .await
+        .unwrap();
+        assert!(matches!(
+            pending_migrations(&unknown).await,
+            Err(DbError::Migrate(MigrateError::VersionMissing(999999)))
+        ));
+
+        // Both at once: the unknown version wins, as it does in sqlx.
+        sqlx::query("UPDATE _sqlx_migrations SET checksum = x'00' WHERE version = 1")
+            .execute(&unknown)
+            .await
+            .unwrap();
+        assert!(matches!(
+            pending_migrations(&unknown).await,
+            Err(DbError::Migrate(MigrateError::VersionMissing(999999)))
+        ));
+
+        let dirty = test_pool().await;
+        sqlx::query("UPDATE _sqlx_migrations SET success = FALSE WHERE version = 2")
+            .execute(&dirty)
+            .await
+            .unwrap();
+        assert!(matches!(
+            pending_migrations(&dirty).await,
+            Err(DbError::Migrate(MigrateError::Dirty(2)))
+        ));
     }
 
     #[tokio::test]
