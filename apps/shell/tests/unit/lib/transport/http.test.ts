@@ -10,10 +10,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
-import { createApiClient } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { KdfParams, Proposal } from "@/lib/api/types";
-import { clientIdStore } from "@/lib/client-id";
 import {
   adForOpUnderProposal,
   adForProposal,
@@ -23,40 +21,27 @@ import {
   deriveKek,
   encryptEnvelope,
   sharedKeyFor,
-  unwrapContentKey,
   WrongPassphraseError,
 } from "@/lib/crypto";
-import { createTestSessionStore } from "@/lib/session/store";
 import { TransportLockedError } from "@/lib/transport";
 import { EnvelopeError } from "@/lib/transport/errors";
-import { createHttpTransport } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
 import { MissingKeyWrapError } from "@/lib/transport/web-key";
 import { type FakeServer, installFakeServer } from "./fake-server";
-
-/** The client's floor: anything cheaper is refused (see the KDF test below). */
-const KDF: KdfParams = {
-  algorithm: "argon2id",
-  v: 19,
-  t: 2,
-  m: 19456,
-  p: 1,
-  salt: "AAECAwQFBgcICQoLDA0ODw==",
-};
-const PASSPHRASE = "correct horse battery staple";
-const ACCOUNT = "ACRN-TEST-0001";
+import {
+  TEST_ACCOUNT as ACCOUNT,
+  contentKey,
+  TEST_KDF as KDF,
+  makeHttpTransport as makeTransport,
+  TEST_PASSPHRASE as PASSPHRASE,
+  unlockedHttpTransport,
+} from "./harness";
 
 /** Request bodies the Rust suite deserialises with unknown fields refused. */
 const fixtures: {
   create_passphrase_wrap_request: Record<string, unknown> & { kdf_params: object };
   change_passphrase_request: Record<string, unknown>;
 } = JSON.parse(readFileSync(resolve(process.cwd(), "../../fixtures/wire/key-wraps.json"), "utf8"));
-
-function makeTransport(): Transport {
-  const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
-  // A draft backend is never touched here; any value satisfies the factory.
-  return createHttpTransport({ api, draftBackend: {} as never });
-}
 
 function proposal(overrides: Partial<Proposal>, body: string, key: Uint8Array) {
   const base = {
@@ -87,18 +72,13 @@ describe("HttpTransport", () => {
 
   beforeEach(async () => {
     server = installFakeServer(KDF);
-    transport = makeTransport();
-    await transport.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
+    transport = await unlockedHttpTransport();
   });
 
   /** The content key the transport holds, recovered the way a second device
    *  would: from the door the server stores. */
-  async function contentKeyFromServer(passphrase = PASSPHRASE): Promise<Uint8Array> {
-    const door = server.wraps[0];
-    if (!door) throw new Error("the account has no door");
-    const kek = await deriveKek(passphrase, door.kdf_params);
-    return unwrapContentKey(door.wrapped_key, kek, ACCOUNT);
-  }
+  const contentKeyFromServer = (passphrase = PASSPHRASE): Promise<Uint8Array> =>
+    contentKey(server, { passphrase, accountId: ACCOUNT });
 
   it("downloads the notes and vault documents once when many surfaces list at once", async () => {
     // Unlock mounts several notes lists, the folder tree and the access check
@@ -211,7 +191,7 @@ describe("HttpTransport", () => {
 
   it("refuses to mint a fresh key for an account that has notes but no door", async () => {
     server.wraps.splice(0);
-    server.seedLegacyNote("note_existing");
+    server.seedUnsealedNote("note_existing");
     const fresh = makeTransport();
     const puts = () => server.calls.filter((c) => c.method === "PUT").length;
     const before = puts();

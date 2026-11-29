@@ -4,41 +4,12 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createApiClient } from "@/lib/api/client";
-import type { FolderSetting, KdfParams } from "@/lib/api/types";
-import { clientIdStore } from "@/lib/client-id";
-import {
-  adForVaultDoc,
-  decryptEnvelope,
-  deriveKek,
-  sharedKeyFor,
-  unwrapContentKey,
-} from "@/lib/crypto";
+import type { FolderSetting } from "@/lib/api/types";
+import { adForVaultDoc, decryptEnvelope, sharedKeyFor } from "@/lib/crypto";
 import { decodeRules } from "@/lib/folders/vault-docs";
-import { createTestSessionStore } from "@/lib/session/store";
-import { createHttpTransport } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
 import { type FakeServer, installFakeServer } from "./fake-server";
-
-const KDF: KdfParams = {
-  algorithm: "argon2id",
-  v: 19,
-  t: 2,
-  m: 19456,
-  p: 1,
-  salt: "AAECAwQFBgcICQoLDA0ODw==",
-};
-
-async function unlocked(): Promise<Transport> {
-  const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
-  const t = createHttpTransport({ api, draftBackend: {} as never });
-  await t.unlock({
-    passphrase: "correct horse battery staple",
-    accountId: "ACRN-TEST-0001",
-    kdfParams: KDF,
-  });
-  return t;
-}
+import { contentKey, TEST_KDF as KDF, unlockedHttpTransport as unlocked } from "./harness";
 
 describe("agent access through moves and the trash", () => {
   let server: FakeServer;
@@ -61,10 +32,7 @@ describe("agent access through moves and the trash", () => {
   async function bridgeRules(): Promise<ReadonlyArray<FolderSetting>> {
     const doc = server.docs.get("shared_rules");
     if (!doc) throw new Error("no shared rules");
-    const door = server.wraps[0];
-    if (!door) throw new Error("the account has no door");
-    const kek = await deriveKek("correct horse battery staple", door.kdf_params);
-    const key = await unwrapContentKey(door.wrapped_key, kek, "ACRN-TEST-0001");
+    const key = await contentKey(server);
     try {
       return decodeRules(
         decryptEnvelope(

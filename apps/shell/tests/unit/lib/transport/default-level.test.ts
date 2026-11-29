@@ -6,34 +6,18 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
-import { createApiClient } from "@/lib/api/client";
-import type { KdfParams, Proposal } from "@/lib/api/types";
-import { clientIdStore } from "@/lib/client-id";
+import type { Proposal } from "@/lib/api/types";
 import {
   adForProposal,
   adForVaultDoc,
   decryptEnvelope,
-  deriveKek,
   encryptEnvelope,
   sharedKeyFor,
-  unwrapContentKey,
 } from "@/lib/crypto";
 import { decodeRulesDoc, encodeRules, VaultDocError } from "@/lib/folders/vault-docs";
-import { createTestSessionStore } from "@/lib/session/store";
-import { createHttpTransport } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
 import { type FakeServer, installFakeServer } from "./fake-server";
-
-const KDF: KdfParams = {
-  algorithm: "argon2id",
-  v: 19,
-  t: 2,
-  m: 19456,
-  p: 1,
-  salt: "AAECAwQFBgcICQoLDA0ODw==",
-};
-const PASSPHRASE = "correct horse battery staple";
-const ACCOUNT = "ACRN-TEST-0001";
+import { contentKey, TEST_KDF as KDF, memoryDeviceBackend, unlockedHttpTransport } from "./harness";
 
 describe("the rules document's default level", () => {
   it("reads a document without the field as private", () => {
@@ -63,23 +47,7 @@ describe("the default level in the web transport", () => {
   const open: Transport[] = [];
 
   async function tab(): Promise<Transport> {
-    const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
-    const t = createHttpTransport({
-      api,
-      draftBackend: {} as never,
-      deviceBackend: {
-        get: (k: string) => Promise.resolve(record.get(k)),
-        set: (k: string, v: string) => {
-          record.set(k, v);
-          return Promise.resolve();
-        },
-        delete: (k: string) => {
-          record.delete(k);
-          return Promise.resolve();
-        },
-      },
-    } as Parameters<typeof createHttpTransport>[0]);
-    await t.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
+    const t = await unlockedHttpTransport({ deviceBackend: memoryDeviceBackend(record) });
     open.push(t);
     return t;
   }
@@ -95,13 +63,6 @@ describe("the default level in the web transport", () => {
     vi.restoreAllMocks();
   });
 
-  async function contentKey(): Promise<Uint8Array> {
-    const door = server.wraps[0];
-    if (!door) throw new Error("the account has no door");
-    const kek = await deriveKek(PASSPHRASE, door.kdf_params);
-    return unwrapContentKey(door.wrapped_key, kek, ACCOUNT);
-  }
-
   function opened(name: "access_rules" | "shared_rules", key: Uint8Array) {
     const doc = server.docs.get(name);
     if (!doc) throw new Error(`no ${name} document`);
@@ -114,7 +75,7 @@ describe("the default level in the web transport", () => {
   }
 
   async function bothCopies() {
-    const content = await contentKey();
+    const content = await contentKey(server);
     return {
       mine: opened("access_rules", content),
       bridges: opened("shared_rules", sharedKeyFor(content, server.sharedKeyVersion())),
@@ -265,7 +226,7 @@ describe("the default level in the web transport", () => {
     });
 
     it("stamps a new note an accepted proposal makes", async () => {
-      const key = await contentKey();
+      const key = await contentKey(server);
       const p = {
         proposal_id: "prop_1",
         target_note_id: null,
@@ -292,7 +253,7 @@ describe("the default level in the web transport", () => {
     });
 
     it("stamps only the note an accepted proposal makes, never the folder it brings", async () => {
-      const key = await contentKey();
+      const key = await contentKey(server);
       const p = {
         proposal_id: "prop_2",
         target_note_id: null,

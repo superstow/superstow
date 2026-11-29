@@ -43,8 +43,6 @@ type FakeNote = {
     /** On a re-seal: the snapshot that first wrote this text, as on the server. */
     body_of?: string;
   };
-  /** Plaintext from before sealing, served only by the fake's legacy route. */
-  legacy?: { path: string | null; frontmatter: Record<string, unknown> };
   /** Set on a note a bridge created. */
   origin?: { pairing_id: string };
   /** False for a note a bridge filed until the browser writes its level. */
@@ -62,8 +60,6 @@ export function installFakeServer(initialKdf: KdfParams) {
   const calls: Recorded[] = [];
   const notes = new Map<string, FakeNote>();
   const docs = new Map<string, FakeDoc>();
-  let legacyFolders: Array<{ folder_path: string; deleted_at: string | null }> = [];
-  let legacyRules: Array<{ folder_path: string; access: Access; kind: string }> = [];
   let substitute: string | null = null;
   // Proposals waiting for review, as the server lists them. A test files them.
   const waiting: Array<Record<string, unknown>> = [];
@@ -262,10 +258,7 @@ export function installFakeServer(initialKdf: KdfParams) {
         out.notes.push({ note_id: id, meta_version: null });
         continue;
       }
-      if (typeof c.meta === "string") {
-        n.meta = c.meta;
-        delete n.legacy;
-      }
+      if (typeof c.meta === "string") n.meta = c.meta;
       if (typeof c.access === "string") {
         n.access = c.access as Access;
         n.level_confirmed = (c.level_confirmed as boolean | undefined) ?? true;
@@ -561,24 +554,6 @@ export function installFakeServer(initialKdf: KdfParams) {
         [...docs].map(([name, d]) => ({ name, ...d, updated_at: STAMP })),
       );
     }
-    // The real server no longer serves this route. The fake keeps it as a
-    // hostile server would, so a browser that starts reading it again is
-    // caught by the test that seeds it.
-    if (path === "/account/legacy-metadata" && method === "GET") {
-      return json(200, {
-        notes: [...notes.values()]
-          .filter((n) => n.legacy)
-          .map((n) => ({ note_id: n.note_id, ...n.legacy, structure: null })),
-        folders: legacyFolders,
-        rules: legacyRules,
-      });
-    }
-    if (path === "/account/legacy-metadata" && method === "DELETE") {
-      if ([...notes.values()].some((n) => n.legacy)) return conflict(null);
-      legacyFolders = [];
-      legacyRules = [];
-      return new Response(null, { status: 204 });
-    }
     if (path === "/auth/login-params" && method === "GET") return json(200, { kdf_params: kdf });
     if (path === "/account/passphrase" && method === "POST") {
       kdf = body?.new_kdf_params as KdfParams;
@@ -623,8 +598,8 @@ export function installFakeServer(initialKdf: KdfParams) {
     capHeads(n: number) {
       headsCap = n;
     },
-    /** Pretend a note exists on the account, written before sealing. */
-    seedLegacyNote(noteId: string, legacy: FakeNote["legacy"] = { path: null, frontmatter: {} }) {
+    /** Pretend a note exists on the account, with no sealed details. */
+    seedUnsealedNote(noteId: string) {
       notes.set(noteId, {
         note_id: noteId,
         meta: null,
@@ -635,12 +610,7 @@ export function installFakeServer(initialKdf: KdfParams) {
         updated_at: STAMP,
         // A placeholder body: the fake holds no real ciphertext to re-seal.
         snapshot: { snapshot_id: "s", payload: "", op_count: 0, seal_key: 0 },
-        legacy,
       });
-    },
-    seedLegacyDocs(folders: typeof legacyFolders, rules: typeof legacyRules) {
-      legacyFolders = folders;
-      legacyRules = rules;
     },
     /** Refuse a rotation that does not wrap for exactly the active bridges,
      *  or, with `false`, play a server that lists a bridge it no longer holds

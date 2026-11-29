@@ -7,7 +7,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { createApiClient } from "@/lib/api/client";
-import type { KdfParams, Proposal } from "@/lib/api/types";
+import type { Proposal } from "@/lib/api/types";
 import { clientIdStore } from "@/lib/client-id";
 import {
   adForLocalPrefs,
@@ -17,11 +17,8 @@ import {
   adForSnapshot,
   adForVaultDoc,
   decryptEnvelope,
-  deriveKek,
   encryptEnvelope,
-  fingerprintOf,
   sharedKeyFor,
-  unwrapContentKey,
 } from "@/lib/crypto";
 import { PlanError } from "@/lib/folders/plan";
 import { encodeFolders, encodeRules, VaultDocError } from "@/lib/folders/vault-docs";
@@ -34,25 +31,20 @@ import {
   encodeRecord,
   recordEpoch,
 } from "@/lib/transport/device-record";
-import { createHttpTransport } from "@/lib/transport/http";
 import { createSealGate } from "@/lib/transport/seal-gate";
 import { asApiError, createSealedVault } from "@/lib/transport/sealed-vault";
 import type { Transport } from "@/lib/transport/types";
-import { APPROVAL_SECRET, type FakeServer, installFakeServer } from "./fake-server";
-
-const KDF: KdfParams = {
-  algorithm: "argon2id",
-  v: 19,
-  t: 2,
-  m: 19456,
-  p: 1,
-  salt: "AAECAwQFBgcICQoLDA0ODw==",
-};
-const SECRET = {
-  passphrase: "correct horse battery staple",
-  accountId: "ACRN-TEST-0001",
-  kdfParams: KDF,
-};
+import { type FakeServer, installFakeServer } from "./fake-server";
+import {
+  approveBridge,
+  bridgeKey,
+  contentKey as contentKeyOn,
+  intercept,
+  json,
+  TEST_KDF as KDF,
+  makeHttpTransport,
+  TEST_SECRET as SECRET,
+} from "./harness";
 
 type Store = {
   readonly data: Map<string, string>;
@@ -82,29 +74,7 @@ function createMemoryStore(): Store {
   };
 }
 
-function bridgeKey(fill: number): { b64: string; fingerprint: string } {
-  const pk = new Uint8Array(32).fill(fill);
-  const b64 = btoa(String.fromCharCode(...pk))
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/, "");
-  return { b64, fingerprint: fingerprintOf(pk) };
-}
-
-const json = (status: number, body: unknown) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const down = () => json(503, { code: "unavailable", message: "down" });
-
-function intercept(answer: (method: string, path: string, body: unknown) => Response | null) {
-  const spy = globalThis.fetch as unknown as MockInstance<typeof fetch>;
-  const inner = spy.getMockImplementation();
-  if (!inner) throw new Error("fake server not installed");
-  spy.mockImplementation(async (input, init) => {
-    const method = init?.method ?? "GET";
-    const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
-    return answer(method, new URL(String(input)).pathname, body) ?? inner(input, init);
-  });
-}
 
 const isDelete = (method: string, path: string) =>
   method === "DELETE" && /\/bridges\/[^/]+$/.test(path);
@@ -129,35 +99,14 @@ describe("the device record", () => {
 
   /** A page of this browser: every page on one store is the same device. */
   async function page(on: Store | null = store): Promise<Transport> {
-    const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
-    const t = createHttpTransport({
-      api,
-      draftBackend: {} as never,
-      deviceBackend: on,
-    } as Parameters<typeof createHttpTransport>[0]);
+    const t = makeHttpTransport({ deviceBackend: on });
     await t.unlock(SECRET);
     open.push(t);
     return t;
   }
 
-  async function approve(t: Transport, fill: number, id: string) {
-    const k = bridgeKey(fill);
-    server.addBridgeRequest({
-      request_id: id,
-      public_key: k.b64,
-      fingerprint: k.fingerprint,
-      label: id,
-    });
-    const r = await t.bridges.find(k.fingerprint);
-    return t.bridges.approve(r as NonNullable<typeof r>, APPROVAL_SECRET);
-  }
-
-  async function contentKey(): Promise<Uint8Array> {
-    const door = server.wraps[0];
-    if (!door) throw new Error("the account has no door");
-    const kek = await deriveKek(SECRET.passphrase, door.kdf_params);
-    return unwrapContentKey(door.wrapped_key, kek, SECRET.accountId);
-  }
+  const approve = (t: Transport, fill: number, id: string) => approveBridge(server, t, fill, id);
+  const contentKey = () => contentKeyOn(server);
 
   /** Everything the server holds, to put back later as a backup restore would. */
   function backup() {
