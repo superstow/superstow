@@ -291,6 +291,15 @@ pub mod fake {
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
 
+    use serde_json::{json, Value};
+
+    /// What `GET /bridge/session` answers bridge `pair_1` of `account`: the
+    /// shared key `version`, sealed to the bridge as `wrap`.
+    pub fn session_json(account: &str, version: u32, wrap: &str) -> Value {
+        json!({ "bridge_id": "pair_1", "account_id": account,
+                "shared_key_version": version, "wrapped_shared_key": wrap })
+    }
+
     /// Serve `routes` (method, path under `/api/v1`, JSON body) until the
     /// test ends; anything else is a 404. Returns the server's address.
     pub fn serve(routes: Vec<(&'static str, String, String)>) -> String {

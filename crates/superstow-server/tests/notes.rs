@@ -3,139 +3,19 @@
 //! Each test builds a fresh in-memory db + router and drives it via
 //! `tower::ServiceExt::oneshot`. No TCP socket is opened.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+mod common;
 
-use axum::{
-    body::Body,
-    extract::ConnectInfo,
-    http::{header, Method, Request, StatusCode},
-};
-use http_body_util::BodyExt;
+use axum::http::{Method, StatusCode};
+use common::*;
 use serde_json::{json, Value};
-use superstow_db::pool::test_pool;
-use superstow_server::{build_router, AppState};
 use tower::ServiceExt;
-
-// ─── helpers ───────────────────────────────────────────────────────────────
-
-const FAKE_HASH: &str = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
-
-fn fake_addr() -> SocketAddr {
-    SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 12345)
-}
-
-async fn build_app() -> axum::Router {
-    let db = test_pool().await;
-    build_router(AppState::for_tests(db))
-}
-
-fn req_json(method: Method, uri: &str, body: Value) -> Request<Body> {
-    let mut req = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(body.to_string()))
-        .unwrap();
-    req.extensions_mut().insert(ConnectInfo(fake_addr()));
-    req
-}
-
-fn req_empty(method: Method, uri: &str) -> Request<Body> {
-    let mut req = Request::builder()
-        .method(method)
-        .uri(uri)
-        .body(Body::empty())
-        .unwrap();
-    req.extensions_mut().insert(ConnectInfo(fake_addr()));
-    req
-}
-
-fn authed(mut req: Request<Body>, token: &str) -> Request<Body> {
-    req.headers_mut().insert(
-        header::AUTHORIZATION,
-        format!("Bearer {token}").parse().unwrap(),
-    );
-    req
-}
-
-async fn read_json(body: Body) -> Value {
-    let bytes = body.collect().await.unwrap().to_bytes();
-    serde_json::from_slice(&bytes).unwrap()
-}
-
-/// Sign up and return the bearer token.
-async fn signup_and_token(app: &axum::Router) -> String {
-    let req = req_json(
-        Method::POST,
-        "/api/v1/auth/signup",
-        json!({
-            "passphrase_hash": FAKE_HASH,
-            "kdf_params": {
-                "algorithm": "argon2id",
-                "v": 19, "t": 2, "m": 19456, "p": 1,
-                "salt": "AAAAAAAAAAAAAAAAAAAAAA=="
-            }
-        }),
-    );
-    let res = app.clone().oneshot(req).await.unwrap();
-    let body = read_json(res.into_body()).await;
-    let token = body["bearer_token"].as_str().unwrap().to_string();
-    add_door(app, &token).await;
-    token
-}
-
-/// Give the account its passphrase door, as the web app does right after
-/// signup. Note writes are refused without one.
-async fn add_door(app: &axum::Router, token: &str) {
-    let req = authed(
-        req_json(
-            Method::PUT,
-            "/api/v1/account/key-wraps/passphrase",
-            json!({
-                "wrapped_key": "dGVzdC13cmFw",
-                "kdf_params": {
-                    "algorithm": "argon2id",
-                    "v": 19, "t": 2, "m": 19456, "p": 1,
-                    "salt": "AAAAAAAAAAAAAAAAAAAAAA=="
-                }
-            }),
-        ),
-        token,
-    );
-    let res = app.clone().oneshot(req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::NO_CONTENT);
-}
-
-/// Create a note and return its NoteRecord JSON.
-async fn create_note(app: &axum::Router, token: &str) -> Value {
-    let req = authed(
-        req_json(
-            Method::POST,
-            "/api/v1/notes",
-            json!({
-                "type": "capture",
-                "initial_snapshot": {
-                    "payload": "c2VlZA==",
-                    "nonce": "",
-                    "associated_data": "",
-                    "op_count": 0
-                },
-                "initial_ops": []
-            }),
-        ),
-        token,
-    );
-    let res = app.clone().oneshot(req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::CREATED);
-    read_json(res.into_body()).await
-}
 
 // ─── tests ─────────────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn create_note_returns_201_and_metadata() {
-    let app = build_app().await;
-    let token = signup_and_token(&app).await;
+    let app = test_app().await;
+    let token = signup_with_door(&app).await.session;
     let meta = create_note(&app, &token).await;
 
     assert!(meta["note_id"].as_str().unwrap().starts_with("note_"));
@@ -151,24 +31,22 @@ async fn create_note_returns_201_and_metadata() {
 
 #[tokio::test]
 async fn create_note_rejects_empty_ciphertext() {
-    let app = build_app().await;
-    let token = signup_and_token(&app).await;
-    let req = authed(
-        req_json(
-            Method::POST,
-            "/api/v1/notes",
-            json!({
-                "type": "capture",
-                "initial_snapshot": {
-                    "payload": "",
-                    "nonce": "",
-                    "associated_data": "",
-                    "op_count": 0
-                },
-                "initial_ops": []
-            }),
-        ),
-        &token,
+    let app = test_app().await;
+    let token = signup_with_door(&app).await.session;
+    let req = request(
+        Method::POST,
+        "/api/v1/notes",
+        Auth::Session(&token),
+        Some(json!({
+            "type": "capture",
+            "initial_snapshot": {
+                "payload": "",
+                "nonce": "",
+                "associated_data": "",
+                "op_count": 0
+            },
+            "initial_ops": []
+        })),
     );
     let res = app.oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
@@ -179,22 +57,20 @@ async fn create_note_rejects_empty_ciphertext() {
 /// refused on create and on save, and the count is always its size in bytes.
 #[tokio::test]
 async fn a_body_that_is_not_an_encoded_envelope_is_refused() {
-    let app = build_app().await;
-    let token = signup_and_token(&app).await;
+    let app = test_app().await;
+    let token = signup_with_door(&app).await.session;
     let unencoded = [format!("\0{}", "A".repeat(4096)), "\u{e9}".repeat(10)];
     for payload in &unencoded {
-        let req = authed(
-            req_json(
-                Method::POST,
-                "/api/v1/notes",
-                json!({
-                    "initial_snapshot": {
-                        "payload": payload, "nonce": "", "associated_data": "", "op_count": 0
-                    },
-                    "initial_ops": []
-                }),
-            ),
-            &token,
+        let req = request(
+            Method::POST,
+            "/api/v1/notes",
+            Auth::Session(&token),
+            Some(json!({
+                "initial_snapshot": {
+                    "payload": payload, "nonce": "", "associated_data": "", "op_count": 0
+                },
+                "initial_ops": []
+            })),
         );
         let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::BAD_REQUEST, "create {payload:.8}");
@@ -204,9 +80,11 @@ async fn a_body_that_is_not_an_encoded_envelope_is_refused() {
     let note_id = note["note_id"].as_str().unwrap();
     let head = read_json(
         app.clone()
-            .oneshot(authed(
-                req_empty(Method::GET, &format!("/api/v1/notes/{note_id}")),
-                &token,
+            .oneshot(request(
+                Method::GET,
+                &format!("/api/v1/notes/{note_id}"),
+                Auth::Session(&token),
+                None,
             ))
             .await
             .unwrap()
@@ -214,20 +92,18 @@ async fn a_body_that_is_not_an_encoded_envelope_is_refused() {
     )
     .await;
     for payload in &unencoded {
-        let req = authed(
-            req_json(
-                Method::PATCH,
-                &format!("/api/v1/notes/{note_id}"),
-                json!({
-                    "previous_snapshot_id": head["snapshot_id"],
-                    "snapshot": {
-                        "snapshot_id": "snap_unenc01",
-                        "payload": payload, "nonce": "", "associated_data": "", "op_count": 1
-                    },
-                    "ops": []
-                }),
-            ),
-            &token,
+        let req = request(
+            Method::PATCH,
+            &format!("/api/v1/notes/{note_id}"),
+            Auth::Session(&token),
+            Some(json!({
+                "previous_snapshot_id": head["snapshot_id"],
+                "snapshot": {
+                    "snapshot_id": "snap_unenc01",
+                    "payload": payload, "nonce": "", "associated_data": "", "op_count": 1
+                },
+                "ops": []
+            })),
         );
         let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::BAD_REQUEST, "save {payload:.8}");
@@ -243,23 +119,21 @@ async fn a_body_that_is_not_an_encoded_envelope_is_refused() {
 /// now enforces the same rule, but this asserts it through the real stack.
 #[tokio::test]
 async fn create_note_accepts_a_placeholder_with_no_ciphertext() {
-    let app = build_app().await;
-    let token = signup_and_token(&app).await;
-    let req = authed(
-        req_json(
-            Method::POST,
-            "/api/v1/notes",
-            json!({
-                "type": "capture",
-                "initial_snapshot": {
-                    "nonce": "",
-                    "associated_data": "",
-                    "op_count": 0
-                },
-                "initial_ops": []
-            }),
-        ),
-        &token,
+    let app = test_app().await;
+    let token = signup_with_door(&app).await.session;
+    let req = request(
+        Method::POST,
+        "/api/v1/notes",
+        Auth::Session(&token),
+        Some(json!({
+            "type": "capture",
+            "initial_snapshot": {
+                "nonce": "",
+                "associated_data": "",
+                "op_count": 0
+            },
+            "initial_ops": []
+        })),
     );
     let res = app.oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::CREATED);
@@ -267,38 +141,43 @@ async fn create_note_accepts_a_placeholder_with_no_ciphertext() {
 
 #[tokio::test]
 async fn list_notes_excludes_deleted_by_default() {
-    let app = build_app().await;
-    let token = signup_and_token(&app).await;
+    let app = test_app().await;
+    let token = signup_with_door(&app).await.session;
 
     let meta = create_note(&app, &token).await;
     let note_id = meta["note_id"].as_str().unwrap().to_string();
 
     // Trash it, naming the version the create returned.
-    let del_req = authed(
-        req_json(
-            Method::POST,
-            "/api/v1/notes/batch",
-            json!({ "notes": [{
+    let del_req = request(
+        Method::POST,
+        "/api/v1/notes/batch",
+        Auth::Session(&token),
+        Some(json!({ "notes": [{
                 "note_id": note_id,
                 "expected_version": meta["meta_version"],
                 "trashed": true
-            }] }),
-        ),
-        &token,
+            }] })),
     );
     let res = app.clone().oneshot(del_req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
 
     // Default list must be empty.
-    let list_req = authed(req_empty(Method::GET, "/api/v1/account/notes"), &token);
+    let list_req = request(
+        Method::GET,
+        "/api/v1/account/notes",
+        Auth::Session(&token),
+        None,
+    );
     let res = app.clone().oneshot(list_req).await.unwrap();
     let body = read_json(res.into_body()).await;
     assert_eq!(body.as_array().unwrap().len(), 0);
 
     // include_deleted=1 shows it.
-    let list_req2 = authed(
-        req_empty(Method::GET, "/api/v1/account/notes?include_deleted=1"),
-        &token,
+    let list_req2 = request(
+        Method::GET,
+        "/api/v1/account/notes?include_deleted=1",
+        Auth::Session(&token),
+        None,
     );
     let res2 = app.clone().oneshot(list_req2).await.unwrap();
     let body2 = read_json(res2.into_body()).await;
@@ -308,14 +187,16 @@ async fn list_notes_excludes_deleted_by_default() {
 
 #[tokio::test]
 async fn get_snapshot_returns_latest() {
-    let app = build_app().await;
-    let token = signup_and_token(&app).await;
+    let app = test_app().await;
+    let token = signup_with_door(&app).await.session;
     let meta = create_note(&app, &token).await;
     let note_id = meta["note_id"].as_str().unwrap();
 
-    let req = authed(
-        req_empty(Method::GET, &format!("/api/v1/notes/{note_id}")),
-        &token,
+    let req = request(
+        Method::GET,
+        &format!("/api/v1/notes/{note_id}"),
+        Auth::Session(&token),
+        None,
     );
     let res = app.oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
@@ -327,15 +208,17 @@ async fn get_snapshot_returns_latest() {
 
 #[tokio::test]
 async fn get_snapshot_404_for_other_account() {
-    let app = build_app().await;
-    let token_a = signup_and_token(&app).await;
-    let token_b = signup_and_token(&app).await;
+    let app = test_app().await;
+    let token_a = signup_with_door(&app).await.session;
+    let token_b = signup_with_door(&app).await.session;
     let meta = create_note(&app, &token_a).await;
     let note_id = meta["note_id"].as_str().unwrap();
 
-    let req = authed(
-        req_empty(Method::GET, &format!("/api/v1/notes/{note_id}")),
-        &token_b,
+    let req = request(
+        Method::GET,
+        &format!("/api/v1/notes/{note_id}"),
+        Auth::Session(&token_b),
+        None,
     );
     let res = app.oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
@@ -343,43 +226,43 @@ async fn get_snapshot_404_for_other_account() {
 
 #[tokio::test]
 async fn patch_note_updates_snapshot() {
-    let app = build_app().await;
-    let token = signup_and_token(&app).await;
+    let app = test_app().await;
+    let token = signup_with_door(&app).await.session;
     let meta = create_note(&app, &token).await;
     let note_id = meta["note_id"].as_str().unwrap();
 
     // Get current snapshot_id.
-    let snap_req = authed(
-        req_empty(Method::GET, &format!("/api/v1/notes/{note_id}")),
-        &token,
+    let snap_req = request(
+        Method::GET,
+        &format!("/api/v1/notes/{note_id}"),
+        Auth::Session(&token),
+        None,
     );
     let snap = read_json(app.clone().oneshot(snap_req).await.unwrap().into_body()).await;
     let prev_snap_id = snap["snapshot_id"].as_str().unwrap().to_string();
 
-    let patch_req = authed(
-        req_json(
-            Method::PATCH,
-            &format!("/api/v1/notes/{note_id}"),
-            json!({
-                "previous_snapshot_id": prev_snap_id,
-                "snapshot": {
-                    "snapshot_id": "snap_new001",
-                    "payload": "dXBkYXRlZA==",
+    let patch_req = request(
+        Method::PATCH,
+        &format!("/api/v1/notes/{note_id}"),
+        Auth::Session(&token),
+        Some(json!({
+            "previous_snapshot_id": prev_snap_id,
+            "snapshot": {
+                "snapshot_id": "snap_new001",
+                "payload": "dXBkYXRlZA==",
+                "nonce": "",
+                "associated_data": "",
+                "op_count": 2
+            },
+            "ops": [
+                {
+                    "kind": "paragraph.replace",
+                    "payload_ciphertext": "b3AxCg==",
                     "nonce": "",
-                    "associated_data": "",
-                    "op_count": 2
-                },
-                "ops": [
-                    {
-                        "kind": "paragraph.replace",
-                        "payload_ciphertext": "b3AxCg==",
-                        "nonce": "",
-                        "associated_data": ""
-                    }
-                ]
-            }),
-        ),
-        &token,
+                    "associated_data": ""
+                }
+            ]
+        })),
     );
     let res = app.clone().oneshot(patch_req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
@@ -390,9 +273,11 @@ async fn patch_note_updates_snapshot() {
     // Head snapshot is now the new one.
     let snap2 = read_json(
         app.clone()
-            .oneshot(authed(
-                req_empty(Method::GET, &format!("/api/v1/notes/{note_id}")),
-                &token,
+            .oneshot(request(
+                Method::GET,
+                &format!("/api/v1/notes/{note_id}"),
+                Auth::Session(&token),
+                None,
             ))
             .await
             .unwrap()
@@ -404,28 +289,26 @@ async fn patch_note_updates_snapshot() {
 
 #[tokio::test]
 async fn patch_note_conflict_returns_409() {
-    let app = build_app().await;
-    let token = signup_and_token(&app).await;
+    let app = test_app().await;
+    let token = signup_with_door(&app).await.session;
     let meta = create_note(&app, &token).await;
     let note_id = meta["note_id"].as_str().unwrap();
 
-    let patch_req = authed(
-        req_json(
-            Method::PATCH,
-            &format!("/api/v1/notes/{note_id}"),
-            json!({
-                "previous_snapshot_id": "snap_stale_id",
-                "snapshot": {
-                    "snapshot_id": "snap_new002",
-                    "payload": "dXBkYXRlZA==",
-                    "nonce": "",
-                    "associated_data": "",
-                    "op_count": 1
-                },
-                "ops": []
-            }),
-        ),
-        &token,
+    let patch_req = request(
+        Method::PATCH,
+        &format!("/api/v1/notes/{note_id}"),
+        Auth::Session(&token),
+        Some(json!({
+            "previous_snapshot_id": "snap_stale_id",
+            "snapshot": {
+                "snapshot_id": "snap_new002",
+                "payload": "dXBkYXRlZA==",
+                "nonce": "",
+                "associated_data": "",
+                "op_count": 1
+            },
+            "ops": []
+        })),
     );
     let res = app.oneshot(patch_req).await.unwrap();
     assert_eq!(res.status(), StatusCode::CONFLICT);
@@ -435,17 +318,19 @@ async fn patch_note_conflict_returns_409() {
 
 #[tokio::test]
 async fn list_ops_returns_ops_since_timestamp() {
-    let app = build_app().await;
-    let token = signup_and_token(&app).await;
+    let app = test_app().await;
+    let token = signup_with_door(&app).await.session;
     let meta = create_note(&app, &token).await;
     let note_id = meta["note_id"].as_str().unwrap();
 
     // Get snapshot id for the patch.
     let snap = read_json(
         app.clone()
-            .oneshot(authed(
-                req_empty(Method::GET, &format!("/api/v1/notes/{note_id}")),
-                &token,
+            .oneshot(request(
+                Method::GET,
+                &format!("/api/v1/notes/{note_id}"),
+                Auth::Session(&token),
+                None,
             ))
             .await
             .unwrap()
@@ -457,39 +342,36 @@ async fn list_ops_returns_ops_since_timestamp() {
 
     // Patch adds one op.
     app.clone()
-        .oneshot(authed(
-            req_json(
-                Method::PATCH,
-                &format!("/api/v1/notes/{note_id}"),
-                json!({
-                    "previous_snapshot_id": prev,
-                    "snapshot": {
-                        "snapshot_id": "snap_ops001",
-                        "payload": "dXBk",
-                        "nonce": "",
-                        "associated_data": "",
-                        "op_count": 1
-                    },
-                    "ops": [{
-                        "kind": "paragraph.insert",
-                        "payload_ciphertext": "cGF5bG9hZA==",
-                        "nonce": "",
-                        "associated_data": ""
-                    }]
-                }),
-            ),
-            &token,
+        .oneshot(request(
+            Method::PATCH,
+            &format!("/api/v1/notes/{note_id}"),
+            Auth::Session(&token),
+            Some(json!({
+                "previous_snapshot_id": prev,
+                "snapshot": {
+                    "snapshot_id": "snap_ops001",
+                    "payload": "dXBk",
+                    "nonce": "",
+                    "associated_data": "",
+                    "op_count": 1
+                },
+                "ops": [{
+                    "kind": "paragraph.insert",
+                    "payload_ciphertext": "cGF5bG9hZA==",
+                    "nonce": "",
+                    "associated_data": ""
+                }]
+            })),
         ))
         .await
         .unwrap();
 
     // since= snapshot creation time → returns the new op.
-    let ops_req = authed(
-        req_empty(
-            Method::GET,
-            &format!("/api/v1/notes/{note_id}/ops?since={snap_ts}"),
-        ),
-        &token,
+    let ops_req = request(
+        Method::GET,
+        &format!("/api/v1/notes/{note_id}/ops?since={snap_ts}"),
+        Auth::Session(&token),
+        None,
     );
     let res = app.clone().oneshot(ops_req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
@@ -501,24 +383,22 @@ async fn list_ops_returns_ops_since_timestamp() {
 
 #[tokio::test]
 async fn permanent_purge_removes_note() {
-    let app = build_app().await;
-    let token = signup_and_token(&app).await;
+    let app = test_app().await;
+    let token = signup_with_door(&app).await.session;
     let meta = create_note(&app, &token).await;
     let note_id = meta["note_id"].as_str().unwrap();
 
     let purge = app
         .clone()
-        .oneshot(authed(
-            req_json(
-                Method::POST,
-                "/api/v1/notes/batch",
-                json!({ "notes": [{
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/notes/batch",
+            Auth::Session(&token),
+            Some(json!({ "notes": [{
                     "note_id": note_id,
                     "expected_version": meta["meta_version"],
                     "purge": true
-                }] }),
-            ),
-            &token,
+                }] })),
         ))
         .await
         .unwrap();
@@ -527,9 +407,11 @@ async fn permanent_purge_removes_note() {
     // Snapshot is gone.
     let snap = app
         .clone()
-        .oneshot(authed(
-            req_empty(Method::GET, &format!("/api/v1/notes/{note_id}")),
-            &token,
+        .oneshot(request(
+            Method::GET,
+            &format!("/api/v1/notes/{note_id}"),
+            Auth::Session(&token),
+            None,
         ))
         .await
         .unwrap();
@@ -538,14 +420,19 @@ async fn permanent_purge_removes_note() {
 
 #[tokio::test]
 async fn notes_are_isolated_between_accounts() {
-    let app = build_app().await;
-    let token_a = signup_and_token(&app).await;
-    let token_b = signup_and_token(&app).await;
+    let app = test_app().await;
+    let token_a = signup_with_door(&app).await.session;
+    let token_b = signup_with_door(&app).await.session;
     let meta = create_note(&app, &token_a).await;
     let note_id = meta["note_id"].as_str().unwrap();
 
     // Account B cannot list A's notes.
-    let list_req = authed(req_empty(Method::GET, "/api/v1/account/notes"), &token_b);
+    let list_req = request(
+        Method::GET,
+        "/api/v1/account/notes",
+        Auth::Session(&token_b),
+        None,
+    );
     let res = app.clone().oneshot(list_req).await.unwrap();
     let list = read_json(res.into_body()).await;
     assert_eq!(list.as_array().unwrap().len(), 0);
@@ -553,9 +440,11 @@ async fn notes_are_isolated_between_accounts() {
     // Account B cannot patch A's note.
     let snap = read_json(
         app.clone()
-            .oneshot(authed(
-                req_empty(Method::GET, &format!("/api/v1/notes/{note_id}")),
-                &token_a,
+            .oneshot(request(
+                Method::GET,
+                &format!("/api/v1/notes/{note_id}"),
+                Auth::Session(&token_a),
+                None,
             ))
             .await
             .unwrap()
@@ -563,23 +452,21 @@ async fn notes_are_isolated_between_accounts() {
     )
     .await;
     let prev = snap["snapshot_id"].as_str().unwrap();
-    let patch_req = authed(
-        req_json(
-            Method::PATCH,
-            &format!("/api/v1/notes/{note_id}"),
-            json!({
-                "previous_snapshot_id": prev,
-                "snapshot": {
-                    "snapshot_id": "snap_steal",
-                    "payload": "dXBk",
-                    "nonce": "",
-                    "associated_data": "",
-                    "op_count": 0
-                },
-                "ops": []
-            }),
-        ),
-        &token_b,
+    let patch_req = request(
+        Method::PATCH,
+        &format!("/api/v1/notes/{note_id}"),
+        Auth::Session(&token_b),
+        Some(json!({
+            "previous_snapshot_id": prev,
+            "snapshot": {
+                "snapshot_id": "snap_steal",
+                "payload": "dXBk",
+                "nonce": "",
+                "associated_data": "",
+                "op_count": 0
+            },
+            "ops": []
+        })),
     );
     let res = app.oneshot(patch_req).await.unwrap();
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
@@ -587,9 +474,14 @@ async fn notes_are_isolated_between_accounts() {
 
 #[tokio::test]
 async fn unauthenticated_request_returns_401() {
-    let app = build_app().await;
+    let app = test_app().await;
     let res = app
-        .oneshot(req_empty(Method::GET, "/api/v1/account/notes"))
+        .oneshot(request(
+            Method::GET,
+            "/api/v1/account/notes",
+            Auth::None,
+            None,
+        ))
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
@@ -599,9 +491,9 @@ async fn unauthenticated_request_returns_401() {
 
 #[tokio::test]
 async fn heads_returns_this_accounts_notes_and_skips_the_rest() {
-    let app = build_app().await;
-    let token_a = signup_and_token(&app).await;
-    let token_b = signup_and_token(&app).await;
+    let app = test_app().await;
+    let token_a = signup_with_door(&app).await.session;
+    let token_b = signup_with_door(&app).await.session;
     let first = create_note(&app, &token_a).await;
     let second = create_note(&app, &token_a).await;
     let others = create_note(&app, &token_b).await;
@@ -611,13 +503,11 @@ async fn heads_returns_this_accounts_notes_and_skips_the_rest() {
         others["note_id"].as_str().unwrap(),
     );
 
-    let req = authed(
-        req_json(
-            Method::POST,
-            "/api/v1/notes/heads",
-            json!({ "note_ids": [first, others, "note_missing", second, first] }),
-        ),
-        &token_a,
+    let req = request(
+        Method::POST,
+        "/api/v1/notes/heads",
+        Auth::Session(&token_a),
+        Some(json!({ "note_ids": [first, others, "note_missing", second, first] })),
     );
     let res = app.oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
@@ -639,18 +529,16 @@ async fn heads_returns_this_accounts_notes_and_skips_the_rest() {
 
 #[tokio::test]
 async fn heads_refuses_more_than_the_limit() {
-    let app = build_app().await;
-    let token = signup_and_token(&app).await;
+    let app = test_app().await;
+    let token = signup_with_door(&app).await.session;
     let ids: Vec<String> = (0..=superstow_server::routes::notes::MAX_HEADS_PER_REQUEST)
         .map(|i| format!("note_{i:020}"))
         .collect();
-    let req = authed(
-        req_json(
-            Method::POST,
-            "/api/v1/notes/heads",
-            json!({ "note_ids": ids }),
-        ),
-        &token,
+    let req = request(
+        Method::POST,
+        "/api/v1/notes/heads",
+        Auth::Session(&token),
+        Some(json!({ "note_ids": ids })),
     );
     let res = app.oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
@@ -658,11 +546,12 @@ async fn heads_refuses_more_than_the_limit() {
 
 #[tokio::test]
 async fn heads_needs_a_session() {
-    let app = build_app().await;
-    let req = req_json(
+    let app = test_app().await;
+    let req = request(
         Method::POST,
         "/api/v1/notes/heads",
-        json!({ "note_ids": [] }),
+        Auth::None,
+        Some(json!({ "note_ids": [] })),
     );
     let res = app.oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
@@ -673,21 +562,19 @@ async fn heads_needs_a_session() {
 /// limit, so a note from about 1.5 MB of markdown failed to save at all.
 #[tokio::test]
 async fn a_large_note_can_be_created_and_saved() {
-    let app = build_app().await;
-    let token = signup_and_token(&app).await;
+    let app = test_app().await;
+    let token = signup_with_door(&app).await.session;
     let big = "A".repeat(6 * 1024 * 1024);
-    let req = authed(
-        req_json(
-            Method::POST,
-            "/api/v1/notes",
-            json!({
-                "initial_snapshot": {
-                    "payload": big, "nonce": "", "associated_data": "", "op_count": 0
-                },
-                "initial_ops": []
-            }),
-        ),
-        &token,
+    let req = request(
+        Method::POST,
+        "/api/v1/notes",
+        Auth::Session(&token),
+        Some(json!({
+            "initial_snapshot": {
+                "payload": big, "nonce": "", "associated_data": "", "op_count": 0
+            },
+            "initial_ops": []
+        })),
     );
     let res = app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::CREATED);
@@ -695,9 +582,11 @@ async fn a_large_note_can_be_created_and_saved() {
     let note_id = note["note_id"].as_str().unwrap();
     let head = read_json(
         app.clone()
-            .oneshot(authed(
-                req_empty(Method::GET, &format!("/api/v1/notes/{note_id}")),
-                &token,
+            .oneshot(request(
+                Method::GET,
+                &format!("/api/v1/notes/{note_id}"),
+                Auth::Session(&token),
+                None,
             ))
             .await
             .unwrap()
@@ -707,25 +596,23 @@ async fn a_large_note_can_be_created_and_saved() {
 
     // A save sends the whole new body and the ops that produced it, which for
     // a large paste are about as big again.
-    let req = authed(
-        req_json(
-            Method::PATCH,
-            &format!("/api/v1/notes/{note_id}"),
-            json!({
-                "previous_snapshot_id": head["snapshot_id"],
-                "snapshot": {
-                    "snapshot_id": "snap_big0001",
-                    "payload": big, "nonce": "", "associated_data": "", "op_count": 1
-                },
-                "ops": [{
-                    "kind": "paragraph.replace",
-                    "payload_ciphertext": big,
-                    "nonce": "",
-                    "associated_data": ""
-                }]
-            }),
-        ),
-        &token,
+    let req = request(
+        Method::PATCH,
+        &format!("/api/v1/notes/{note_id}"),
+        Auth::Session(&token),
+        Some(json!({
+            "previous_snapshot_id": head["snapshot_id"],
+            "snapshot": {
+                "snapshot_id": "snap_big0001",
+                "payload": big, "nonce": "", "associated_data": "", "op_count": 1
+            },
+            "ops": [{
+                "kind": "paragraph.replace",
+                "payload_ciphertext": big,
+                "nonce": "",
+                "associated_data": ""
+            }]
+        })),
     );
     let res = app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
@@ -735,21 +622,19 @@ async fn a_large_note_can_be_created_and_saved() {
 /// it is read, with a 413 the app can name.
 #[tokio::test]
 async fn a_note_request_over_the_limit_is_refused_for_its_size() {
-    let app = build_app().await;
-    let token = signup_and_token(&app).await;
-    let req = authed(
-        req_json(
-            Method::POST,
-            "/api/v1/notes",
-            json!({
-                "initial_snapshot": {
-                    "payload": "A".repeat(20 * 1024 * 1024),
-                    "nonce": "", "associated_data": "", "op_count": 0
-                },
-                "initial_ops": []
-            }),
-        ),
-        &token,
+    let app = test_app().await;
+    let token = signup_with_door(&app).await.session;
+    let req = request(
+        Method::POST,
+        "/api/v1/notes",
+        Auth::Session(&token),
+        Some(json!({
+            "initial_snapshot": {
+                "payload": "A".repeat(20 * 1024 * 1024),
+                "nonce": "", "associated_data": "", "op_count": 0
+            },
+            "initial_ops": []
+        })),
     );
     let res = app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);

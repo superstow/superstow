@@ -9,9 +9,9 @@ use superstow_crypto::{
     decrypt_envelope, encrypt_envelope,
 };
 
-use crate::api::Client;
+use crate::api::fake::session_json;
 use crate::mcp::{handle, Backend};
-use crate::vault::tests::{trusted_inbox_rules, wrap_for, APPROVED};
+use crate::vault::tests::{open_vault, trusted_inbox_rules, wrap_for};
 use crate::vault::Vault;
 
 /// What the test browser seals under: the shared key `wrap_for` hands over.
@@ -41,9 +41,7 @@ impl EditServer {
     /// `frontmatter`, listed at `access`.
     fn new(access: &'static str, path: &'static str, frontmatter: Value) -> Self {
         let pair = BridgeKeyPair::generate();
-        let session = json!({ "bridge_id": "pair_1", "account_id": "acct_mine",
-            "shared_key_version": 1, "wrapped_shared_key": wrap_for(&pair, "acct_mine", 1) })
-        .to_string();
+        let session = session_json("acct_mine", 1, &wrap_for(&pair, "acct_mine", 1)).to_string();
         let rules = json!({ "payload": trusted_inbox_rules(1), "version": 1 }).to_string();
         let held = Arc::new(Mutex::new(Held {
             access,
@@ -166,16 +164,9 @@ struct Bridge<'a> {
 
 impl Backend for Bridge<'_> {
     fn vault(&mut self) -> Result<&mut Vault, String> {
-        Ok(self.vault.get_or_insert_with(|| {
-            Vault::open(
-                Client::new(&self.server.url, Some("pair_1.secret".into())).expect("loopback"),
-                &self.server.pair,
-                None,
-                0,
-                Some(APPROVED),
-            )
-            .expect("opens")
-        }))
+        Ok(self
+            .vault
+            .get_or_insert_with(|| open_vault(&self.server.url, &self.server.pair)))
     }
 }
 

@@ -1,28 +1,23 @@
 //! `GET /api/v1/health`: what the deploy and the uptime probe rely on.
 
+mod common;
+
 use axum::{
     body::Body,
     http::{Request, StatusCode},
 };
-use http_body_util::BodyExt;
+use common::*;
 use serde_json::Value;
-use superstow_db::pool::test_pool;
-use superstow_server::{build_router, AppState};
-use tower::ServiceExt;
 
-async fn health(app: axum::Router) -> (StatusCode, Value) {
-    let response = app
-        .oneshot(Request::get("/api/v1/health").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let status = response.status();
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    (status, serde_json::from_slice(&bytes).unwrap())
+/// A bare GET, as an uptime probe sends it: no content type, no client address.
+async fn health(app: &axum::Router) -> (StatusCode, Value) {
+    let req = Request::get("/api/v1/health").body(Body::empty()).unwrap();
+    call(app, req).await
 }
 
 #[tokio::test]
 async fn healthy_answers_200_with_the_build() {
-    let (status, body) = health(build_router(AppState::for_tests(test_pool().await))).await;
+    let (status, body) = health(&test_app().await).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["status"], "ok");
     assert_eq!(body["db"], "ok");
@@ -33,10 +28,9 @@ async fn healthy_answers_200_with_the_build() {
 
 #[tokio::test]
 async fn an_unreachable_database_answers_503() {
-    let db = test_pool().await;
-    let app = build_router(AppState::for_tests(db.clone()));
+    let (app, db) = test_app_and_db().await;
     db.close().await;
-    let (status, body) = health(app).await;
+    let (status, body) = health(&app).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["status"], "error");
     assert_eq!(body["db"], "error");

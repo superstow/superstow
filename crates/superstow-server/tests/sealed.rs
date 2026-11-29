@@ -5,104 +5,25 @@
 //! the last test reads every text column in the database after a session of
 //! use and looks for one.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+mod common;
 
-use axum::{
-    body::Body,
-    extract::ConnectInfo,
-    http::{header, Method, Request, StatusCode},
-};
-use http_body_util::BodyExt;
+use axum::http::{Method, StatusCode};
+use common::*;
 use serde_json::{json, Value};
-use superstow_db::{pool::test_pool, DbPool};
-use superstow_server::{build_router, AppState};
-use tower::ServiceExt;
-
-const FAKE_HASH: &str = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
-
-async fn build_app() -> (axum::Router, DbPool) {
-    let db = test_pool().await;
-    (build_router(AppState::for_tests(db.clone())), db)
-}
-
-fn request(method: Method, uri: &str, token: &str, body: Option<Value>) -> Request<Body> {
-    let mut req = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(body.map_or_else(Body::empty, |b| Body::from(b.to_string())))
-        .unwrap();
-    req.extensions_mut().insert(ConnectInfo(SocketAddr::new(
-        IpAddr::V4(Ipv4Addr::LOCALHOST),
-        12345,
-    )));
-    req
-}
-
-async fn send(
-    app: &axum::Router,
-    method: Method,
-    uri: &str,
-    token: &str,
-    body: Option<Value>,
-) -> (StatusCode, Value) {
-    let res = app
-        .clone()
-        .oneshot(request(method, uri, token, body))
-        .await
-        .unwrap();
-    let status = res.status();
-    let bytes = res.into_body().collect().await.unwrap().to_bytes();
-    let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    (status, value)
-}
-
-async fn signup(app: &axum::Router) -> String {
-    let kdf = json!({
-        "algorithm": "argon2id", "v": 19, "t": 2, "m": 19456, "p": 1,
-        "salt": "AAAAAAAAAAAAAAAAAAAAAA=="
-    });
-    let mut req = Request::builder()
-        .method(Method::POST)
-        .uri("/api/v1/auth/signup")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(
-            json!({ "passphrase_hash": FAKE_HASH, "kdf_params": kdf }).to_string(),
-        ))
-        .unwrap();
-    req.extensions_mut().insert(ConnectInfo(SocketAddr::new(
-        IpAddr::V4(Ipv4Addr::LOCALHOST),
-        12345,
-    )));
-    let res = app.clone().oneshot(req).await.unwrap();
-    let bytes = res.into_body().collect().await.unwrap().to_bytes();
-    let body: Value = serde_json::from_slice(&bytes).unwrap();
-    let token = body["bearer_token"].as_str().unwrap().to_string();
-    let (status, _) = send(
-        app,
-        Method::PUT,
-        "/api/v1/account/key-wraps/passphrase",
-        &token,
-        Some(json!({ "wrapped_key": "dGVzdC13cmFw", "kdf_params": kdf })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    token
-}
 
 async fn create(app: &axum::Router, token: &str, id: &str, meta: &str) -> Value {
+    let note = json!({
+        "note_id": id,
+        "meta": meta,
+        "initial_snapshot": { "payload": "c2VlZA", "nonce": "", "associated_data": "", "op_count": 0 },
+        "initial_ops": []
+    });
     let (status, body) = send(
         app,
         Method::POST,
         "/api/v1/notes",
-        token,
-        Some(json!({
-            "note_id": id,
-            "meta": meta,
-            "initial_snapshot": { "payload": "c2VlZA", "nonce": "", "associated_data": "", "op_count": 0 },
-            "initial_ops": []
-        })),
+        Auth::Session(token),
+        Some(note),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -111,13 +32,20 @@ async fn create(app: &axum::Router, token: &str, id: &str, meta: &str) -> Value 
 
 #[tokio::test]
 async fn a_note_created_with_sealed_meta_lists_it_back_and_nothing_readable() {
-    let (app, _) = build_app().await;
-    let token = signup(&app).await;
+    let app = test_app().await;
+    let token = signup_with_door(&app).await.session;
     let created = create(&app, &token, "note_seal01", "bWV0YQ").await;
     assert_eq!(created["meta"], json!("bWV0YQ"));
     assert_eq!(created["meta_version"], json!(1));
 
-    let (_, list) = send(&app, Method::GET, "/api/v1/account/notes", &token, None).await;
+    let (_, list) = send(
+        &app,
+        Method::GET,
+        "/api/v1/account/notes",
+        Auth::Session(&token),
+        None,
+    )
+    .await;
     let row = &list[0];
     assert_eq!(row["meta"], json!("bWV0YQ"));
     assert!(row.get("path").is_none());
@@ -130,7 +58,7 @@ async fn batch_one(app: &axum::Router, token: &str, change: Value) -> (StatusCod
         app,
         Method::POST,
         "/api/v1/notes/batch",
-        token,
+        Auth::Session(token),
         Some(json!({ "notes": [change] })),
     )
     .await
@@ -138,12 +66,19 @@ async fn batch_one(app: &axum::Router, token: &str, change: Value) -> (StatusCod
 
 #[tokio::test]
 async fn a_change_needs_the_current_version() {
-    let (app, _) = build_app().await;
-    let token = signup(&app).await;
+    let app = test_app().await;
+    let token = signup_with_door(&app).await.session;
     create(&app, &token, "note_seal02", "YQ").await;
 
     // Sharing re-seals the body and metadata under the shared key.
-    let (_, head) = send(&app, Method::GET, "/api/v1/notes/note_seal02", &token, None).await;
+    let (_, head) = send(
+        &app,
+        Method::GET,
+        "/api/v1/notes/note_seal02",
+        Auth::Session(&token),
+        None,
+    )
+    .await;
     let (status, body) = batch_one(
         &app,
         &token,
@@ -160,7 +95,14 @@ async fn a_change_needs_the_current_version() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["notes"][0]["meta_version"], json!(2));
-    let (_, list) = send(&app, Method::GET, "/api/v1/account/notes", &token, None).await;
+    let (_, list) = send(
+        &app,
+        Method::GET,
+        "/api/v1/account/notes",
+        Auth::Session(&token),
+        None,
+    )
+    .await;
     assert_eq!(list[0]["access"], json!("shared"));
 
     // The same write again is now stale.
@@ -178,8 +120,8 @@ async fn a_change_needs_the_current_version() {
 /// silently dropped while it believes the note was filed.
 #[tokio::test]
 async fn a_readable_path_is_refused() {
-    let (app, db) = build_app().await;
-    let token = signup(&app).await;
+    let (app, db) = test_app_and_db().await;
+    let token = signup_with_door(&app).await.session;
     create(&app, &token, "note_seal03", "YQ").await;
     let (status, _) = batch_one(
         &app,
@@ -192,7 +134,7 @@ async fn a_readable_path_is_refused() {
         &app,
         Method::POST,
         "/api/v1/notes",
-        &token,
+        Auth::Session(&token),
         Some(json!({
             "note_id": "note_seal09",
             "path": "diary/secret",
@@ -214,9 +156,9 @@ async fn a_readable_path_is_refused() {
 
 #[tokio::test]
 async fn another_account_cannot_change_a_note() {
-    let (app, _) = build_app().await;
-    let owner = signup(&app).await;
-    let other = signup(&app).await;
+    let app = test_app().await;
+    let owner = signup_with_door(&app).await.session;
+    let other = signup_with_door(&app).await.session;
     create(&app, &owner, "note_seal04", "YQ").await;
     let (status, body) = batch_one(
         &app,
@@ -232,15 +174,22 @@ async fn another_account_cannot_change_a_note() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    let (_, list) = send(&app, Method::GET, "/api/v1/account/notes", &owner, None).await;
+    let (_, list) = send(
+        &app,
+        Method::GET,
+        "/api/v1/account/notes",
+        Auth::Session(&owner),
+        None,
+    )
+    .await;
     assert_eq!(list.as_array().unwrap().len(), 1);
     assert_eq!(list[0]["deleted_at"], Value::Null);
 }
 
 #[tokio::test]
 async fn a_batch_is_all_or_nothing() {
-    let (app, _) = build_app().await;
-    let token = signup(&app).await;
+    let app = test_app().await;
+    let token = signup_with_door(&app).await.session;
     create(&app, &token, "note_seal05", "YQ").await;
     create(&app, &token, "note_seal06", "Yg").await;
 
@@ -255,13 +204,20 @@ async fn a_batch_is_all_or_nothing() {
         &app,
         Method::POST,
         "/api/v1/notes/batch",
-        &token,
+        Auth::Session(&token),
         Some(stale),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(body["details"]["notes"], json!(["note_seal06"]));
-    let (_, docs) = send(&app, Method::GET, "/api/v1/vault-docs", &token, None).await;
+    let (_, docs) = send(
+        &app,
+        Method::GET,
+        "/api/v1/vault-docs",
+        Auth::Session(&token),
+        None,
+    )
+    .await;
     assert_eq!(docs, json!([]));
 
     let good = json!({
@@ -275,7 +231,7 @@ async fn a_batch_is_all_or_nothing() {
         &app,
         Method::POST,
         "/api/v1/notes/batch",
-        &token,
+        Auth::Session(&token),
         Some(good),
     )
     .await;
@@ -285,8 +241,8 @@ async fn a_batch_is_all_or_nothing() {
 
 #[tokio::test]
 async fn documents_are_versioned_and_named_from_a_closed_set() {
-    let (app, _) = build_app().await;
-    let token = signup(&app).await;
+    let app = test_app().await;
+    let token = signup_with_door(&app).await.session;
     let write = |name: &str, v: i64, payload: &str| {
         Some(json!({ "docs": [{ "name": name, "payload": payload, "expected_version": v }] }))
     };
@@ -295,7 +251,7 @@ async fn documents_are_versioned_and_named_from_a_closed_set() {
         &app,
         Method::POST,
         uri,
-        &token,
+        Auth::Session(&token),
         write("access_rules", 0, "cnVsZXM"),
     )
     .await;
@@ -307,7 +263,7 @@ async fn documents_are_versioned_and_named_from_a_closed_set() {
         &app,
         Method::POST,
         uri,
-        &token,
+        Auth::Session(&token),
         write("access_rules", 0, "cnVsZXM"),
     )
     .await;
@@ -316,15 +272,29 @@ async fn documents_are_versioned_and_named_from_a_closed_set() {
         &app,
         Method::POST,
         uri,
-        &token,
+        Auth::Session(&token),
         write("access_rules", 1, "bmV3"),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let (status, _) = send(&app, Method::POST, uri, &token, write("anything", 0, "eA")).await;
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        uri,
+        Auth::Session(&token),
+        write("anything", 0, "eA"),
+    )
+    .await;
     assert!(status.is_client_error());
 
-    let (_, docs) = send(&app, Method::GET, "/api/v1/vault-docs", &token, None).await;
+    let (_, docs) = send(
+        &app,
+        Method::GET,
+        "/api/v1/vault-docs",
+        Auth::Session(&token),
+        None,
+    )
+    .await;
     assert_eq!(docs[0]["name"], json!("access_rules"));
     assert_eq!(docs[0]["payload"], json!("bmV3"));
     assert_eq!(docs[0]["version"], json!(2));
@@ -335,10 +305,17 @@ async fn documents_are_versioned_and_named_from_a_closed_set() {
 /// readable.
 #[tokio::test]
 async fn a_row_from_before_sealing_is_not_served_and_sealing_clears_it() {
-    let (app, db) = build_app().await;
-    let token = signup(&app).await;
+    let (app, db) = test_app_and_db().await;
+    let token = signup_with_door(&app).await.session;
     create(&app, &token, "note_seal07", "YQ").await;
-    let (_, account) = send(&app, Method::GET, "/api/v1/account", &token, None).await;
+    let (_, account) = send(
+        &app,
+        Method::GET,
+        "/api/v1/account",
+        Auth::Session(&token),
+        None,
+    )
+    .await;
     let account_id = account["account_id"].as_str().unwrap();
     // A row as an older build wrote it: plaintext path, no meta.
     sqlx::query(
@@ -356,7 +333,7 @@ async fn a_row_from_before_sealing_is_not_served_and_sealing_clears_it() {
             &app,
             method,
             "/api/v1/account/legacy-metadata",
-            &token,
+            Auth::Session(&token),
             None,
         )
         .await;
@@ -368,7 +345,7 @@ async fn a_row_from_before_sealing_is_not_served_and_sealing_clears_it() {
         &app,
         Method::POST,
         "/api/v1/notes/batch",
-        &token,
+        Auth::Session(&token),
         Some(json!({
             "notes": [{ "note_id": "note_old01", "expected_version": 0, "meta": "c2VhbGVk" }]
         })),

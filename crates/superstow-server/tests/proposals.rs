@@ -3,31 +3,19 @@
 //! Tests use `tower::ServiceExt::oneshot` (no TCP). The WebSocket tests are
 //! in `ws.rs`.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+mod common;
 
-use axum::{
-    body::Body,
-    extract::ConnectInfo,
-    http::{header, Method, Request, StatusCode},
-};
-use http_body_util::BodyExt;
+use axum::http::{Method, StatusCode};
+use common::*;
 use serde_json::{json, Value};
 use superstow_db::{
     pairings::{self, PairingRow},
-    pool::test_pool,
     proposals::{self, ProposalRow},
     ProposalStatus,
 };
-use superstow_server::{build_router, AppState};
 use tower::ServiceExt;
 
 // ─── helpers ───────────────────────────────────────────────────────────────
-
-const FAKE_HASH: &str = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
-
-fn fake_addr() -> SocketAddr {
-    SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 12345)
-}
 
 struct TestApp {
     router: axum::Router,
@@ -36,57 +24,13 @@ struct TestApp {
 
 impl TestApp {
     async fn new() -> Self {
-        let pool = test_pool().await;
-        let router = build_router(AppState::for_tests(pool.clone()));
+        let (router, pool) = test_app_and_db().await;
         TestApp { router, pool }
     }
 
-    /// Sign up and return `(account_id, bearer_token)`.
-    async fn signup(&self) -> (String, String) {
-        let req = req_json(
-            Method::POST,
-            "/api/v1/auth/signup",
-            json!({
-                "passphrase_hash": FAKE_HASH,
-                "kdf_params": {
-                    "algorithm": "argon2id",
-                    "v": 19, "t": 2, "m": 19456, "p": 1,
-                    "salt": "AAAAAAAAAAAAAAAAAAAAAA=="
-                }
-            }),
-        );
-        let res = self.router.clone().oneshot(req).await.unwrap();
-        let body = read_json(res.into_body()).await;
-        let token = body["bearer_token"].as_str().unwrap().to_string();
-        add_door(&self.router, &token).await;
-        (
-            body["account"]["account_id"].as_str().unwrap().to_string(),
-            token,
-        )
-    }
-
-    /// Create a note and return its NoteMetadata JSON.
-    async fn create_note(&self, token: &str) -> Value {
-        let req = authed(
-            req_json(
-                Method::POST,
-                "/api/v1/notes",
-                json!({
-                    "type": "capture",
-                    "initial_snapshot": {
-                        "payload": "c2VlZA==",
-                        "nonce": "",
-                        "associated_data": "",
-                        "op_count": 0
-                    },
-                    "initial_ops": []
-                }),
-            ),
-            token,
-        );
-        let res = self.router.clone().oneshot(req).await.unwrap();
-        assert_eq!(res.status(), StatusCode::CREATED);
-        read_json(res.into_body()).await
+    /// Sign up and add the passphrase door.
+    async fn signup(&self) -> Signup {
+        signup_with_door(&self.router).await
     }
 
     /// Insert a pairing row directly (bypasses HTTP to avoid needing MCP routes).
@@ -157,49 +101,17 @@ impl TestApp {
         let res = self
             .router
             .clone()
-            .oneshot(authed(
-                req_empty(Method::GET, &format!("/api/v1/account/proposals{query}")),
-                token,
+            .oneshot(request(
+                Method::GET,
+                &format!("/api/v1/account/proposals{query}"),
+                Auth::Session(token),
+                None,
             ))
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         read_json(res.into_body()).await
     }
-}
-
-fn req_json(method: Method, uri: &str, body: Value) -> Request<Body> {
-    let mut req = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(body.to_string()))
-        .unwrap();
-    req.extensions_mut().insert(ConnectInfo(fake_addr()));
-    req
-}
-
-fn req_empty(method: Method, uri: &str) -> Request<Body> {
-    let mut req = Request::builder()
-        .method(method)
-        .uri(uri)
-        .body(Body::empty())
-        .unwrap();
-    req.extensions_mut().insert(ConnectInfo(fake_addr()));
-    req
-}
-
-fn authed(mut req: Request<Body>, token: &str) -> Request<Body> {
-    req.headers_mut().insert(
-        header::AUTHORIZATION,
-        format!("Bearer {token}").parse().unwrap(),
-    );
-    req
-}
-
-async fn read_json(body: Body) -> Value {
-    let bytes = body.collect().await.unwrap().to_bytes();
-    serde_json::from_slice(&bytes).unwrap()
 }
 
 // ─── REST tests ────────────────────────────────────────────────────────────
@@ -210,7 +122,10 @@ async fn read_json(body: Body) -> Value {
 #[tokio::test]
 async fn a_list_with_no_status_or_an_unknown_one_is_refused() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_1", &account_id).await;
     app.insert_proposal(
         "prop_a",
@@ -226,9 +141,11 @@ async fn a_list_with_no_status_or_an_unknown_one_is_refused() {
         let res = app
             .router
             .clone()
-            .oneshot(authed(
-                req_empty(Method::GET, &format!("/api/v1/account/proposals{query}")),
-                &token,
+            .oneshot(request(
+                Method::GET,
+                &format!("/api/v1/account/proposals{query}"),
+                Auth::Session(&token),
+                None,
             ))
             .await
             .unwrap();
@@ -239,7 +156,10 @@ async fn a_list_with_no_status_or_an_unknown_one_is_refused() {
 #[tokio::test]
 async fn list_proposals_filter_pending() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_f", &account_id).await;
     app.insert_proposal(
         "prop_p",
@@ -263,9 +183,11 @@ async fn list_proposals_filter_pending() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_empty(Method::GET, "/api/v1/account/proposals?status=pending"),
-            &token,
+        .oneshot(request(
+            Method::GET,
+            "/api/v1/account/proposals?status=pending",
+            Auth::Session(&token),
+            None,
         ))
         .await
         .unwrap();
@@ -277,7 +199,10 @@ async fn list_proposals_filter_pending() {
 #[tokio::test]
 async fn list_proposals_filter_resolved() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_g", &account_id).await;
     app.insert_proposal(
         "prop_pe",
@@ -301,9 +226,11 @@ async fn list_proposals_filter_resolved() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_empty(Method::GET, "/api/v1/account/proposals?status=resolved"),
-            &token,
+        .oneshot(request(
+            Method::GET,
+            "/api/v1/account/proposals?status=resolved",
+            Auth::Session(&token),
+            None,
         ))
         .await
         .unwrap();
@@ -315,7 +242,10 @@ async fn list_proposals_filter_resolved() {
 #[tokio::test]
 async fn accept_proposal_happy_path() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_ah", &account_id).await;
     app.insert_proposal(
         "prop_ah",
@@ -330,13 +260,11 @@ async fn accept_proposal_happy_path() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_json(
-                Method::POST,
-                "/api/v1/proposals/prop_ah/accept",
-                json!({ "edited_ops": null }),
-            ),
-            &token,
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/proposals/prop_ah/accept",
+            Auth::Session(&token),
+            Some(json!({ "edited_ops": null })),
         ))
         .await
         .unwrap();
@@ -349,8 +277,11 @@ async fn accept_proposal_happy_path() {
 #[tokio::test]
 async fn accept_proposal_conflict_409() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
-    let note = app.create_note(&token).await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
+    let note = create_note(&app.router, &token).await;
     let note_id = note["note_id"].as_str().unwrap();
 
     app.insert_pairing("pair_c", &account_id).await;
@@ -392,13 +323,11 @@ async fn accept_proposal_conflict_409() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_json(
-                Method::POST,
-                "/api/v1/proposals/prop_c/accept",
-                json!({ "edited_ops": null }),
-            ),
-            &token,
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/proposals/prop_c/accept",
+            Auth::Session(&token),
+            Some(json!({ "edited_ops": null })),
         ))
         .await
         .unwrap();
@@ -410,8 +339,11 @@ async fn accept_proposal_conflict_409() {
 #[tokio::test]
 async fn accept_with_edited_ops_inserts_ops() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
-    let note = app.create_note(&token).await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
+    let note = create_note(&app.router, &token).await;
     let note_id = note["note_id"].as_str().unwrap();
 
     app.insert_pairing("pair_eo", &account_id).await;
@@ -449,20 +381,18 @@ async fn accept_with_edited_ops_inserts_ops() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_json(
-                Method::POST,
-                "/api/v1/proposals/prop_eo/accept",
-                json!({
-                    "edited_ops": [{
-                        "kind": "paragraph.replace",
-                        "payload_ciphertext": "cGF5bG9hZA==",
-                        "nonce": "",
-                        "associated_data": ""
-                    }]
-                }),
-            ),
-            &token,
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/proposals/prop_eo/accept",
+            Auth::Session(&token),
+            Some(json!({
+                "edited_ops": [{
+                    "kind": "paragraph.replace",
+                    "payload_ciphertext": "cGF5bG9hZA==",
+                    "nonce": "",
+                    "associated_data": ""
+                }]
+            })),
         ))
         .await
         .unwrap();
@@ -473,9 +403,11 @@ async fn accept_with_edited_ops_inserts_ops() {
     let res2 = app
         .router
         .clone()
-        .oneshot(authed(
-            req_empty(Method::GET, &format!("/api/v1/notes/{note_id}/ops")),
-            &token,
+        .oneshot(request(
+            Method::GET,
+            &format!("/api/v1/notes/{note_id}/ops"),
+            Auth::Session(&token),
+            None,
         ))
         .await
         .unwrap();
@@ -494,8 +426,11 @@ async fn accept_with_edited_ops_inserts_ops() {
 #[tokio::test]
 async fn accept_rejects_oversized_materialized_snapshot() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
-    let note = app.create_note(&token).await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
+    let note = create_note(&app.router, &token).await;
     let note_id = note["note_id"].as_str().unwrap();
     app.insert_pairing("pair_big", &account_id).await;
     let note_updated_at = note["updated_at"].as_str().unwrap().to_string();
@@ -535,21 +470,19 @@ async fn accept_rejects_oversized_materialized_snapshot() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_json(
-                Method::POST,
-                "/api/v1/proposals/prop_big/accept",
-                json!({
-                    "edited_ops": [{
-                        "kind": "paragraph.replace",
-                        "payload_ciphertext": "cGF5bG9hZA==",
-                        "nonce": "",
-                        "associated_data": ""
-                    }],
-                    "materialized_snapshot": { "snapshot_id": "snap_big", "payload": huge }
-                }),
-            ),
-            &token,
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/proposals/prop_big/accept",
+            Auth::Session(&token),
+            Some(json!({
+                "edited_ops": [{
+                    "kind": "paragraph.replace",
+                    "payload_ciphertext": "cGF5bG9hZA==",
+                    "nonce": "",
+                    "associated_data": ""
+                }],
+                "materialized_snapshot": { "snapshot_id": "snap_big", "payload": huge }
+            })),
         ))
         .await
         .unwrap();
@@ -562,8 +495,11 @@ async fn accept_rejects_oversized_materialized_snapshot() {
 #[tokio::test]
 async fn accept_rejects_an_unencoded_materialized_snapshot() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
-    let note = app.create_note(&token).await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
+    let note = create_note(&app.router, &token).await;
     let note_id = note["note_id"].as_str().unwrap();
     app.insert_pairing("pair_enc", &account_id).await;
     proposals::insert(
@@ -600,21 +536,19 @@ async fn accept_rejects_an_unencoded_materialized_snapshot() {
         let token = token.clone();
         async move {
             router
-                .oneshot(authed(
-                    req_json(
-                        Method::POST,
-                        "/api/v1/proposals/prop_enc/accept",
-                        json!({
-                            "edited_ops": [{
-                                "kind": "paragraph.replace",
-                                "payload_ciphertext": "cGF5bG9hZA==",
-                                "nonce": "",
-                                "associated_data": ""
-                            }],
-                            "materialized_snapshot": { "snapshot_id": "snap_enc", "payload": payload }
-                        }),
-                    ),
-                    &token,
+                .oneshot(request(
+                    Method::POST,
+                    "/api/v1/proposals/prop_enc/accept",
+                    Auth::Session(&token),
+                    Some(json!({
+                        "edited_ops": [{
+                            "kind": "paragraph.replace",
+                            "payload_ciphertext": "cGF5bG9hZA==",
+                            "nonce": "",
+                            "associated_data": ""
+                        }],
+                        "materialized_snapshot": { "snapshot_id": "snap_enc", "payload": payload }
+                    })),
                 ))
                 .await
                 .unwrap()
@@ -635,7 +569,10 @@ async fn accept_rejects_an_unencoded_materialized_snapshot() {
 #[tokio::test]
 async fn reject_proposal() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_rj", &account_id).await;
     app.insert_proposal(
         "prop_rj",
@@ -650,17 +587,15 @@ async fn reject_proposal() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_json(
-                Method::POST,
-                "/api/v1/proposals/prop_rj/reject",
-                json!({
-                    "reason_ciphertext": "cmVhc29u",
-                    "nonce": null,
-                    "associated_data": null
-                }),
-            ),
-            &token,
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/proposals/prop_rj/reject",
+            Auth::Session(&token),
+            Some(json!({
+                "reason_ciphertext": "cmVhc29u",
+                "nonce": null,
+                "associated_data": null
+            })),
         ))
         .await
         .unwrap();
@@ -673,7 +608,10 @@ async fn reject_proposal() {
 #[tokio::test]
 async fn dismiss_proposal_returns_204() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_dm", &account_id).await;
     app.insert_proposal(
         "prop_dm",
@@ -688,9 +626,11 @@ async fn dismiss_proposal_returns_204() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_empty(Method::DELETE, "/api/v1/proposals/prop_dm"),
-            &token,
+        .oneshot(request(
+            Method::DELETE,
+            "/api/v1/proposals/prop_dm",
+            Auth::Session(&token),
+            None,
         ))
         .await
         .unwrap();
@@ -700,7 +640,10 @@ async fn dismiss_proposal_returns_204() {
 #[tokio::test]
 async fn undo_within_window() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_uw", &account_id).await;
 
     // resolved_at = now (within 10 s window).
@@ -720,9 +663,11 @@ async fn undo_within_window() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_empty(Method::POST, "/api/v1/proposals/prop_uw/undo"),
-            &token,
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/proposals/prop_uw/undo",
+            Auth::Session(&token),
+            None,
         ))
         .await
         .unwrap();
@@ -735,7 +680,10 @@ async fn undo_within_window() {
 #[tokio::test]
 async fn undo_outside_window_returns_400() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_ow", &account_id).await;
 
     app.insert_proposal(
@@ -751,9 +699,11 @@ async fn undo_outside_window_returns_400() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_empty(Method::POST, "/api/v1/proposals/prop_ow/undo"),
-            &token,
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/proposals/prop_ow/undo",
+            Auth::Session(&token),
+            None,
         ))
         .await
         .unwrap();
@@ -763,7 +713,10 @@ async fn undo_outside_window_returns_400() {
 #[tokio::test]
 async fn undo_pending_is_idempotent() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_ip", &account_id).await;
     app.insert_proposal(
         "prop_ip",
@@ -778,9 +731,11 @@ async fn undo_pending_is_idempotent() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_empty(Method::POST, "/api/v1/proposals/prop_ip/undo"),
-            &token,
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/proposals/prop_ip/undo",
+            Auth::Session(&token),
+            None,
         ))
         .await
         .unwrap();
@@ -792,8 +747,14 @@ async fn undo_pending_is_idempotent() {
 #[tokio::test]
 async fn proposals_isolated_between_accounts() {
     let app = TestApp::new().await;
-    let (account_a, token_a) = app.signup().await;
-    let (account_b, token_b) = app.signup().await;
+    let Signup {
+        account: account_a,
+        session: token_a,
+    } = app.signup().await;
+    let Signup {
+        account: account_b,
+        session: token_b,
+    } = app.signup().await;
 
     app.insert_pairing("pair_ia", &account_a).await;
     app.insert_proposal(
@@ -810,9 +771,11 @@ async fn proposals_isolated_between_accounts() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_empty(Method::GET, "/api/v1/account/proposals?status=pending"),
-            &token_b,
+        .oneshot(request(
+            Method::GET,
+            "/api/v1/account/proposals?status=pending",
+            Auth::Session(&token_b),
+            None,
         ))
         .await
         .unwrap();
@@ -823,13 +786,11 @@ async fn proposals_isolated_between_accounts() {
     let res2 = app
         .router
         .clone()
-        .oneshot(authed(
-            req_json(
-                Method::POST,
-                "/api/v1/proposals/prop_ia/accept",
-                json!({ "edited_ops": null }),
-            ),
-            &token_b,
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/proposals/prop_ia/accept",
+            Auth::Session(&token_b),
+            Some(json!({ "edited_ops": null })),
         ))
         .await
         .unwrap();
@@ -844,7 +805,10 @@ async fn proposals_isolated_between_accounts() {
 #[tokio::test]
 async fn accept_non_pending_returns_400() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_np_a", &account_id).await;
     app.insert_proposal(
         "prop_np_a",
@@ -859,13 +823,11 @@ async fn accept_non_pending_returns_400() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_json(
-                Method::POST,
-                "/api/v1/proposals/prop_np_a/accept",
-                json!({ "edited_ops": null }),
-            ),
-            &token,
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/proposals/prop_np_a/accept",
+            Auth::Session(&token),
+            Some(json!({ "edited_ops": null })),
         ))
         .await
         .unwrap();
@@ -875,7 +837,10 @@ async fn accept_non_pending_returns_400() {
 #[tokio::test]
 async fn reject_non_pending_returns_400() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_np_r", &account_id).await;
     app.insert_proposal(
         "prop_np_r",
@@ -890,13 +855,11 @@ async fn reject_non_pending_returns_400() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_json(
-                Method::POST,
-                "/api/v1/proposals/prop_np_r/reject",
-                json!({ "reason_ciphertext": null, "nonce": null, "associated_data": null }),
-            ),
-            &token,
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/proposals/prop_np_r/reject",
+            Auth::Session(&token),
+            Some(json!({ "reason_ciphertext": null, "nonce": null, "associated_data": null })),
         ))
         .await
         .unwrap();
@@ -906,7 +869,10 @@ async fn reject_non_pending_returns_400() {
 #[tokio::test]
 async fn dismiss_non_pending_returns_400() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_np_d", &account_id).await;
     app.insert_proposal(
         "prop_np_d",
@@ -921,9 +887,11 @@ async fn dismiss_non_pending_returns_400() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_empty(Method::DELETE, "/api/v1/proposals/prop_np_d"),
-            &token,
+        .oneshot(request(
+            Method::DELETE,
+            "/api/v1/proposals/prop_np_d",
+            Auth::Session(&token),
+            None,
         ))
         .await
         .unwrap();
@@ -933,7 +901,10 @@ async fn dismiss_non_pending_returns_400() {
 #[tokio::test]
 async fn edited_ops_without_target_note_returns_400() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_nt", &account_id).await;
     // Proposal has no target_note_id.
     app.insert_proposal(
@@ -949,20 +920,18 @@ async fn edited_ops_without_target_note_returns_400() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_json(
-                Method::POST,
-                "/api/v1/proposals/prop_nt/accept",
-                json!({
-                    "edited_ops": [{
-                        "kind": "paragraph.replace",
-                        "payload_ciphertext": "cGF5bG9hZA==",
-                        "nonce": "",
-                        "associated_data": ""
-                    }]
-                }),
-            ),
-            &token,
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/proposals/prop_nt/accept",
+            Auth::Session(&token),
+            Some(json!({
+                "edited_ops": [{
+                    "kind": "paragraph.replace",
+                    "payload_ciphertext": "cGF5bG9hZA==",
+                    "nonce": "",
+                    "associated_data": ""
+                }]
+            })),
         ))
         .await
         .unwrap();
@@ -974,9 +943,12 @@ async fn edited_ops_without_target_note_returns_400() {
 #[tokio::test]
 async fn stale_read_hint_when_note_updated() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     // Create a note — this gives us a note with a real updated_at.
-    let note_meta = app.create_note(&token).await;
+    let note_meta = create_note(&app.router, &token).await;
     let note_id = note_meta["note_id"].as_str().unwrap();
 
     app.insert_pairing("pair_sr", &account_id).await;
@@ -1015,9 +987,11 @@ async fn stale_read_hint_when_note_updated() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_empty(Method::GET, "/api/v1/account/proposals?status=pending"),
-            &token,
+        .oneshot(request(
+            Method::GET,
+            "/api/v1/account/proposals?status=pending",
+            Auth::Session(&token),
+            None,
         ))
         .await
         .unwrap();
@@ -1041,7 +1015,10 @@ async fn stale_read_hint_when_note_updated() {
 #[tokio::test]
 async fn pending_proposals_serialise_an_empty_hints_array() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_h", &account_id).await;
     // Pending, no target note and no stored hints -> nothing to report.
     app.insert_proposal(
@@ -1069,7 +1046,10 @@ async fn pending_proposals_serialise_an_empty_hints_array() {
 #[tokio::test]
 async fn the_pending_list_does_not_read_a_resolved_proposals_seal() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_s", &account_id).await;
     app.insert_proposal(
         "prop_pending",
@@ -1113,7 +1093,10 @@ async fn the_pending_list_does_not_read_a_resolved_proposals_seal() {
 #[tokio::test]
 async fn resolved_proposals_omit_the_hints_field() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_r", &account_id).await;
     app.insert_proposal(
         "prop_r",
@@ -1142,8 +1125,11 @@ async fn resolved_proposals_omit_the_hints_field() {
 #[tokio::test]
 async fn stored_hints_are_merged_and_the_stale_hint_appended_last() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
-    let note_meta = app.create_note(&token).await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
+    let note_meta = create_note(&app.router, &token).await;
     let note_id = note_meta["note_id"].as_str().unwrap();
     app.insert_pairing("pair_m", &account_id).await;
 
@@ -1219,36 +1205,17 @@ async fn stored_hints_are_merged_and_the_stale_hint_appended_last() {
     );
 }
 
-/// Give the account its passphrase door, as the web app does right after
-/// signup. Note writes are refused without one.
-async fn add_door(app: &axum::Router, token: &str) {
-    let req = authed(
-        req_json(
-            Method::PUT,
-            "/api/v1/account/key-wraps/passphrase",
-            json!({
-                "wrapped_key": "dGVzdC13cmFw",
-                "kdf_params": {
-                    "algorithm": "argon2id",
-                    "v": 19, "t": 2, "m": 19456, "p": 1,
-                    "salt": "AAAAAAAAAAAAAAAAAAAAAA=="
-                }
-            }),
-        ),
-        token,
-    );
-    let res = app.clone().oneshot(req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::NO_CONTENT);
-}
-
 /// Accepting an edit and undoing it both move the note's head, so both tell
 /// other tabs with `note.updated`, and the notes list names the head they
 /// moved it to: a client that cached the old body must not keep showing it.
 #[tokio::test]
 async fn accept_and_undo_announce_the_moved_head() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
-    let note = app.create_note(&token).await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
+    let note = create_note(&app.router, &token).await;
     let note_id = note["note_id"].as_str().unwrap().to_string();
     app.insert_pairing("pair_hd", &account_id).await;
     app.insert_proposal(
@@ -1269,9 +1236,11 @@ async fn accept_and_undo_announce_the_moved_head() {
 
     let head = |router: axum::Router, token: String, note_id: String| async move {
         let res = router
-            .oneshot(authed(
-                req_empty(Method::GET, "/api/v1/account/notes"),
-                &token,
+            .oneshot(request(
+                Method::GET,
+                "/api/v1/account/notes",
+                Auth::Session(&token),
+                None,
             ))
             .await
             .unwrap();
@@ -1290,19 +1259,17 @@ async fn accept_and_undo_announce_the_moved_head() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_json(
-                Method::POST,
-                "/api/v1/proposals/prop_hd/accept",
-                json!({
-                    "materialized_snapshot": {
-                        "snapshot_id": "snap_accepted",
-                        "payload": "bmV3",
-                        "seal_key": 0
-                    }
-                }),
-            ),
-            &token,
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/proposals/prop_hd/accept",
+            Auth::Session(&token),
+            Some(json!({
+                "materialized_snapshot": {
+                    "snapshot_id": "snap_accepted",
+                    "payload": "bmV3",
+                    "seal_key": 0
+                }
+            })),
         ))
         .await
         .unwrap();
@@ -1315,9 +1282,11 @@ async fn accept_and_undo_announce_the_moved_head() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_empty(Method::POST, "/api/v1/proposals/prop_hd/undo"),
-            &token,
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/proposals/prop_hd/undo",
+            Auth::Session(&token),
+            None,
         ))
         .await
         .unwrap();

@@ -4,17 +4,11 @@
 //! Each test builds a fresh in-memory db + router and drives it via
 //! `tower::ServiceExt::oneshot`. No TCP socket is opened.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+mod common;
 
-use axum::{
-    body::Body,
-    extract::ConnectInfo,
-    http::{header, Method, Request, StatusCode},
-};
-use http_body_util::BodyExt;
+use axum::http::{Method, StatusCode};
+use common::*;
 use serde_json::{json, Value};
-use superstow_db::pool::test_pool;
-use superstow_server::{build_router, AppState};
 use tower::ServiceExt;
 
 const HASH: &str = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -30,83 +24,13 @@ fn fixtures() -> Value {
     .expect("fixture parses")
 }
 
-fn req(method: Method, uri: &str, body: Option<Value>, token: Option<&str>) -> Request<Body> {
-    let mut b = Request::builder().method(method).uri(uri);
-    if body.is_some() {
-        b = b.header(header::CONTENT_TYPE, "application/json");
-    }
-    if let Some(t) = token {
-        b = b.header(header::AUTHORIZATION, format!("Bearer {t}"));
-    }
-    let mut req = b
-        .body(body.map_or_else(Body::empty, |v| Body::from(v.to_string())))
-        .unwrap();
-    req.extensions_mut().insert(ConnectInfo(SocketAddr::new(
-        IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
-        12345,
-    )));
-    req
-}
-
-async fn send(app: &axum::Router, r: Request<Body>) -> (StatusCode, Value) {
-    let res = app.clone().oneshot(r).await.unwrap();
-    let status = res.status();
-    let bytes = res.into_body().collect().await.unwrap().to_bytes();
-    // Axum's own extractor rejections are plain text, not the JSON envelope.
-    let body = if bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&bytes)
-            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
-    };
-    (status, body)
-}
-
-fn kdf(salt: &str) -> Value {
-    json!({ "algorithm": "argon2id", "v": 19, "t": 2, "m": 19456, "p": 1, "salt": salt })
-}
-
-/// Sign up and return `(account_id, token)`. No door yet.
-async fn signup(app: &axum::Router) -> (String, String) {
-    let (status, body) = send(
-        app,
-        req(
-            Method::POST,
-            "/api/v1/auth/signup",
-            Some(json!({ "passphrase_hash": HASH, "kdf_params": kdf("AAAAAAAAAAAAAAAAAAAAAA==") })),
-            None,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    (
-        body["account"]["account_id"].as_str().unwrap().to_string(),
-        body["bearer_token"].as_str().unwrap().to_string(),
-    )
-}
-
-async fn login(app: &axum::Router, account_id: &str, hash: &str) -> (StatusCode, Value) {
-    send(
-        app,
-        req(
-            Method::POST,
-            "/api/v1/auth/login",
-            Some(json!({ "account_id": account_id, "passphrase_hash": hash })),
-            None,
-        ),
-    )
-    .await
-}
-
 async fn put_door(app: &axum::Router, token: &str, body: Value) -> (StatusCode, Value) {
     send(
         app,
-        req(
-            Method::PUT,
-            "/api/v1/account/key-wraps/passphrase",
-            Some(body),
-            Some(token),
-        ),
+        Method::PUT,
+        "/api/v1/account/key-wraps/passphrase",
+        Auth::Session(token),
+        Some(body),
     )
     .await
 }
@@ -114,23 +38,18 @@ async fn put_door(app: &axum::Router, token: &str, body: Value) -> (StatusCode, 
 async fn get_doors(app: &axum::Router, token: &str) -> (StatusCode, Value) {
     send(
         app,
-        req(Method::GET, "/api/v1/account/key-wraps", None, Some(token)),
+        Method::GET,
+        "/api/v1/account/key-wraps",
+        Auth::Session(token),
+        None,
     )
     .await
 }
 
-fn note_body() -> Value {
-    json!({
-        "type": "capture",
-        "initial_snapshot": { "payload": "c2VlZA==", "nonce": "", "associated_data": "", "op_count": 0 },
-        "initial_ops": []
-    })
-}
-
 #[tokio::test]
 async fn a_door_is_created_once_then_returned_and_never_replaced_by_a_session() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (_, token) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session: token, .. } = signup_as(&app, HASH).await;
     let fx = fixtures();
 
     let (status, body) = get_doors(&app, &token).await;
@@ -157,16 +76,21 @@ async fn a_door_is_created_once_then_returned_and_never_replaced_by_a_session() 
 
 #[tokio::test]
 async fn doors_need_a_session_and_stay_with_their_account() {
-    let app = build_router(AppState::for_tests(test_pool().await));
+    let app = test_app().await;
     let (status, _) = send(
         &app,
-        req(Method::GET, "/api/v1/account/key-wraps", None, None),
+        Method::GET,
+        "/api/v1/account/key-wraps",
+        Auth::None,
+        None,
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-    let (_, mine) = signup(&app).await;
-    let (_, theirs) = signup(&app).await;
+    let Signup { session: mine, .. } = signup_as(&app, HASH).await;
+    let Signup {
+        session: theirs, ..
+    } = signup_as(&app, HASH).await;
     put_door(
         &app,
         &mine,
@@ -179,8 +103,8 @@ async fn doors_need_a_session_and_stay_with_their_account() {
 
 #[tokio::test]
 async fn a_door_under_weak_kdf_params_is_refused() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (_, token) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session: token, .. } = signup_as(&app, HASH).await;
     let mut body = fixtures()["create_passphrase_wrap_request"].clone();
     body["kdf_params"]["t"] = json!(1);
     let (status, _) = put_door(&app, &token, body).await;
@@ -189,8 +113,8 @@ async fn a_door_under_weak_kdf_params_is_refused() {
 
 #[tokio::test]
 async fn an_unknown_field_is_refused_rather_than_ignored() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (_, token) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session: token, .. } = signup_as(&app, HASH).await;
     let mut body = fixtures()["create_passphrase_wrap_request"].clone();
     body["wrappedKey"] = body["wrapped_key"].clone();
     let (status, _) = put_door(&app, &token, body).await;
@@ -199,17 +123,15 @@ async fn an_unknown_field_is_refused_rather_than_ignored() {
 
 #[tokio::test]
 async fn an_account_without_a_door_cannot_write_notes() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (_, token) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session: token, .. } = signup_as(&app, HASH).await;
 
     let (status, body) = send(
         &app,
-        req(
-            Method::POST,
-            "/api/v1/notes",
-            Some(note_body()),
-            Some(&token),
-        ),
+        Method::POST,
+        "/api/v1/notes",
+        Auth::Session(&token),
+        Some(note_body()),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -223,12 +145,10 @@ async fn an_account_without_a_door_cannot_write_notes() {
     .await;
     let (status, _) = send(
         &app,
-        req(
-            Method::POST,
-            "/api/v1/notes",
-            Some(note_body()),
-            Some(&token),
-        ),
+        Method::POST,
+        "/api/v1/notes",
+        Auth::Session(&token),
+        Some(note_body()),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
@@ -236,9 +156,11 @@ async fn an_account_without_a_door_cannot_write_notes() {
 
 #[tokio::test]
 async fn a_stolen_stored_hash_cannot_be_replayed_at_login() {
-    let pool = test_pool().await;
-    let app = build_router(AppState::for_tests(pool.clone()));
-    let (account_id, _) = signup(&app).await;
+    let (app, pool) = test_app_and_db().await;
+    let Signup {
+        account: account_id,
+        ..
+    } = signup_as(&app, HASH).await;
 
     let stored: (String,) =
         sqlx::query_as("SELECT passphrase_hash FROM accounts WHERE account_id = ?")
@@ -248,29 +170,29 @@ async fn a_stolen_stored_hash_cannot_be_replayed_at_login() {
             .unwrap();
     assert_ne!(stored.0, HASH, "the client hash is not stored verbatim");
 
-    let (status, _) = login(&app, &account_id, &stored.0).await;
+    let (status, _) = sign_in(&app, &account_id, &stored.0).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (status, _) = login(&app, &account_id, HASH).await;
+    let (status, _) = sign_in(&app, &account_id, HASH).await;
     assert_eq!(status, StatusCode::OK);
 }
 
 #[tokio::test]
 async fn changing_the_passphrase_swaps_the_door_and_signs_out_other_devices() {
-    let pool = test_pool().await;
-    let app = build_router(AppState::for_tests(pool.clone()));
-    let (account_id, token) = signup(&app).await;
+    let (app, pool) = test_app_and_db().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = signup_as(&app, HASH).await;
     let fx = fixtures();
     put_door(&app, &token, fx["create_passphrase_wrap_request"].clone()).await;
 
     // A note, so we can check its ciphertext is untouched by the change.
     let (status, note) = send(
         &app,
-        req(
-            Method::POST,
-            "/api/v1/notes",
-            Some(note_body()),
-            Some(&token),
-        ),
+        Method::POST,
+        "/api/v1/notes",
+        Auth::Session(&token),
+        Some(note_body()),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
@@ -283,7 +205,7 @@ async fn changing_the_passphrase_swaps_the_door_and_signs_out_other_devices() {
             .unwrap();
 
     // A second device.
-    let (status, body) = login(&app, &account_id, HASH).await;
+    let (status, body) = sign_in(&app, &account_id, HASH).await;
     assert_eq!(status, StatusCode::OK);
     let other = body["bearer_token"].as_str().unwrap().to_string();
 
@@ -292,12 +214,10 @@ async fn changing_the_passphrase_swaps_the_door_and_signs_out_other_devices() {
     change["new_passphrase_hash"] = json!(NEW_HASH);
     let (status, body) = send(
         &app,
-        req(
-            Method::POST,
-            "/api/v1/account/passphrase",
-            Some(change.clone()),
-            Some(&token),
-        ),
+        Method::POST,
+        "/api/v1/account/passphrase",
+        Auth::Session(&token),
+        Some(change.clone()),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -314,18 +234,16 @@ async fn changing_the_passphrase_swaps_the_door_and_signs_out_other_devices() {
     // Old passphrase refused, new one accepted, and login now hands out the
     // new KDF parameters.
     assert_eq!(
-        login(&app, &account_id, HASH).await.0,
+        sign_in(&app, &account_id, HASH).await.0,
         StatusCode::UNAUTHORIZED
     );
-    assert_eq!(login(&app, &account_id, NEW_HASH).await.0, StatusCode::OK);
+    assert_eq!(sign_in(&app, &account_id, NEW_HASH).await.0, StatusCode::OK);
     let (_, params) = send(
         &app,
-        req(
-            Method::GET,
-            &format!("/api/v1/auth/login-params?account_id={account_id}"),
-            None,
-            None,
-        ),
+        Method::GET,
+        &format!("/api/v1/auth/login-params?account_id={account_id}"),
+        Auth::None,
+        None,
     )
     .await;
     assert_eq!(params["kdf_params"], change["new_kdf_params"]);
@@ -342,8 +260,11 @@ async fn changing_the_passphrase_swaps_the_door_and_signs_out_other_devices() {
 
 #[tokio::test]
 async fn a_wrong_current_passphrase_is_refused_and_changes_nothing() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (account_id, token) = signup(&app).await;
+    let app = test_app().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = signup_as(&app, HASH).await;
     let fx = fixtures();
     put_door(&app, &token, fx["create_passphrase_wrap_request"].clone()).await;
 
@@ -351,12 +272,10 @@ async fn a_wrong_current_passphrase_is_refused_and_changes_nothing() {
     change["current_passphrase_hash"] = json!(WRONG_HASH);
     let (status, body) = send(
         &app,
-        req(
-            Method::POST,
-            "/api/v1/account/passphrase",
-            Some(change),
-            Some(&token),
-        ),
+        Method::POST,
+        "/api/v1/account/passphrase",
+        Auth::Session(&token),
+        Some(change),
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -364,7 +283,7 @@ async fn a_wrong_current_passphrase_is_refused_and_changes_nothing() {
 
     let (_, doors) = get_doors(&app, &token).await;
     assert_eq!(doors, fx["key_wraps_response"]);
-    assert_eq!(login(&app, &account_id, HASH).await.0, StatusCode::OK);
+    assert_eq!(sign_in(&app, &account_id, HASH).await.0, StatusCode::OK);
 }
 
 /// The device that changes the passphrase keeps its own guess budget: it
@@ -372,34 +291,19 @@ async fn a_wrong_current_passphrase_is_refused_and_changes_nothing() {
 /// not lock it out once its session ends. Every other device is forgotten.
 #[tokio::test]
 async fn the_device_that_changes_the_passphrase_keeps_its_own_budget() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let with_device = |mut r: Request<Body>, device: &str| {
-        r.headers_mut().insert(
-            header::COOKIE,
-            format!("__Host-superstow_device={device}").parse().unwrap(),
-        );
-        r
-    };
+    let app = test_app().await;
     let signup = app
         .clone()
-        .oneshot(req(
+        .oneshot(request(
             Method::POST,
             "/api/v1/auth/signup",
-            Some(json!({ "passphrase_hash": HASH, "kdf_params": kdf("AAAAAAAAAAAAAAAAAAAAAA==") })),
-            None,
+            Auth::None,
+            Some(signup_body(HASH)),
         ))
         .await
         .unwrap();
-    let device = signup
-        .headers()
-        .get_all(header::SET_COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .find_map(|v| v.strip_prefix("__Host-superstow_device="))
-        .map(|v| v.split(';').next().unwrap().to_string())
-        .expect("signup gives the device a cookie");
-    let bytes = signup.into_body().collect().await.unwrap().to_bytes();
-    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let device = device_cookie(&signup).expect("signup gives the device a cookie");
+    let body = read_json(signup.into_body()).await;
     let account_id = body["account"]["account_id"].as_str().unwrap().to_string();
     let token = body["bearer_token"].as_str().unwrap().to_string();
     let fx = fixtures();
@@ -408,28 +312,28 @@ async fn the_device_that_changes_the_passphrase_keeps_its_own_budget() {
     let mut change = fx["change_passphrase_request"].clone();
     change["current_passphrase_hash"] = json!(HASH);
     change["new_passphrase_hash"] = json!(NEW_HASH);
-    let changed = req(
+    let changed = request(
         Method::POST,
         "/api/v1/account/passphrase",
+        Auth::Session(&token),
         Some(change),
-        Some(&token),
     );
-    let (status, body) = send(&app, with_device(changed, &device)).await;
+    let (status, body) = call(&app, with_device_cookie(changed, &device)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
     for _ in 0..6 {
-        login(&app, &account_id, WRONG_HASH).await;
+        sign_in(&app, &account_id, WRONG_HASH).await;
     }
     assert_eq!(
-        login(&app, &account_id, NEW_HASH).await.0,
+        sign_in(&app, &account_id, NEW_HASH).await.0,
         StatusCode::TOO_MANY_REQUESTS
     );
-    let again = req(
+    let again = request(
         Method::POST,
         "/api/v1/auth/login",
+        Auth::None,
         Some(json!({ "account_id": account_id, "passphrase_hash": NEW_HASH })),
-        None,
     );
-    let (status, body) = send(&app, with_device(again, &device)).await;
+    let (status, body) = call(&app, with_device_cookie(again, &device)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
