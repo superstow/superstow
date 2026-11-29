@@ -28,6 +28,8 @@
 //! [`run_migrations`] applies all files in `migrations/*.sql` ordered by
 //! filename prefix. The set is embedded at compile time via
 //! `sqlx::migrate!`, so adding a new migration file requires a rebuild.
+//! [`pending_migrations`] lists the ones a database has not applied yet
+//! without changing it.
 
 #![forbid(unsafe_code)]
 
@@ -54,5 +56,8 @@ pub mod trash;
 pub mod types;
 
 pub use error::DbError;
-pub use pool::{begin, connect, ping, run_migrations, DbPool};
+pub use pool::{
+    begin, connect, connect_read_only, pending_migrations, ping, run_migrations, DbPool,
+    PendingMigration,
+};
 pub use types::{AccountStatus, ProposalStatus};
