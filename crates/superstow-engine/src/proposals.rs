@@ -27,12 +27,6 @@ use crate::input::{ProposalAcceptInput, ProposalUndoInput};
 use crate::ops::{build_op_rows, OpProvenance};
 use crate::{now_iso, Engine};
 
-/// Ceiling for a materialised snapshot's ciphertext. A legitimate value is the
-/// base64 of a 1 MiB plaintext body plus envelope overhead (~1.33 MiB); 1.5 MiB
-/// gives headroom while sitting below axum's 2 MiB request-body limit, so this is
-/// a tighter, semantic bound (clean 400 + reason) rather than a raw 413.
-const MAX_SNAPSHOT_CIPHERTEXT_BYTES: usize = 1536 * 1024;
-
 /// Move a proposal to `to` with `proposals::update_status`, guarded on `from`,
 /// the status the caller read inside its transaction. No row changed means
 /// another write resolved the proposal first: a conflict, and the caller's
@@ -321,17 +315,13 @@ impl Engine {
                 ));
             }
 
+            // The head an accept writes is a note body like any other, held to
+            // the rules a direct save of the note is.
             if let Some(snap) = &input.materialized_snapshot {
-                if snap.snapshot_id.trim().is_empty() || snap.snapshot_id.len() > 128 {
-                    return Err(EngineError::invalid_input(
-                        "materialized_snapshot.snapshot_id is missing or malformed",
-                    ));
-                }
-                if snap.payload.len() > MAX_SNAPSHOT_CIPHERTEXT_BYTES {
-                    return Err(EngineError::invalid_input(
-                        "materialized_snapshot.payload exceeds the size limit",
-                    ));
-                }
+                crate::validation::validate_client_id(
+                    &snap.snapshot_id,
+                    "materialized_snapshot.snapshot_id",
+                )?;
                 crate::sealed::validate_body("materialized_snapshot.payload", &snap.payload)?;
             }
         } else if input.edited_ops.as_ref().is_some_and(|v| !v.is_empty()) {
