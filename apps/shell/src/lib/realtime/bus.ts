@@ -12,8 +12,11 @@
  */
 
 import type { WsEvent } from "@/lib/api/types";
+import type { Delivery, WsEventHandler } from "./types";
 
-export type WsEventHandler = (event: WsEvent) => void;
+export type { WsEventHandler } from "./types";
+
+const LIVE: Delivery = { history: false };
 
 // handler → the client id it subscribed with (undefined = receive everything).
 const handlers = new Map<WsEventHandler, string | undefined>();
@@ -30,13 +33,14 @@ export function subscribe(handler: WsEventHandler, clientId?: string): () => voi
  * Publish an event to every subscriber except the one whose client id
  * matches `originClientId` (origin exclusion — the originator already
  * applied the change optimistically). Each handler is wrapped in try/catch
- * so a single bad listener can't break delivery to the rest.
+ * so a single bad listener can't break delivery to the rest. `delivery`
+ * defaults to a live event; pass `{ history: true }` to play a replay.
  */
-export function publish(event: WsEvent, originClientId?: string): void {
+export function publish(event: WsEvent, originClientId?: string, delivery = LIVE): void {
   for (const [handler, clientId] of handlers) {
     if (originClientId !== undefined && clientId === originClientId) continue;
     try {
-      handler(event);
+      handler(event, delivery);
     } catch (err) {
       // Diagnostic only — the bus isn't a production path.
       console.error("[superstow] bus handler threw", err);

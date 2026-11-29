@@ -203,7 +203,9 @@ impl Engine {
     /// current shared key version. The browser chooses the bridge's id: its
     /// sealed list of approved bridges names the bridge before this is sent.
     /// `label` is the name the person gave it; `None` keeps the one the bridge
-    /// asked with.
+    /// asked with. `origin` is the approving tab's client id: every other tab
+    /// is told a bridge connected, and that one is not told what it did.
+    #[allow(clippy::too_many_arguments)]
     pub async fn approve_bridge_request(
         &self,
         account_id: &str,
@@ -212,6 +214,7 @@ impl Engine {
         wrapped_shared_key: &str,
         shared_key_version: i64,
         label: Option<&str>,
+        origin: Option<&str>,
     ) -> EngineResult<BridgeRow> {
         crate::validation::validate_client_id(bridge_id, "bridge_id")?;
         let label = label.map(clean_label).transpose()?;
@@ -279,7 +282,13 @@ impl Engine {
         {
             return Err(EngineError::not_found("no such request"));
         }
+        let event = bridge_event("bridge.connected", bridge_id, origin)?;
+        let event_id =
+            superstow_db::events::insert(&mut *tx, account_id, "bridge.connected", &event, &now)
+                .await?;
         tx.commit().await.map_err(DbError::from)?;
+        self.emit_committed(account_id, vec![(event_id, event)])
+            .await;
         bridges::get_bridge(&self.db, bridge_id)
             .await?
             .ok_or_else(|| EngineError::not_found("bridge not found"))
@@ -314,13 +323,27 @@ impl Engine {
     }
 
     /// Revoke a bridge. The browser then rotates the shared key, so what the
-    /// bridge already holds opens nothing written after.
-    pub async fn revoke_bridge(&self, account_id: &str, pairing_id: &str) -> EngineResult<()> {
-        if bridges::revoke_bridge(&self.db, account_id, pairing_id, &now_iso()).await? {
-            Ok(())
-        } else {
-            Err(EngineError::not_found("bridge not found"))
+    /// bridge already holds opens nothing written after. `origin` is the
+    /// revoking tab's client id, as for an approval.
+    pub async fn revoke_bridge(
+        &self,
+        account_id: &str,
+        pairing_id: &str,
+        origin: Option<&str>,
+    ) -> EngineResult<()> {
+        let now = now_iso();
+        let mut tx = self.begin().await?;
+        if !bridges::revoke_bridge(&mut *tx, account_id, pairing_id, &now).await? {
+            return Err(EngineError::not_found("bridge not found"));
         }
+        let event = bridge_event("bridge.disconnected", pairing_id, origin)?;
+        let event_id =
+            superstow_db::events::insert(&mut *tx, account_id, "bridge.disconnected", &event, &now)
+                .await?;
+        tx.commit().await.map_err(DbError::from)?;
+        self.emit_committed(account_id, vec![(event_id, event)])
+            .await;
+        Ok(())
     }
 
     /// Check a bridge's token. Returns the bridge, or not-authenticated for a
@@ -733,8 +756,11 @@ impl Engine {
         };
         // Ids only: listeners re-read the queue. The proposal's contents are
         // sealed, and the event ring is not the place to keep even those.
+        // `bridge_id` says a bridge did this, and which: the app's notices
+        // name it. A person's own accept or undo carries none.
         let payload = serde_json::to_string(&serde_json::json!({
             "type": event_type,
+            "bridge_id": bridge.pairing_id,
             "proposal": { "proposal_id": row.proposal_id, "status": row.status },
         }))?;
         let event_id =
@@ -764,4 +790,15 @@ impl Engine {
             note_id: created_note,
         })
     }
+}
+
+/// A `bridge.connected` or `bridge.disconnected` event: the bridge's id and
+/// nothing else, for the app's notices to name it by. `origin`, when the
+/// change came from a tab, keeps that tab from being told of its own act.
+fn bridge_event(kind: &str, bridge_id: &str, origin: Option<&str>) -> EngineResult<String> {
+    let mut event = serde_json::json!({ "type": kind, "bridge_id": bridge_id });
+    if let Some(origin) = origin {
+        event["origin"] = serde_json::json!(origin);
+    }
+    Ok(serde_json::to_string(&event)?)
 }

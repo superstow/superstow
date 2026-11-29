@@ -27,7 +27,7 @@ describe("realtime bus", () => {
     subscribe(handler);
     publish(sample);
     expect(handler).toHaveBeenCalledOnce();
-    expect(handler).toHaveBeenCalledWith(sample);
+    expect(handler).toHaveBeenCalledWith(sample, { history: false });
   });
 
   it("delivers to multiple subscribers", () => {

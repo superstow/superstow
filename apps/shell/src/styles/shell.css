@@ -173,6 +173,111 @@
   background: var(--accent);
 }
 
+/* Notices: a bell with a count of what is new, and a short list that drops
+   from the bar's right end. Fixed to the window rather than to the bell, so
+   on a phone it spans the screen whatever sits beside the bell. */
+.topbar-notices {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+.topbar-notices__badge {
+  position: absolute;
+  top: 1px;
+  right: 0;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 14px;
+  text-align: center;
+  pointer-events: none;
+}
+.notices-panel {
+  position: fixed;
+  top: calc(var(--topbar-height) + 4px);
+  right: 8px;
+  z-index: var(--z-context-menu);
+  display: flex;
+  flex-direction: column;
+  width: min(340px, calc(100vw - 16px));
+  max-height: min(420px, calc(100dvh - var(--topbar-height) - 16px));
+  border: 1px solid var(--hairline-1);
+  border-radius: var(--radius-md);
+  background: var(--raised);
+  box-shadow: var(--shadow-popover);
+  overflow: hidden;
+}
+.notices-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--hairline-3);
+}
+.notices-panel__title {
+  color: var(--color-text-tertiary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.notices-panel__clear {
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-text-secondary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  cursor: pointer;
+}
+.notices-panel__clear:hover {
+  color: var(--color-text);
+  background-color: var(--ink-06);
+}
+.notices-panel__list {
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  list-style: none;
+}
+.notices-panel__item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  text-decoration: none;
+}
+.notices-panel__item:hover {
+  background-color: var(--ink-06);
+}
+.notices-panel__text {
+  overflow-wrap: anywhere;
+}
+.notices-panel__time {
+  color: var(--color-text-tertiary);
+  font-size: 11.5px;
+}
+.notices-panel__empty {
+  margin: 0;
+  padding: 16px 12px;
+  color: var(--color-text-tertiary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+}
+
 /* Open-note tabs. Scroll sideways when there are more than fit; the
    scrollbar stays hidden because the strip is short. */
 .note-tabs-wrap {

@@ -44,9 +44,25 @@ where
 /// `payload` with the ring's `event_id` added, for delivery. A payload that is
 /// not a JSON object has nowhere to put it and goes out unchanged.
 pub fn with_event_id(payload: &str, event_id: i64) -> String {
+    stamp(payload, event_id, false)
+}
+
+/// `payload` as the ring replays it at connect: with its `event_id`, as a
+/// live event carries, and marked `"replayed": true`, since it was sent from
+/// the ring and not as it happened. A client that connected from the start
+/// reads such events as history it is catching up on, and does not announce
+/// them as new. A payload that is not a JSON object goes out unchanged.
+pub fn replayed_with_event_id(payload: &str, event_id: i64) -> String {
+    stamp(payload, event_id, true)
+}
+
+fn stamp(payload: &str, event_id: i64, replayed: bool) -> String {
     match serde_json::from_str::<serde_json::Value>(payload) {
         Ok(serde_json::Value::Object(mut map)) => {
             map.insert("event_id".into(), event_id.into());
+            if replayed {
+                map.insert("replayed".into(), true.into());
+            }
             serde_json::Value::Object(map).to_string()
         }
         _ => payload.to_owned(),

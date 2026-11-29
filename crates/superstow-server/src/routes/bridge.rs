@@ -23,7 +23,7 @@ use std::net::{IpAddr, Ipv6Addr};
 
 use axum::{
     extract::{Path, Query, Request, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     middleware::Next,
     response::Response,
     Extension, Json,
@@ -32,7 +32,7 @@ use serde::Deserialize;
 use superstow_db::bridges::{BridgeRow, SharedHeadRow};
 use superstow_engine::bridges::{BridgeProposalInput, PollOutcome};
 
-use super::notes::{HeadsInput, HEADS_RESPONSE_BUDGET, MAX_HEADS_PER_REQUEST};
+use super::notes::{client_origin, HeadsInput, HEADS_RESPONSE_BUDGET, MAX_HEADS_PER_REQUEST};
 use crate::auth::AuthContext;
 use crate::client_ip::ClientIp;
 use crate::error::{ApiError, ApiResult};
@@ -397,6 +397,7 @@ fn network_of(ip: &str) -> Option<String> {
 pub async fn approve(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    headers: HeaderMap,
     Path(request_id): Path<String>,
     Json(req): Json<BridgeApproveRequest>,
 ) -> ApiResult<Json<Bridge>> {
@@ -414,6 +415,7 @@ pub async fn approve(
             &req.wrapped_shared_key,
             req.shared_key_version,
             req.label.as_deref(),
+            client_origin(&headers),
         )
         .await?;
     Ok(Json(view(bridge)))
@@ -446,11 +448,12 @@ pub async fn rename(
 pub async fn revoke(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    headers: HeaderMap,
     Path(bridge_id): Path<String>,
 ) -> ApiResult<StatusCode> {
     state
         .engine
-        .revoke_bridge(&ctx.account_id, &bridge_id)
+        .revoke_bridge(&ctx.account_id, &bridge_id, client_origin(&headers))
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

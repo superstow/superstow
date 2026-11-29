@@ -233,6 +233,10 @@ export function ReviewingPanel(props: Props) {
           // (lib/notes/store.ts) — it reconciles the optimistic overlay on
           // remote note changes. No per-surface refetch needed here.
           break;
+        case "bridge.connected":
+        case "bridge.disconnected":
+          // A bridge coming or going changes no proposal: the notices say so.
+          break;
         default: {
           // Exhaustiveness guard — a new WsEvent variant will fail
           // type-checking here until a case is added above.
