@@ -475,6 +475,22 @@ describe("agent access through moves and the trash", () => {
         expect(await rulePaths()).toEqual(["p/x:shared", "p:shared"]);
       });
 
+      it("a live shared note made inside a trusted folder while it was trashed stays shared", async () => {
+        await transport.folders.settings.set("p", "shared");
+        const inner = await transport.notes.createNote({ body: "a", path: "p/x/a" });
+        await transport.folders.settings.set("p/x", "trusted");
+        await transport.folders.dirs.delete("p/x");
+        const made = await transport.notes.createNote({ body: "new", path: "p/x/new" });
+        expect(server.notes.get(made.note_id)).toMatchObject({ access: "shared" });
+
+        const restored = await transport.folders.dirs.restore("p/x");
+
+        expect(restored.narrowed ?? []).toEqual([]);
+        expect(server.notes.get(inner.note_id)).toMatchObject({ access: "trusted" });
+        expect(server.notes.get(made.note_id)).toMatchObject({ access: "shared" });
+        expect(await rulePaths()).toEqual(["p/x/new:shared", "p/x:trusted", "p:shared"]);
+      });
+
       it("narrows nothing when both are open at the same level", async () => {
         await transport.folders.settings.set("p", "trusted");
         await transport.folders.settings.set("p/x", "shared");
