@@ -61,11 +61,35 @@ export function moveNotice(effect: MoveEffect, name: string, dest: string | null
       return `"${name}" is now trusted, like "${dest}". Agents' changes to it land without review.`;
     // A folder and its same-named note share one key, and the folder kept it.
     case "note-now-private":
-      return `The note "${name}" is now private, because the folder "${name}" kept its private level${dest === null ? "" : ` in "${dest}"`}. Rename one of them to share the note again.`;
-    // The same key, where the note was the private one.
+      return noteGaveWay(name, dest, "private", "share the note again");
+    case "note-now-shared":
+      return noteGaveWay(name, dest, "shared", "make the note trusted again");
+    // The same key, where the note was the stricter one.
     case "folder-now-private":
-      return `The folder "${name}" is now private, because the note "${name}"${dest === null ? "" : ` in "${dest}"`} is private. Rename one of them to share the folder again.`;
+      return folderGaveWay(name, dest, "private", "share the folder again");
+    case "folder-now-shared":
+      return folderGaveWay(name, dest, "shared", "make the folder trusted again");
   }
+}
+
+/** A note narrowed to the level of the folder of its name. */
+function noteGaveWay(
+  name: string,
+  dest: string | null,
+  level: Exclude<Access, "trusted">,
+  undo: string,
+): string {
+  return `The note "${name}" is now ${level}, because the folder "${name}" kept its ${level} level${dest === null ? "" : ` in "${dest}"`}. Rename one of them to ${undo}.`;
+}
+
+/** A folder narrowed to the level of the note of its name. */
+function folderGaveWay(
+  name: string,
+  dest: string | null,
+  level: Exclude<Access, "trusted">,
+  undo: string,
+): string {
+  return `The folder "${name}" is now ${level}, because the note "${name}"${dest === null ? "" : ` in "${dest}"`} is ${level}. Rename one of them to ${undo}.`;
 }
 
 /** What a row shows for its access: the mark's level, whether it is

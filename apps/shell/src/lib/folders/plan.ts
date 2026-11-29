@@ -15,7 +15,7 @@ import { noteDisplayName } from "@/lib/notes/display-name";
 import { noteAlreadyThere, takenPath } from "@/lib/notes/links";
 import { isUnderPath, parentFolder, rewriteDescendantPath } from "@/lib/notes/paths";
 import { validatePath } from "@/lib/notes/validate";
-import { mayRead, resolveAccess, rulesFrom } from "./sharing";
+import { ACCESS_RANK, mayRead, resolveAccess, rulesFrom } from "./sharing";
 
 /** What the planner needs to know about a note. */
 export type PlanNote = {
@@ -263,7 +263,7 @@ export function planFolderTrash(
  * Restore a trashed folder: its marker, the trashed markers beneath it, every
  * trashed note at or under it, and the folder levels kept on those markers. A
  * folder that is not in the trash is not found. Where a folder coming back and
- * a note of its name are not both open, they end up private together
+ * a note of its name are at different levels, both end up at the stricter one
  * (`narrowed` says which of them gave way).
  */
 export function planFolderRestore(
@@ -292,7 +292,8 @@ export function planFolderRestore(
     restoring.flatMap((f) => f.trashed_rules ?? []),
   );
   // Notes made here since the trash were never under these rules: bringing
-  // the rules back must not open a private one.
+  // the rules back must not open a private one, nor widen the note of a
+  // restored folder's name.
   const held = holdRestoredNotes(rules, back.rules, notes);
   return {
     restoreNotes,
@@ -308,9 +309,9 @@ export function planFolderRestore(
  * The rules for bringing notes back from the trash, together: rules can only be
  * judged once all of them are in place. A note gets its own rule back only if
  * no other note is at its path, since a rule keyed on a path cannot tell two
- * notes apart. A note that was private when trashed stays private, and a
- * folder of its name with an open rule narrows to private with it. An open
- * note that comes back onto a private folder of its name narrows instead.
+ * notes apart. A note comes back no more open than it was when trashed: a
+ * folder of its name with a wider rule narrows to the note's level with it. A
+ * note that comes back onto a stricter folder of its name narrows instead.
  * `narrowed` says which gave way.
  */
 export function planNotesRestore(
@@ -341,14 +342,16 @@ export function planNotesRestore(
   for (const { path, before } of restoring) {
     if (path === null) continue;
     next = holdRestoredNote(next, path, before, narrowed);
-    // The other way round: an open note comes back onto a private folder of
-    // its name, whose rule holds the key, so the note gives way.
+    // The other way round: a note comes back onto a stricter folder of its
+    // name, whose rule holds the key, so the note gives way.
+    const folder = next.find((r) => r.folder_path === path && r.kind === "folder");
     if (
-      mayRead(before) &&
-      next.some((r) => r.folder_path === path && r.kind === "folder" && r.access === "private") &&
+      folder !== undefined &&
+      isNarrower(folder.access) &&
+      ACCESS_RANK[folder.access] < ACCESS_RANK[before] &&
       !narrowed.some((n) => n.path === path)
     ) {
-      narrowed.push({ path, effect: "note-now-private" });
+      narrowed.push({ path, effect: `note-now-${folder.access}` });
     }
   }
   return { rules: holdNotesPrivate(rules, next, notes), narrowed };
@@ -471,29 +474,42 @@ function holdMovedFolder(
   if (note === undefined) {
     return { rules: holdLevel(rules, to, "folder", "private"), narrowed: false };
   }
-  return { rules: privateFolderAt(rules, to), narrowed: note.access !== "private" };
+  return { rules: folderRuleAt(rules, to, "private"), narrowed: note.access !== "private" };
 }
 
 /**
- * One private folder rule on `key`, in place of the rule there. A folder and
- * the note of the same name share the key, and a folder rule decides the note
- * on it too, so this keeps both private: the one way a folder and a note that
- * disagree can share a key without either opening wider.
+ * One folder rule at `access` on `key`, in place of the rule there. A folder
+ * and the note of the same name share the key, and a folder rule decides the
+ * note on it too, so neither is more open than `access`: the one way a folder
+ * and a note that disagree can share a key without either opening wider.
  */
-function privateFolderAt(
+function folderRuleAt(
   rules: ReadonlyArray<FolderSetting>,
   key: string,
+  access: Access,
 ): ReadonlyArray<FolderSetting> {
   return [
     ...rules.filter((r) => r.folder_path !== key),
-    { folder_path: key, kind: "folder", access: "private" },
+    { folder_path: key, kind: "folder", access },
   ];
 }
 
+/** The stricter of two levels: the one that wins where they meet on one key. */
+function stricter(a: Access, b: Access): Access {
+  return ACCESS_RANK[a] <= ACCESS_RANK[b] ? a : b;
+}
+
+/** A level something can narrow to: anything but the widest. */
+function isNarrower(level: Access): level is NarrowerLevel {
+  return level !== "trusted";
+}
+
 /**
- * `holdPrivate` for a note on a restore. Where an open folder rule holds the
- * note's key, private wins rather than refusing: the folder of the note's name
- * narrows to private with it, and is added to `narrowed`.
+ * `holdPrivate` for a note on a restore, for every level: the note is no more
+ * open than it was. Where a folder rule on the note's key would open it wider,
+ * the stricter level wins rather than refusing: the folder of the note's name
+ * narrows to the note's level with it, and is added to `narrowed`. Without
+ * such a folder rule only a private note is held, by a rule of its own.
  */
 function holdRestoredNote(
   rules: ReadonlyArray<FolderSetting>,
@@ -501,12 +517,14 @@ function holdRestoredNote(
   before: Access,
   narrowed: SamePathNarrowing[],
 ): ReadonlyArray<FolderSetting> {
-  if (!needsHold(rules, key, "file", before)) return rules;
+  const now = resolveAccess(key, rulesFrom(rules), "file");
+  // Nothing is wider than Trusted, so a note that was trusted cannot widen.
+  if (!isNarrower(before) || ACCESS_RANK[now] <= ACCESS_RANK[before]) return rules;
   if (!rules.some((r) => r.folder_path === key && r.kind === "folder")) {
-    return holdLevel(rules, key, "file", "private");
+    return before === "private" ? holdLevel(rules, key, "file", "private") : rules;
   }
-  narrowed.push({ path: key, effect: "folder-now-private" });
-  return privateFolderAt(rules, key);
+  narrowed.push({ path: key, effect: `folder-now-${before}` });
+  return folderRuleAt(rules, key, before);
 }
 
 /** `holdNotesPrivate` for a restore, by `holdRestoredNote`. */
@@ -617,10 +635,10 @@ export function restoreRules(
 /**
  * `restoreRules` for a folder's kept rules, where one meets a note's rule on
  * the same key. One key holds one rule, so a rule set there since would win
- * and the folder would quietly take its parent's level. Instead, when either
- * of the two is private, one private folder rule takes the key, and the one
- * that was open narrows to private (`narrowed`). Two open rules keep the one
- * set since, as everywhere else.
+ * and the folder would quietly take its parent's level, which can be wider.
+ * Instead one folder rule at the stricter of the two levels takes the key, and
+ * the one that was wider narrows to it (`narrowed`). At one level, the folder
+ * rule takes the key and nothing narrows.
  */
 function restoreFolderRules(
   rules: ReadonlyArray<FolderSetting>,
@@ -634,13 +652,11 @@ function restoreFolderRules(
   for (const folder of kept) {
     const note = rules.find((r) => r.folder_path === folder.folder_path);
     if (folder.kind !== "folder" || note?.kind !== "file") continue;
-    if (mayRead(folder.access) && mayRead(note.access)) continue;
-    next = privateFolderAt(next, folder.folder_path);
-    if (mayRead(folder.access)) {
-      narrowed.push({ path: folder.folder_path, effect: "folder-now-private" });
-    } else if (mayRead(note.access)) {
-      narrowed.push({ path: folder.folder_path, effect: "note-now-private" });
-    }
+    const level = stricter(folder.access, note.access);
+    next = folderRuleAt(next, folder.folder_path, level);
+    if (folder.access === note.access || !isNarrower(level)) continue;
+    const wider = level === folder.access ? "note" : "folder";
+    narrowed.push({ path: folder.folder_path, effect: `${wider}-now-${level}` });
   }
   return { rules: next, narrowed };
 }
@@ -652,14 +668,20 @@ export type MoveEffect =
   | "now-private"
   | "inside-now-private"
   | "now-trusted"
-  | "note-now-private"
-  | "folder-now-private";
+  | SamePathEffect;
 
-/** A folder and a note of one name that a restore left private under one
- *  folder rule at `path`, and which of the two was open and gave way. */
+/** A level something can narrow to: anything but the widest. */
+type NarrowerLevel = Exclude<Access, "trusted">;
+
+/** Which of a folder and a note of one name gave way, and the level it took. */
+export type SamePathEffect = `${"note" | "folder"}-now-${NarrowerLevel}`;
+
+/** A folder and a note of one name that a restore left at the stricter of
+ *  their two levels under one folder rule at `path`, and which of the two was
+ *  wider and gave way. */
 export type SamePathNarrowing = {
   readonly path: string;
-  readonly effect: Extract<MoveEffect, "note-now-private" | "folder-now-private">;
+  readonly effect: SamePathEffect;
 };
 
 /**

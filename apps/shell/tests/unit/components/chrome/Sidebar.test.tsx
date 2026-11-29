@@ -1075,6 +1075,38 @@ describe("Sidebar", () => {
     vi.restoreAllMocks();
   });
 
+  // Two open levels on one name: the stricter one wins, and the toast says
+  // which item changed to which level.
+  for (const { effect, text } of [
+    {
+      effect: "folder-now-shared",
+      text: 'The folder "decisions" is now shared, because the note "decisions" is shared. Rename one of them to make the folder trusted again.',
+    },
+    {
+      effect: "note-now-shared",
+      text: 'The note "decisions" is now shared, because the folder "decisions" kept its shared level. Rename one of them to make the note trusted again.',
+    },
+  ] as const) {
+    it(`says which one narrowed when a restored folder meets a note of its name: ${effect}`, async () => {
+      await transport.folders.dirs.delete("decisions");
+      const restore = transport.folders.dirs.restore;
+      vi.spyOn(transport.folders.dirs, "restore").mockImplementation(async (path) => ({
+        ...(await restore(path)),
+        narrowed: [{ path: "decisions", effect }],
+      }));
+      renderAt("/welcome", () => <Sidebar />);
+      await waitFor(() => expect(screen.getByTestId("trash-toggle")).toBeInTheDocument(), {
+        timeout: 3000,
+      });
+
+      fireEvent.click(screen.getByTestId("trash-toggle"));
+      fireEvent.click(await screen.findByRole("button", { name: /Restore decisions/i }));
+
+      expect(await screen.findByTestId("toast")).toHaveTextContent(text);
+      vi.restoreAllMocks();
+    });
+  }
+
   // A note coming back meets a folder of its name: either one can give way.
   for (const { effect, text, gave } of [
     {

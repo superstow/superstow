@@ -1058,8 +1058,8 @@ export function Sidebar(props: Props) {
     });
   }
 
-  // A folder and a note of one name that a restore made private together:
-  // say which one gave way, and how to share it again.
+  // A folder and a note of one name that a restore left at the stricter of
+  // their levels: say which one gave way, and how to change it back.
   function announceNarrowed(narrowed: ReadonlyArray<SamePathNarrowing> = []) {
     for (const { path, effect } of narrowed) announceMove(effect, path, parentFolder(path));
   }
