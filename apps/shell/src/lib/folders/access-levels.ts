@@ -24,7 +24,7 @@ export const ACCESS_LEVELS: ReadonlyArray<AccessLevelInfo> = [
   {
     access: "shared",
     label: "Shared",
-    description: "Agents read it and suggest changes for you to review.",
+    description: "Agents read it and propose changes for you to review.",
   },
   {
     access: "trusted",

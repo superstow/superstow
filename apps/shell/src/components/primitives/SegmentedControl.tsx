@@ -8,9 +8,12 @@ export type SegmentedOption<T extends string> = {
 
 type Props<T extends string> = {
   readonly options: ReadonlyArray<SegmentedOption<T>>;
-  readonly value: T;
+  /** Null selects none: the value is not known. */
+  readonly value: T | null;
   readonly onChange: (value: T) => void;
   readonly ariaLabel: string;
+  /** The id of text that says what the choice does. */
+  readonly ariaDescribedBy?: string;
   readonly size?: "sm" | "md";
   readonly class?: string;
 };
@@ -33,6 +36,7 @@ export function SegmentedControl<T extends string>(props: Props<T>) {
     <div
       role="radiogroup"
       aria-label={props.ariaLabel}
+      aria-describedby={props.ariaDescribedBy}
       class={`inline-flex items-center gap-px p-0.5 rounded-md border border-hairline-2 bg-surface-2 ${props.class ?? ""}`}
       data-component="segmented-control"
     >

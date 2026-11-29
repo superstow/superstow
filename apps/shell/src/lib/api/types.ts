@@ -595,6 +595,13 @@ export type RuleKind = "folder" | "file";
 export type Access = "private" | "shared" | "trusted";
 
 /**
+ * Whether an agent may propose a new note where no rule covers its path: the
+ * vault root, or a folder with no level. Allowed, it waits for review and is
+ * private once accepted. Blocked, the bridge refuses it.
+ */
+export type RootProposals = "allow" | "block";
+
+/**
  * One agent access rule.
  *
  * `folder_path` is the rule key whichever kind it is -- a folder path, or a

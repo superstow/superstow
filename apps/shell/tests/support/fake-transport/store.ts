@@ -99,6 +99,8 @@ export type Store = {
   proposals: Map<string, FakeProposal>;
   folders: Map<string, { folder_path: string; deleted_at: string | null }>;
   folderSettings: Map<string, FakeFolderSetting>;
+  /** Whether agents may propose where no rule covers the path. */
+  rootProposals: import("@/lib/api/types").RootProposals;
   pairings: Map<string, FakePairing>;
   sessions: Map<string, import("@/lib/api/types").Session>;
   drafts: Map<
@@ -127,6 +129,7 @@ function freshStore(): Store {
     proposals: new Map(),
     folders: new Map(),
     folderSettings: new Map(),
+    rootProposals: "allow",
     pairings: new Map(),
     sessions: new Map(),
     drafts: new Map(),

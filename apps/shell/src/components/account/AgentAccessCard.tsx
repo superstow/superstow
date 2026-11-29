@@ -1,20 +1,30 @@
-import { createMemo, For, onMount, Show } from "solid-js";
+import { createMemo, createSignal, createUniqueId, For, onMount, Show } from "solid-js";
 import { AccessIcon } from "@/components/primitives/AccessIcon";
-import type { FolderSetting } from "@/lib/api/types";
+import { SegmentedControl } from "@/components/primitives/SegmentedControl";
+import type { FolderSetting, RootProposals } from "@/lib/api/types";
 import { mayMarkTrusted } from "@/lib/billing/plans";
 import { useBillingSummary } from "@/lib/billing/use-billing-summary";
 import { ACCESS_LEVELS } from "@/lib/folders/access-levels";
 import {
   createFolderSettingsStore,
+  createRootProposalsResource,
   enableFolderSettingsOnClient,
+  refreshFolderSettings,
 } from "@/lib/folders/settings-store";
 import { rulesFrom } from "@/lib/folders/sharing";
-import { SettingsCard } from "./SettingsCard";
+import { transport } from "@/lib/transport";
+import { SettingRow, SettingsCard } from "./SettingsCard";
+
+const ROOT_OPTIONS = [
+  { value: "allow", label: "Allow" },
+  { value: "block", label: "Block" },
+] as const;
 
 /**
  * Settings -> Agent access: what the three levels mean, and where to set them.
  * A level is only ever set in the explorer, and its icons show what each row
- * is at, so this card explains rather than controls.
+ * is at, so this card explains them. The one control here is whether agents may
+ * propose new notes where no level is set.
  */
 export function AgentAccessCard() {
   const settings = createFolderSettingsStore().resource;
@@ -31,6 +41,31 @@ export function AgentAccessCard() {
     [],
   );
   const hasTrusted = () => rulesFrom(held()).some((r) => r.access === "trusted");
+
+  const { resource: stored, saved } = createRootProposalsResource();
+  // The choice just made, shown while it is written; then the stored one.
+  const [choosing, setChoosing] = createSignal<RootProposals | null>(null);
+  const [rootError, setRootError] = createSignal<string | null>(null);
+  // Neither, while the stored value is not known: a guess could show Allow over Block.
+  const root = (): RootProposals | null =>
+    choosing() ?? (stored.error ? null : (stored.latest ?? null));
+  const unreadable = () => choosing() === null && !!stored.error;
+  async function chooseRoot(value: RootProposals) {
+    if (value === root()) return;
+    setRootError(null);
+    setChoosing(value);
+    try {
+      await transport.folders.settings.setRootProposals(value);
+      // Shown as saved now, not as the read the refresh starts finds it later.
+      saved(value);
+      refreshFolderSettings();
+    } catch (err) {
+      setRootError(err instanceof Error ? err.message : "That did not save. Try again.");
+    } finally {
+      setChoosing(null);
+    }
+  }
+  const rootHelpId = createUniqueId();
 
   return (
     <SettingsCard
@@ -67,6 +102,36 @@ export function AgentAccessCard() {
           review. Add time under Plan and they land straight away again.
         </p>
       </Show>
+
+      <div class="flex flex-col gap-1.5">
+        <SettingRow label="Root proposals">
+          <SegmentedControl
+            ariaLabel="Root proposals"
+            ariaDescribedBy={rootHelpId}
+            value={root()}
+            onChange={(v) => void chooseRoot(v)}
+            options={ROOT_OPTIONS}
+            size="sm"
+          />
+        </SettingRow>
+        <p id={rootHelpId} class="m-0 font-sans text-caption text-fg-tertiary">
+          Whether agents may propose new notes outside the folders you share with them: at the top
+          level, or in a folder no level covers. Allowed, they come to you for review and stay
+          private once you accept them. Agents can never propose new notes in a private folder.
+        </p>
+        <Show when={unreadable()}>
+          <p role="alert" class="m-0 font-sans text-caption text-danger">
+            Superstow could not read this setting, so neither choice is shown.
+          </p>
+        </Show>
+        <Show when={rootError()}>
+          {(why) => (
+            <p role="alert" class="m-0 font-sans text-caption text-danger">
+              {why()}
+            </p>
+          )}
+        </Show>
+      </div>
 
       <p class="m-0 font-sans text-caption text-fg-tertiary">
         To set a level, right-click a folder or note in the explorer, or press and hold on a touch

@@ -37,6 +37,7 @@ import type {
   NoteMetadata,
   NoteRecord,
   Proposal,
+  RootProposals,
   VaultDoc,
   VaultDocName,
   VaultDocWrite,
@@ -62,11 +63,12 @@ import {
   type BridgesDoc,
   decodeBridges,
   decodeFolders,
-  decodeRules,
+  decodeRulesDoc,
   EMPTY_BRIDGES,
   encodeBridges,
   encodeFolders,
   encodeRules,
+  type RulesDoc,
   VaultDocError,
 } from "@/lib/folders/vault-docs";
 import {
@@ -138,6 +140,9 @@ type Mutation = {
   readonly notes?: ReadonlyArray<NoteEdit>;
   readonly folders?: ReadonlyArray<Folder>;
   readonly rules?: ReadonlyArray<FolderSetting>;
+  /** A new root proposals setting. It is written with the rules, so a plan that
+   *  changes it names `rules` too. Absent: the setting as read is carried. */
+  readonly rootProposals?: RootProposals;
   /** Move to the next shared key, re-wrapped for each pin that remains. `listed`
    *  is the ids the server lists as connected: it takes a pin off, and a key is
    *  never read from it. Every shared note is re-sealed in the same batch. */
@@ -425,6 +430,8 @@ export function createSealedVault({
   type Doc<T> = { version: number; value: T };
   let folders: Doc<ReadonlyArray<Folder>> = { version: 0, value: [] };
   let rules: Doc<ReadonlyArray<FolderSetting>> = { version: 0, value: [] };
+  // Read and written with the rules, in the same document, at its version.
+  let rootProposals: RootProposals = "allow";
   let bridgesDoc: Doc<BridgesDoc> = { version: 0, value: EMPTY_BRIDGES };
   let docsLoaded = false;
   // The last complete read of the documents: the vault changes heard when it was
@@ -448,11 +455,15 @@ export function createSealedVault({
   const gate = createSealGate({
     getAccountId,
     // Not from rules below the mark: another tab may have changed them since.
-    levelOf: (path) =>
-      docsLoaded && !unreadable.has("access_rules") && rules.version >= gate.docMark("access_rules")
-        ? resolveAccess(path, rulesFrom(rules.value))
-        : null,
+    levelOf: (path) => (rulesPassMark() ? resolveAccess(path, rulesFrom(rules.value)) : null),
   });
+  /** Whether the rules as read can be planned from: read whole, and not below the
+   *  mark this device has for them. */
+  function rulesPassMark(): boolean {
+    return (
+      docsLoaded && !unreadable.has("access_rules") && rules.version >= gate.docMark("access_rules")
+    );
+  }
   // Bumped on lock and unlock, so a batch that lands after one, possibly with
   // another account unlocked, is not taken as that account's.
   let session = 0;
@@ -880,7 +891,7 @@ export function createSealedVault({
     const reported = account.shared_key_version ?? 1;
     lastReported = reported;
     let nextFolders: Doc<ReadonlyArray<Folder>> = { version: 0, value: [] };
-    let nextRules: Doc<ReadonlyArray<FolderSetting>> = { version: 0, value: [] };
+    let nextRules: Doc<RulesDoc> = { version: 0, value: { rules: [], rootProposals: "allow" } };
     let nextBridges: Doc<BridgesDoc> = { version: 0, value: EMPTY_BRIDGES };
     const content = getKey();
     for (const doc of docs) {
@@ -890,8 +901,11 @@ export function createSealedVault({
           decodeFolders(openDoc("folders", doc, content)),
         );
       } else if (doc.name === "access_rules") {
-        nextRules = opened("access_rules", doc, rules, () =>
-          decodeRules(openDoc("access_rules", doc, content)),
+        nextRules = opened(
+          "access_rules",
+          doc,
+          { version: rules.version, value: { rules: rules.value, rootProposals } },
+          () => decodeRulesDoc(openDoc("access_rules", doc, content)),
         );
       } else if (doc.name === "shared_rules") {
         const under = readSharedRules(doc, reported);
@@ -935,7 +949,8 @@ export function createSealedVault({
     bridgesDoc = nextBridges;
     gate.observePins(bridgesDoc.value.pins);
     folders = nextFolders;
-    rules = nextRules;
+    rules = { version: nextRules.version, value: nextRules.value.rules };
+    rootProposals = nextRules.value.rootProposals;
     served.clear();
     for (const [name, version] of nextServed) served.set(name, version);
     unreadable = broken;
@@ -944,7 +959,7 @@ export function createSealedVault({
       const bound = (name: VaultDocName) => (versions.get(name) ?? 0) > 0;
       gate.observeContent(
         bound("bridges") ? { at: bridgesDoc.version, value: bridgesDoc.value.pins } : null,
-        bound("access_rules") ? { at: rules.version, value: rules.value } : null,
+        bound("access_rules") ? { at: rules.version, value: rules.value, rootProposals } : null,
         bound("folders") ? { at: folders.version, value: folders.value } : null,
       );
     }
@@ -1193,7 +1208,10 @@ export function createSealedVault({
       const now = asked.resecure ? null : gate.blocked();
       if (
         now &&
-        (asked.rotation || asked.shares || (asked.rules && !sameRules(asked.rules, rules.value)))
+        (asked.rotation ||
+          asked.shares ||
+          (asked.rules && !sameRules(asked.rules, rules.value)) ||
+          (asked.rootProposals !== undefined && asked.rootProposals !== rootProposals))
       ) {
         throw refusalError(now, "");
       }
@@ -1204,7 +1222,7 @@ export function createSealedVault({
       return now;
     };
     const blocked = refuseIfBlocked();
-    const m: Mutation = blocked ? { ...asked, rules: undefined } : asked;
+    const m: Mutation = blocked ? { ...asked, rules: undefined, rootProposals: undefined } : asked;
     // Only a write that reduces sharing gets here past a document that will not
     // open, and it may not write what is made from one. A rotation re-seals the
     // rules for bridges and wraps for the pins.
@@ -1229,10 +1247,13 @@ export function createSealedVault({
       notes,
       folders,
       rules,
+      rootProposals,
       sharedRulesVersion: served.get("shared_rules") ?? 0,
       bridgesDoc,
     };
     const nextRules = m.rules ?? seen.rules.value;
+    // Every write of either copy of the rules carries the setting forward.
+    const nextRoot = m.rootProposals ?? seen.rootProposals;
     const rotating = m.rotation !== undefined;
     const startedIn = session;
     const owner = gate.owner();
@@ -1573,7 +1594,7 @@ export function createSealedVault({
       const value = pruneExpiredFolders(m.folders, new Date());
       docWrite("folders", seen.folders.version, encodeFolders(value));
     }
-    if (m.rules) docWrite("access_rules", seen.rules.version, encodeRules(m.rules));
+    if (m.rules) docWrite("access_rules", seen.rules.version, encodeRules(m.rules, nextRoot));
     // Pins minus revoked, by id. The server's list only takes a pin off: one it
     // no longer lists was never approved or has gone, and goes with this write.
     const wraps = m.rotation && {
@@ -1620,7 +1641,7 @@ export function createSealedVault({
         docWrite(
           "shared_rules",
           seen.sharedRulesVersion,
-          encodeRules(rulesForBridges(nextRules)),
+          encodeRules(rulesForBridges(nextRules), nextRoot),
           under.key,
         );
       } else if (tellsMore) {
@@ -1660,7 +1681,16 @@ export function createSealedVault({
     if (rotating) owner.rotated(nextVersion);
     // Otherwise it would land in the state and the record of whoever is unlocked now.
     if (session === startedIn) {
-      applyLocally(m, nextBridges, levels, held, reseal, res, written);
+      // The setting as written, not as a read during the batch may have left it.
+      applyLocally(
+        { ...m, rootProposals: nextRoot },
+        nextBridges,
+        levels,
+        held,
+        reseal,
+        res,
+        written,
+      );
       if (rotating) {
         for (const [id, snap] of resealed) {
           if (!snap) continue;
@@ -1860,7 +1890,9 @@ export function createSealedVault({
         gate.wroteDoc(name, version);
         gate.observeContent(
           name === "bridges" && nextBridges ? { at: version, value: nextBridges.pins } : null,
-          name === "access_rules" && m.rules ? { at: version, value: m.rules } : null,
+          name === "access_rules" && m.rules
+            ? { at: version, value: m.rules, rootProposals: m.rootProposals }
+            : null,
           name === "folders" && m.folders
             ? { at: version, value: pruneExpiredFolders(m.folders, new Date()) }
             : null,
@@ -1869,7 +1901,10 @@ export function createSealedVault({
       if (name === "folders" && m.folders) {
         folders = { version, value: pruneExpiredFolders(m.folders, new Date()) };
       }
-      if (name === "access_rules" && m.rules) rules = { version, value: m.rules };
+      if (name === "access_rules" && m.rules) {
+        rules = { version, value: m.rules };
+        rootProposals = m.rootProposals ?? "allow";
+      }
       if (name === "bridges") {
         bridgesDoc = { version, value: nextBridges ?? bridgesDoc.value };
         gate.observePins(bridgesDoc.value.pins);
@@ -2188,6 +2223,8 @@ export function createSealedVault({
       const stay = pinned.filter((p) => keep.has(p.bridge_id));
       const recordedRules = gate.recordedRules();
       const rulesNow = recordedRules.at > 0 ? recordedRules.value : rules.value;
+      const recordedRoot = gate.recordedRootProposals();
+      const rootNow = recordedRoot.at > 0 ? recordedRoot.value : rootProposals;
       const recordedFolders = gate.recordedFolders();
       const foldersNow = recordedFolders.at > 0 ? recordedFolders.value : folders.value;
       // Taken before anything is written, or a mark raised by the first write would
@@ -2205,7 +2242,12 @@ export function createSealedVault({
         await refreshNotes();
         try {
           await commit(
-            { rotation: { listed: connected, pins: stay }, rules: rulesNow, resecure: true },
+            {
+              rotation: { listed: connected, pins: stay },
+              rules: rulesNow,
+              rootProposals: rootNow,
+              resecure: true,
+            },
             held,
           );
           break;
@@ -2227,7 +2269,9 @@ export function createSealedVault({
         await commit(
           {
             ...(below.has("folders") ? { folders: foldersNow } : {}),
-            ...(below.has("access_rules") || below.has("shared_rules") ? { rules: rulesNow } : {}),
+            ...(below.has("access_rules") || below.has("shared_rules")
+              ? { rules: rulesNow, rootProposals: rootNow }
+              : {}),
             ...(below.has("bridges") ? { bridges: pinsNow } : {}),
             docsAlone: true,
             resecure: true,
@@ -2400,6 +2444,24 @@ export function createSealedVault({
       return rules.value;
     },
 
+    /** The root proposals setting, as the rules document holds it. */
+    async readRootProposals(): Promise<RootProposals> {
+      await docsForReading();
+      return rootProposals;
+    },
+
+    /**
+     * Whether a private rule decides a path, on the rules as last read (it reads
+     * nothing: ask after a read), and only rules that passed this device's mark:
+     * a replayed copy could call a folder private that the person has shared
+     * since. Never, when it cannot tell.
+     */
+    privateRuleDecides(): (path: string) => boolean {
+      if (!rulesPassMark()) return () => false;
+      const read = rulesFrom(rules.value);
+      return (path) => nearestRule(path, read)?.access === "private";
+    },
+
     mutate,
 
     writing,
@@ -2495,6 +2557,7 @@ export function createSealedVault({
       notesLoaded = false;
       folders = { version: 0, value: [] };
       rules = { version: 0, value: [] };
+      rootProposals = "allow";
       docsLoaded = false;
       docsRead = null;
       writeMark++;

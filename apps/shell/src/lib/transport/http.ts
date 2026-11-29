@@ -39,6 +39,7 @@ import type {
   NoteSnapshot,
   NoteStructure,
   Proposal,
+  RootProposals,
 } from "@/lib/api/types";
 import { isApprovalSecret, normaliseCode } from "@/lib/bridge-approval";
 import {
@@ -1423,6 +1424,39 @@ export function createHttpTransport({
     return found && found.changes.length > 0 ? found : null;
   }
 
+  // Declines this page has sent and not yet heard back from, so lists that run
+  // together send one.
+  const declining = new Map<string, Promise<void>>();
+
+  /**
+   * A new note an agent proposed where a private rule decides: declined, and
+   * left out of the queue. A bridge sees no private folder outside the shared
+   * ones, so a proposal into one queues, and this is where it is turned away.
+   * Only a new note: an edit is to a note the agent could read.
+   */
+  const refusedPlace = (p: Proposal, isPrivate: (path: string) => boolean) =>
+    p.target_note_id === null && !!p.seal_key && typeof p.path === "string" && isPrivate(p.path);
+
+  /**
+   * Decline it. No reason goes with it, since nothing yet reads one, and the
+   * bridge learns nothing at the time. Another tab may decline it first, and its
+   * refusal of this one is fine; one with no answer is tried on the next list.
+   */
+  function decline(proposalId: string): Promise<void> {
+    let sent = declining.get(proposalId);
+    if (!sent) {
+      sent = proposals
+        .reject(proposalId)
+        .then(
+          () => undefined,
+          () => undefined,
+        )
+        .finally(() => declining.delete(proposalId));
+      declining.set(proposalId, sent);
+    }
+    return sent;
+  }
+
   const proposals = {
     async list(status: "pending" | "resolved") {
       // Documents first: a list of them newer than the rows could call a row behind
@@ -1431,14 +1465,22 @@ export function createHttpTransport({
       // rotation a row kept behind can show as not. An accept asks again inside the
       // lock, on a fresh read.
       if (status === "pending") await vault.sharingBlocked();
+      // From the same documents, read before the rows like the check below.
+      const isPrivate = vault.privateRuleDecides();
       // Whether a proposal is behind is this page's word, and never the server's.
       const rows = (await api.proposals.list(status)).map(({ kept_behind: _, ...row }) =>
         openProposal(row),
       );
       if (status !== "pending") return rows;
-      return rows.map((p) =>
-        vault.keptBehind(p) === "yes" ? { ...p, kept_behind: true as const } : p,
-      );
+      const shown: Proposal[] = [];
+      const refused: string[] = [];
+      for (const p of rows) {
+        if (refusedPlace(p, isPrivate)) refused.push(p.proposal_id);
+        else shown.push(vault.keptBehind(p) === "yes" ? { ...p, kept_behind: true as const } : p);
+      }
+      // After the check above: a decline can read the vault again.
+      await Promise.all(refused.map(decline));
+      return shown;
     },
     // The reason stays client-side: sending it would mean sealing a field no
     // surface reads yet.
@@ -2076,6 +2118,14 @@ export function createHttpTransport({
         await vault.mutate((s) => ({ rules: s.rules.filter((r) => r.folder_path !== key) }), {
           fresh: true,
           reduces: true,
+        });
+      },
+      rootProposals: () => vault.readRootProposals(),
+      async setRootProposals(value: RootProposals): Promise<void> {
+        // Written with the rules as they are: both copies carry it, the bridges' too.
+        await vault.mutate((s) => ({ rules: s.rules, rootProposals: value }), {
+          fresh: true,
+          reduces: value === "block",
         });
       },
     },

@@ -124,6 +124,7 @@ type AccountState = {
   notes: Map<string, { up: number; down: number; key: number; path: string | null }>;
   pins: DeviceRecord["pins"];
   rules: DeviceRecord["rules"];
+  rootProposals: DeviceRecord["rootProposals"];
   folders: DeviceRecord["folders"];
   /** Changed since it last reached the record. */
   dirty: boolean;
@@ -163,6 +164,7 @@ function fromRecord(
     notes: new Map(r.notes),
     pins: r.pins,
     rules: r.rules,
+    rootProposals: r.rootProposals,
     folders: r.folders,
   };
 }
@@ -370,6 +372,7 @@ export function createSealGate({ getAccountId, levelOf = () => null }: SealGateD
     notes: state.notes,
     pins: state.pins,
     rules: state.rules,
+    rootProposals: state.rootProposals,
     folders: state.folders,
   });
 
@@ -515,22 +518,33 @@ export function createSealGate({ getAccountId, levelOf = () => null }: SealGateD
      *  read O1 refused. */
     observeContent(
       pins: { at: number; value: ReadonlyArray<BridgePin> } | null,
-      rules: { at: number; value: DeviceRecord["rules"]["value"] } | null,
+      rules: {
+        at: number;
+        value: DeviceRecord["rules"]["value"];
+        rootProposals?: DeviceRecord["rootProposals"]["value"];
+      } | null,
       folders: { at: number; value: DeviceRecord["folders"]["value"] } | null = null,
     ): void {
       const state = account();
-      const take = <K extends "pins" | "rules" | "folders">(k: K, next: AccountState[K] | null) => {
+      const take = <K extends "pins" | "rules" | "rootProposals" | "folders">(
+        k: K,
+        next: AccountState[K] | null,
+      ) => {
         if (next && next.at > state[k].at) {
           state[k] = next;
           state.dirty = true;
         }
       };
       take("pins", pins);
-      take("rules", rules);
+      take("rules", rules && { at: rules.at, value: rules.value });
+      // The setting travels in the rules document, at its version.
+      take("rootProposals", rules && { at: rules.at, value: rules.rootProposals ?? "allow" });
       take("folders", folders);
     },
     recordedPins: () => account().pins.value,
     recordedRules: () => account().rules,
+    /** The root proposals setting from the same rules document. */
+    recordedRootProposals: () => account().rootProposals,
 
     /** The folders' newest copy too. */
     recordedFolders: () => account().folders,

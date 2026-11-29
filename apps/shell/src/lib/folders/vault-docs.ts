@@ -6,7 +6,7 @@
  * and back, refusing anything malformed rather than half-reading it.
  */
 
-import type { Access, Folder, FolderSetting, RuleKind } from "@/lib/api/types";
+import type { Access, Folder, FolderSetting, RootProposals, RuleKind } from "@/lib/api/types";
 import { isApprovalSecret } from "@/lib/bridge-approval";
 import { canonicalPublicKey } from "@/lib/crypto/bridge";
 
@@ -26,7 +26,8 @@ const KINDS: ReadonlySet<string> = new Set<RuleKind>(["folder", "file"]);
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
-function readDoc(bytes: Uint8Array, field: string): ReadonlyArray<unknown> {
+/** The document whole, once its version and its list `field` check out. */
+function readRaw(bytes: Uint8Array, field: string): Record<string, unknown> {
   let raw: unknown;
   try {
     raw = JSON.parse(decoder.decode(bytes));
@@ -36,7 +37,11 @@ function readDoc(bytes: Uint8Array, field: string): ReadonlyArray<unknown> {
   if (!isRecord(raw) || raw.v !== DOC_VERSION || !Array.isArray(raw[field])) {
     throw new VaultDocError(`the ${field} document is in a format this app does not read`);
   }
-  return raw[field] as ReadonlyArray<unknown>;
+  return raw;
+}
+
+function readDoc(bytes: Uint8Array, field: string): ReadonlyArray<unknown> {
+  return readRaw(bytes, field)[field] as ReadonlyArray<unknown>;
 }
 
 export function encodeFolders(folders: ReadonlyArray<Folder>): Uint8Array {
@@ -73,14 +78,28 @@ export function decodeFolders(bytes: Uint8Array): ReadonlyArray<Folder> {
   });
 }
 
-export function encodeRules(rules: ReadonlyArray<FolderSetting>): Uint8Array {
+/** The rules and the root proposals setting, which travel in one document. */
+export type RulesDoc = {
+  readonly rules: ReadonlyArray<FolderSetting>;
+  readonly rootProposals: RootProposals;
+};
+
+/** The rules, and the setting beside them: both copies of the rules carry it, the
+ *  bridges' too, since a bridge decides where an agent may propose. */
+export function encodeRules(
+  rules: ReadonlyArray<FolderSetting>,
+  rootProposals: RootProposals = "allow",
+): Uint8Array {
   return encoder.encode(
     JSON.stringify({
       v: DOC_VERSION,
       rules: rules.map((r) => ({ folder_path: r.folder_path, kind: r.kind, access: r.access })),
+      root_proposals: rootProposals,
     }),
   );
 }
+
+const ROOT_PROPOSALS: ReadonlySet<string> = new Set<RootProposals>(["allow", "block"]);
 
 function readRule(r: unknown): FolderSetting {
   if (
@@ -97,7 +116,19 @@ function readRule(r: unknown): FolderSetting {
 }
 
 export function decodeRules(bytes: Uint8Array): ReadonlyArray<FolderSetting> {
-  return readDoc(bytes, "rules").map(readRule);
+  return decodeRulesDoc(bytes).rules;
+}
+
+/** The rules and the setting beside them. A document from before the setting
+ *  has none, which allows them. */
+export function decodeRulesDoc(bytes: Uint8Array): RulesDoc {
+  const raw = readRaw(bytes, "rules");
+  const rules = (raw.rules as ReadonlyArray<unknown>).map(readRule);
+  const root = raw.root_proposals;
+  if (root !== undefined && (typeof root !== "string" || !ROOT_PROPOSALS.has(root))) {
+    throw new VaultDocError("the rules document's root proposals setting is malformed");
+  }
+  return { rules, rootProposals: (root as RootProposals | undefined) ?? "allow" };
 }
 
 /** One bridge this account approved: its id, the key this page approved, and the

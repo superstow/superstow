@@ -25,7 +25,7 @@
  * falls back to memory alone, and a record that will not open is left as it is.
  */
 
-import type { Folder, FolderSetting } from "@/lib/api/types";
+import type { Folder, FolderSetting, RootProposals } from "@/lib/api/types";
 import type { BridgePin, VaultDocName } from "@/lib/folders/vault-docs";
 
 /** A Disconnect, or a pin the person's Disconnect took with it. */
@@ -81,6 +81,8 @@ export type DeviceRecord = {
   /** The newest pins, rules and folders: what Re-secure sharing writes back. */
   readonly pins: AtVersion<ReadonlyArray<BridgePin>>;
   readonly rules: AtVersion<ReadonlyArray<FolderSetting>>;
+  /** The root proposals setting the rules document held beside them. */
+  readonly rootProposals: AtVersion<RootProposals>;
   readonly folders: AtVersion<ReadonlyArray<Folder>>;
 };
 
@@ -95,6 +97,7 @@ export const EMPTY_RECORD: DeviceRecord = {
   notes: new Map(),
   pins: { at: 0, value: [] },
   rules: { at: 0, value: [] },
+  rootProposals: { at: 0, value: "allow" },
   folders: { at: 0, value: [] },
 };
 
@@ -154,6 +157,7 @@ export function mergeRecords(a: DeviceRecord, b: DeviceRecord): DeviceRecord {
     notes: mergeMaps(a.notes, b.notes, mergeNote),
     pins: mergeAt(a.pins, b.pins),
     rules: mergeAt(a.rules, b.rules),
+    rootProposals: mergeAt(a.rootProposals, b.rootProposals),
     folders: mergeAt(a.folders, b.folders),
   };
 }
@@ -184,6 +188,7 @@ export function encodeRecord(r: DeviceRecord, epoch = ""): string {
     notes: sorted(r.notes),
     pins: r.pins,
     rules: r.rules,
+    rootProposals: r.rootProposals,
     folders: r.folders,
   });
 }
@@ -208,6 +213,13 @@ export function decodeRecord(text: string): DeviceRecord {
     if (!Array.isArray(v)) throw new Error("the device record is malformed");
     return v as ReadonlyArray<readonly [string, never]>;
   };
+  function rootAt(v: unknown): AtVersion<RootProposals> {
+    if (v === undefined) return EMPTY_RECORD.rootProposals;
+    const { at: version, value } = v as AtVersion<RootProposals>;
+    count(version);
+    if (value !== "allow" && value !== "block") throw new Error("the device record is malformed");
+    return { at: version, value };
+  }
   function at<T>(v: unknown): AtVersion<T> {
     const { at: version, value } = v as AtVersion<T>;
     count(version);
@@ -256,6 +268,8 @@ export function decodeRecord(text: string): DeviceRecord {
     ),
     pins: at(raw.pins),
     rules: at(raw.rules),
+    // A record from before the setting has none: nothing to write back.
+    rootProposals: rootAt(raw.rootProposals),
     folders: at(raw.folders),
   };
 }
