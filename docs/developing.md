@@ -93,7 +93,7 @@ Apply pending database migrations.
 migrate [--check]
 ```
 
-`--check` validates without applying — useful in CI.
+`--check` opens the database read-only and lists the pending migrations without applying them. It exits 0 when the schema is current, 1 when anything is pending and 2 when the check itself fails (a missing database file, a half-applied migration, a migration edited since it ran, or one from a newer build), so a script can run it before an upgrade. It never creates a missing database file and never changes the database's contents, but on a WAL database SQLite may create the `-wal` and `-shm` files beside it, so run it as the user the server runs as.
 
 ### `seed`
 
