@@ -243,8 +243,7 @@ async fn oversized_account_id_is_refused_and_not_stored() {
             status,
             StatusCode::UNAUTHORIZED | StatusCode::PAYLOAD_TOO_LARGE
         ),
-        "got {}",
-        status
+        "got {status}"
     );
     let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM auth_failures")
         .fetch_one(&db)
