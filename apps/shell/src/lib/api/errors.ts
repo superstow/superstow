@@ -100,6 +100,9 @@ export const STORAGE_FULL_MESSAGE =
 export const BRIDGE_LIMIT_MESSAGE =
   "The free plan connects one bridge. Disconnect it, or add time for more.";
 
+/** What a person reads when a request could not reach the server at all. */
+export const NETWORK_MESSAGE = "Couldn't reach the server. Check your connection.";
+
 /** What a person reads for `err`: `quota` for a plan limit (code
  *  quota_exceeded; the storage limit unless the caller says otherwise), an
  *  answer's message only when this app wrote it for them (a server's own words
@@ -113,6 +116,10 @@ export function errorText(
     if (err.code === "quota_exceeded") return quota;
     return (err.forPerson && err.message) || fallback;
   }
+  // A request that never reached the server rejects with a TypeError carrying
+  // the browser's own words ("Failed to fetch", "Load failed"), wrapped or not
+  // by the client's NetworkError. Those words are not written for the person.
+  if (err instanceof TypeError) return NETWORK_MESSAGE;
   if (err instanceof Error) return err.message || fallback;
   return fallback;
 }

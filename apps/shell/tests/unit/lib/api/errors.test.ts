@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { NetworkError } from "@/lib/api/client";
 import {
   ApiErrorResponse,
   BRIDGE_LIMIT_MESSAGE,
   errorText,
   isConflict,
   isStaleDoc,
+  NETWORK_MESSAGE,
   personConflict,
   personRefusal,
   STORAGE_FULL_MESSAGE,
@@ -33,6 +35,14 @@ describe("errorText", () => {
   it("falls back for an empty message and for a thrown non-Error", () => {
     expect(errorText(new Error(""), "Move failed.")).toBe("Move failed.");
     expect(errorText("boom", "Move failed.")).toBe("Move failed.");
+  });
+
+  it("never shows the browser's words for a failed request", () => {
+    // fetch rejects with a TypeError whose message is the browser's own
+    // ("Failed to fetch" in Chrome, "Load failed" in Safari), wrapped or not.
+    const offline = new NetworkError("/api/v1/bridges", new TypeError("Failed to fetch"));
+    expect(errorText(offline, "Couldn't look up that code. Try again.")).toBe(NETWORK_MESSAGE);
+    expect(errorText(new TypeError("Load failed"), "Couldn't save.")).toBe(NETWORK_MESSAGE);
   });
 
   it("names the plan limit instead of the fallback", () => {
