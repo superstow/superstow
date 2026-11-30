@@ -1,8 +1,7 @@
 //! Op-log storage. Every query here scopes to the owning account through
 //! `notes.account_id` (a join for reads, a subquery for the delete).
 //! `ops.account_id` is written on insert and read back with each row, but no
-//! query here filters on it and it has no index. The one statement that does
-//! is the admin CLI's dev seed, which deletes by it when it resets an account.
+//! statement filters on it and it has no index.
 
 use serde::{Deserialize, Serialize};
 use sqlx::{Acquire, Executor, FromRow};

@@ -49,9 +49,10 @@ dev-web data_dir="/tmp/superstow-web-dev":
     cd apps/shell && SUPERSTOW_API_ORIGIN=http://127.0.0.1:3011 \
         VITE_SUPERSTOW_WS_ORIGIN=ws://localhost:3011 PORT=3007 bun run dev
 
-# Run only the Rust API server (API-only, no frontend bundle).
+# Run only the Rust API server (API-only, no frontend bundle). It reads its
+# settings from the environment, not from `.env`.
 serve-api:
-    cargo run -p superstow-cli -- serve
+    cargo run -p superstow-server
 
 # Build the wasm crypto package consumed by the web app. The output under
 # packages/crypto-wasm (JS/wasm/.d.ts) is generated, not committed — run this
