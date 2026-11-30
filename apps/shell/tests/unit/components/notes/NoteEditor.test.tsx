@@ -275,7 +275,6 @@ describe("NoteEditor", () => {
         initialSnapshot={makeSnapshot("Hello")}
         structure={null}
         onConflictReload={vi.fn()}
-        onConflictKeepMine
       />
     ));
 
@@ -303,7 +302,6 @@ describe("NoteEditor", () => {
         initialSnapshot={makeSnapshot("Hello")}
         structure={null}
         onConflictReload={vi.fn()}
-        onConflictKeepMine
       />
     ));
 
@@ -338,12 +336,7 @@ describe("NoteEditor", () => {
     );
     const [snapshot, setSnapshot] = createSignal(makeSnapshot("Hello"));
     render(() => (
-      <NoteEditor
-        initialSnapshot={snapshot()}
-        structure={null}
-        onConflictReload={vi.fn()}
-        onConflictKeepMine
-      />
+      <NoteEditor initialSnapshot={snapshot()} structure={null} onConflictReload={vi.fn()} />
     ));
     typeInEditor(" mine");
     await vi.advanceTimersByTimeAsync(100);
@@ -382,7 +375,6 @@ describe("NoteEditor", () => {
         initialSnapshot={makeSnapshot("Hello")}
         structure={null}
         onConflictReload={vi.fn()}
-        onConflictKeepMine
       />
     ));
     typeInEditor(" mine");
@@ -419,7 +411,6 @@ describe("NoteEditor", () => {
         initialSnapshot={makeSnapshot("Hello")}
         structure={null}
         onConflictReload={vi.fn()}
-        onConflictKeepMine
       />
     ));
 
@@ -467,7 +458,6 @@ describe("NoteEditor", () => {
         initialSnapshot={makeSnapshot("Hello")}
         structure={null}
         onConflictReload={vi.fn()}
-        onConflictKeepMine
       />
     ));
     typeInEditor(" world");
@@ -495,7 +485,6 @@ describe("NoteEditor", () => {
         initialSnapshot={makeSnapshot("Hello")}
         structure={null}
         onConflictReload={vi.fn()}
-        onConflictKeepMine
       />
     ));
     typeInEditor(" world");
@@ -518,12 +507,7 @@ describe("NoteEditor", () => {
     );
     const [snapshot, setSnapshot] = createSignal(makeSnapshot("Hello"));
     render(() => (
-      <NoteEditor
-        initialSnapshot={snapshot()}
-        structure={null}
-        onConflictReload={vi.fn()}
-        onConflictKeepMine
-      />
+      <NoteEditor initialSnapshot={snapshot()} structure={null} onConflictReload={vi.fn()} />
     ));
     typeInEditor(" world");
     await vi.advanceTimersByTimeAsync(1500);
@@ -1007,12 +991,7 @@ describe("NoteEditor", () => {
     patchSpy.mockRejectedValue(err);
     const [snapshot, setSnapshot] = createSignal(makeSnapshot("Hello"));
     render(() => (
-      <NoteEditor
-        initialSnapshot={snapshot()}
-        structure={null}
-        onConflictReload={vi.fn()}
-        onConflictKeepMine
-      />
+      <NoteEditor initialSnapshot={snapshot()} structure={null} onConflictReload={vi.fn()} />
     ));
     typeInEditor(" mine");
     await vi.advanceTimersByTimeAsync(1500);
@@ -1070,7 +1049,6 @@ describe("NoteEditor", () => {
         initialSnapshot={snapshot()}
         structure={null}
         onConflictReload={vi.fn()}
-        onConflictKeepMine
         onSaved={(s) => setSnapshot(s)}
       />
     ));

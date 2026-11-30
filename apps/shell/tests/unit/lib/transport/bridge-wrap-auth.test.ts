@@ -6,7 +6,6 @@
  */
 
 import {
-  createDecipheriv,
   createHmac,
   createPrivateKey,
   createPublicKey,

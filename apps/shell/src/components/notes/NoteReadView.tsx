@@ -142,12 +142,6 @@ function StructureUnsavedNote(props: { why: StructureUnsaved | null }) {
   );
 }
 
-/**
- * A note is backed by a file another program can change at any moment — that
- * is what files-first means — so the conflict decision is always offered.
- */
-const CAN_OVERWRITE_A_FILE = true;
-
 export function NoteReadView(props: Props) {
   const ui = useWorkspaceUi();
 
@@ -503,9 +497,6 @@ export function NoteReadView(props: Props) {
                     setLiveSnapshot(null);
                     refetch();
                   }}
-                  // Only this build has a file that could have been changed
-                  // under it, so only this build can offer to overwrite one.
-                  onConflictKeepMine={CAN_OVERWRITE_A_FILE}
                 />
               </Show>
             )}

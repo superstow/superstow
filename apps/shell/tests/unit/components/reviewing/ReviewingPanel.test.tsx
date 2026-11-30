@@ -980,10 +980,10 @@ describe("ReviewingPanel — conflict dialog", () => {
     fireEvent.click(accept[0] as HTMLElement);
 
     expect(await screen.findByText(message)).toBeInTheDocument();
-    expect(screen.queryByTestId("conflict-changed-paragraphs")).toBeNull();
+    expect(screen.queryByText("Target note changed")).toBeNull();
   });
 
-  it("accepting a conflict-flagged proposal opens the ConflictDialog (without paragraph detail)", async () => {
+  it("accepting a conflict-flagged proposal opens the ConflictDialog", async () => {
     await unlockForTest();
     render(() => <ReviewingPanel />);
 
@@ -998,10 +998,6 @@ describe("ReviewingPanel — conflict dialog", () => {
 
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("Target note changed")).toBeInTheDocument();
-    // This conflict carries no paragraph list — its details ({ base, ... })
-    // fail the frontend's stricter ConflictDetails guard, so the dialog
-    // renders its detail-less fallback.
-    expect(within(dialog).queryByTestId("conflict-changed-paragraphs")).not.toBeInTheDocument();
 
     // Card was optimistically hidden during the failed accept; the
     // conflict dialog absorbs the failure (no toast), and we expect the

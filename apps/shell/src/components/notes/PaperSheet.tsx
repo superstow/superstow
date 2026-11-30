@@ -2,7 +2,6 @@ import type { JSX } from "solid-js";
 
 type Props = {
   readonly children: JSX.Element;
-  readonly class?: string;
 };
 
 /**
@@ -24,9 +23,7 @@ type Props = {
  */
 export function PaperSheet(props: Props) {
   return (
-    <div
-      class={`mx-auto w-full max-w-[1000px] px-4 sm:px-12 pt-6 sm:pt-[34px] pb-20 ${props.class ?? ""}`}
-    >
+    <div class="mx-auto w-full max-w-[1000px] px-4 sm:px-12 pt-6 sm:pt-[34px] pb-20">
       <div class="mx-auto w-full max-w-[var(--reading-width)]">{props.children}</div>
     </div>
   );

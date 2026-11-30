@@ -4,12 +4,10 @@ import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/primiti
 import type { TreeLeaf } from "@/lib/notes/tree";
 
 type Props = {
-  open: boolean;
   /** Display name of the note being deleted. */
   noteName: string;
   /** Live notes whose frontmatter refs point at this note. */
   referrers: ReadonlyArray<TreeLeaf>;
-  busy?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 };
@@ -22,7 +20,7 @@ type Props = {
  */
 export function DeleteNoteDialog(props: Props) {
   return (
-    <Modal open={props.open} onClose={props.onCancel} labelledBy="delete-note-title">
+    <Modal open onClose={props.onCancel} labelledBy="delete-note-title">
       <ModalHeader id="delete-note-title">Delete “{props.noteName}”?</ModalHeader>
       <ModalBody>
         <Show when={props.referrers.length > 0}>
@@ -53,10 +51,10 @@ export function DeleteNoteDialog(props: Props) {
         </p>
       </ModalBody>
       <ModalFooter>
-        <Button variant="ghost" size="sm" disabled={props.busy} onClick={props.onCancel}>
+        <Button variant="ghost" size="sm" onClick={props.onCancel}>
           Cancel
         </Button>
-        <Button variant="danger" size="sm" disabled={props.busy} onClick={props.onConfirm}>
+        <Button variant="danger" size="sm" onClick={props.onConfirm}>
           Move to Trash
         </Button>
       </ModalFooter>

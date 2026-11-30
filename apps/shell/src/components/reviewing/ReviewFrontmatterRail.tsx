@@ -35,8 +35,6 @@ export function ReviewFrontmatterRail(props: {
           <FormRow label="destination" for={pathId}>
             <FormInput
               id={pathId}
-              bare
-              mono
               value={props.path ?? ""}
               placeholder="Untitled at the vault root"
               onInput={(e) => onPathChange()(e.currentTarget.value)}

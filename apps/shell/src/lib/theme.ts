@@ -40,8 +40,6 @@ export const THEMES: Record<ThemeId, ThemeMeta> = {
   },
 };
 
-export const THEME_IDS = Object.keys(THEMES) as readonly ThemeId[];
-
 /**
  * The family whose light/dark variants `system` resolves to. Stays at
  * "superstow" until a different family becomes the product's default.

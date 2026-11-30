@@ -1,9 +1,6 @@
 import type { JSX } from "solid-js";
 
 type Props = {
-  /** Constrains the prose column to a comfortable reading width. Default true. */
-  readonly constrain?: boolean;
-  readonly class?: string;
   readonly children: JSX.Element;
 };
 
@@ -21,13 +18,10 @@ type Props = {
  * left-shifted. The container was centred; the column inside it was not.
  */
 export function DocumentSurface(props: Props) {
-  const constrained = () => props.constrain !== false;
   return (
     <div
       data-component="document-surface"
-      class={`font-reading text-prose text-fg leading-relaxed [&_p]:my-3 [&_h1]:font-reading [&_h2]:font-reading [&_h3]:font-reading [&_code]:font-mono [&_code]:text-code [&_a]:decoration-accent-ink/40 [&_a:hover]:decoration-accent-ink focus:outline-none ${
-        constrained() ? "max-w-[var(--reading-width)] mx-auto" : ""
-      } ${props.class ?? ""}`}
+      class="font-reading text-prose text-fg leading-relaxed [&_p]:my-3 [&_h1]:font-reading [&_h2]:font-reading [&_h3]:font-reading [&_code]:font-mono [&_code]:text-code [&_a]:decoration-accent-ink/40 [&_a:hover]:decoration-accent-ink focus:outline-none max-w-[var(--reading-width)] mx-auto"
     >
       {props.children}
     </div>

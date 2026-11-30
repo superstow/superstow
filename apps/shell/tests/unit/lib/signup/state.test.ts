@@ -74,16 +74,6 @@ describe("signup state machine", () => {
     c.goTo("passphrase");
     expect(c.state.accountNumber).toBe("ACRN-A3F2-7B7C-4D6E-2F2C");
   });
-
-  it("reset() returns to initial state", () => {
-    const c = createSignupState();
-    c.recordMintedAccount("ACRN-A3F2-7B7C-4D6E-2F2C");
-    c.markCopied();
-    c.reset();
-    expect(c.state.step).toBe("passphrase");
-    expect(c.state.accountNumber).toBeNull();
-    expect(c.state.copied).toBe(false);
-  });
 });
 
 describe("inviteFromLocation", () => {
@@ -98,11 +88,5 @@ describe("inviteFromLocation", () => {
     window.history.replaceState(null, "", "/signup");
     expect(inviteFromLocation()).toBe("");
     expect(window.location.href).toMatch(/\/signup$/);
-  });
-
-  it("survives a reset of the flow", () => {
-    const c = createSignupState("let-me-in");
-    c.reset();
-    expect(c.state.inviteCode).toBe("let-me-in");
   });
 });

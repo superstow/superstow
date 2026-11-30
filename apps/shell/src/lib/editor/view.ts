@@ -228,7 +228,6 @@ type CreateEditorOptions = {
   /** Called with the selection's read-out after every transaction, for the
    *  toolbar's pressed and disabled states. */
   onStateChange?: (state: EditorStateSnapshot) => void;
-  readOnly?: boolean;
   /** What links name and what opening one does. Without it links are made
    *  and edited, but neither opened nor marked unresolved. */
   links?: WikilinkHandlers;
@@ -240,10 +239,8 @@ type CreateEditorOptions = {
 
 export type EditorHandle = {
   destroy(): void;
-  setEditable(editable: boolean): void;
   replaceDoc(doc: Node): void;
   focus(): void;
-  isFocused(): boolean;
   /** Run a formatting command on the current selection, then refocus. */
   run(command: Command): void;
   /** Read something off the current state, such as the selected link. */
@@ -615,7 +612,6 @@ export function createEditor(opts: CreateEditorOptions): EditorHandle {
       "aria-multiline": "true",
       "aria-label": "Note text",
     },
-    editable: () => !opts.readOnly,
     domParser: ownDomParser,
     clipboardParser,
     dispatchTransaction(tr: Transaction) {
@@ -635,18 +631,12 @@ export function createEditor(opts: CreateEditorOptions): EditorHandle {
     destroy() {
       view.destroy();
     },
-    setEditable(editable: boolean) {
-      view.setProps({ editable: () => editable });
-    },
     replaceDoc(doc: Node) {
       const tr = view.state.tr.replaceWith(0, view.state.doc.content.size, doc.content);
       view.dispatch(tr.setMeta("addToHistory", false));
     },
     focus() {
       view.focus();
-    },
-    isFocused() {
-      return view.hasFocus();
     },
     run(command) {
       command(view.state, view.dispatch, view);

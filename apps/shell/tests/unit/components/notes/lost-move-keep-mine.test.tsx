@@ -116,12 +116,7 @@ describe("Keep mine after a move that landed with no answer", () => {
     const id = note.note_id;
     const opened = await mine.notes.readBody(id, { fresh: true, opened: true });
     render(() => (
-      <NoteEditor
-        initialSnapshot={opened}
-        structure={null}
-        onConflictReload={vi.fn()}
-        onConflictKeepMine
-      />
+      <NoteEditor initialSnapshot={opened} structure={null} onConflictReload={vi.fn()} />
     ));
 
     // 2. The move lands; with `lose`, its answer does not.

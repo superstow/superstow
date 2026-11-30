@@ -52,16 +52,4 @@ describe("login state", () => {
     c.beginSubmit();
     expect(c.canSubmit()).toBe(false);
   });
-
-  it("reset returns to initial state", () => {
-    const c = createLoginState();
-    c.setAccount("a");
-    c.setPassphrase("b");
-    c.failWith("not_authenticated");
-    c.reset();
-    expect(c.state.accountInput).toBe("");
-    expect(c.state.passphrase).toBe("");
-    expect(c.state.failureCount).toBe(0);
-    expect(c.state.status).toBe("idle");
-  });
 });

@@ -2,7 +2,6 @@ import { Button } from "@/components/primitives/Button";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/primitives/Modal";
 
 type Props = {
-  open: boolean;
   /** Full path of the folder about to be shared. */
   folderPath: string;
   /** Number of live notes that sit under this folder prefix. */
@@ -11,7 +10,6 @@ type Props = {
   level: "shared" | "trusted";
   /** False once paid time has ended: trusted writes wait for review. */
   directWrites?: boolean;
-  busy?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 };
@@ -35,7 +33,7 @@ type Props = {
 export function ShareFolderDialog(props: Props) {
   const folderName = () => props.folderPath.split("/").pop() ?? props.folderPath;
   return (
-    <Modal open={props.open} onClose={props.onCancel} labelledBy="share-folder-title">
+    <Modal open onClose={props.onCancel} labelledBy="share-folder-title">
       <ModalHeader id="share-folder-title">
         {props.level === "trusted" ? "Trust" : "Share"} “{folderName()}” with agents?
       </ModalHeader>
@@ -67,10 +65,10 @@ export function ShareFolderDialog(props: Props) {
         </p>
       </ModalBody>
       <ModalFooter>
-        <Button variant="ghost" size="sm" disabled={props.busy} onClick={props.onCancel}>
+        <Button variant="ghost" size="sm" onClick={props.onCancel}>
           Cancel
         </Button>
-        <Button variant="primary" size="sm" disabled={props.busy} onClick={props.onConfirm}>
+        <Button variant="primary" size="sm" onClick={props.onConfirm}>
           {props.level === "trusted" ? "Trust folder" : "Share folder"}
         </Button>
       </ModalFooter>

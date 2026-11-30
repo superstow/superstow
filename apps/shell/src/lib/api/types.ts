@@ -487,14 +487,11 @@ export type Proposal = {
   /** The agent's proposed frontmatter. Absent when none was supplied. */
   readonly frontmatter?: Frontmatter;
   /**
-   * Agent provenance (optional): the model that produced the proposal, a
-   * one-line hint of why, the opaque id of the agent run, and a short
-   * queue-card summary. Surfaced in History.
+   * Agent provenance (optional): the model that produced the proposal and a
+   * short queue-card summary. Surfaced in History.
    */
   readonly model?: string;
-  readonly prompt_hint?: string;
   readonly summary?: string;
-  readonly session_id?: string;
   /** The head the agent read, for an edit. */
   readonly base_snapshot_id?: string;
   /** 0: sealed under the content key. n: a bridge sealed it under shared key
@@ -545,20 +542,6 @@ export type ProposalRejectRequest = {
   readonly reason_ciphertext?: string;
   readonly nonce?: string;
   readonly associated_data?: string;
-};
-
-/**
- * Shape of `ApiErrorResponse.details` when accept rejects with
- * `code: "conflict"`. The reviewing surface uses this to render the
- * conflict-resolution dialog: surface the changed paragraphs and let
- * the user retry via Edit first or discard the proposal entirely.
- */
-export type ConflictDetails = {
-  readonly current_head_op_id: string;
-  readonly changed_paragraphs: ReadonlyArray<{
-    readonly paragraph_id: string;
-    readonly preview: string;
-  }>;
 };
 
 /* ─────────────────────── Folders (declared/empty) ─────────────────────── */

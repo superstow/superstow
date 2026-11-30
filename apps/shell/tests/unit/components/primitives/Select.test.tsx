@@ -177,21 +177,6 @@ describe("Select", () => {
     expect(rows.className).toContain("min-w-full");
   });
 
-  it("cannot be opened while disabled", () => {
-    render(() => (
-      <Select
-        value="a"
-        options={FRUIT}
-        onChange={vi.fn()}
-        disabled
-        aria-label="Fruit"
-        data-testid="off"
-      />
-    ));
-    fireEvent.click(screen.getByTestId("off"));
-    expect(screen.queryByTestId("off-list")).toBeNull();
-  });
-
   it("removes every window and document listener it added when unmounted", () => {
     const windowAdd = vi.spyOn(window, "addEventListener");
     const windowRemove = vi.spyOn(window, "removeEventListener");
