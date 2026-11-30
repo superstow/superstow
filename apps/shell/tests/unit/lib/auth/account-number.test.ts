@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeAccountNumber } from "@/lib/auth/normalize-account-number";
+import { normalizeAccountNumber } from "@/lib/auth/account-number";
 
 const CANONICAL = "ACRN-A3F2-7B7C-4D6E-2F2C";
 
