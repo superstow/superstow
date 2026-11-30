@@ -31,9 +31,13 @@ export type YamlParseResult =
   | { readonly ok: true; readonly frontmatter: Frontmatter }
   | { readonly ok: false; readonly error: string };
 
-/** Why the server would refuse `key` as a frontmatter key, or `null`. */
-export function keyError(key: string): string | null {
-  return KEY_RULE.test(key) ? null : `"${key}" isn't a usable frontmatter key.`;
+/** Why the server would refuse `key` as a frontmatter key, or `null`. `typed`:
+ *  the person is typing it, so say what a usable key looks like. */
+export function keyError(key: string, { typed = false } = {}): string | null {
+  if (KEY_RULE.test(key)) return null;
+  return typed
+    ? `"${key}" isn't a usable key: start with a letter, then letters, digits, _, - or spaces.`
+    : `"${key}" isn't a usable frontmatter key.`;
 }
 
 /** One value as the server will store it, or the reason it would refuse it.
@@ -107,12 +111,8 @@ export function parseFrontmatterYaml(text: string): YamlParseResult {
   // rather than swallowed by the prototype setter.
   const out: Record<string, FrontmatterValue> = Object.create(null);
   for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-    if (!KEY_RULE.test(key)) {
-      return {
-        ok: false,
-        error: `"${key}" isn't a usable key: start with a letter, then letters, digits, _, - or spaces.`,
-      };
-    }
+    const badKey = keyError(key, { typed: true });
+    if (badKey) return { ok: false, error: badKey };
     const checked = checkValue(key, value);
     if ("error" in checked) return { ok: false, error: checked.error };
     out[key] = checked.value;
