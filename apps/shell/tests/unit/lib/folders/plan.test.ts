@@ -12,6 +12,7 @@ import {
   planFolderMove,
   planFolderMoveRules,
   planFolderPurge,
+  planFolderPurgeNotes,
   planFolderRestore,
   planFolderTrash,
   planMoveRules,
@@ -219,6 +220,26 @@ describe("planFolderTrash and planFolderRestore", () => {
     expect(
       planFolderPurge([folder("work", now), folder("work/sub", now), folder("worker")], "work"),
     ).toEqual([folder("worker")]);
+  });
+
+  describe("the notes a permanent delete takes", () => {
+    const notes = [
+      note("in", "work/plan", now),
+      note("deep", "work/sub/deep", now),
+      note("own-name", "work", now),
+      note("live", "work/live"),
+      note("beside", "worker/plan", now),
+      note("top", null, now),
+    ];
+
+    it("takes every trashed note at or under the folder, and nothing live or beside it", () => {
+      expect(planFolderPurgeNotes(notes, "work")).toEqual(["in", "deep", "own-name"]);
+    });
+
+    it("takes only the listed ones when given a list, and never a live note", () => {
+      expect(planFolderPurgeNotes(notes, "work", ["deep", "live", "beside"])).toEqual(["deep"]);
+      expect(planFolderPurgeNotes(notes, "work", [])).toEqual([]);
+    });
   });
 });
 

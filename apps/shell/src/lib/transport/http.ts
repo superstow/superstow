@@ -89,6 +89,7 @@ import {
   planFileUnfiled,
   planFolderMove,
   planFolderPurge,
+  planFolderPurgeNotes,
   planFolderRestore,
   planFolderTrash,
   planNoteMoveRules,
@@ -2273,10 +2274,21 @@ export function createHttpTransport({
         await relinkTexts(track);
         return { folder_path: folderPath, deleted_at: null };
       },
-      async purge(folderPath: string): Promise<void> {
-        await vault.mutate((s) => ({ folders: planFolderPurge(s.folders, folderPath) }), {
-          fresh: true,
-        });
+      async purge(folderPath, opts): Promise<void> {
+        // One write: the marker and its notes go together or not at all. It only
+        // removes trashed folders and trashed notes, so it takes sharing away and
+        // never adds any, like a note's own purge: a document that will not open
+        // does not stop it.
+        await vault.mutate(
+          (s) => {
+            const folders = planFolderPurge(s.folders, folderPath);
+            const notes = planFolderPurgeNotes(planNotes(s), folderPath, opts?.notes);
+            return notes.length > 0
+              ? { folders, notes: notes.map((noteId) => ({ noteId, purge: true })) }
+              : { folders };
+          },
+          { fresh: true, reduces: true },
+        );
       },
     },
     settings: {

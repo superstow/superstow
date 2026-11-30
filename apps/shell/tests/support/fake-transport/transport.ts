@@ -690,11 +690,22 @@ export function createFakeTransport(): Transport {
           store.folders.set(folderPath, folder);
           return folder;
         },
-        async purge(folderPath) {
+        async purge(folderPath, opts) {
           requireUnlocked();
-          // Only a trashed marker can be purged, and only the marker goes.
+          // Only a trashed marker can be purged. The trashed markers and notes
+          // at or under it go with it (only the listed notes, given a list).
           const folder = store.folders.get(folderPath);
-          if (folder && folder.deleted_at !== null) store.folders.delete(folderPath);
+          if (!folder || folder.deleted_at === null) return notFound("folder not found");
+          for (const [path, f] of store.folders) {
+            if (f.deleted_at !== null && isUnder(path, folderPath)) store.folders.delete(path);
+          }
+          const told = opts?.notes ? new Set(opts.notes) : null;
+          for (const [noteId, note] of store.notes) {
+            if (note.deleted_at === null || !isUnder(note.path, folderPath)) continue;
+            if (told && !told.has(noteId)) continue;
+            store.notes.delete(noteId);
+            publish({ type: "note.updated", note_id: noteId });
+          }
         },
       },
       settings: {
