@@ -9,8 +9,6 @@ import { refuseLocalPaths, relativeRouteFiles } from "./build/local-paths";
 import { stampServiceWorker } from "./build/service-worker";
 import { missingSiteSettings, productionEnv } from "./build/site-settings";
 
-const includeDesignRoute = process.env.VITE_INCLUDE_DESIGN_ROUTE !== "false";
-
 // The web app talks to the Rust API server, which runs separately in dev
 // (`just dev-web`). The dev server proxies /api to it, so the browser sees one
 // origin and the session cookie just works. The WebSocket upgrade is NOT
@@ -26,9 +24,6 @@ const app = defineConfig({
       alias: {
         "@": "/src",
       },
-    },
-    define: {
-      "import.meta.env.VITE_INCLUDE_DESIGN_ROUTE": JSON.stringify(includeDesignRoute),
     },
     // `just dev-web` sets PORT.
     server: {
