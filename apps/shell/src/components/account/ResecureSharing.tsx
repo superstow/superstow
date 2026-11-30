@@ -1,5 +1,6 @@
 import { createResource, createSignal, For, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
+import { errorText } from "@/lib/api/errors";
 import { transport } from "@/lib/transport";
 import { RECORD_WAITING_MESSAGE } from "@/lib/transport/sealed-vault";
 import type { ResecureChoice } from "@/lib/transport/types";
@@ -27,7 +28,7 @@ export function ResecureSharing(props: { readonly onDone: () => unknown }) {
       setDropped(new Set<string>());
       setChoices(await transport.bridges.resecureChoices());
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't read your bridges.");
+      setError(errorText(err, "Couldn't read your bridges."));
     }
   }
 
@@ -48,7 +49,7 @@ export function ResecureSharing(props: { readonly onDone: () => unknown }) {
       setChoices(null);
       setDone(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't re-secure sharing.");
+      setError(errorText(err, "Couldn't re-secure sharing."));
     } finally {
       setPending(false);
       void refetch();

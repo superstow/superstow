@@ -12,6 +12,7 @@ import {
 import { createStore, reconcile } from "solid-js/store";
 import { Button } from "@/components/primitives/Button";
 import { Input } from "@/components/primitives/Input";
+import { errorText } from "@/lib/api/errors";
 import type { Bridge } from "@/lib/api/types";
 import { BRIDGE_LABEL_MAX, bridgeLabelProblem, cleanBridgeLabel } from "@/lib/bridges/label";
 import { BRIDGE_PACKAGE } from "@/lib/bridges/setup";
@@ -250,7 +251,8 @@ function RenameBridge(props: {
       props.onDone(await transport.bridges.rename(props.bridge.bridge_id, label));
       return;
     } catch (err) {
-      setError(`Couldn't rename the bridge: ${err instanceof Error ? err.message : String(err)}`);
+      const why = errorText(err, "");
+      setError(why ? `Couldn't rename the bridge: ${why}` : "Couldn't rename the bridge.");
     } finally {
       setSaving(false);
     }

@@ -973,7 +973,7 @@ describe("ReviewingPanel — conflict dialog", () => {
     const message =
       "This note's sharing changed in another tab or device. Open it again, then accept.";
     vi.spyOn(transport.proposals, "accept").mockRejectedValue(
-      new ApiErrorResponse(409, { code: "invalid_input", message }),
+      new ApiErrorResponse(409, { code: "invalid_input", message }, true),
     );
     render(() => <ReviewingPanel />);
     const accept = await screen.findAllByRole("button", { name: /^Accept$/ }, { timeout: 5000 });

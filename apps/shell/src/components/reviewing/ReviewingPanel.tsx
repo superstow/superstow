@@ -14,6 +14,7 @@ import { createStore } from "solid-js/store";
 import { Card } from "@/components/primitives/Card";
 import { PageHeader } from "@/components/primitives/PageHeader";
 import { createToastStack, ToastStack } from "@/components/primitives/Toast";
+import { errorText, isConflict } from "@/lib/api/errors";
 import type { NoteMetadata, ProposalStatus } from "@/lib/api/types";
 import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
 import { useShortcutScope } from "@/lib/keyboard/registry";
@@ -262,16 +263,11 @@ export function ReviewingPanel(props: Props) {
       // 409 conflicts route through the dedicated dialog so the user
       // can pick edit-first / discard / cancel against the changed
       // target note. No toast: the dialog carries the message.
-      if (err instanceof ApiErrorResponse && err.code === "conflict") {
+      if (isConflict(err)) {
         setConflict({ proposalId });
         return;
       }
-      const msg =
-        err instanceof ApiErrorResponse
-          ? err.message
-          : err instanceof Error
-            ? err.message
-            : "Action failed.";
+      const msg = errorText(err, "Action failed.");
       toasts.push({ message: msg, tone: "danger", durationMs: 4_000 });
     } finally {
       setBusy(proposalId, false);
@@ -291,12 +287,7 @@ export function ReviewingPanel(props: Props) {
       refetchNotes();
       await refetchLanded();
     } catch (err) {
-      const msg =
-        err instanceof ApiErrorResponse
-          ? err.message
-          : err instanceof Error
-            ? err.message
-            : "Action failed.";
+      const msg = errorText(err, "Action failed.");
       toasts.push({ message: msg, tone: "danger", durationMs: 4_000 });
     } finally {
       setBusy(noteId, false);
@@ -326,12 +317,7 @@ export function ReviewingPanel(props: Props) {
       await refetch();
       setHidden(proposalId, false);
     } catch (err) {
-      const msg =
-        err instanceof ApiErrorResponse
-          ? err.message
-          : err instanceof Error
-            ? err.message
-            : "Undo failed.";
+      const msg = errorText(err, "Undo failed.");
       toasts.push({ message: msg, tone: "danger", durationMs: 4_000 });
     } finally {
       setBusy(proposalId, false);

@@ -26,7 +26,13 @@
  */
 
 import type { createApiClient } from "@/lib/api/client";
-import { ApiErrorResponse } from "@/lib/api/errors";
+import {
+  ApiErrorResponse,
+  apiDetail,
+  isApiStatus,
+  personConflict,
+  personRefusal,
+} from "@/lib/api/errors";
 import type {
   Access,
   BatchResponse,
@@ -215,15 +221,9 @@ const DOC_NAMES = ["folders", "access_rules", "shared_rules", "bridges"] as cons
  *  "conflict": surfaces answer that with a changed-text dialog of their own, and
  *  the person has to read this. */
 export const rotationFirst = () =>
-  new ApiErrorResponse(
-    409,
-    {
-      code: "invalid_input",
-      message: "The key change has to finish first. Nothing was changed. Try again.",
-      details: { rotation_owed: true },
-    },
-    true,
-  );
+  personRefusal("The key change has to finish first. Nothing was changed. Try again.", {
+    rotation_owed: true,
+  });
 
 /** O1: what a person reads when the server is behind this device. */
 export const OLDER_KEY_MESSAGE =
@@ -272,9 +272,8 @@ export function asApiError(err: unknown): unknown {
   return err;
 }
 
-const isStale = (err: unknown) => err instanceof ApiErrorResponse && err.status === 409;
-const rotationOwed = (err: unknown) =>
-  err instanceof ApiErrorResponse && err.details?.rotation_owed === true;
+const isStale = (err: unknown) => isApiStatus(err, 409);
+const rotationOwed = (err: unknown) => apiDetail(err, "rotation_owed") === true;
 
 /** How many note bodies a re-seal fetches at once. */
 const RESEAL_CONCURRENCY = 6;
@@ -715,10 +714,9 @@ export function createSealedVault({
           `"${path}" could not be opened, so nothing new is written to it. Remove it instead.`,
         );
       case "stale_key":
-        return new ApiErrorResponse(409, {
-          code: "conflict",
-          message: `"${path}" is under an older shared key. Open it again, then try again.`,
-        });
+        return personConflict(
+          `"${path}" is under an older shared key. Open it again, then try again.`,
+        );
       case "older_key":
         return new PlanError("invalid", OLDER_KEY_MESSAGE);
       case "no_record":
@@ -726,10 +724,9 @@ export function createSealedVault({
       case "unopenable":
         return new PlanError("invalid", UNOPENABLE_MESSAGE);
       case "would_share":
-        return new ApiErrorResponse(409, {
-          code: "conflict",
-          message: `"${path}" would move toward agents with nobody having asked. Its sharing may have changed on another device. Open it, then try again. Nothing was changed.`,
-        });
+        return personConflict(
+          `"${path}" would move toward agents with nobody having asked. Its sharing may have changed on another device. Open it, then try again. Nothing was changed.`,
+        );
     }
   }
 
@@ -1523,10 +1520,9 @@ export function createSealedVault({
     // A read that landed while the heads were fetched moved the key on: every
     // key below must be the one the heads were just sealed under.
     if (gate.keyFor("shared", rotating) !== nextVersion) {
-      throw new ApiErrorResponse(409, {
-        code: "conflict",
-        message: "The shared key moved while this was being prepared. Nothing was changed.",
-      });
+      throw personConflict(
+        "The shared key moved while this was being prepared. Nothing was changed.",
+      );
     }
 
     const changes: NoteChange[] = [];
@@ -1584,10 +1580,9 @@ export function createSealedVault({
       // the note from every list. The server's number is not used, only
       // refused on: this re-plans from a fresh read.
       if (under && newKey === undefined && under.key !== (current.record.seal_key ?? 0)) {
-        throw new ApiErrorResponse(409, {
-          code: "conflict",
-          message: `"${current.meta.path ?? id}" changed key while this was being prepared. Nothing was changed.`,
-        });
+        throw personConflict(
+          `"${current.meta.path ?? id}" changed key while this was being prepared. Nothing was changed.`,
+        );
       }
       // G9 takes a note's last private place from this device's own writes only.
       if (meta && under?.key === 0) placed.set(id, meta.path);
@@ -1810,7 +1805,7 @@ export function createSealedVault({
   /** The server refused a rotation over a bridge it lists and this page left out
    *  because the person disconnected it: only a DELETE that lands can cure that. */
   function refusedOverRevoked(err: unknown): PlanError | null {
-    if (!(err instanceof ApiErrorResponse) || err.status !== 409) return null;
+    if (!isApiStatus(err, 409)) return null;
     const named = err.details?.bridges;
     const mine = Array.isArray(named)
       ? named.find((id): id is string => typeof id === "string" && gate.isRevoked(id))

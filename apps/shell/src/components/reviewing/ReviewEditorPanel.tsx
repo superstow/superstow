@@ -14,6 +14,7 @@ import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { createNoteLinks } from "@/components/notes/note-links";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
+import { errorText, isConflict } from "@/lib/api/errors";
 import type { Frontmatter } from "@/lib/api/types";
 import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
 import { diffInline } from "@/lib/diff/inline";
@@ -243,6 +244,10 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   // editable: a correct note in the wrong folder is still wrong, and the only
   // moves were accept-where-it-landed or reject and ask the agent again.
   const [notePath, setNotePath] = createSignal<string>(props.loaded.initialPath);
+  // Where the agent said to file it. A blank Destination means this path, as a
+  // reload shows, so links, the placeholder and the accept all fall back to it.
+  const agentPath = props.loaded.item.proposal.path?.trim() || null;
+  const destination = () => notePath().trim() || agentPath;
   // Only a new-note proposal has frontmatter of its own to edit (an edit's
   // frontmatter lives on the target note). Registering with the shell shows the
   // frontmatter toggle and enables the Mod+Shift+\ shortcut, exactly like the
@@ -255,7 +260,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   const notesStore = createNotesStore();
   const links = createNoteLinks({
     noteId: () => props.loaded.item.proposal.target_note_id,
-    path: () => notePath().trim() || null,
+    path: destination,
     notes: notesStore.liveNotes,
     create: false,
   });
@@ -397,6 +402,16 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
     }
   }
 
+  // The destination an accept sends: only when the reviewer actually moved the
+  // note, so an untouched accept still files it exactly where the proposal
+  // said. A blank field means the agent's path, so it is never sent as an
+  // empty retarget.
+  function retarget(): { path?: string } {
+    const typed = notePath().trim();
+    if (typed === "" || typed === agentPath) return {};
+    return { path: typed };
+  }
+
   function onAccept(): void {
     if (!transport.isUnlocked()) {
       props.onUnauthorized?.();
@@ -417,11 +432,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
             ? {
                 body: body(),
                 frontmatter: frontmatter(),
-                // Sent only when the reviewer actually retargeted, so an
-                // untouched accept still files it exactly where the proposal said.
-                ...(notePath().trim() !== (props.loaded.item.proposal.path ?? "")
-                  ? { path: notePath().trim() }
-                  : {}),
+                ...retarget(),
               }
             : { body: body() },
         );
@@ -435,10 +446,10 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
     };
     void resolveWith(action).catch((err) => {
       setError(
-        err instanceof ApiErrorResponse && err.code === "conflict"
+        isConflict(err)
           ? "This note changed since the proposal was made. Go back to the queue to resolve the conflict."
           : err instanceof ApiErrorResponse
-            ? err.message
+            ? errorText(err, "Couldn't accept the proposal.")
             : "Couldn't accept the proposal.",
       );
     });
@@ -450,7 +461,11 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
       if (left) carryToQueue(leftNoteMessage(left));
     };
     void resolveWith(action).catch((err) => {
-      setError(err instanceof ApiErrorResponse ? err.message : "Couldn't discard the proposal.");
+      setError(
+        err instanceof ApiErrorResponse
+          ? errorText(err, "Couldn't discard the proposal.")
+          : "Couldn't discard the proposal.",
+      );
     });
   }
 
@@ -607,6 +622,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
           <ReviewFrontmatterRail
             frontmatter={frontmatter()}
             path={notePath() === "" ? null : notePath()}
+            placeholder={agentPath ?? undefined}
             onChange={onFrontmatterChange}
             links={links.suggest}
             onPathChange={(next) => {

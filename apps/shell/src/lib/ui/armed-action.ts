@@ -1,5 +1,5 @@
 import { createEffect, createSignal, onCleanup } from "solid-js";
-import { ApiErrorResponse } from "@/lib/api/errors";
+import { errorText } from "@/lib/api/errors";
 import { isDialogOpen } from "@/lib/keyboard/registry";
 
 /** How long a first click stays armed before it quietly disarms. */
@@ -82,7 +82,7 @@ export function createArmedAction<T>(
     try {
       await (hold ? action(id, held) : action(id));
     } catch (err) {
-      setError(err instanceof ApiErrorResponse || err instanceof Error ? err.message : failure);
+      setError(errorText(err, failure));
     } finally {
       setPendingId(null);
     }

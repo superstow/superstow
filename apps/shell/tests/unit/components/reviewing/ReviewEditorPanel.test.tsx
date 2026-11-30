@@ -717,6 +717,55 @@ describe("ReviewEditorPanel — frontmatter rail and destination", () => {
     const created = notes.find((n) => !["note-001", "note-002", "note-003"].includes(n.note_id));
     expect(created?.path).toBe("captures/as-proposed");
   });
+
+  it("189: accepting with a blank destination files it where the agent said", async () => {
+    await unlockForTest();
+    const p = store.proposals.get("prop-002");
+    if (!p) throw new Error("seed proposal prop-002 is missing");
+    store.proposals.set("prop-002", { ...p, path: "captures/as-proposed" });
+    const accept = vi.spyOn(transport.proposals, "accept");
+
+    renderAtInShell("prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByTestId("edit-frontmatter"));
+    const dest = await screen.findByTestId("review-field-path");
+    fireEvent.input(dest, { target: { value: "" } });
+    // The cleared field says where Accept will file it, not the vault root.
+    expect(dest).toHaveAttribute("placeholder", "captures/as-proposed");
+
+    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
+    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
+
+    // A blank field means "use the agent's path", as a reload already shows,
+    // so the accept sends no retarget at all, never an empty one.
+    expect(accept).toHaveBeenCalledTimes(1);
+    expect(accept.mock.calls[0]?.[1]).not.toHaveProperty("path");
+    const notes = await transport.notes.list();
+    const created = notes.find((n) => !["note-001", "note-002", "note-003"].includes(n.note_id));
+    expect(created?.path).toBe("captures/as-proposed");
+  });
+
+  // The bridge refuses a proposed path with spaces around it, so this cannot
+  // reach the queue for real; it only pins that no retarget is sent for it.
+  it("189: a destination that differs only by spaces is not a retarget", async () => {
+    await unlockForTest();
+    const p = store.proposals.get("prop-002");
+    if (!p) throw new Error("seed proposal prop-002 is missing");
+    store.proposals.set("prop-002", { ...p, path: " captures/as-proposed " });
+    const accept = vi.spyOn(transport.proposals, "accept");
+
+    renderAtInShell("prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
+    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
+
+    expect(accept).toHaveBeenCalledTimes(1);
+    expect(accept.mock.calls[0]?.[1]).not.toHaveProperty("path");
+  });
 });
 
 describe("ReviewEditorPanel - the explorer after an accept", () => {

@@ -26,7 +26,15 @@
 import { createSignal } from "solid-js";
 import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
 import type { createApiClient } from "@/lib/api/client";
-import { ApiErrorResponse } from "@/lib/api/errors";
+import {
+  ApiErrorResponse,
+  apiDetail,
+  errorText,
+  isApiStatus,
+  isConflict,
+  isStaleDoc,
+  personRefusal,
+} from "@/lib/api/errors";
 import type {
   Access,
   Bridge,
@@ -168,7 +176,7 @@ const META_VERSION_AT_CREATE = 1;
  *  or expired. Its own words ("no such request") say none of that. */
 const REQUEST_GONE =
   "This bridge is no longer waiting to be approved: it was approved already, here or in another tab, or its code expired.";
-const isRequestGone = (err: unknown) => err instanceof ApiErrorResponse && err.status === 404;
+const isRequestGone = (err: unknown) => isApiStatus(err, 404);
 
 /** An unsaved edit put back, typed while the note was private, on a note shared now. */
 const TYPED_PRIVATE_MESSAGE =
@@ -180,8 +188,7 @@ const ALREADY_SETTLED =
 
 /** Not code "conflict": the review queue answers that with its changed-text
  *  dialog, and the person has to read this. */
-const acceptRefused = (message: string) =>
-  new ApiErrorResponse(409, { code: "invalid_input", message }, true);
+const acceptRefused = (message: string) => personRefusal(message);
 
 /** A new head as a patch sends it: sealed, so its nonce and associated data are inside. */
 const sealedHead = (snapshotId: string, payload: string, opCount: number, sealKey: number) => ({
@@ -223,11 +230,7 @@ type MoveTrack = { move: LinkMove | null };
 /** Whether the server refused a write because the note was re-sealed since
  *  this tab read it. The key it names is never used. */
 function wasResealed(err: unknown): boolean {
-  return (
-    err instanceof ApiErrorResponse &&
-    err.status === 409 &&
-    typeof err.details?.seal_key === "number"
-  );
+  return isApiStatus(err, 409) && typeof apiDetail(err, "seal_key") === "number";
 }
 
 /** A gateway's answer, which says nothing of what the server behind it did: the
@@ -244,11 +247,7 @@ function wasRefused(err: unknown): err is ApiErrorResponse {
 /** Whether the server refused a create because the rules moved since it read
  *  them: the level is worked out again. */
 function rulesMoved(err: unknown): boolean {
-  return (
-    err instanceof ApiErrorResponse &&
-    err.status === 409 &&
-    JSON.stringify(err.details ?? {}).includes("access_rules")
-  );
+  return isStaleDoc(err, "access_rules");
 }
 
 /** The notes as the folder planner sees them. */
@@ -434,11 +433,7 @@ export function createHttpTransport({
       unopenable: UNOPENABLE_MESSAGE,
     } as const;
     if (refusal.code in blocked) {
-      return new ApiErrorResponse(
-        409,
-        { code: "invalid_input", message: blocked[refusal.code as keyof typeof blocked] },
-        true,
-      );
+      return personRefusal(blocked[refusal.code as keyof typeof blocked]);
     }
     const message =
       refusal.code === "quarantined"
@@ -791,7 +786,7 @@ export function createHttpTransport({
         });
         return;
       } catch (err) {
-        if (!(err instanceof ApiErrorResponse) || err.code !== "conflict") return;
+        if (!isConflict(err)) return;
         if (err.details?.sharing_changed === true) return;
       }
       // Opened here meanwhile: the editor takes it from now on.
@@ -1372,7 +1367,7 @@ export function createHttpTransport({
         } catch (err) {
           // Refused for its id, with no details: an earlier try of this create
           // landed although its answer never came. That note is the answer.
-          if (!again || !(err instanceof ApiErrorResponse) || err.status !== 409 || err.details) {
+          if (!again || !isApiStatus(err, 409) || err.details) {
             throw err;
           }
           await w.refreshNotes();
@@ -1412,11 +1407,7 @@ export function createHttpTransport({
         under.key > 0 &&
         (headKeys.get(input.typedOn) ?? 0) === 0
       ) {
-        throw new ApiErrorResponse(
-          409,
-          { code: "invalid_input", message: TYPED_PRIVATE_MESSAGE },
-          true,
-        );
+        throw personRefusal(TYPED_PRIVATE_MESSAGE);
       }
       const { snapshotId, ciphertext, sealKey } = sealSnapshot(noteId, input.body, under, "save");
       const gen = generation();
@@ -1435,7 +1426,7 @@ export function createHttpTransport({
         // A revoke landed that this page did not see, as a DELETE with no answer
         // can. The key moves now, which re-seals the head, so the text is read
         // again like any other note that changed key.
-        if (err instanceof ApiErrorResponse && err.details?.rotation_owed === true) {
+        if (apiDetail(err, "rotation_owed") === true) {
           vault.gate.owe();
           await vault.settleRotation();
           await vault.refresh().catch(() => undefined);
@@ -1814,7 +1805,7 @@ export function createHttpTransport({
             });
             made = true;
           } catch (err) {
-            if (!(err instanceof ApiErrorResponse) || err.status !== 409) throw err;
+            if (!isApiStatus(err, 409)) throw err;
             // Refused for its id: an earlier create landed after all.
             await w.refreshNotes();
             if (!vault.peek(noteId)) {
@@ -2009,11 +2000,11 @@ export function createHttpTransport({
               );
             } catch (err) {
               refused = err instanceof ApiErrorResponse && err.status < 500;
-              if (refused && (err as ApiErrorResponse).details?.already_connected === true) {
+              if (refused && apiDetail(err, "already_connected") === true) {
                 throw alreadyConnected();
               }
               // The key rotated in between: read again and wrap the current one.
-              if (!refused || (err as ApiErrorResponse).status !== 409 || attempt >= 3) throw err;
+              if (!isApiStatus(err, 409) || attempt >= 3) throw err;
               await w.refresh();
             }
           }
@@ -2073,9 +2064,9 @@ export function createHttpTransport({
       for (const id of landed) {
         await bridges.revoke(id).catch((err: unknown) => {
           if (err instanceof TransportLockedError) throw err;
-          const why = err instanceof Error ? err.message : String(err);
+          const why = errorText(err, "");
           throw new Error(
-            `Denied, but an earlier try to approve this bridge did connect it. ${why}`,
+            `Denied, but an earlier try to approve this bridge did connect it.${why ? ` ${why}` : ""}`,
           );
         });
       }
@@ -2121,9 +2112,9 @@ export function createHttpTransport({
             try {
               await w.rotateOwed();
             } catch (err) {
-              const why = err instanceof Error ? ` (${err.message})` : "";
+              const why = errorText(err, "");
               throw new Error(
-                `Disconnected. Moving your shared notes to a new key did not finish${why}; it is retried before anything new is shared.`,
+                `Disconnected. Moving your shared notes to a new key did not finish${why ? ` (${why})` : ""}; it is retried before anything new is shared.`,
               );
             }
           },
