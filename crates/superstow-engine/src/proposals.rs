@@ -13,7 +13,7 @@
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use superstow_db::{
-    bridges, notes,
+    billing, bridges, notes,
     notes::NoteRow,
     ops,
     proposals::{self, ProposalRow},
@@ -364,6 +364,21 @@ impl Engine {
             if let Some(snap) = &input.materialized_snapshot {
                 crate::sealed::require_seal_key(&mut tx, account_id, note_id, snap.seal_key)
                     .await?;
+                // Charged as a save is, for what the new head adds over the one
+                // it replaces, less what the accept frees: a waiting proposal
+                // counts against storage and stops counting once accepted. So
+                // only a net growth is refused on a full account.
+                let head_len = snapshots::get_latest_for_note(&mut *tx, note_id, account_id)
+                    .await?
+                    .map_or(0, |head| head.payload.len() as i64);
+                let freed =
+                    billing::pending_proposal_bytes(&mut *tx, account_id, proposal_id).await?;
+                self.check_storage(
+                    &mut tx,
+                    account_id,
+                    snap.payload.len() as i64 - head_len - freed,
+                )
+                .await?;
                 let snapshot_row = SnapshotRow {
                     snapshot_id: snap.snapshot_id.clone(),
                     note_id: note_id.to_string(),

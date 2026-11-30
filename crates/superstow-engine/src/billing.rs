@@ -814,6 +814,88 @@ mod tests {
         apply_note_change(&engine, change).await;
     }
 
+    async fn accept(
+        engine: &Engine,
+        proposal_id: &str,
+        snapshot_id: &str,
+        body: usize,
+    ) -> EngineResult<superstow_db::proposals::ProposalRow> {
+        engine
+            .accept_proposal(
+                USAGE_ACCOUNT,
+                proposal_id,
+                crate::input::ProposalAcceptInput {
+                    edited_ops: None,
+                    materialized_snapshot: Some(crate::input::MaterializedSnapshotInput {
+                        snapshot_id: snapshot_id.into(),
+                        seal_key: None,
+                        payload: "b".repeat(body),
+                    }),
+                    note_id: None,
+                },
+                |_| serde_json::json!({}),
+            )
+            .await
+    }
+
+    async fn head_of(engine: &Engine, note_id: &str) -> String {
+        superstow_db::snapshots::get_latest_for_note(&engine.db, note_id, USAGE_ACCOUNT)
+            .await
+            .unwrap()
+            .unwrap()
+            .snapshot_id
+    }
+
+    /// Accepting an agent's edit writes a note body like a save does, so a full
+    /// account refuses it the same way, but only for what it adds on net: the
+    /// waiting proposal (body and sealed metadata) counts against storage and
+    /// stops counting once accepted, so those bytes are credited.
+    #[tokio::test]
+    async fn a_full_account_refuses_an_accept_only_for_its_net_growth() {
+        let engine = usage_fixture().await;
+        create(&engine, "n", Some(100), 0).await.unwrap();
+        // 1 byte of body and no metadata: frees 1 byte when accepted.
+        insert_pending_proposal(&engine, "small", "n", 1).await;
+        // 50 bytes of body and 10 of metadata: frees 60 bytes when accepted.
+        insert_pending_proposal(&engine, "big", "n", 50).await;
+        superstow_db::bridges::set_proposal_seal(&engine.db, "big", 1, &"m".repeat(10))
+            .await
+            .unwrap();
+        set_stored_figure(&engine, FREE_STORAGE_BYTES).await;
+
+        // Growing the note by 2 bytes while freeing 1 adds 1 on net: refused,
+        // with the error a save gets.
+        let save_refused = save(&engine, "n", "n-s0", "n-grow", 101).await.unwrap_err();
+        let accept_refused = accept(&engine, "small", "n-accept-grow", 102)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(accept_refused, EngineError::QuotaExceeded { .. }),
+            "{accept_refused:?}"
+        );
+        assert_eq!(format!("{accept_refused:?}"), format!("{save_refused:?}"));
+
+        // A refused accept writes nothing: the proposal still waits and the
+        // head is the one it had.
+        let proposal = superstow_db::proposals::get_by_id(&engine.db, "small", USAGE_ACCOUNT)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(proposal.status, superstow_db::ProposalStatus::Pending);
+        assert_eq!(head_of(&engine, "n").await, "n-s0");
+
+        // Growing the note by 59 bytes while freeing 60 lowers usage: it lands
+        // on the full account.
+        accept(&engine, "big", "n-accept-big", 159).await.unwrap();
+        assert_eq!(head_of(&engine, "n").await, "n-accept-big");
+
+        // Growing by exactly what the accept frees adds nothing: it lands too.
+        accept(&engine, "small", "n-accept-small", 160)
+            .await
+            .unwrap();
+        assert_eq!(head_of(&engine, "n").await, "n-accept-small");
+    }
+
     /// A re-seal is not charged: a full account must still be able to share,
     /// un-share and rotate. So it may carry the head's text and nothing more. Its
     /// size may differ from the head's only by the difference in snapshot id

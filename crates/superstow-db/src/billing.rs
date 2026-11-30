@@ -192,6 +192,25 @@ pub async fn meta_bytes_of(
     Ok(bind_in(q, note_ids).fetch_one(executor).await?.0)
 }
 
+/// What a proposal counts against storage while it waits: its sealed body and
+/// sealed metadata, as `storage_bytes` counts them. Zero once it is resolved (or
+/// when there is no such proposal), since a resolved proposal is not counted.
+pub async fn pending_proposal_bytes(
+    executor: impl Executor<'_, Database = Sqlite>,
+    account_id: &str,
+    proposal_id: &str,
+) -> Result<i64, DbError> {
+    let (bytes,): (i64,) = sqlx::query_as(
+        "SELECT COALESCE(SUM(length(body_ciphertext) + length(COALESCE(meta, ''))), 0) \
+         FROM proposals WHERE account_id = ? AND proposal_id = ? AND status = 'pending'",
+    )
+    .bind(account_id)
+    .bind(proposal_id)
+    .fetch_one(executor)
+    .await?;
+    Ok(bytes)
+}
+
 /// Bridges connected now (approved, not revoked).
 pub async fn active_bridges(
     executor: impl Executor<'_, Database = Sqlite>,
