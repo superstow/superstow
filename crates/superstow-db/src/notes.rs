@@ -94,21 +94,6 @@ pub async fn list_for_account(
     Ok(rows)
 }
 
-/// Permanently delete a note belonging to `account_id`. FK
-/// ON DELETE CASCADE drops snapshots + ops.
-pub async fn purge(
-    executor: impl Executor<'_, Database = sqlx::Sqlite>,
-    note_id: &str,
-    account_id: &str,
-) -> Result<bool, DbError> {
-    let result = sqlx::query("DELETE FROM notes WHERE note_id = ? AND account_id = ?")
-        .bind(note_id)
-        .bind(account_id)
-        .execute(executor)
-        .await?;
-    Ok(result.rows_affected() > 0)
-}
-
 /// Permanently delete all notes whose soft-delete timestamp is older than
 /// `before_when`. FK ON DELETE CASCADE drops snapshots + ops.
 pub async fn purge_expired(

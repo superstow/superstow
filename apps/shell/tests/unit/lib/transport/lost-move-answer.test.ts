@@ -20,59 +20,26 @@
  *     the reviewer's typed accept text / new details under key 1.
  *
  */
-import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
-import { createApiClient } from "@/lib/api/client";
-import type { KdfParams, Proposal } from "@/lib/api/types";
-import { clientIdStore } from "@/lib/client-id";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Proposal } from "@/lib/api/types";
 import {
   adForNoteMeta,
   adForProposal,
   decryptEnvelope,
-  deriveKek,
   encryptEnvelope,
   sharedKeyFor,
-  unwrapContentKey,
 } from "@/lib/crypto";
 import { decodeMeta, encodeMeta } from "@/lib/notes/sealed-meta";
-import { createTestSessionStore } from "@/lib/session/store";
-import { createHttpTransport } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
 import { type FakeServer, installFakeServer } from "./fake-server";
-
-const KDF: KdfParams = {
-  algorithm: "argon2id",
-  v: 19,
-  t: 2,
-  m: 19456,
-  p: 1,
-  salt: "AAECAwQFBgcICQoLDA0ODw==",
-};
-const PASSPHRASE = "correct horse battery staple";
-const ACCOUNT = "ACRN-TEST-0001";
-
-const json = (status: number, body: unknown) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-
-/** Wrap the fake server: `answer` sees each request first, and may call the server. */
-function intercept(
-  answer: (
-    method: string,
-    path: string,
-    body: unknown,
-    inner: () => Promise<Response>,
-  ) => Promise<Response | null> | Response | null,
-): () => void {
-  const spy = globalThis.fetch as unknown as MockInstance<typeof fetch>;
-  const inner = spy.getMockImplementation();
-  if (!inner) throw new Error("fake server not installed");
-  spy.mockImplementation(async (input, init) => {
-    const method = init?.method ?? "GET";
-    const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
-    const path = new URL(String(input)).pathname;
-    return (await answer(method, path, body, () => inner(input, init))) ?? inner(input, init);
-  });
-  return () => spy.mockImplementation(inner);
-}
+import {
+  contentKey,
+  intercept,
+  json,
+  TEST_KDF as KDF,
+  memoryDeviceBackend,
+  unlockedHttpTransport,
+} from "./harness";
 
 describe("a move that lands with no answer keeps the old place", () => {
   let server: FakeServer;
@@ -80,37 +47,10 @@ describe("a move that lands with no answer keeps the old place", () => {
   let other: Transport;
   const records = [new Map<string, string>(), new Map<string, string>()];
 
-  async function device(index: number): Promise<Transport> {
-    const data = records[index] as Map<string, string>;
-    const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
-    const tab = createHttpTransport({
-      api,
-      draftBackend: {} as never,
-      deviceBackend: {
-        get: (k: string) => Promise.resolve(data.get(k)),
-        set: (k: string, v: string) => {
-          data.set(k, v);
-          return Promise.resolve();
-        },
-        delete: (k: string) => {
-          data.delete(k);
-          return Promise.resolve();
-        },
-      },
-    } as Parameters<typeof createHttpTransport>[0]);
-    await tab.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
-    return tab;
-  }
-
-  async function contentKey(): Promise<Uint8Array> {
-    const door = server.wraps[0];
-    if (!door) throw new Error("no door");
-    return unwrapContentKey(
-      door.wrapped_key,
-      await deriveKek(PASSPHRASE, door.kdf_params),
-      ACCOUNT,
-    );
-  }
+  const device = (index: number): Promise<Transport> =>
+    unlockedHttpTransport({
+      deviceBackend: memoryDeviceBackend(records[index] as Map<string, string>),
+    });
 
   beforeEach(async () => {
     for (const r of records) r.clear();
@@ -146,7 +86,7 @@ describe("a move that lands with no answer keeps the old place", () => {
     expect(moved).toBe(lose ? "failed: bad gateway" : "answered");
 
     // The honest row is the one this device just wrote, at priv/b, key 0.
-    const key = await contentKey();
+    const key = await contentKey(server);
     const row = server.notes.get(id);
     if (!row?.meta) throw new Error("no row");
     expect(row.seal_key ?? 0).toBe(0);
@@ -175,7 +115,7 @@ describe("a move that lands with no answer keeps the old place", () => {
   }
 
   async function acceptKeys(id: string): Promise<number[]> {
-    const key = await contentKey();
+    const key = await contentKey(server);
     const keys: number[] = [];
     const stop = intercept((method, path, body) => {
       if (method !== "POST" || !path.endsWith("/proposals/prop_1/accept")) return null;
@@ -215,7 +155,7 @@ describe("a move that lands with no answer keeps the old place", () => {
 
   it("an accept with what the reviewer typed is not sealed under the shared key", async () => {
     const id = await setUp();
-    const key = await contentKey();
+    const key = await contentKey(server);
     const keys: number[] = [];
     const stop = intercept((method, path, body) => {
       if (method !== "POST" || !path.endsWith("/proposals/prop_1/accept")) return null;

@@ -10,7 +10,7 @@
 
 import type { Access, Frontmatter, NoteStructure } from "@/lib/api/types";
 import { frontmatterError } from "./frontmatter-yaml";
-import { validatePath } from "./validate";
+import { hasC1, validatePath } from "./validate";
 
 export type NoteMeta = {
   readonly path: string | null;
@@ -36,9 +36,16 @@ export class MetaError extends Error {
   override readonly name = "MetaError";
 }
 
-/** Refuse metadata the server used to refuse. Throws `MetaError`. */
-export function checkMeta(meta: NoteMeta): void {
-  const pathIssue = validatePath(meta.path)[0];
+/**
+ * Refuse metadata the server used to refuse. Throws `MetaError`.
+ *
+ * `heldPath` is the path the note's row holds now, when it has one. A path
+ * with C1 controls was allowed before both sides refused them, so a note that
+ * already has one keeps it through a re-seal or a folder move. A new path is
+ * held to the full rule where it is typed, imported or created.
+ */
+export function checkMeta(meta: NoteMeta, heldPath?: string | null): void {
+  const pathIssue = validatePath(meta.path, { allowC1: hasC1(heldPath) })[0];
   if (pathIssue) throw new MetaError(pathIssue.reason);
   const fmIssue = frontmatterError(meta.frontmatter);
   if (fmIssue) throw new MetaError(fmIssue);
@@ -47,8 +54,8 @@ export function checkMeta(meta: NoteMeta): void {
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-export function encodeMeta(meta: NoteMeta): Uint8Array {
-  checkMeta(meta);
+export function encodeMeta(meta: NoteMeta, heldPath?: string | null): Uint8Array {
+  checkMeta(meta, heldPath);
   return serialiseMeta(meta);
 }
 

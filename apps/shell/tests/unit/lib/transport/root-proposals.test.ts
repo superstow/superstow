@@ -9,36 +9,25 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createApiClient } from "@/lib/api/client";
-import type { KdfParams } from "@/lib/api/types";
-import { clientIdStore } from "@/lib/client-id";
 import {
   adForProposal,
   adForProposalMeta,
   adForVaultDoc,
   decryptEnvelope,
-  deriveKek,
   encryptEnvelope,
-  fingerprintOf,
   sharedKeyFor,
-  unwrapContentKey,
 } from "@/lib/crypto";
 import { decodeRulesDoc, encodeRules, VaultDocError } from "@/lib/folders/vault-docs";
-import { createTestSessionStore } from "@/lib/session/store";
-import { createHttpTransport } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
-import { APPROVAL_SECRET, type FakeServer, installFakeServer } from "./fake-server";
+import { type FakeServer, installFakeServer } from "./fake-server";
+import {
+  approveBridge,
+  contentKey,
+  TEST_KDF as KDF,
+  memoryDeviceBackend,
+  unlockedHttpTransport,
+} from "./harness";
 
-const KDF: KdfParams = {
-  algorithm: "argon2id",
-  v: 19,
-  t: 2,
-  m: 19456,
-  p: 1,
-  salt: "AAECAwQFBgcICQoLDA0ODw==",
-};
-const PASSPHRASE = "correct horse battery staple";
-const ACCOUNT = "ACRN-TEST-0001";
 const PAIRING = "pair_1";
 
 describe("the rules document's root proposals", () => {
@@ -70,23 +59,7 @@ describe("root proposals in the web transport", () => {
 
   /** A tab of this browser: every tab shares one device record. */
   async function tab(): Promise<Transport> {
-    const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
-    const t = createHttpTransport({
-      api,
-      draftBackend: {} as never,
-      deviceBackend: {
-        get: (k: string) => Promise.resolve(record.get(k)),
-        set: (k: string, v: string) => {
-          record.set(k, v);
-          return Promise.resolve();
-        },
-        delete: (k: string) => {
-          record.delete(k);
-          return Promise.resolve();
-        },
-      },
-    } as Parameters<typeof createHttpTransport>[0]);
-    await t.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
+    const t = await unlockedHttpTransport({ deviceBackend: memoryDeviceBackend(record) });
     open.push(t);
     return t;
   }
@@ -102,13 +75,6 @@ describe("root proposals in the web transport", () => {
     vi.restoreAllMocks();
   });
 
-  async function contentKey(): Promise<Uint8Array> {
-    const door = server.wraps[0];
-    if (!door) throw new Error("the account has no door");
-    const kek = await deriveKek(PASSPHRASE, door.kdf_params);
-    return unwrapContentKey(door.wrapped_key, kek, ACCOUNT);
-  }
-
   /** A document as the server holds it, opened with `key`. */
   function opened(name: "access_rules" | "shared_rules", key: Uint8Array) {
     const doc = server.docs.get(name);
@@ -122,27 +88,11 @@ describe("root proposals in the web transport", () => {
 
   /** The person's copy and the bridges' copy, as the server holds them. */
   async function bothCopies() {
-    const content = await contentKey();
+    const content = await contentKey(server);
     return {
       mine: opened("access_rules", content),
       bridges: opened("shared_rules", sharedKeyFor(content, server.sharedKeyVersion())),
     };
-  }
-
-  async function approveBridge(t: Transport, fill: number, id: string) {
-    const pk = new Uint8Array(32).fill(fill);
-    const b64 = btoa(String.fromCharCode(...pk))
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_")
-      .replace(/=+$/, "");
-    server.addBridgeRequest({
-      request_id: id,
-      public_key: b64,
-      fingerprint: fingerprintOf(pk),
-      label: id,
-    });
-    const found = await t.bridges.find(fingerprintOf(pk));
-    return t.bridges.approve(found as NonNullable<typeof found>, APPROVAL_SECRET);
   }
 
   it("allows them until the person blocks them", async () => {
@@ -177,8 +127,8 @@ describe("root proposals in the web transport", () => {
   it("a key rotation carries it forward into the bridges' copy under the new key", async () => {
     await transport.folders.settings.set("work", "shared");
     await transport.folders.settings.setRootProposals("block");
-    const gone = await approveBridge(transport, 0x41, "breq_gone");
-    await approveBridge(transport, 0x42, "breq_keep");
+    const gone = await approveBridge(server, transport, 0x41, "breq_gone");
+    await approveBridge(server, transport, 0x42, "breq_keep");
     await transport.bridges.revoke(gone.bridge_id);
     expect(server.sharedKeyVersion()).toBe(2);
     expect((await bothCopies()).bridges.root_proposals).toBe("block");
@@ -197,7 +147,7 @@ describe("root proposals in the web transport", () => {
 
   it("Re-secure sharing writes back what this device last set, not a replayed copy", async () => {
     await transport.folders.settings.set("work", "shared");
-    const keep = await approveBridge(transport, 0x43, "breq_keep");
+    const keep = await approveBridge(server, transport, 0x43, "breq_keep");
     const docs = new Map([...server.docs].map(([k, v]) => [k, { ...v }]));
     await transport.folders.settings.setRootProposals("block");
     transport.lock();
@@ -215,7 +165,7 @@ describe("root proposals in the web transport", () => {
 
   describe("a new note proposed into a private folder", () => {
     async function sharedKey(): Promise<Uint8Array> {
-      return sharedKeyFor(await contentKey(), server.sharedKeyVersion());
+      return sharedKeyFor(await contentKey(server), server.sharedKeyVersion());
     }
 
     /** What a bridge files for review, sealed as it seals it. */
@@ -255,7 +205,7 @@ describe("root proposals in the web transport", () => {
       await transport.folders.settings.set("work", "shared");
       await transport.folders.settings.set("work/hr", "private");
       await transport.folders.settings.set("diary", "private");
-      await approveBridge(transport, 0x51, "breq_1");
+      await approveBridge(server, transport, 0x51, "breq_1");
     });
 
     it("is declined, and never listed for review", async () => {

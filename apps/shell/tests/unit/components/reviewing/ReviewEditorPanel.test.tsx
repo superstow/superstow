@@ -5,8 +5,8 @@
  * the proposal, clear the working copy, and return to the queue).
  */
 
-import { createMemoryHistory, MemoryRouter, Route, useParams } from "@solidjs/router";
-import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { MemoryRouter, Route, useParams } from "@solidjs/router";
+import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import { createRoot, type JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { takeCarried } from "@/components/reviewing/left-note";
@@ -16,6 +16,7 @@ import { _resetMockBusForTests } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { seed, store } from "../../../support/fake-transport";
+import { memoryHistoryAt, renderRoutes } from "../../../support/router";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 import { createWorkspaceUi, renderWithUi } from "../../../support/workspace-ui";
 
@@ -24,33 +25,27 @@ function PanelAtParam(): JSX.Element {
   return <ReviewEditorPanel proposalId={params.id} />;
 }
 
+/** The queue, and the editor at a proposal's id. */
+const reviewRoutes = () => (
+  <>
+    <Route
+      path="/reviewing"
+      component={(): JSX.Element => <div data-testid="queue-sentinel">QUEUE</div>}
+    />
+    <Route path="/reviewing/edit/:id" component={PanelAtParam} />
+  </>
+);
+
 function renderAt(proposalId: string) {
-  const history = createMemoryHistory();
-  history.set({ value: `/reviewing/edit/${proposalId}` });
-  return render(() => (
-    <MemoryRouter history={history}>
-      <Route
-        path="/reviewing"
-        component={(): JSX.Element => <div data-testid="queue-sentinel">QUEUE</div>}
-      />
-      <Route path="/reviewing/edit/:id" component={PanelAtParam} />
-    </MemoryRouter>
-  ));
+  return renderRoutes(`/reviewing/edit/${proposalId}`, reviewRoutes);
 }
 
 /** Like renderAt, but inside a WorkspaceUiProvider so the shell-drawer rail renders. */
 function renderAtInShell(proposalId: string) {
   const ui = createWorkspaceUi();
-  const history = createMemoryHistory();
-  history.set({ value: `/reviewing/edit/${proposalId}` });
+  const history = memoryHistoryAt(`/reviewing/edit/${proposalId}`);
   const utils = renderWithUi(ui, () => (
-    <MemoryRouter history={history}>
-      <Route
-        path="/reviewing"
-        component={(): JSX.Element => <div data-testid="queue-sentinel">QUEUE</div>}
-      />
-      <Route path="/reviewing/edit/:id" component={PanelAtParam} />
-    </MemoryRouter>
+    <MemoryRouter history={history}>{reviewRoutes()}</MemoryRouter>
   ));
   return { ui, ...utils };
 }
@@ -642,6 +637,67 @@ describe("ReviewEditorPanel — frontmatter rail and destination", () => {
     // Retargeting on screen and then filing it where the agent said would make
     // the field a lie.
     expect(created?.path).toBe("decisions/right-folder");
+  });
+
+  it("a changed destination survives a reload through the draft", async () => {
+    await unlockForTest();
+    const p = store.proposals.get("prop-002");
+    if (!p) throw new Error("seed proposal prop-002 is missing");
+    store.proposals.set("prop-002", { ...p, path: "captures/wrong-folder" });
+
+    const first = renderAtInShell("prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByTestId("edit-frontmatter"));
+    const dest = await screen.findByTestId("review-field-path");
+    fireEvent.input(dest, { target: { value: "decisions/right-folder" } });
+    // Leaving flushes the pending save, as a reload after the debounce would.
+    first.unmount();
+    await waitFor(async () =>
+      expect((await transport.drafts.load("prop-002"))?.path).toBe("decisions/right-folder"),
+    );
+
+    renderAtInShell("prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByTestId("edit-frontmatter"));
+    const reloaded = (await screen.findByTestId("review-field-path")) as HTMLInputElement;
+    expect(reloaded.value).toBe("decisions/right-folder");
+
+    // The restored destination still counts as a retarget on accept.
+    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
+    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
+    const notes = await transport.notes.list();
+    const created = notes.find((n) => !["note-001", "note-002", "note-003"].includes(n.note_id));
+    expect(created?.path).toBe("decisions/right-folder");
+  });
+
+  it("a blank destination is saved as no path, so a reload shows the proposal's", async () => {
+    await unlockForTest();
+    const p = store.proposals.get("prop-002");
+    if (!p) throw new Error("seed proposal prop-002 is missing");
+    store.proposals.set("prop-002", { ...p, path: "captures/as-proposed" });
+
+    const first = renderAtInShell("prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByTestId("edit-frontmatter"));
+    const dest = await screen.findByTestId("review-field-path");
+    fireEvent.input(dest, { target: { value: "   " } });
+    first.unmount();
+    await waitFor(async () => expect(await transport.drafts.load("prop-002")).not.toBeNull());
+    expect((await transport.drafts.load("prop-002"))?.path).toBeNull();
+
+    renderAtInShell("prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByTestId("edit-frontmatter"));
+    const reloaded = (await screen.findByTestId("review-field-path")) as HTMLInputElement;
+    expect(reloaded.value).toBe("captures/as-proposed");
   });
 
   it("an untouched accept still files it exactly where the proposal said", async () => {

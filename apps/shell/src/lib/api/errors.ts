@@ -8,13 +8,11 @@
  */
 export type ApiErrorCode =
   | "not_authenticated"
-  | "not_authorized"
   | "not_found"
   | "rate_limited"
   | "invalid_input"
   | "conflict"
   | "passphrase_too_weak"
-  | "account_lapsed"
   | "account_closed"
   | "decryption_failed"
   | "no_key_wrap"

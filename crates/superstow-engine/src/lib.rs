@@ -150,36 +150,6 @@ impl Engine {
         Ok(superstow_db::begin(&self.db).await?)
     }
 
-    /// Persist a single event durably (pool, not in a transaction) and fan it
-    /// out live. For callers that legitimately emit outside a domain transaction
-    /// — e.g. the MCP `proposal.created` on the pending-propose path, whose
-    /// hint computation must run between the proposal insert and the event, so
-    /// the event can't join a write tx. Best-effort ring prune, same as the
-    /// in-transaction path. Prefer the in-tx `events::insert` + [`emit_committed`]
-    /// whenever the event accompanies a domain write.
-    pub async fn emit_event(
-        &self,
-        account_id: &str,
-        event_type: &str,
-        payload: &serde_json::Value,
-        at: &str,
-    ) -> EngineResult<()> {
-        let serialized = serde_json::to_string(payload)?;
-        // Durable persist + prune are best-effort: a ring-buffer failure must not
-        // suppress the live broadcast. Without a durable row the event goes out
-        // without an id, so it moves no client's replay cursor.
-        let live =
-            match superstow_db::events::insert(&self.db, account_id, event_type, &serialized, at)
-                .await
-            {
-                Ok(event_id) => events::with_event_id(&serialized, event_id),
-                Err(_) => serialized,
-            };
-        self.sink.emit(account_id, Arc::new(live));
-        let _ = superstow_db::events::prune(&self.db, account_id, EVENT_RING_CAPACITY).await;
-        Ok(())
-    }
-
     /// Live event fan-out. Call this **after** `tx.commit()` with every event
     /// the transaction inserted, in insert order: each payload must be the exact
     /// string already `events::insert`ed, paired with the id that insert

@@ -53,6 +53,23 @@ describe("textLinks", () => {
     expect(inners(body)).toEqual(["Real", "AfterBang"]);
   });
 
+  it("ends lines at a lone carriage return, as the tokenizer does", () => {
+    const body = "intro\r\r- see [[Plan]] today\r\r> and [[Other]]\r";
+    const links = textLinks(body);
+    expect(links.map((l) => l.line)).toEqual(["see [[Plan]] today", "and [[Other]]"]);
+    expect(links.map((l) => (l.at ? body.slice(l.at.start, l.at.end) : null))).toEqual([
+      "[[Plan]]",
+      "[[Other]]",
+    ]);
+  });
+
+  it("gives each link its own line in a block whose lines end in a lone carriage return", () => {
+    const body = "> q\r> [[Plan]] and\r> more [[Plan]]";
+    const links = textLinks(body);
+    expect(links.map((l) => l.line)).toEqual(["[[Plan]] and", "more [[Plan]]"]);
+    expect(links.every((l) => l.at !== null)).toBe(true);
+  });
+
   it("finds nothing in a body with no links, cheaply", () => {
     expect(textLinks("just text\n\nmore")).toEqual([]);
     expect(textLinks("")).toEqual([]);
@@ -67,6 +84,17 @@ describe("relinkText", () => {
     expect(relinkText(body, rename)).toBe(
       "A  *b*\n\nSee [[Go#Goals|the plan]] and [[Other]].\n\n- [[Go]]\n",
     );
+  });
+
+  it("rewrites links in a note whose lines end in a lone carriage return", () => {
+    const body = "first line\r[[Plan]] on the second\r\rpara [[Plan#Goals]]\r";
+    expect(relinkText(body, rename)).toBe(
+      "first line\r[[Go]] on the second\r\rpara [[Go#Goals]]\r",
+    );
+  });
+
+  it("does not read brackets across a lone carriage return as a link", () => {
+    expect(relinkText("[[Plan\rnot]] but [[Plan]]", rename)).toBe("[[Plan\rnot]] but [[Go]]");
   });
 
   it("returns null when nothing changes", () => {

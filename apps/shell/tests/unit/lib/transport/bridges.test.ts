@@ -4,57 +4,28 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
-import { createApiClient } from "@/lib/api/client";
-import type { KdfParams, Proposal } from "@/lib/api/types";
+import type { Proposal } from "@/lib/api/types";
 import { normaliseCode } from "@/lib/bridge-approval";
-import { clientIdStore } from "@/lib/client-id";
 import {
   adForProposal,
   adForVaultDoc,
   decryptEnvelope,
-  deriveKek,
   encryptEnvelope,
-  fingerprintOf,
   sharedKeyFor,
-  unwrapContentKey,
 } from "@/lib/crypto";
-import { createTestSessionStore } from "@/lib/session/store";
-import { createHttpTransport } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
 import { asAnotherDevice } from "../../../support/web-locks";
 import { APPROVAL_SECRET, type FakeServer, installFakeServer, reboundDoc } from "./fake-server";
-
-const KDF: KdfParams = {
-  algorithm: "argon2id",
-  v: 19,
-  t: 2,
-  m: 19456,
-  p: 1,
-  salt: "AAECAwQFBgcICQoLDA0ODw==",
-};
-
-async function unlocked(): Promise<Transport> {
-  const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
-  const t = createHttpTransport({ api, draftBackend: {} as never });
-  await t.unlock({
-    passphrase: "correct horse battery staple",
-    accountId: "ACRN-TEST-0001",
-    kdfParams: KDF,
-  });
-  return t;
-}
-
-/** A bridge's public key (any 32 bytes that are not a low-order point). */
-function bridgeKey(fill: number): { b64: string; fingerprint: string } {
-  const pk = new Uint8Array(32).fill(fill);
-  const b64 = btoa(String.fromCharCode(...pk))
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/, "");
-  return { b64, fingerprint: fingerprintOf(pk) };
-}
-
-const SECRET = { passphrase: "correct horse battery staple", accountId: "ACRN-TEST-0001" };
+import {
+  approveBridge,
+  bridgeKey,
+  contentKey,
+  intercept,
+  json,
+  TEST_KDF as KDF,
+  TEST_SECRET as SECRET,
+  unlockedHttpTransport as unlocked,
+} from "./harness";
 
 describe("bridges in the web transport", () => {
   let server: FakeServer;
@@ -180,17 +151,7 @@ describe("bridges in the web transport", () => {
     expect((await transport.notes.readBody(note.note_id)).body).toBe("shared body");
   });
 
-  async function approve(fill: number, id: string) {
-    const k = bridgeKey(fill);
-    server.addBridgeRequest({
-      request_id: id,
-      public_key: k.b64,
-      fingerprint: k.fingerprint,
-      label: id,
-    });
-    const r = await transport.bridges.find(k.fingerprint);
-    return transport.bridges.approve(r as NonNullable<typeof r>, APPROVAL_SECRET);
-  }
+  const approve = (fill: number, id: string) => approveBridge(server, transport, fill, id);
 
   it("stores a bridge under the name given at approval, and renames it", async () => {
     const k = bridgeKey(0x31);
@@ -504,23 +465,6 @@ describe("bridges in the web transport", () => {
     expect(sealedUnderOne()).toEqual([]);
   });
 
-  /** Route requests through `answer` first; `null` falls through to the fake
-   *  server. */
-  function intercept(answer: (method: string, path: string, body: unknown) => Response | null) {
-    const spy = globalThis.fetch as unknown as MockInstance<typeof fetch>;
-    const inner = spy.getMockImplementation();
-    if (!inner) throw new Error("fake server not installed");
-    spy.mockImplementation(async (input, init) => {
-      const method = init?.method ?? "GET";
-      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
-      return answer(method, new URL(String(input)).pathname, body) ?? inner(input, init);
-    });
-  }
-  const json = (status: number, body: unknown) =>
-    new Response(JSON.stringify(body), {
-      status,
-      headers: { "content-type": "application/json" },
-    });
   const rotationOwed = () =>
     json(409, { code: "conflict", message: "rotate first", details: { rotation_owed: true } });
 
@@ -906,13 +850,6 @@ describe("bridges in the web transport", () => {
     expect(server.notes.get(shared.note_id)?.seal_key).toBe(2);
   });
 
-  async function contentKey(): Promise<Uint8Array> {
-    const door = server.wraps[0];
-    if (!door) throw new Error("the account has no door");
-    const kek = await deriveKek("correct horse battery staple", door.kdf_params);
-    return unwrapContentKey(door.wrapped_key, kek, "ACRN-TEST-0001");
-  }
-
   function editProposal(targetId: string, body: string, key: Uint8Array): Proposal {
     return {
       proposal_id: "prop_1",
@@ -933,7 +870,7 @@ describe("bridges in the web transport", () => {
   }
 
   it("saves and accepts on a shared note read before this tab's own revoke", async () => {
-    const key = await contentKey();
+    const key = await contentKey(server);
     const note = await transport.notes.createNote({ body: "x", path: "work/a" });
     await transport.folders.settings.set("work", "shared");
     await approve(0x63, "breq_a");
@@ -973,7 +910,7 @@ describe("bridges in the web transport", () => {
   });
 
   it("finishes an owed rotation before a save or an accept under a shared key", async () => {
-    const key = await contentKey();
+    const key = await contentKey(server);
     const note = await transport.notes.createNote({ body: "x", path: "work/a" });
     await transport.folders.settings.set("work", "shared");
     await approve(0x65, "breq_a");
@@ -1215,7 +1152,7 @@ describe("bridges in the web transport", () => {
   });
 
   it("an other tab's rotation turns a save and an accept of an open note into a conflict", async () => {
-    const key = await contentKey();
+    const key = await contentKey(server);
     const note = await transport.notes.createNote({ body: "x", path: "work/a" });
     await transport.folders.settings.set("work", "shared");
     const other = await unlocked();
@@ -1335,7 +1272,7 @@ describe("bridges in the web transport", () => {
   });
 
   it("finishes an owed rotation before an accept under a shared key, with no save first", async () => {
-    const key = await contentKey();
+    const key = await contentKey(server);
     const note = await transport.notes.createNote({ body: "x", path: "work/a" });
     await transport.folders.settings.set("work", "shared");
     await approve(0xdc, "breq_a");
@@ -1614,7 +1551,7 @@ describe("bridges in the web transport", () => {
   }
 
   it("while an owed rotation keeps failing, an un-share writes no rules under the old key", async () => {
-    const key = await contentKey();
+    const key = await contentKey(server);
     await transport.notes.createNote({ body: "x", path: "work/a" });
     await transport.notes.createNote({ body: "z", path: "more/c" });
     await transport.folders.settings.set("work", "shared");
@@ -1639,7 +1576,7 @@ describe("bridges in the web transport", () => {
   });
 
   it("finishes an owed rotation before sharing a folder with no notes in it", async () => {
-    const key = await contentKey();
+    const key = await contentKey(server);
     await transport.notes.createNote({ body: "x", path: "work/a" });
     await transport.folders.settings.set("work", "shared");
     await approve(0xe3, "breq_a");
@@ -1664,7 +1601,7 @@ describe("bridges in the web transport", () => {
   });
 
   it("an accept does not reuse a note's cached metadata when the server lists it under another key", async () => {
-    const key = await contentKey();
+    const key = await contentKey(server);
     const target = await transport.notes.createNote({
       body: "private before",
       path: "journal/day",
@@ -1696,7 +1633,7 @@ describe("bridges in the web transport", () => {
   });
 
   it("an accept after a head read that did not open does not use the key that read named", async () => {
-    const key = await contentKey();
+    const key = await contentKey(server);
     const target = await transport.notes.createNote({
       body: "private before",
       path: "journal/day",

@@ -11,7 +11,7 @@ import {
   RequestTimeoutError,
 } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import type { KdfParams, Proposal } from "@/lib/api/types";
+import type { Proposal } from "@/lib/api/types";
 import { clientIdStore } from "@/lib/client-id";
 import {
   adForNoteMeta,
@@ -19,67 +19,29 @@ import {
   adForSnapshot,
   adForVaultDoc,
   decryptEnvelope,
-  deriveKek,
   encryptEnvelope,
-  fingerprintOf,
   noteIdForProposal,
   sharedKeyFor,
-  unwrapContentKey,
 } from "@/lib/crypto";
 import { decodeBridges, decodeRules } from "@/lib/folders/vault-docs";
 import { encodeMeta } from "@/lib/notes/sealed-meta";
 import { createTestSessionStore } from "@/lib/session/store";
 import { TransportLockedError } from "@/lib/transport/errors";
-import { createHttpTransport } from "@/lib/transport/http";
 import { createSealGate, type Decision, type SealGate } from "@/lib/transport/seal-gate";
 import { createSealedVault, SHARING_WRITE_BUDGET_MS } from "@/lib/transport/sealed-vault";
 import type { Transport } from "@/lib/transport/types";
 import { asAnotherDevice } from "../../../support/web-locks";
 import { APPROVAL_SECRET, type FakeServer, installFakeServer, reboundDoc } from "./fake-server";
-
-const KDF: KdfParams = {
-  algorithm: "argon2id",
-  v: 19,
-  t: 2,
-  m: 19456,
-  p: 1,
-  salt: "AAECAwQFBgcICQoLDA0ODw==",
-};
-const SECRET = {
-  passphrase: "correct horse battery staple",
-  accountId: "ACRN-TEST-0001",
-  kdfParams: KDF,
-};
-
-async function unlocked(): Promise<Transport> {
-  const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
-  const t = createHttpTransport({ api, draftBackend: {} as never });
-  await t.unlock(SECRET);
-  return t;
-}
-
-function bridgeKey(fill: number): { b64: string; fingerprint: string } {
-  const pk = new Uint8Array(32).fill(fill);
-  const b64 = btoa(String.fromCharCode(...pk))
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/, "");
-  return { b64, fingerprint: fingerprintOf(pk) };
-}
-
-const json = (status: number, body: unknown) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-
-function intercept(answer: (method: string, path: string, body: unknown) => Response | null) {
-  const spy = globalThis.fetch as unknown as MockInstance<typeof fetch>;
-  const inner = spy.getMockImplementation();
-  if (!inner) throw new Error("fake server not installed");
-  spy.mockImplementation(async (input, init) => {
-    const method = init?.method ?? "GET";
-    const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
-    return answer(method, new URL(String(input)).pathname, body) ?? inner(input, init);
-  });
-}
+import {
+  approveBridge,
+  bridgeKey,
+  contentKey as contentKeyOn,
+  intercept,
+  json,
+  TEST_KDF as KDF,
+  TEST_SECRET as SECRET,
+  unlockedHttpTransport as unlocked,
+} from "./harness";
 
 /** Wrap the fake, to run something while a request is on its way. */
 function around(
@@ -160,24 +122,8 @@ describe("the seal gate, on the fake server", () => {
     vi.restoreAllMocks();
   });
 
-  async function approve(fill: number, id: string) {
-    const k = bridgeKey(fill);
-    server.addBridgeRequest({
-      request_id: id,
-      public_key: k.b64,
-      fingerprint: k.fingerprint,
-      label: id,
-    });
-    const r = await transport.bridges.find(k.fingerprint);
-    return transport.bridges.approve(r as NonNullable<typeof r>, APPROVAL_SECRET);
-  }
-
-  async function contentKey(): Promise<Uint8Array> {
-    const door = server.wraps[0];
-    if (!door) throw new Error("the account has no door");
-    const kek = await deriveKek(SECRET.passphrase, door.kdf_params);
-    return unwrapContentKey(door.wrapped_key, kek, SECRET.accountId);
-  }
+  const approve = (fill: number, id: string) => approveBridge(server, transport, fill, id);
+  const contentKey = () => contentKeyOn(server);
 
   function editProposal(targetId: string, body: string, key: Uint8Array): Proposal {
     return {
@@ -677,6 +623,72 @@ describe("the seal gate, on the fake server", () => {
 
     expect(server.notes.get(note.note_id)?.snapshot.snapshot_id).not.toBe(head);
     expect(server.notes.get(note.note_id)?.snapshot.seal_key).toBe(0);
+  });
+
+  describe("a note whose path already holds a C1 control", () => {
+    // Allowed by the browser before both sides refused C1, so a live note can hold one.
+    const C1_PATH = "work/a\u0085";
+
+    async function heldWithC1(): Promise<string> {
+      const note = await transport.notes.createNote({ body: "x", path: "work/a" });
+      const row = server.notes.get(note.note_id);
+      if (!row) throw new Error("note missing");
+      const key = await contentKey();
+      row.meta = encryptEnvelope(
+        encodeMeta({ path: C1_PATH, frontmatter: {}, structure: null }, C1_PATH),
+        key,
+        adForNoteMeta(note.note_id),
+      );
+      row.meta_version += 1;
+      key.fill(0);
+      const listed = (await transport.notes.list()).find((n) => n.note_id === note.note_id);
+      expect(listed?.path).toBe(C1_PATH);
+      return note.note_id;
+    }
+
+    async function pathOn(id: string): Promise<string | null> {
+      const row = server.notes.get(id);
+      if (!row?.meta) throw new Error("note missing");
+      const key = await contentKey();
+      const sealKey = row.seal_key ?? 0;
+      const opened = decryptEnvelope(
+        row.meta,
+        sealKey === 0 ? key : sharedKeyFor(key, sealKey),
+        adForNoteMeta(id),
+      );
+      key.fill(0);
+      return (JSON.parse(new TextDecoder().decode(opened)) as { path: string | null }).path;
+    }
+
+    it("is re-sealed when its folder is shared and when the key rotates", async () => {
+      const id = await heldWithC1();
+      await transport.folders.settings.set("work", "shared");
+      expect(server.notes.get(id)?.seal_key).toBe(1);
+      await approve(0x91, "breq_c1_a");
+      const victim = await approve(0x92, "breq_c1_b");
+
+      await transport.bridges.revoke(victim.bridge_id);
+
+      expect(server.sharedKeyVersion()).toBe(2);
+      expect(server.notes.get(id)?.seal_key).toBe(2);
+      expect(await pathOn(id)).toBe(C1_PATH);
+    });
+
+    it("moves with its folder", async () => {
+      const id = await heldWithC1();
+
+      await transport.folders.dirs.move("work", "team");
+
+      expect(await pathOn(id)).toBe("team/a\u0085");
+    });
+
+    it("cannot be renamed to another path that adds one", async () => {
+      const note = await transport.notes.createNote({ body: "x", path: "work/b" });
+
+      await expect(
+        transport.notes.updateMetadata(note.note_id, { path: "work/b\u0085" }),
+      ).rejects.toThrow(/control characters/);
+    });
   });
 
   it("75: a create the server refuses because a rotation is owed rotates, then lands", async () => {

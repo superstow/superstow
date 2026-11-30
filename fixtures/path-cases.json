@@ -1,0 +1,49 @@
+{
+  "_comment": "Note and folder paths the web app and the bridge both accept or both refuse. Each side's tests read this file, so the two checks cannot drift. The length cap is 512 characters, counted as Unicode scalar values (not bytes, not UTF-16 units). Control characters are refused: C0 (U+0000 to U+001F), DEL (U+007F) and C1 (U+0080 to U+009F). A case with `times` holds `path` repeated that many times.",
+  "cases": [
+    { "name": "a single segment", "path": "a", "ok": true },
+    { "name": "nested segments with a space", "path": "a/b c", "ok": true },
+    { "name": "a dated note in a folder", "path": "notes/2026-10-10", "ok": true },
+    { "name": "512 ASCII characters", "path": "a", "times": 512, "ok": true },
+    { "name": "513 ASCII characters", "path": "a", "times": 513, "ok": false },
+    {
+      "name": "512 CJK characters (1536 bytes in UTF-8)",
+      "path": "\u5b57",
+      "times": 512,
+      "ok": true
+    },
+    { "name": "513 CJK characters", "path": "\u5b57", "times": 513, "ok": false },
+    {
+      "name": "512 characters outside the BMP (1024 UTF-16 units, 2048 bytes)",
+      "path": "\ud83d\udcdd",
+      "times": 512,
+      "ok": true
+    },
+    {
+      "name": "513 characters outside the BMP",
+      "path": "\ud83d\udcdd",
+      "times": 513,
+      "ok": false
+    },
+    { "name": "the empty path", "path": "", "ok": false },
+    { "name": "a leading slash", "path": "/a", "ok": false },
+    { "name": "a trailing slash", "path": "a/", "ok": false },
+    { "name": "an empty segment", "path": "a//b", "ok": false },
+    { "name": "a .. segment", "path": "../x", "ok": false },
+    { "name": "a . segment", "path": "a/./b", "ok": false },
+    { "name": "a leading space", "path": " a", "ok": false },
+    { "name": "a trailing space", "path": "a ", "ok": false },
+    { "name": "NUL, the first C0 control", "path": "a\u0000b", "ok": false },
+    { "name": "BEL, a C0 control", "path": "a\u0007", "ok": false },
+    { "name": "U+001F, the last C0 control", "path": "a\u001fb", "ok": false },
+    { "name": "DEL", "path": "a\u007fb", "ok": false },
+    { "name": "U+0080, the first C1 control", "path": "a\u0080b", "ok": false },
+    { "name": "NEL (U+0085), a C1 control", "path": "a\u0085b", "ok": false },
+    { "name": "U+009F, the last C1 control", "path": "a\u009fb", "ok": false },
+    {
+      "name": "a no-break space (U+00A0) inside a name is not a control",
+      "path": "a\u00a0b",
+      "ok": true
+    }
+  ]
+}

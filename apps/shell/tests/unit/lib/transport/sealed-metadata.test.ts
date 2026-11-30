@@ -7,26 +7,17 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
-import { createApiClient } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import type { Access, KdfParams } from "@/lib/api/types";
-import { clientIdStore } from "@/lib/client-id";
+import type { Access } from "@/lib/api/types";
 import { fingerprintOf } from "@/lib/crypto";
 import { registerOpenEditor } from "@/lib/notes/open-editors";
-import { createTestSessionStore } from "@/lib/session/store";
-import { createHttpTransport } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
 import { APPROVAL_SECRET, type FakeServer, installFakeServer, reboundDoc } from "./fake-server";
-
-const KDF: KdfParams = {
-  algorithm: "argon2id",
-  v: 19,
-  t: 2,
-  m: 19456,
-  p: 1,
-  salt: "AAECAwQFBgcICQoLDA0ODw==",
-};
-const PASSPHRASE = "correct horse battery staple";
+import {
+  TEST_KDF as KDF,
+  TEST_SECRET as SECRET,
+  unlockedHttpTransport as unlocked,
+} from "./harness";
 
 /** Request bodies the Rust suite deserialises with unknown fields refused. */
 const wire: {
@@ -35,20 +26,6 @@ const wire: {
 } = JSON.parse(readFileSync(resolve(process.cwd(), "../../fixtures/wire/sealed.json"), "utf8"));
 /** Every field a note change may carry, from the fixture's fullest examples. */
 const NOTE_CHANGE_KEYS = [...new Set(wire.batch_request.notes.flatMap((n) => Object.keys(n)))];
-const ACCOUNT = "ACRN-TEST-0001";
-
-function makeTransport(): Transport {
-  const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
-  return createHttpTransport({ api, draftBackend: {} as never });
-}
-
-async function unlocked(): Promise<Transport> {
-  const t = makeTransport();
-  await t.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
-  return t;
-}
-
-const SECRET = { passphrase: PASSPHRASE, accountId: ACCOUNT };
 
 const batches = (server: FakeServer) =>
   server.calls.filter((c) => c.method === "POST" && c.path === "/notes/batch");
@@ -761,21 +738,6 @@ describe("sealed metadata", () => {
     expect(results.notes.map((n) => n.note_id)).toEqual([byTitle.note_id, byBody.note_id]);
     expect(server.calls.some((c) => c.path.includes("search"))).toBe(false);
     expect(JSON.stringify(server.calls)).not.toContain("zebra");
-  });
-
-  it("never shares a note on the server's word that it was shared before sealing", async () => {
-    // A private note whose sealed details the server withholds, with legacy
-    // data and a legacy rule calling its folder shared.
-    transport.lock();
-    server.seedLegacyNote("note_x_a0001", { path: "x/a", frontmatter: {} });
-    server.seedLegacyDocs(
-      [{ folder_path: "x", deleted_at: null }],
-      [{ folder_path: "x", access: "shared", kind: "folder" }],
-    );
-
-    transport = await unlocked();
-    expect(server.notes.get("note_x_a0001")?.access).toBe("private");
-    expect(server.notes.get("note_x_a0001")?.seal_key).toBe(0);
   });
 });
 

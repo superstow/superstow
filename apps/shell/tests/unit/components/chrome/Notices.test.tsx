@@ -4,8 +4,7 @@
  * test build's realtime subscribes to.
  */
 
-import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
-import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
+import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TopBar } from "@/components/chrome/TopBar";
 import { WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
@@ -15,6 +14,7 @@ import { _resetPendingCountForTests } from "@/lib/proposals/pending-count";
 import { publish } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
 import { type FakePairing, seed, store } from "../../../support/fake-transport";
+import { renderRouted } from "../../../support/router";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 import { createWorkspaceUi } from "../../../support/workspace-ui";
 
@@ -37,20 +37,14 @@ afterEach(() => {
 });
 
 function renderBar() {
-  const history = createMemoryHistory();
-  history.set({ value: "/welcome" });
-  render(() => (
-    <MemoryRouter history={history}>
-      <Route
-        path="*"
-        component={() => (
-          <WorkspaceUiProvider value={createWorkspaceUi()}>
-            <TopBar statusRef={() => {}} />
-          </WorkspaceUiProvider>
-        )}
-      />
-    </MemoryRouter>
-  ));
+  const { history } = renderRouted(
+    () => (
+      <WorkspaceUiProvider value={createWorkspaceUi()}>
+        <TopBar statusRef={() => {}} />
+      </WorkspaceUiProvider>
+    ),
+    "/welcome",
+  );
   return { history };
 }
 

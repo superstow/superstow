@@ -184,16 +184,11 @@ export default defineConfig({
       "focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-ink focus-visible:outline-offset-2",
     /** Token-aware hover surface for interactive rows/buttons. */
     "hover-surface": "hover:bg-surface transition-colors duration-fast ease-superstow",
-    /** Compose: a left-aligned interactive row (sidebar items, list entries). */
-    "interactive-row":
-      "flex items-center gap-2 rounded-sm hover-surface focus-ring transition-colors duration-fast ease-superstow",
     /** Uppercase, tracked, tertiary label used for section eyebrows. */
     "eyebrow-label": "font-mono text-eyebrow text-fg-tertiary uppercase",
     /** Frosted, sticky top-of-page chrome. */
     "topbar-surface":
       "sticky top-0 z-topbar backdrop-blur-[var(--blur-topbar)] bg-frame/92 border-b border-hairline-2",
-    /** 2px accent hairline pinned to the very top edge of the workspace shell. */
-    "accent-thread": "h-[2px] w-full bg-accent shrink-0",
     /**
      * Shared chrome for every Button variant: layout, font, transitions, focus ring,
      * disabled states. Used as a single scannable token to avoid template-literal
@@ -203,10 +198,6 @@ export default defineConfig({
       "inline-flex items-center justify-center gap-2 font-sans leading-none border border-solid rounded-md transition-colors duration-fast ease-superstow cursor-pointer focus-ring disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap",
     /** Inset hairline used for the selected pill in `SegmentedControl`. */
     "shadow-seg-on": "shadow-[inset_0_0_0_1px_var(--hairline-2)]",
-    /** Showcase chrome — mono · accent · letter-tracked, used for spec headings on `/_design`. */
-    "spec-name": "font-mono text-caption text-accent-ink tracking-wide",
-    /** Showcase chrome — mono · tertiary · 11px caption for token-row legends. */
-    "spec-cap": "font-mono text-[11px] text-fg-tertiary tracking-wider",
     /** Canonical icon sizes — kept centralized to avoid w-3.5/w-4/w-5 drift. */
     "icon-xs": "w-3 h-3 shrink-0",
     "icon-sm": "w-3.5 h-3.5 shrink-0",

@@ -47,17 +47,6 @@ pub async fn get_by_id(
     Ok(row)
 }
 
-/// Fetch only the `kdf_params` JSON for `account_id`. Used by the
-/// login-params endpoint, which must avoid leaking other account fields.
-pub async fn get_kdf_params(pool: &DbPool, account_id: &str) -> Result<Option<String>, DbError> {
-    let row: Option<(String,)> =
-        sqlx::query_as("SELECT kdf_params FROM accounts WHERE account_id = ?")
-            .bind(account_id)
-            .fetch_optional(pool)
-            .await?;
-    Ok(row.map(|(s,)| s))
-}
-
 pub async fn touch_last_login(pool: &DbPool, account_id: &str, when: &str) -> Result<(), DbError> {
     sqlx::query("UPDATE accounts SET last_login_at = ? WHERE account_id = ?")
         .bind(when)
@@ -124,14 +113,6 @@ pub(crate) mod tests {
         let got = get_by_id(&pool, &row.account_id).await.unwrap().unwrap();
         assert_eq!(got.account_id, row.account_id);
         assert_eq!(got.status, AccountStatus::Active);
-    }
-
-    #[tokio::test]
-    async fn kdf_params_extracted_in_isolation() {
-        let pool = test_pool().await;
-        insert(&pool, &sample("ACRN-KDFP")).await.unwrap();
-        let params = get_kdf_params(&pool, "ACRN-KDFP").await.unwrap().unwrap();
-        assert!(params.contains("argon2id"));
     }
 
     #[tokio::test]

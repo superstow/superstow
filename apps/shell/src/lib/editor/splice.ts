@@ -1,5 +1,6 @@
 import { defaultMarkdownParser } from "prosemirror-markdown";
 import type { Node } from "prosemirror-model";
+import { lineStarts } from "./line-starts";
 import { COMMENT_OPENER, docToMarkdown, loadsAs, markdownToDoc, shapeOf } from "./serialise";
 
 /**
@@ -84,16 +85,6 @@ if (!tokenizer.__mvBlockMaps) {
     }
   });
   tokenizer.__mvBlockMaps = true;
-}
-
-/** Where each line starts, ending lines as markdown-it does: at `\n`, `\r\n` or a lone `\r`. */
-function lineStarts(src: string): number[] {
-  const starts = [0];
-  for (let i = 0; i < src.length; i++) {
-    const c = src.charCodeAt(i);
-    if (c === 10 || (c === 13 && src.charCodeAt(i + 1) !== 10)) starts.push(i + 1);
-  }
-  return starts;
 }
 
 /** A note's reference definitions, in a form two notes can be compared by. */

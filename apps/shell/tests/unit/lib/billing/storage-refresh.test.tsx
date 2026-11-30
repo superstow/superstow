@@ -8,7 +8,7 @@
  * every mounted reader shares that one request.
  */
 
-import { createMemoryHistory, MemoryRouter, Route, useParams } from "@solidjs/router";
+import { MemoryRouter, Route, useParams } from "@solidjs/router";
 import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -19,6 +19,7 @@ import { _resetMockBusForTests } from "@/lib/realtime/bus";
 import { endSession, sessionStore } from "@/lib/session";
 import { applyExpandedFolders } from "@/lib/theme";
 import { seed } from "../../../support/fake-transport";
+import { memoryHistoryAt, renderRouted } from "../../../support/router";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 const MB = 1024 * 1024;
@@ -250,8 +251,7 @@ describe("writes that change usage refresh the meter", () => {
       const params = useParams<{ id: string }>();
       return <ReviewEditorPanel proposalId={params.id} />;
     }
-    const history = createMemoryHistory();
-    history.set({ value: "/reviewing/edit/prop-002" });
+    const history = memoryHistoryAt("/reviewing/edit/prop-002");
     render(() => (
       <>
         <Meter />
@@ -301,16 +301,11 @@ describe("writes that change usage refresh the meter", () => {
     await meterReads(0);
   });
 
+  // Deleting for good arms on the first click and runs on the second.
   describe("emptying the trash, in the explorer's own footer", () => {
     function renderSidebar() {
       applyExpandedFolders(new Set(["captures", "decisions", "projects"]));
-      const history = createMemoryHistory();
-      history.set({ value: "/welcome" });
-      render(() => (
-        <MemoryRouter history={history}>
-          <Route path="*" component={() => <Sidebar />} />
-        </MemoryRouter>
-      ));
+      renderRouted(() => <Sidebar />, "/welcome");
     }
     const footerReads = (figure: string) =>
       waitFor(() =>
@@ -335,6 +330,7 @@ describe("writes that change usage refresh the meter", () => {
       await trashOneNote();
       used = 1 * MB;
       fireEvent.click(await screen.findByRole("button", { name: "Empty trash" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Click again to empty trash" }));
       await footerReads("1 MB");
     });
 
@@ -346,6 +342,9 @@ describe("writes that change usage refresh the meter", () => {
       fireEvent.click(screen.getByRole("button", { name: /^Trash/ }));
       used = 1 * MB;
       fireEvent.click(await screen.findByRole("button", { name: "Delete captures permanently" }));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Click again to delete captures permanently" }),
+      );
       await footerReads("1 MB");
     });
 
@@ -354,7 +353,8 @@ describe("writes that change usage refresh the meter", () => {
       await footerReads("0 B");
       await trashOneNote();
       used = 1 * MB;
-      fireEvent.click(await screen.findByRole("button", { name: /permanently$/ }));
+      fireEvent.click(await screen.findByRole("button", { name: /^Delete .* permanently$/ }));
+      fireEvent.click(await screen.findByRole("button", { name: /^Click again to delete / }));
       await footerReads("1 MB");
     });
   });

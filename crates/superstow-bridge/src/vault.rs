@@ -943,16 +943,27 @@ fn lands_directly(server_access: &str, path: Option<&str>, rules: &[Rule]) -> bo
     server_access == "trusted" && path.is_some_and(|p| resolve(p, rules) == "trusted")
 }
 
+/// The longest path, in characters (Unicode scalar values), as the browser
+/// counts it.
+const PATH_MAX_CHARS: usize = 512;
+
+/// A control character, as the browser refuses it: C0 (U+0000 to U+001F),
+/// DEL (U+007F) and C1 (U+0080 to U+009F).
+const fn is_path_control(c: char) -> bool {
+    matches!(c, '\u{0}'..='\u{1f}' | '\u{7f}'..='\u{9f}')
+}
+
 /// The path rules the server used to enforce and the browser now does.
+/// `fixtures/path-cases.json` pins both sides to the same answers.
 pub fn check_path(path: &str) -> Result<(), VaultError> {
     let bad = |why: &str| Err(VaultError::Invalid(format!("path {why}")));
-    if path.is_empty() || path.len() > 512 {
-        return bad("must be 1 to 512 characters");
+    if path.is_empty() || path.chars().nth(PATH_MAX_CHARS).is_some() {
+        return bad(&format!("must be 1 to {PATH_MAX_CHARS} characters"));
     }
     if path.starts_with('/') || path.ends_with('/') {
         return bad("must not start or end with /");
     }
-    if path.trim() != path || path.chars().any(char::is_control) {
+    if path.trim() != path || path.chars().any(is_path_control) {
         return bad("must not have surrounding spaces or control characters");
     }
     if path
@@ -1931,6 +1942,33 @@ pub(crate) mod tests {
         }
         for bad in ["", "/a", "a/", "a//b", "../x", "a/./b", " a", "a\u{7}"] {
             assert!(check_path(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    /// The web app's path check reads the same cases, so the two cannot drift.
+    #[test]
+    fn paths_match_the_shared_cases() {
+        #[derive(Deserialize)]
+        struct Case {
+            name: String,
+            path: String,
+            times: Option<usize>,
+            ok: bool,
+        }
+        #[derive(Deserialize)]
+        struct Cases {
+            cases: Vec<Case>,
+        }
+
+        let raw = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/path-cases.json"
+        ));
+        let cases: Cases = serde_json::from_str(raw).expect("fixture parses");
+        assert!(!cases.cases.is_empty());
+        for case in cases.cases {
+            let path = case.path.repeat(case.times.unwrap_or(1));
+            assert_eq!(check_path(&path).is_ok(), case.ok, "{}", case.name);
         }
     }
 

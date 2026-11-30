@@ -96,6 +96,73 @@ impl TestApp {
         .unwrap();
     }
 
+    /// Insert a pending edit proposal on `note` (a NoteMetadata JSON), filed
+    /// as the note last changed so an accept does not see a conflict.
+    async fn insert_edit_proposal(
+        &self,
+        proposal_id: &str,
+        account_id: &str,
+        pairing_id: &str,
+        note: &Value,
+    ) {
+        proposals::insert(
+            &self.pool,
+            &ProposalRow {
+                proposal_id: proposal_id.to_string(),
+                account_id: account_id.to_string(),
+                target_note_id: Some(note["note_id"].as_str().unwrap().to_string()),
+                path: None,
+                pairing_id: pairing_id.to_string(),
+                body_ciphertext: "body".to_string(),
+                nonce: String::new(),
+                associated_data: "ad".to_string(),
+                status: ProposalStatus::Pending,
+                resolution_reason_ciphertext: None,
+                created_at: note["updated_at"].as_str().unwrap().to_string(),
+                resolved_at: None,
+                hints_json: None,
+                auto_accepted: false,
+                frontmatter_json: None,
+                model: None,
+                prompt_hint: None,
+                summary: None,
+                session_id: None,
+                base_snapshot_id: None,
+                sealed_under: superstow_db::proposals::SEALED_UNDER_CONTENT.into(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    /// Accept `proposal_id` with one edited op and a materialised snapshot,
+    /// both carrying `payload`, as the browser sends a reviewed edit.
+    async fn accept_with_snapshot(
+        &self,
+        token: &str,
+        proposal_id: &str,
+        snapshot_id: &str,
+        payload: &str,
+    ) -> StatusCode {
+        let (status, _) = send(
+            &self.router,
+            Method::POST,
+            &format!("/api/v1/proposals/{proposal_id}/accept"),
+            Auth::Session(token),
+            Some(json!({
+                "edited_ops": [{
+                    "kind": "replace_body",
+                    "payload_ciphertext": payload,
+                    "nonce": "",
+                    "associated_data": ""
+                }],
+                "materialized_snapshot": { "snapshot_id": snapshot_id, "payload": payload }
+            })),
+        )
+        .await;
+        status
+    }
+
     /// `GET /account/proposals`, returning the parsed JSON array.
     async fn list_proposals(&self, token: &str, query: &str) -> Value {
         let res = self
@@ -423,6 +490,37 @@ async fn accept_with_edited_ops_inserts_ops() {
     assert_eq!(ops_body[0]["provenance"]["session_id"], "run-7f3a");
 }
 
+/// An accepted edit stores the same sealed body a direct save of the note
+/// would, so a body past the old 1.5 MiB snapshot ceiling, and a request past
+/// axum's 2 MB default (the browser sends the body as an op and again as the
+/// snapshot), are both accepted.
+#[tokio::test]
+async fn accept_takes_a_large_materialized_snapshot() {
+    let app = TestApp::new().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
+    app.insert_pairing("pair_large", &account_id).await;
+    for (n, size) in [(1, 1_600_000), (2, 6 * 1024 * 1024)] {
+        let note = create_note(&app.router, &token).await;
+        let proposal_id = format!("prop_large{n}");
+        app.insert_edit_proposal(&proposal_id, &account_id, "pair_large", &note)
+            .await;
+        let status = app
+            .accept_with_snapshot(
+                &token,
+                &proposal_id,
+                &format!("snap_large{n}"),
+                &"A".repeat(size),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{size} byte snapshot");
+    }
+}
+
+/// A materialised snapshot over what a note body may hold is refused with a
+/// reason before it can be stored as the head.
 #[tokio::test]
 async fn accept_rejects_oversized_materialized_snapshot() {
     let app = TestApp::new().await;
@@ -431,62 +529,40 @@ async fn accept_rejects_oversized_materialized_snapshot() {
         session: token,
     } = app.signup().await;
     let note = create_note(&app.router, &token).await;
-    let note_id = note["note_id"].as_str().unwrap();
     app.insert_pairing("pair_big", &account_id).await;
-    let note_updated_at = note["updated_at"].as_str().unwrap().to_string();
-    proposals::insert(
-        &app.pool,
-        &ProposalRow {
-            proposal_id: "prop_big".to_string(),
-            account_id: account_id.clone(),
-            target_note_id: Some(note_id.to_string()),
-            path: None,
-            pairing_id: "pair_big".to_string(),
-            body_ciphertext: "body".to_string(),
-            nonce: String::new(),
-            associated_data: "ad".to_string(),
-            status: ProposalStatus::Pending,
-            resolution_reason_ciphertext: None,
-            created_at: note_updated_at,
-            resolved_at: None,
-            hints_json: None,
-            auto_accepted: false,
-            frontmatter_json: None,
-            model: None,
-            prompt_hint: None,
-            summary: None,
-            session_id: None,
-            base_snapshot_id: None,
-            sealed_under: superstow_db::proposals::SEALED_UNDER_CONTENT.into(),
-        },
-    )
-    .await
-    .unwrap();
+    app.insert_edit_proposal("prop_big", &account_id, "pair_big", &note)
+        .await;
+    let huge = "A".repeat(superstow_engine::sealed::MAX_SNAPSHOT_BYTES + 4);
+    let status = app
+        .accept_with_snapshot(&token, "prop_big", "snap_big", &huge)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
 
-    // A materialised snapshot whose ciphertext exceeds the ceiling is refused
-    // before it can be stored as the head. Sized above the 1.5 MiB ceiling but
-    // below axum's 2 MiB request-body limit, so the handler check is what fires.
-    let huge = "a".repeat(1_600_000);
-    let res = app
-        .router
-        .clone()
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/proposals/prop_big/accept",
-            Auth::Session(&token),
-            Some(json!({
-                "edited_ops": [{
-                    "kind": "paragraph.replace",
-                    "payload_ciphertext": "cGF5bG9hZA==",
-                    "nonce": "",
-                    "associated_data": ""
-                }],
-                "materialized_snapshot": { "snapshot_id": "snap_big", "payload": huge }
-            })),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+/// The accepted head's id is held to the same client id rule as a note
+/// save's snapshot id, so one with a path separator or past 64 characters is
+/// refused.
+#[tokio::test]
+async fn accept_rejects_a_malformed_snapshot_id() {
+    let app = TestApp::new().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
+    let note = create_note(&app.router, &token).await;
+    app.insert_pairing("pair_sid", &account_id).await;
+    app.insert_edit_proposal("prop_sid", &account_id, "pair_sid", &note)
+        .await;
+    for snapshot_id in ["", "snap/sid", &"s".repeat(65)] {
+        let status = app
+            .accept_with_snapshot(&token, "prop_sid", snapshot_id, "bmV3")
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{snapshot_id:.8}");
+    }
+    let status = app
+        .accept_with_snapshot(&token, "prop_sid", "snap_sid", "bmV3")
+        .await;
+    assert_eq!(status, StatusCode::OK);
 }
 
 /// A materialised snapshot is a sealed body like any other, so one that is

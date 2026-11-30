@@ -107,6 +107,11 @@ pub async fn middleware(
         .resolve_session(&token)
         .await?
         .ok_or_else(|| ApiError::not_authenticated("invalid session"))?;
+    // Best effort: a missed write only leaves the Active time a little old,
+    // which is no reason to refuse the request.
+    if let Err(err) = state.engine.record_session_use(&session).await {
+        eprintln!("could not record a session's use: {err}");
+    }
 
     req.extensions_mut().insert(AuthContext {
         account_id: session.account_id,

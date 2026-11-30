@@ -9,8 +9,9 @@ use axum::http::{header, Method, StatusCode};
 use common::*;
 use serde_json::{json, Value};
 use superstow_core::session_id_for;
-use superstow_db::AccountStatus;
+use superstow_db::{pool::DbPool, sessions, AccountStatus};
 use superstow_server::build_router;
+use time::{format_description::well_known::Rfc3339, Duration, OffsetDateTime};
 use tower::ServiceExt;
 
 const FAKE_HASH_ALT: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
@@ -1014,6 +1015,91 @@ async fn delete_other_accounts_session_returns_404() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+/// A signed-up session whose stored `last_seen_at` is `stamp`.
+struct LastSeenSession {
+    app: axum::Router,
+    db: DbPool,
+    token: String,
+    stamp: String,
+}
+
+async fn session_with_stamp(stamp: String) -> LastSeenSession {
+    let (app, db) = test_app_and_db().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = signup(&app).await;
+    sessions::touch_last_seen(&db, &session_id_for(&token), &account_id, &stamp)
+        .await
+        .unwrap();
+    LastSeenSession {
+        app,
+        db,
+        token,
+        stamp,
+    }
+}
+
+/// A signed-up session with its `last_seen_at` set `ago` in the past.
+async fn session_last_seen(ago: Duration) -> LastSeenSession {
+    session_with_stamp((OffsetDateTime::now_utc() - ago).format(&Rfc3339).unwrap()).await
+}
+
+/// Make one request with the session, then assert the use was recorded: the
+/// stored stamp changed and is a real time no earlier than the request.
+async fn assert_one_request_records_use(s: &LastSeenSession) {
+    let before = OffsetDateTime::now_utc();
+
+    assert_eq!(account_status_with(&s.app, &s.token).await, StatusCode::OK);
+
+    let seen = stored_last_seen(&s.db, &s.token).await;
+    assert_ne!(seen, s.stamp, "the use was recorded");
+    let seen = OffsetDateTime::parse(&seen, &Rfc3339).unwrap();
+    assert!(seen >= before.replace_nanosecond(0).unwrap(), "{seen}");
+}
+
+async fn stored_last_seen(db: &DbPool, token: &str) -> String {
+    sessions::get_live(db, &session_id_for(token))
+        .await
+        .unwrap()
+        .unwrap()
+        .last_seen_at
+}
+
+/// A session used after the last-seen window has passed records the use, so
+/// the session list shows when the device was last active, not when it signed in.
+#[tokio::test]
+async fn a_request_after_the_last_seen_window_moves_last_seen_at() {
+    assert_one_request_records_use(&session_last_seen(Duration::minutes(11)).await).await;
+}
+
+/// A stored time that does not parse is replaced with a real one.
+#[tokio::test]
+async fn a_request_replaces_an_unparsable_last_seen_at() {
+    assert_one_request_records_use(&session_with_stamp("garbage".into()).await).await;
+}
+
+/// A stored time later than now (the clock was set back) is replaced, rather
+/// than freezing the Active time until the clock catches up.
+#[tokio::test]
+async fn a_request_replaces_a_last_seen_at_in_the_future() {
+    let ahead = (OffsetDateTime::now_utc() + Duration::hours(1))
+        .format(&Rfc3339)
+        .unwrap();
+    assert_one_request_records_use(&session_with_stamp(ahead).await).await;
+}
+
+/// Inside the window a request writes nothing, so a busy session is not one
+/// database write per request.
+#[tokio::test]
+async fn a_request_inside_the_last_seen_window_does_not_write() {
+    let s = session_last_seen(Duration::minutes(9)).await;
+
+    assert_eq!(account_status_with(&s.app, &s.token).await, StatusCode::OK);
+
+    assert_eq!(stored_last_seen(&s.db, &s.token).await, s.stamp);
 }
 
 #[tokio::test]

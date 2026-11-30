@@ -4,14 +4,14 @@
  * to do instead of failing silently.
  */
 
-import { MemoryRouter, Route } from "@solidjs/router";
-import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoteProposals } from "@/components/notes/NoteProposals";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { seed, store } from "../../../support/fake-transport";
+import { renderRouted } from "../../../support/router";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 function renderFor(
@@ -26,21 +26,14 @@ function renderFor(
   const allowed = typeof canAccept === "function" ? canAccept : () => canAccept;
   const shown = opts.snapshotId ?? "head";
   const head = typeof shown === "function" ? shown : () => shown;
-  render(() => (
-    <MemoryRouter>
-      <Route
-        path="*"
-        component={() => (
-          <NoteProposals
-            noteId={noteId}
-            body="The original text."
-            snapshotId={head()}
-            canAccept={allowed()}
-            onNoteChanged={opts.onNoteChanged ?? (() => {})}
-          />
-        )}
-      />
-    </MemoryRouter>
+  renderRouted(() => (
+    <NoteProposals
+      noteId={noteId}
+      body="The original text."
+      snapshotId={head()}
+      canAccept={allowed()}
+      onNoteChanged={opts.onNoteChanged ?? (() => {})}
+    />
   ));
 }
 

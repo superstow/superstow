@@ -5,31 +5,17 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createApiClient } from "@/lib/api/client";
-import type { Frontmatter, KdfParams, Proposal } from "@/lib/api/types";
-import { clientIdStore } from "@/lib/client-id";
+import type { Frontmatter, Proposal } from "@/lib/api/types";
 import {
   adForProposal,
   adForProposalMeta,
-  deriveKek,
   encryptEnvelope,
   fingerprintOf,
   sharedKeyFor,
-  unwrapContentKey,
 } from "@/lib/crypto";
-import { createTestSessionStore } from "@/lib/session/store";
-import { createHttpTransport } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
 import { APPROVAL_SECRET, type FakeServer, installFakeServer } from "./fake-server";
-
-const KDF: KdfParams = {
-  algorithm: "argon2id",
-  v: 19,
-  t: 2,
-  m: 19456,
-  p: 1,
-  salt: "AAECAwQFBgcICQoLDA0ODw==",
-};
+import { contentKey, TEST_KDF as KDF, unlockedHttpTransport } from "./harness";
 
 const PROPOSAL = "prop_fm";
 const PAIRING = "pair_1";
@@ -40,13 +26,7 @@ describe("an agent's frontmatter change", () => {
 
   beforeEach(async () => {
     server = installFakeServer(KDF);
-    const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
-    transport = createHttpTransport({ api, draftBackend: {} as never });
-    await transport.unlock({
-      passphrase: "correct horse battery staple",
-      accountId: "ACRN-TEST-0001",
-      kdfParams: KDF,
-    });
+    transport = await unlockedHttpTransport();
   });
 
   afterEach(() => {
@@ -55,11 +35,7 @@ describe("an agent's frontmatter change", () => {
   });
 
   async function sharedKey(): Promise<Uint8Array> {
-    const door = server.wraps[0];
-    if (!door) throw new Error("the account has no door");
-    const kek = await deriveKek("correct horse battery staple", door.kdf_params);
-    const content = unwrapContentKey(door.wrapped_key, kek, "ACRN-TEST-0001");
-    return sharedKeyFor(content, server.sharedKeyVersion());
+    return sharedKeyFor(await contentKey(server), server.sharedKeyVersion());
   }
 
   /** A shared note with `frontmatter`, and a bridge connected to read it. */

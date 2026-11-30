@@ -47,6 +47,9 @@ type Loaded = {
   /** Seed frontmatter: the working copy's if a draft exists, else the
    *  proposal's proposed frontmatter, else empty. */
   readonly initialFrontmatter: Frontmatter;
+  /** Seed destination: the working copy's if it saved one, else the
+   *  proposal's, else blank. */
+  readonly initialPath: string;
   /** The working copy could not be read, so the review starts from the
    *  proposal and must not write over a draft it has not seen. */
   readonly draftUnread: boolean;
@@ -105,6 +108,7 @@ async function loadForReview(proposalId: string): Promise<LoadState> {
     wcKey,
     initialBody: wc?.body ?? item.body,
     initialFrontmatter,
+    initialPath: wc?.path ?? item.proposal.path ?? "",
     draftUnread,
     targetBody: await loadSnapshot(item.proposal.target_note_id).then((s) => s?.body ?? null),
     targetFrontmatter: item.proposal.frontmatter_changes?.length
@@ -235,10 +239,10 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   // Frontmatter under review — seeded from the working copy / proposal, persisted
   // alongside the body, and materialised on accept. Changed in the frontmatter rail.
   const [frontmatter, setFrontmatter] = createSignal<Frontmatter>(props.loaded.initialFrontmatter);
-  // Where the note would land. Seeded from the proposal and editable: a
-  // correct note in the wrong folder is still wrong, and the only moves were
-  // accept-where-it-landed or reject and ask the agent again.
-  const [notePath, setNotePath] = createSignal<string>(props.loaded.item.proposal.path ?? "");
+  // Where the note would land. Seeded from the working copy / proposal and
+  // editable: a correct note in the wrong folder is still wrong, and the only
+  // moves were accept-where-it-landed or reject and ask the agent again.
+  const [notePath, setNotePath] = createSignal<string>(props.loaded.initialPath);
   // Only a new-note proposal has frontmatter of its own to edit (an edit's
   // frontmatter lives on the target note). Registering with the shell shows the
   // frontmatter toggle and enables the Mod+Shift+\ shortcut, exactly like the
@@ -291,8 +295,17 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   let draftUnread = props.loaded.draftUnread;
   const [draftKept, setDraftKept] = createSignal(false);
 
-  // Persist reads the live body + frontmatter signals so any edit path (body
-  // typing, frontmatter edits) shares one debounced writer.
+  // The destination a draft keeps: only a new note has one, and a blank field
+  // saves as null so a reload falls back to the proposal's path. The raw text
+  // is kept (not trimmed) so the reloaded field shows exactly what was typed.
+  function draftPath(): string | null {
+    if (!isNewNote) return null;
+    const raw = notePath();
+    return raw.trim() === "" ? null : raw;
+  }
+
+  // Persist reads the live body, frontmatter and path signals so any edit
+  // (body typing, frontmatter or destination edits) shares one debounced writer.
   function persist(): void {
     if (resolving) return;
     saveChain = saveChain
@@ -308,7 +321,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
           proposalId: wcKey,
           body: body(),
           frontmatter: frontmatter(),
-          path: null,
+          path: draftPath(),
           updatedAt: Date.now(),
         });
       })
