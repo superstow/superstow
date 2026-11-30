@@ -18,7 +18,6 @@
 //! A bridge token is not a session: the session middleware accepts only
 //! `Bearer` and the session cookie, and this one only `Bridge`.
 
-use std::collections::HashSet;
 use std::net::{IpAddr, Ipv6Addr};
 
 use axum::{
@@ -29,10 +28,10 @@ use axum::{
     Extension, Json,
 };
 use serde::Deserialize;
-use superstow_db::bridges::{BridgeRow, SharedHeadRow};
+use superstow_db::bridges::BridgeRow;
 use superstow_engine::bridges::{BridgeProposalInput, PollOutcome};
 
-use super::notes::{client_origin, HeadsInput, HEADS_RESPONSE_BUDGET, MAX_HEADS_PER_REQUEST};
+use super::notes::{client_origin, take_heads, HeadsInput};
 use crate::auth::AuthContext;
 use crate::client_ip::ClientIp;
 use crate::error::{ApiError, ApiResult};
@@ -118,22 +117,6 @@ pub async fn middleware(
     Ok(next.run(req).await)
 }
 
-fn view(bridge: BridgeRow) -> Bridge {
-    let fingerprint =
-        superstow_engine::bridges::fingerprint_of(&bridge.public_key).unwrap_or_default();
-    Bridge {
-        bridge_id: bridge.pairing_id,
-        label: bridge.label,
-        public_key: bridge.public_key,
-        fingerprint,
-        shared_key_version: bridge.shared_key_version.unwrap_or(0),
-        created_at: bridge.created_at,
-        last_used_at: bridge.last_used_at,
-        revoked_at: bridge.revoked_at,
-        client_version: bridge.client_version,
-    }
-}
-
 /* ───────────────────────── a bridge asking to be approved ───────────────────────── */
 
 /// `POST /api/v1/bridge/requests`
@@ -212,19 +195,7 @@ pub async fn notes(
         .engine
         .bridge_shared_notes(&ctx.bridge.account_id)
         .await?;
-    Ok(Json(
-        rows.into_iter()
-            .map(|r| SharedNote {
-                note_id: r.note_id,
-                meta: r.meta,
-                meta_version: r.meta_version,
-                access: r.access,
-                seal_key: r.seal_key,
-                updated_at: r.updated_at,
-                head_snapshot_id: r.head_snapshot_id,
-            })
-            .collect(),
-    ))
+    Ok(Json(rows.into_iter().map(SharedNote::from).collect()))
 }
 
 /// `GET /api/v1/bridge/notes/:id`: a shared note's head, sealed.
@@ -237,16 +208,7 @@ pub async fn note(
         .engine
         .bridge_shared_head(&ctx.bridge.account_id, &note_id)
         .await?;
-    Ok(Json(shared_snapshot(head)))
-}
-
-fn shared_snapshot(head: SharedHeadRow) -> SharedSnapshot {
-    SharedSnapshot {
-        note_id: head.note_id,
-        snapshot_id: head.snapshot_id,
-        ciphertext: head.payload,
-        seal_key: head.seal_key,
-    }
+    Ok(Json(SharedSnapshot::from(head)))
 }
 
 /// `POST /api/v1/bridge/notes/heads`: several shared notes' heads in one
@@ -260,36 +222,24 @@ pub async fn heads(
     Extension(ctx): Extension<BridgeContext>,
     Json(input): Json<HeadsInput>,
 ) -> ApiResult<Json<SharedHeads>> {
-    if input.note_ids.len() > MAX_HEADS_PER_REQUEST {
-        return Err(ApiError::invalid_input(format!(
-            "at most {MAX_HEADS_PER_REQUEST} notes per request"
-        )));
-    }
-    let mut seen = HashSet::new();
-    let mut heads = Vec::with_capacity(input.note_ids.len());
-    let mut bytes = 0;
-    let mut ids = input.note_ids.iter();
-    for note_id in ids.by_ref() {
-        if !seen.insert(note_id.as_str()) {
-            continue;
-        }
-        let Some(head) = state
+    let (state, account_id) = (&state, ctx.bridge.account_id.as_str());
+    let taken = take_heads(&input.note_ids, |note_id| async move {
+        let head = state
             .engine
-            .bridge_find_shared_head(&ctx.bridge.account_id, note_id)
-            .await?
-        else {
-            continue;
-        };
-        bytes += head.payload.len();
-        heads.push(shared_snapshot(head));
-        if bytes >= HEADS_RESPONSE_BUDGET {
-            break;
-        }
-    }
+            .bridge_find_shared_head(account_id, note_id)
+            .await?;
+        Ok(head.map(|head| {
+            let size = head.payload.len();
+            (SharedSnapshot::from(head), size)
+        }))
+    })
+    .await?;
     // Only ids the bridge sent and this response never looked at: nothing
     // here says whether any of them exists.
-    let remaining = ids.filter(|id| seen.insert(id.as_str())).cloned().collect();
-    Ok(Json(SharedHeads { heads, remaining }))
+    Ok(Json(SharedHeads {
+        heads: taken.heads,
+        remaining: taken.remaining,
+    }))
 }
 
 /// `GET /api/v1/bridge/rules`: the shared rules document, or null.
@@ -418,7 +368,7 @@ pub async fn approve(
             client_origin(&headers),
         )
         .await?;
-    Ok(Json(view(bridge)))
+    Ok(Json(Bridge::from(bridge)))
 }
 
 /// `GET /api/v1/bridges`
@@ -427,7 +377,7 @@ pub async fn list(
     Extension(ctx): Extension<AuthContext>,
 ) -> ApiResult<Json<Vec<Bridge>>> {
     let rows = state.engine.list_bridges(&ctx.account_id).await?;
-    Ok(Json(rows.into_iter().map(view).collect()))
+    Ok(Json(rows.into_iter().map(Bridge::from).collect()))
 }
 
 /// `PATCH /api/v1/bridges/:id`: rename one of the account's connected bridges.
@@ -441,7 +391,7 @@ pub async fn rename(
         .engine
         .rename_bridge(&ctx.account_id, &bridge_id, &req.label)
         .await?;
-    Ok(Json(view(bridge)))
+    Ok(Json(Bridge::from(bridge)))
 }
 
 /// `DELETE /api/v1/bridges/:id`. The browser rotates the shared key after.

@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use superstow_server::{build_router, AppState};
-use time::{format_description::well_known::Rfc3339, Duration as TimeDuration, OffsetDateTime};
+use time::Duration as TimeDuration;
 
 const DEFAULT_TRASH_RETENTION_DAYS: u64 = 30;
 const DEFAULT_SWEEP_INTERVAL_HOURS: u64 = 24;
@@ -24,10 +24,7 @@ fn parse_env_u64(name: &str, default: u64) -> u64 {
 }
 
 fn trash_cutoff(retention_days: u64) -> String {
-    let cutoff = OffsetDateTime::now_utc() - TimeDuration::days(retention_days as i64);
-    cutoff
-        .format(&Rfc3339)
-        .expect("Rfc3339 formatting is infallible")
+    superstow_engine::iso_in(-TimeDuration::days(retention_days as i64))
 }
 
 async fn sweep_task(engine: superstow_engine::Engine, retention_days: u64) {

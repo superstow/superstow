@@ -12,7 +12,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::vault::{FolderLevels, Note, VaultError};
+use crate::vault::{at_or_under, Access, FolderLevels, Note, VaultError};
 
 /// Where a page of folders ended: the last folder it listed, so a folder
 /// shared or unshared between pages neither repeats one nor skips one. Named,
@@ -33,23 +33,12 @@ fn cursor_for(folder: &str) -> String {
 /// Read the cursor the agent passed back, if any (null or empty is none). One
 /// this tool did not give is refused rather than read as the first page.
 pub fn cursor(given: Option<&Value>) -> Result<Option<String>, VaultError> {
-    let given = match given {
-        None | Some(Value::Null) => return Ok(None),
-        Some(Value::String(c)) if c.trim().is_empty() => return Ok(None),
-        Some(given) => given,
-    };
-    given
-        .as_str()
-        .and_then(|c| URL_SAFE_NO_PAD.decode(c.trim()).ok())
-        .and_then(|bytes| serde_json::from_slice::<Cursor>(&bytes).ok())
-        .map(|c| Some(c.folder_after))
-        .ok_or_else(|| {
-            VaultError::Invalid(
-                "That cursor is not one list_folders gave. Leave cursor out to start from the \
-                 first page."
-                    .into(),
-            )
-        })
+    let cursor: Option<Cursor> = crate::mcp::decode_cursor(
+        given,
+        "That cursor is not one list_folders gave. Leave cursor out to start from the first \
+         page.",
+    )?;
+    Ok(cursor.map(|c| c.folder_after))
 }
 
 /// The folders above `path`, outermost first: `a/b/c` gives `a`, then `a/b`.
@@ -57,17 +46,6 @@ fn parents(path: &str) -> impl Iterator<Item = &str> {
     path.match_indices('/')
         .map(|(i, _)| &path[..i])
         .filter(|p| !p.is_empty())
-}
-
-/// Whether `path` is `folder` or lies below it, as `list_notes` filters.
-fn at_or_under(path: &str, folder: &str) -> bool {
-    path.strip_prefix(folder)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-}
-
-/// Whether a level lets an agent see the folder.
-fn is_open(level: &str) -> bool {
-    level == "shared" || level == "trusted"
 }
 
 fn count(n: usize, what: &str) -> String {
@@ -80,7 +58,7 @@ fn count(n: usize, what: &str) -> String {
 
 /// A folder an agent may see.
 struct Folder {
-    level: String,
+    level: Access,
     /// Shared notes at or below it: what `list_notes` with it as the folder
     /// would list.
     notes: usize,
@@ -111,7 +89,7 @@ pub fn list(
             continue;
         }
         let level = levels.level(path);
-        if is_open(&level) {
+        if level.is_open() {
             let folder = Folder {
                 level,
                 notes: 0,
@@ -133,7 +111,7 @@ pub fn list(
     // is told only where `list_notes` already tells it.
     let named: HashSet<&str> = paths.iter().flat_map(|p| parents(p)).collect();
     folders.retain(|path, folder| {
-        folder.notes > 0 || parents(path).all(|p| named.contains(p) || is_open(&levels.level(p)))
+        folder.notes > 0 || parents(path).all(|p| named.contains(p) || levels.level(p).is_open())
     });
     // Each folder's nearest shared folder above it, if any.
     let nearest: Vec<(&str, Option<&str>)> = folders

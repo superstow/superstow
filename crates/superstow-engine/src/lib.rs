@@ -45,9 +45,18 @@ pub const EVENT_RING_CAPACITY: i64 = 1000;
 /// so timestamps stay internally consistent (and undo can reverse by matching
 /// the shared `resolved_at`). Lexicographic order matches chronological order.
 pub(crate) fn now_iso() -> String {
-    OffsetDateTime::now_utc()
-        .format(&Rfc3339)
+    iso(OffsetDateTime::now_utc())
+}
+
+/// `at` as an RFC 3339 string, the one format every stored time uses.
+pub fn iso(at: OffsetDateTime) -> String {
+    at.format(&Rfc3339)
         .expect("Rfc3339 formatting is infallible")
+}
+
+/// The time `offset` from now (negative for the past), as [`iso`] writes it.
+pub fn iso_in(offset: time::Duration) -> String {
+    iso(OffsetDateTime::now_utc() + offset)
 }
 
 /// Default long-session lifetime in days. The composition root may override it
@@ -150,24 +159,30 @@ impl Engine {
         Ok(superstow_db::begin(&self.db).await?)
     }
 
-    /// Live event fan-out. Call this **after** `tx.commit()` with every event
-    /// the transaction inserted, in insert order: each payload must be the exact
-    /// string already `events::insert`ed, paired with the id that insert
-    /// returned. The live frame carries that id, as a replayed one does, so a
-    /// client can resume from the last it saw.
+    /// Commit a write, then fan out live every event its transaction recorded
+    /// on `events`. Each payload is the exact string the ring holds, and the
+    /// live frame carries the id the insert returned, as a replayed one does,
+    /// so a client can resume from the last it saw. Nothing is sent when the
+    /// commit fails.
     ///
     /// All of a write's events are sent together, before the prune and with no
-    /// await between the caller's commit and the sends, so they go out in id
-    /// order and another write cannot land between them. The best-effort
-    /// ring-buffer prune follows: a prune failure must never fail the caller's
-    /// already-committed write.
-    async fn emit_committed(&self, account_id: &str, events: Vec<(i64, String)>) {
-        for (event_id, payload) in events {
+    /// await between the commit and the sends, so another write cannot land
+    /// between them. The best-effort ring-buffer prune follows: a prune failure
+    /// must never fail the already-committed write.
+    async fn commit_and_emit(
+        &self,
+        tx: sqlx::Transaction<'static, sqlx::Sqlite>,
+        account_id: &str,
+        events: events::EventBatch,
+    ) -> EngineResult<()> {
+        tx.commit().await.map_err(superstow_db::DbError::from)?;
+        for (event_id, payload) in events.into_inner() {
             self.sink.emit(
                 account_id,
                 Arc::new(events::with_event_id(&payload, event_id)),
             );
         }
         let _ = superstow_db::events::prune(&self.db, account_id, EVENT_RING_CAPACITY).await;
+        Ok(())
     }
 }

@@ -85,6 +85,16 @@ impl Engine {
         Ok(key_wraps::account_has_any(&self.db, account_id).await?)
     }
 
+    /// Refuse a note write from an account with no key wrap: this is what
+    /// turns an unfinished signup into a clear error instead of silent loss.
+    pub async fn require_key_wrap(&self, account_id: &str) -> EngineResult<()> {
+        if self.account_has_key_wrap(account_id).await? {
+            Ok(())
+        } else {
+            Err(EngineError::NoKeyWrap)
+        }
+    }
+
     /// Change the passphrase, in one transaction:
     ///
     /// 1. verify the current passphrase hash (a failure counts against the

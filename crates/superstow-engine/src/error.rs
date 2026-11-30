@@ -39,6 +39,10 @@ pub enum EngineError {
     /// the number of connected bridges).
     #[error("{0}")]
     QuotaExceeded(String),
+    /// A note write from an account with no key wrap: the content key that
+    /// sealed it could not be recovered once the tab closed.
+    #[error("the account has no key wrap")]
+    NoKeyWrap,
     /// A persistence-layer failure. Transport adapters redact these to a 500.
     #[error(transparent)]
     Db(#[from] DbError),

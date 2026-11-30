@@ -11,11 +11,12 @@
 //! and reports a conflict; the caller re-reads and tries again.
 
 use serde::{Deserialize, Serialize};
-use sqlx::{Executor, FromRow, Sqlite};
+use sqlx::{Executor, FromRow, Sqlite, SqliteConnection};
 
 use crate::error::DbError;
 use crate::folder_settings::Access;
 use crate::pool::DbPool;
+use crate::sql::{bind_in, placeholders, MAX_IN_LIST};
 
 /// A note as the web app sees it: ids, times and sealed bytes, never a path.
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
@@ -57,11 +58,63 @@ pub async fn list_shared_notes(
         .await?)
 }
 
-const SEALED_COLUMNS: &str =
+const SEALED_COLUMNS: &str = concat!(
     "note_id, meta, meta_version, access, seal_key, created_at, updated_at, \
      deleted_at, origin_pairing_id, origin_model, origin_prompt_hint, origin_session_id, \
-     (SELECT s.snapshot_id FROM snapshots s WHERE s.note_id = notes.note_id \
-      ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1) AS head_snapshot_id, level_confirmed";
+     (SELECT s.snapshot_id FROM snapshots s WHERE s.note_id = notes.note_id ",
+    head_first!("s"),
+    ") AS head_snapshot_id, level_confirmed"
+);
+
+/// How many live notes are sealed under a shared key other than `version`: a
+/// rotation to `version` leaves none behind.
+pub async fn count_shared_not_under(
+    executor: impl Executor<'_, Database = Sqlite>,
+    account_id: &str,
+    version: i64,
+) -> Result<i64, DbError> {
+    let (left,): (i64,) = sqlx::query_as(
+        "SELECT count(*) FROM notes WHERE account_id = ? AND deleted_at IS NULL \
+         AND seal_key > 0 AND seal_key <> ?",
+    )
+    .bind(account_id)
+    .bind(version)
+    .fetch_one(executor)
+    .await?;
+    Ok(left)
+}
+
+/// Live notes among `ids` whose key does not fit their level: a private note
+/// must be under the content key (0), and a shared or trusted one under the
+/// account's current shared key. Holding this per batch is what lets the
+/// bridge routes trust the column.
+pub async fn keys_out_of_step(
+    conn: &mut SqliteConnection,
+    account_id: &str,
+    ids: &[&str],
+) -> Result<Vec<String>, DbError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let version = crate::bridges::shared_key_version(&mut *conn, account_id).await?;
+    let mut out = Vec::new();
+    for chunk in ids.chunks(MAX_IN_LIST) {
+        let sql = format!(
+            "SELECT note_id FROM notes WHERE account_id = ? AND deleted_at IS NULL \
+             AND note_id IN ({}) \
+             AND ((access = 'private' AND seal_key <> 0) \
+               OR (access <> 'private' AND seal_key <> ?))",
+            placeholders(chunk.len())
+        );
+        let q = sqlx::query_as::<_, (String,)>(&sql).bind(account_id);
+        let rows = bind_in(q, chunk)
+            .bind(version)
+            .fetch_all(&mut *conn)
+            .await?;
+        out.extend(rows.into_iter().map(|(id,)| id));
+    }
+    Ok(out)
+}
 
 pub async fn list_notes(
     pool: &DbPool,

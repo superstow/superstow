@@ -187,9 +187,7 @@ impl Engine {
         let account_id = new_account_id();
         let bearer = new_session_id();
         let now_dt = OffsetDateTime::now_utc();
-        let now = now_dt
-            .format(&Rfc3339)
-            .expect("Rfc3339 formatting is infallible for OffsetDateTime");
+        let now = crate::iso(now_dt);
 
         let kdf_json = serde_json::to_string(&input.kdf_params)?;
         let account_row = AccountRow {
@@ -203,11 +201,9 @@ impl Engine {
         };
         accounts::insert(&self.db, &account_row).await?;
 
-        let expires_at = Some(
-            (now_dt + time::Duration::days(self.auth.session_duration_days))
-                .format(&Rfc3339)
-                .expect("Rfc3339 formatting is infallible for OffsetDateTime"),
-        );
+        let expires_at = Some(crate::iso(
+            now_dt + time::Duration::days(self.auth.session_duration_days),
+        ));
         let session_row = SessionRow {
             session_id: session_id_for(&bearer),
             account_id,
@@ -279,9 +275,7 @@ impl Engine {
         }
 
         let now_dt = OffsetDateTime::now_utc();
-        let now_string = now_dt
-            .format(&Rfc3339)
-            .expect("Rfc3339 formatting infallible");
+        let now_string = crate::iso(now_dt);
 
         // Spend one guess from the account's budget BEFORE comparing, so a
         // locked account gives the same answer to a right and a wrong guess.
@@ -341,11 +335,7 @@ impl Engine {
         } else {
             self.auth.short_session_days
         };
-        let expires_at = Some(
-            (now_dt + time::Duration::days(session_days))
-                .format(&Rfc3339)
-                .expect("Rfc3339 formatting is infallible for OffsetDateTime"),
-        );
+        let expires_at = Some(crate::iso(now_dt + time::Duration::days(session_days)));
         let session_row = SessionRow {
             session_id: session_id_for(&bearer),
             account_id: row.account_id.clone(),
@@ -373,12 +363,8 @@ impl Engine {
         session_id: Option<&str>,
         now_dt: OffsetDateTime,
     ) -> EngineResult<i64> {
-        let now_string = now_dt
-            .format(&Rfc3339)
-            .expect("Rfc3339 formatting infallible");
-        let window_start = (now_dt - self.auth.login_failure_window)
-            .format(&Rfc3339)
-            .expect("Rfc3339 formatting infallible");
+        let now_string = crate::iso(now_dt);
+        let window_start = crate::iso(now_dt - self.auth.login_failure_window);
         auth_failures::reserve_attempt(
             &self.db,
             account_id,
@@ -451,9 +437,7 @@ impl Engine {
     /// devices unused for longer than their cookie lasts.
     /// Returns `(failures, sessions)` removed.
     pub async fn sweep_auth_records(&self) -> EngineResult<(u64, u64)> {
-        let cutoff = (OffsetDateTime::now_utc() - self.auth.login_failure_window)
-            .format(&Rfc3339)
-            .expect("Rfc3339 formatting infallible");
+        let cutoff = crate::iso(OffsetDateTime::now_utc() - self.auth.login_failure_window);
         // In batches, each its own statement, so a sweep after a flood lets
         // other writes in between rather than holding the lock to the end.
         const BATCH: u32 = 10_000;
@@ -466,9 +450,7 @@ impl Engine {
             }
         }
         let sessions = sessions::delete_expired(&self.db).await?;
-        let unused = (OffsetDateTime::now_utc() - time::Duration::days(DEVICE_LIFETIME_DAYS))
-            .format(&Rfc3339)
-            .expect("Rfc3339 formatting infallible");
+        let unused = crate::iso_in(-time::Duration::days(DEVICE_LIFETIME_DAYS));
         devices::forget_unused(&self.db, &unused).await?;
         Ok((failures, sessions))
     }
@@ -509,7 +491,7 @@ impl Engine {
         if recent {
             return Ok(());
         }
-        let now = now.format(&Rfc3339).expect("Rfc3339 formatting infallible");
+        let now = crate::iso(now);
         sessions::touch_last_seen(&self.db, &session.session_id, &session.account_id, &now).await?;
         Ok(())
     }

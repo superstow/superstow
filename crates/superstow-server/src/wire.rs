@@ -3,7 +3,17 @@
 //! these structs are the Rust side of the same wire format.
 
 use serde::{Deserialize, Serialize};
-use superstow_db::{folder_settings::Access, sealed::DocName, AccountStatus, ProposalStatus};
+use superstow_db::{
+    accounts::AccountRow,
+    bridges::{BridgeRow, SharedHeadRow},
+    folder_settings::Access,
+    ops::OpRow,
+    proposals::ProposalRow,
+    sealed::{DocName, SealedNoteRow},
+    sessions::SessionRow,
+    snapshots::SnapshotRow,
+    AccountStatus, ProposalStatus,
+};
 
 /// The KDF-params wire shape lives in `superstow-engine` (the signup request, the
 /// stored JSON, and the login-params response all share it). Re-exported here so
@@ -33,6 +43,21 @@ pub struct Session {
     pub is_current: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
+}
+
+impl Session {
+    /// A stored session, and whether it is the one the request came with.
+    pub fn of(row: SessionRow, is_current: bool) -> Self {
+        Self {
+            session_id: row.session_id,
+            account_id: row.account_id,
+            created_at: row.created_at,
+            last_seen_at: row.last_seen_at,
+            user_agent: row.user_agent,
+            is_current,
+            expires_at: row.expires_at,
+        }
+    }
 }
 
 /// The signup request: the engine's [`superstow_engine::SignupInput`] plus the
@@ -105,6 +130,24 @@ pub struct AgentProvenance {
     pub prompt_hint: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+}
+
+impl AgentProvenance {
+    /// The provenance a row's columns record, or none when no pairing
+    /// authored it.
+    fn of(
+        pairing_id: Option<String>,
+        model: Option<String>,
+        prompt_hint: Option<String>,
+        session_id: Option<String>,
+    ) -> Option<Self> {
+        pairing_id.map(|pairing_id| Self {
+            pairing_id,
+            model,
+            prompt_hint,
+            session_id,
+        })
+    }
 }
 
 /// A note as the web app lists it. Its path, frontmatter and structure are in
@@ -443,4 +486,156 @@ pub struct HealthResponse {
     /// The git commit of the build, when the build set one.
     pub commit: Option<&'static str>,
     pub db: &'static str,
+}
+
+// Stored rows as the wire carries them: each route maps a row through one of
+// these, so a field is projected the same way wherever it goes out.
+
+/// Without `shared_key_version`, which only `GET /account` adds.
+impl From<AccountRow> for Account {
+    fn from(row: AccountRow) -> Self {
+        Self {
+            account_id: row.account_id,
+            status: row.status,
+            paid_through_at: row.paid_through_at,
+            last_login_at: row.last_login_at,
+            created_at: row.created_at,
+            shared_key_version: None,
+        }
+    }
+}
+
+impl From<SealedNoteRow> for NoteRecord {
+    fn from(row: SealedNoteRow) -> Self {
+        Self {
+            note_id: row.note_id,
+            meta: row.meta,
+            meta_version: row.meta_version,
+            access: Access::from(row.access),
+            seal_key: row.seal_key,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+            deleted_at: row.deleted_at,
+            head_snapshot_id: row.head_snapshot_id,
+            origin: AgentProvenance::of(
+                row.origin_pairing_id,
+                row.origin_model,
+                row.origin_prompt_hint,
+                row.origin_session_id,
+            ),
+            level_confirmed: row.level_confirmed,
+        }
+    }
+}
+
+/// With `seal_key` 0: the row does not carry it, so a route that knows it
+/// sets it.
+impl From<&SnapshotRow> for NoteSnapshot {
+    fn from(row: &SnapshotRow) -> Self {
+        Self {
+            note_id: row.note_id.clone(),
+            snapshot_id: row.snapshot_id.clone(),
+            ciphertext: row.payload.clone(),
+            seal_key: 0,
+            nonce: row.nonce.clone(),
+            associated_data: row.associated_data.clone(),
+            op_count: row.op_count,
+            created_at: row.created_at.clone(),
+        }
+    }
+}
+
+impl From<&OpRow> for Op {
+    fn from(row: &OpRow) -> Self {
+        Self {
+            op_id: row.op_id.clone(),
+            note_id: row.note_id.clone(),
+            kind: row.kind.clone(),
+            payload_ciphertext: row.payload_ciphertext.clone(),
+            nonce: row.nonce.clone(),
+            associated_data: row.associated_data.clone(),
+            created_at: row.created_at.clone(),
+            provenance: AgentProvenance::of(
+                row.pairing_id.clone(),
+                row.model.clone(),
+                row.prompt_hint.clone(),
+                row.session_id.clone(),
+            ),
+        }
+    }
+}
+
+/// With no hints, and `seal_key` 0 and no `meta`: the row does not carry
+/// them, so a route that knows them sets them.
+impl From<&ProposalRow> for Proposal {
+    fn from(row: &ProposalRow) -> Self {
+        Self {
+            proposal_id: row.proposal_id.clone(),
+            target_note_id: row.target_note_id.clone(),
+            pairing_id: row.pairing_id.clone(),
+            body_ciphertext: row.body_ciphertext.clone(),
+            nonce: row.nonce.clone(),
+            associated_data: row.associated_data.clone(),
+            status: row.status,
+            created_at: row.created_at.clone(),
+            resolved_at: row.resolved_at.clone(),
+            resolution_reason_ciphertext: row.resolution_reason_ciphertext.clone(),
+            hints: None,
+            auto_accepted: row.auto_accepted,
+            frontmatter: row
+                .frontmatter_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok()),
+            model: row.model.clone(),
+            prompt_hint: row.prompt_hint.clone(),
+            summary: row.summary.clone(),
+            session_id: row.session_id.clone(),
+            base_snapshot_id: row.base_snapshot_id.clone(),
+            seal_key: 0,
+            meta: None,
+        }
+    }
+}
+
+impl From<BridgeRow> for Bridge {
+    fn from(bridge: BridgeRow) -> Self {
+        let fingerprint =
+            superstow_engine::bridges::fingerprint_of(&bridge.public_key).unwrap_or_default();
+        Self {
+            bridge_id: bridge.pairing_id,
+            label: bridge.label,
+            public_key: bridge.public_key,
+            fingerprint,
+            shared_key_version: bridge.shared_key_version.unwrap_or(0),
+            created_at: bridge.created_at,
+            last_used_at: bridge.last_used_at,
+            revoked_at: bridge.revoked_at,
+            client_version: bridge.client_version,
+        }
+    }
+}
+
+impl From<SealedNoteRow> for SharedNote {
+    fn from(row: SealedNoteRow) -> Self {
+        Self {
+            note_id: row.note_id,
+            meta: row.meta,
+            meta_version: row.meta_version,
+            access: row.access,
+            seal_key: row.seal_key,
+            updated_at: row.updated_at,
+            head_snapshot_id: row.head_snapshot_id,
+        }
+    }
+}
+
+impl From<SharedHeadRow> for SharedSnapshot {
+    fn from(head: SharedHeadRow) -> Self {
+        Self {
+            note_id: head.note_id,
+            snapshot_id: head.snapshot_id,
+            ciphertext: head.payload,
+            seal_key: head.seal_key,
+        }
+    }
 }

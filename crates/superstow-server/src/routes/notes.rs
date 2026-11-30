@@ -16,15 +16,12 @@ use axum::{
     Json,
 };
 use serde::Deserialize;
-use superstow_db::{
-    folder_settings::Access, ops::OpRow, sealed::SealedNoteRow, snapshots::SnapshotRow,
-};
 use superstow_engine::{NoteCreateInput, NotePatchInput};
 
 use crate::auth::AuthContext;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
-use crate::wire::{AgentProvenance, NoteListQuery, NoteOpsQuery, NoteRecord, NoteSnapshot, Op};
+use crate::wire::{NoteListQuery, NoteOpsQuery, NoteRecord, NoteSnapshot, Op};
 
 /// The originating client id from the `x-client-id` request header, if any.
 /// Passed to the engine so the emitted `note.updated` event carries an `origin`
@@ -38,58 +35,6 @@ pub(crate) fn client_origin(headers: &HeaderMap) -> Option<&str> {
         .filter(|id| superstow_engine::validation::validate_client_id(id, "x-client-id").is_ok())
 }
 
-fn note_record_from_row(row: SealedNoteRow) -> NoteRecord {
-    NoteRecord {
-        note_id: row.note_id,
-        meta: row.meta,
-        meta_version: row.meta_version,
-        access: Access::from(row.access),
-        seal_key: row.seal_key,
-        created_at: row.created_at,
-        updated_at: row.updated_at,
-        deleted_at: row.deleted_at,
-        head_snapshot_id: row.head_snapshot_id,
-        origin: row.origin_pairing_id.map(|pairing_id| AgentProvenance {
-            pairing_id,
-            model: row.origin_model,
-            prompt_hint: row.origin_prompt_hint,
-            session_id: row.origin_session_id,
-        }),
-        level_confirmed: row.level_confirmed,
-    }
-}
-
-fn snapshot_from_row(row: &SnapshotRow) -> NoteSnapshot {
-    NoteSnapshot {
-        note_id: row.note_id.clone(),
-        snapshot_id: row.snapshot_id.clone(),
-        ciphertext: row.payload.clone(),
-        seal_key: 0,
-        nonce: row.nonce.clone(),
-        associated_data: row.associated_data.clone(),
-        op_count: row.op_count,
-        created_at: row.created_at.clone(),
-    }
-}
-
-fn op_from_row(row: &OpRow) -> Op {
-    Op {
-        op_id: row.op_id.clone(),
-        note_id: row.note_id.clone(),
-        kind: row.kind.clone(),
-        payload_ciphertext: row.payload_ciphertext.clone(),
-        nonce: row.nonce.clone(),
-        associated_data: row.associated_data.clone(),
-        created_at: row.created_at.clone(),
-        provenance: row.pairing_id.as_ref().map(|pairing_id| AgentProvenance {
-            pairing_id: pairing_id.clone(),
-            model: row.model.clone(),
-            prompt_hint: row.prompt_hint.clone(),
-            session_id: row.session_id.clone(),
-        }),
-    }
-}
-
 // ─── handlers ──────────────────────────────────────────────────────────────
 
 pub async fn list(
@@ -101,7 +46,7 @@ pub async fn list(
         .engine
         .list_sealed_notes(&ctx.account_id, query.include_deleted_flag())
         .await?;
-    Ok(Json(rows.into_iter().map(note_record_from_row).collect()))
+    Ok(Json(rows.into_iter().map(NoteRecord::from).collect()))
 }
 
 pub async fn create(
@@ -109,14 +54,14 @@ pub async fn create(
     Extension(ctx): Extension<AuthContext>,
     Json(input): Json<NoteCreateInput>,
 ) -> ApiResult<(StatusCode, Json<NoteRecord>)> {
-    super::account::require_key_wrap(&state, &ctx.account_id).await?;
+    state.engine.require_key_wrap(&ctx.account_id).await?;
     let row = state.engine.create_note(&ctx.account_id, input).await?;
     let sealed = state
         .engine
         .get_sealed_note(&ctx.account_id, &row.note_id)
         .await?
         .ok_or_else(|| ApiError::not_found("note not found"))?;
-    Ok((StatusCode::CREATED, Json(note_record_from_row(sealed))))
+    Ok((StatusCode::CREATED, Json(NoteRecord::from(sealed))))
 }
 
 pub async fn get_snapshot(
@@ -129,7 +74,7 @@ pub async fn get_snapshot(
         .get_head_snapshot(&ctx.account_id, &note_id)
         .await?
         .ok_or_else(|| ApiError::not_found("note not found"))?;
-    let mut out = snapshot_from_row(&snap);
+    let mut out = NoteSnapshot::from(&snap);
     out.seal_key = state.engine.snapshot_seal_key(&snap.snapshot_id).await?;
     Ok(Json(out))
 }
@@ -146,44 +91,80 @@ pub struct HeadsInput {
     pub note_ids: Vec<String>,
 }
 
-/// `POST /api/v1/notes/heads`: the head snapshot of several notes in one round
-/// trip, so a browser searching its vault does not pay one request per note.
-/// A note that does not exist, or is not this account's, is left out rather
-/// than failing the rest, and a response that reaches its size budget stops
-/// early; the caller sees which ids came back and asks again for the rest.
-pub async fn get_snapshots(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AuthContext>,
-    Json(input): Json<HeadsInput>,
-) -> ApiResult<Json<Vec<NoteSnapshot>>> {
-    if input.note_ids.len() > MAX_HEADS_PER_REQUEST {
+/// What a heads route read: the heads found, in the order asked, and the ids
+/// it did not get to because the response reached its size budget first.
+pub(crate) struct TakenHeads<T> {
+    pub heads: Vec<T>,
+    pub remaining: Vec<String>,
+}
+
+/// The rules both heads routes read by, the browser's and the bridge's: at
+/// most [`MAX_HEADS_PER_REQUEST`] ids, each read once however often it is
+/// asked for, and a response that stops once it holds
+/// [`HEADS_RESPONSE_BUDGET`] of ciphertext. `fetch` reads one note's head as
+/// the route answers it, with the size it counts against the budget, or `None`
+/// for a note it leaves out (missing, or not the caller's to read). A note
+/// left out costs nothing and says nothing: `remaining` holds only ids never
+/// looked at.
+pub(crate) async fn take_heads<'a, T, F, Fut>(
+    note_ids: &'a [String],
+    mut fetch: F,
+) -> ApiResult<TakenHeads<T>>
+where
+    F: FnMut(&'a str) -> Fut,
+    Fut: std::future::Future<Output = ApiResult<Option<(T, usize)>>>,
+{
+    if note_ids.len() > MAX_HEADS_PER_REQUEST {
         return Err(ApiError::invalid_input(format!(
             "at most {MAX_HEADS_PER_REQUEST} notes per request"
         )));
     }
     let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::with_capacity(input.note_ids.len());
+    let mut heads = Vec::with_capacity(note_ids.len());
     let mut bytes = 0;
-    for note_id in &input.note_ids {
-        if bytes >= HEADS_RESPONSE_BUDGET {
-            break;
-        }
+    let mut ids = note_ids.iter();
+    for note_id in ids.by_ref() {
         if !seen.insert(note_id.as_str()) {
             continue;
         }
-        let Some(snap) = state
-            .engine
-            .get_head_snapshot(&ctx.account_id, note_id)
-            .await?
-        else {
+        let Some((head, size)) = fetch(note_id).await? else {
             continue;
         };
-        bytes += snap.payload.len();
-        let mut wire = snapshot_from_row(&snap);
-        wire.seal_key = state.engine.snapshot_seal_key(&snap.snapshot_id).await?;
-        out.push(wire);
+        bytes += size;
+        heads.push(head);
+        if bytes >= HEADS_RESPONSE_BUDGET {
+            break;
+        }
     }
-    Ok(Json(out))
+    let remaining = ids.filter(|id| seen.insert(id.as_str())).cloned().collect();
+    Ok(TakenHeads { heads, remaining })
+}
+
+/// `POST /api/v1/notes/heads`: the head snapshot of several notes in one round
+/// trip, so a browser searching its vault does not pay one request per note.
+/// A note that does not exist, or is not this account's, is left out rather
+/// than failing the rest, and a response that reaches its size budget stops
+/// early (see [`take_heads`]).
+///
+/// The one difference from the bridge's heads route: this answers with the
+/// heads alone, without `remaining`. The browser sees which ids came back and
+/// asks again for the rest, so its response stays the bare list it reads.
+pub async fn get_snapshots(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    Json(input): Json<HeadsInput>,
+) -> ApiResult<Json<Vec<NoteSnapshot>>> {
+    let (state, account_id) = (&state, ctx.account_id.as_str());
+    let taken = take_heads(&input.note_ids, |note_id| async move {
+        let Some(snap) = state.engine.get_head_snapshot(account_id, note_id).await? else {
+            return Ok(None);
+        };
+        let mut wire = NoteSnapshot::from(&snap);
+        wire.seal_key = state.engine.snapshot_seal_key(&snap.snapshot_id).await?;
+        Ok(Some((wire, snap.payload.len())))
+    })
+    .await?;
+    Ok(Json(taken.heads))
 }
 
 pub async fn patch(
@@ -193,13 +174,13 @@ pub async fn patch(
     headers: HeaderMap,
     Json(input): Json<NotePatchInput>,
 ) -> ApiResult<Json<NoteSnapshot>> {
-    super::account::require_key_wrap(&state, &ctx.account_id).await?;
+    state.engine.require_key_wrap(&ctx.account_id).await?;
     let origin = client_origin(&headers);
     let snap = state
         .engine
         .patch_note(&ctx.account_id, &note_id, input, origin)
         .await?;
-    let mut out = snapshot_from_row(&snap);
+    let mut out = NoteSnapshot::from(&snap);
     out.seal_key = state.engine.snapshot_seal_key(&snap.snapshot_id).await?;
     Ok(Json(out))
 }
@@ -215,5 +196,5 @@ pub async fn list_ops(
         .engine
         .list_ops_since(&ctx.account_id, &note_id, since)
         .await?;
-    Ok(Json(rows.iter().map(op_from_row).collect()))
+    Ok(Json(rows.iter().map(Op::from).collect()))
 }

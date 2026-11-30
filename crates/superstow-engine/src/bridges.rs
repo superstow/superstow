@@ -21,9 +21,10 @@ use superstow_db::{
     sealed::{self, SealedNoteRow},
     DbError,
 };
-use time::{format_description::well_known::Rfc3339, Duration, OffsetDateTime};
+use time::Duration;
 
 use crate::error::{EngineError, EngineResult};
+use crate::events::EventBatch;
 use crate::{now_iso, Engine};
 
 /// How long a request waits for approval.
@@ -89,9 +90,7 @@ fn clean_label(label: &str) -> EngineResult<String> {
 }
 
 fn expiry_from_now() -> String {
-    (OffsetDateTime::now_utc() + Duration::minutes(REQUEST_LIFETIME_MINUTES))
-        .format(&Rfc3339)
-        .expect("Rfc3339 formatting is infallible")
+    crate::iso_in(Duration::minutes(REQUEST_LIFETIME_MINUTES))
 }
 
 impl Engine {
@@ -283,12 +282,11 @@ impl Engine {
             return Err(EngineError::not_found("no such request"));
         }
         let event = bridge_event("bridge.connected", bridge_id, origin)?;
-        let event_id =
-            superstow_db::events::insert(&mut *tx, account_id, "bridge.connected", &event, &now)
-                .await?;
-        tx.commit().await.map_err(DbError::from)?;
-        self.emit_committed(account_id, vec![(event_id, event)])
-            .await;
+        let mut events = EventBatch::default();
+        events
+            .record(&mut tx, account_id, "bridge.connected", event, &now)
+            .await?;
+        self.commit_and_emit(tx, account_id, events).await?;
         bridges::get_bridge(&self.db, bridge_id)
             .await?
             .ok_or_else(|| EngineError::not_found("bridge not found"))
@@ -337,12 +335,11 @@ impl Engine {
             return Err(EngineError::not_found("bridge not found"));
         }
         let event = bridge_event("bridge.disconnected", pairing_id, origin)?;
-        let event_id =
-            superstow_db::events::insert(&mut *tx, account_id, "bridge.disconnected", &event, &now)
-                .await?;
-        tx.commit().await.map_err(DbError::from)?;
-        self.emit_committed(account_id, vec![(event_id, event)])
-            .await;
+        let mut events = EventBatch::default();
+        events
+            .record(&mut tx, account_id, "bridge.disconnected", event, &now)
+            .await?;
+        self.commit_and_emit(tx, account_id, events).await?;
         Ok(())
     }
 
@@ -545,9 +542,7 @@ impl Engine {
         let cap = bridge
             .auto_accept_hourly_cap
             .unwrap_or(DEFAULT_AUTO_ACCEPT_HOURLY_CAP);
-        let hour_ago = (OffsetDateTime::now_utc() - Duration::hours(1))
-            .format(&Rfc3339)
-            .expect("Rfc3339 formatting is infallible");
+        let hour_ago = crate::iso_in(-Duration::hours(1));
         let may_land = self.plan(account_id).await?.direct_writes
             && proposals::count_auto_accepted_since(&self.db, &bridge.pairing_id, &hour_ago)
                 .await?
@@ -570,12 +565,12 @@ impl Engine {
         }
         // A revoked bridge holds this key: nothing it seals is filed, not even to
         // wait for review, until the browser rotates.
-        if bridges::rotation_owed(&mut *tx, account_id).await? {
-            return Err(EngineError::conflict(
-                "a disconnected bridge still holds the shared key; try again once it rotates",
-                serde_json::json!({ "rotation_owed": true }),
-            ));
-        }
+        crate::sealed::ensure_rotation_not_owed(
+            &mut tx,
+            account_id,
+            "a disconnected bridge still holds the shared key; try again once it rotates",
+        )
+        .await?;
         // An edit's target must be one this bridge can see at all.
         let target = match &input.target_note_id {
             Some(id) => {
@@ -763,27 +758,18 @@ impl Engine {
             "bridge_id": bridge.pairing_id,
             "proposal": { "proposal_id": row.proposal_id, "status": row.status },
         }))?;
-        let event_id =
-            superstow_db::events::insert(&mut *tx, account_id, event_type, &payload, &now).await?;
-        // A write that landed changed the vault itself: open explorers re-read.
-        let mut changed = None;
-        if applied {
-            let changed_str =
-                serde_json::to_string(&serde_json::json!({ "type": "vault.changed" }))?;
-            let changed_id = superstow_db::events::insert(
-                &mut *tx,
-                account_id,
-                "vault.changed",
-                &changed_str,
-                &now,
-            )
+        let mut events = EventBatch::default();
+        events
+            .record(&mut tx, account_id, event_type, payload, &now)
             .await?;
-            changed = Some((changed_id, changed_str));
+        // A write that landed changed the vault itself: open explorers re-read.
+        if applied {
+            let changed = serde_json::to_string(&serde_json::json!({ "type": "vault.changed" }))?;
+            events
+                .record(&mut tx, account_id, "vault.changed", changed, &now)
+                .await?;
         }
-        tx.commit().await.map_err(DbError::from)?;
-        let mut emitted = vec![(event_id, payload)];
-        emitted.extend(changed);
-        self.emit_committed(account_id, emitted).await;
+        self.commit_and_emit(tx, account_id, events).await?;
         Ok(BridgeProposalOutcome {
             proposal: row,
             applied,

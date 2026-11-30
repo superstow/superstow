@@ -3,9 +3,9 @@
 //! that previously lived inline in the HTTP note handlers.
 //!
 //! Every write that touches more than one row runs in a single transaction
-//! ([`Engine::begin`]); the durable `events::insert` for an emitted event goes
-//! in that same transaction, and the live fan-out fires only after commit (via
-//! [`Engine::emit_committed`]).
+//! ([`Engine::begin`]); the durable insert for an emitted event goes in that
+//! same transaction, and the live fan-out fires only after commit (via
+//! `Engine::commit_and_emit`).
 //!
 //! Reads live here too. They return `superstow_db` row types verbatim — the
 //! engine defines no wire shapes, so each adapter projects rows into its own
@@ -15,7 +15,6 @@
 use serde_json::{json, Value};
 use superstow_core::{new_note_id, new_snapshot_id};
 use superstow_db::{
-    events,
     notes::{self, NoteRow},
     ops::{self, OpRow},
     snapshots::{self, SnapshotRow},
@@ -23,6 +22,7 @@ use superstow_db::{
 };
 
 use crate::error::{EngineError, EngineResult};
+use crate::events::EventBatch;
 use crate::input::{NoteCreateInput, NotePatchInput};
 use crate::ops::{build_op_rows, OpProvenance};
 use crate::{now_iso, validation, Engine};
@@ -116,13 +116,13 @@ impl Engine {
         let incoming =
             snapshot_row.payload.len() as i64 + input.meta.as_ref().map_or(0, |m| m.len() as i64);
         self.check_storage(&mut tx, account_id, incoming).await?;
-        if input.seal_key.is_some_and(|k| k > 0)
-            && superstow_db::bridges::rotation_owed(&mut *tx, account_id).await?
-        {
-            return Err(EngineError::conflict(
-                "a disconnected bridge still holds the shared key; rotate it first",
-                json!({ "rotation_owed": true }),
-            ));
+        if input.seal_key.is_some_and(|k| k > 0) {
+            crate::sealed::ensure_rotation_not_owed(
+                &mut tx,
+                account_id,
+                crate::sealed::ROTATE_FIRST,
+            )
+            .await?;
         }
         if let Some(version) = input.rules_version {
             let current = superstow_db::sealed::doc_version_is(
@@ -161,7 +161,8 @@ impl Engine {
             ops::insert_batch(&mut *tx, &op_rows).await?;
         }
         if input.access.is_some() || input.seal_key.is_some() {
-            let wrong = crate::sealed::keys_out_of_step(&mut tx, account_id, &[&note_id]).await?;
+            let wrong =
+                superstow_db::sealed::keys_out_of_step(&mut tx, account_id, &[&note_id]).await?;
             if !wrong.is_empty() {
                 return Err(EngineError::invalid_input(
                     "the note is sealed under the wrong key for its level",
@@ -264,12 +265,11 @@ impl Engine {
             ops::insert_batch(&mut *tx, &op_rows).await?;
         }
         notes::touch_updated_at(&mut *tx, note_id, account_id, &now).await?;
-        let event_id =
-            events::insert(&mut *tx, account_id, "note.updated", &payload_str, &now).await?;
-        tx.commit().await.map_err(DbError::from)?;
-
-        self.emit_committed(account_id, vec![(event_id, payload_str)])
-            .await;
+        let mut events = EventBatch::default();
+        events
+            .record(&mut tx, account_id, "note.updated", payload_str, &now)
+            .await?;
+        self.commit_and_emit(tx, account_id, events).await?;
 
         Ok(snapshot_row)
     }

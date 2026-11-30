@@ -33,6 +33,10 @@
 
 #![forbid(unsafe_code)]
 
+// First, so its macro is in scope in every module below.
+#[macro_use]
+mod sql;
+
 pub mod accounts;
 pub mod auth_failures;
 pub mod billing;

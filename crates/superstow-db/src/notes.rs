@@ -8,6 +8,7 @@ use sqlx::{Executor, FromRow};
 
 use crate::error::DbError;
 use crate::pool::DbPool;
+use crate::sql::{bind_in, placeholders};
 
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
 pub struct NoteRow {
@@ -256,13 +257,12 @@ pub async fn get_by_ids_for_account(
     if note_ids.is_empty() {
         return Ok(vec![]);
     }
-    let placeholders = note_ids.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
-    let sql = format!("SELECT * FROM notes WHERE account_id = ? AND note_id IN ({placeholders})");
-    let mut q = sqlx::query_as::<_, NoteRow>(&sql).bind(account_id);
-    for id in note_ids {
-        q = q.bind(*id);
-    }
-    Ok(q.fetch_all(pool).await?)
+    let sql = format!(
+        "SELECT * FROM notes WHERE account_id = ? AND note_id IN ({})",
+        placeholders(note_ids.len())
+    );
+    let q = sqlx::query_as::<_, NoteRow>(&sql).bind(account_id);
+    Ok(bind_in(q, note_ids).fetch_all(pool).await?)
 }
 
 #[cfg(test)]

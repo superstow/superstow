@@ -14,7 +14,6 @@ use axum::{
     Json,
 };
 use subtle::ConstantTimeEq;
-use superstow_db::{accounts::AccountRow, sessions::SessionRow};
 use superstow_engine::LoginInput;
 
 use crate::client_ip::ClientIp;
@@ -79,29 +78,6 @@ fn user_agent(headers: &HeaderMap) -> Option<String> {
         .map(String::from)
 }
 
-fn account_from_row(row: &AccountRow) -> Account {
-    Account {
-        account_id: row.account_id.clone(),
-        status: row.status,
-        paid_through_at: row.paid_through_at.clone(),
-        last_login_at: row.last_login_at.clone(),
-        created_at: row.created_at.clone(),
-        shared_key_version: None,
-    }
-}
-
-fn session_from_row(row: &SessionRow, is_current: bool) -> Session {
-    Session {
-        session_id: row.session_id.clone(),
-        account_id: row.account_id.clone(),
-        created_at: row.created_at.clone(),
-        last_seen_at: row.last_seen_at.clone(),
-        user_agent: row.user_agent.clone(),
-        is_current,
-        expires_at: row.expires_at.clone(),
-    }
-}
-
 /// Whether `given` is the server's invite code. Constant-time over the bytes,
 /// so the response time doesn't reveal how much of a guess was right.
 fn invite_matches(expected: &str, given: Option<&str>) -> bool {
@@ -131,8 +107,8 @@ pub async fn signup(
     Ok((
         signed_in(&state, &headers, &account_row.account_id, &bearer_token).await,
         Json(AuthSignupResponse {
-            account: account_from_row(&account_row),
-            session: session_from_row(&session_row, true),
+            account: Account::from(account_row),
+            session: Session::of(session_row, true),
             bearer_token,
         }),
     )
@@ -194,8 +170,8 @@ pub async fn login(
     Ok((
         signed_in(&state, &headers, &account_row.account_id, &bearer_token).await,
         Json(AuthLoginResponse {
-            account: account_from_row(&account_row),
-            session: session_from_row(&session_row, true),
+            account: Account::from(account_row),
+            session: Session::of(session_row, true),
             bearer_token,
         }),
     )
