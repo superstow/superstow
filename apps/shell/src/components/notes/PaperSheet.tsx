@@ -18,12 +18,15 @@ type Props = {
  * line and the body line up on the same left edge. Constraining only the body
  * left the title running the full width of the sheet while the prose sat
  * narrower and centred beneath it, which reads as two different documents on
- * one page. The outer width stays, so wide children (a conflict card) still
- * have the sheet's room and the gutter is unchanged.
+ * one page.
+ *
+ * The sheet is the size container the column measures against: the reading
+ * width grows with the pane (sidebar and drawer included), so the sheet itself
+ * has no fixed cap, which would stop the column growing past it.
  */
 export function PaperSheet(props: Props) {
   return (
-    <div class="mx-auto w-full max-w-[1000px] px-4 sm:px-12 pt-6 sm:pt-[34px] pb-20">
+    <div class="mx-auto w-full [container-type:inline-size] px-4 sm:px-12 pt-6 sm:pt-[34px] pb-20">
       <div class="mx-auto w-full max-w-[var(--reading-width)]">{props.children}</div>
     </div>
   );
