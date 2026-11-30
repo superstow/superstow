@@ -14,7 +14,7 @@ import type { Access, Folder, FolderSetting, RuleKind } from "@/lib/api/types";
 import { noteDisplayName } from "@/lib/notes/display-name";
 import { noteAlreadyThere, takenPath } from "@/lib/notes/links";
 import { isUnderPath, parentFolder, rewriteDescendantPath } from "@/lib/notes/paths";
-import { validatePath } from "@/lib/notes/validate";
+import { pathError } from "@/lib/notes/validate";
 import { ACCESS_RANK, mayRead, resolveAccess, rulesFrom } from "./sharing";
 
 /** What the planner needs to know about a note. */
@@ -42,9 +42,9 @@ export class PlanError extends Error {
 export const FOLDER_TRASH_RETENTION_DAYS = 30;
 
 function requireFolderPath(path: string, label: string): void {
-  const issue = validatePath(path)[0];
+  const issue = pathError(path);
   if (path.length === 0 || issue) {
-    throw new PlanError("invalid", `${label}: ${issue?.reason ?? "a folder path is required"}`);
+    throw new PlanError("invalid", `${label}: ${issue ?? "a folder path is required"}`);
   }
 }
 

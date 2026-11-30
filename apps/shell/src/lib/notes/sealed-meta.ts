@@ -10,7 +10,7 @@
 
 import type { Access, Frontmatter, NoteStructure } from "@/lib/api/types";
 import { frontmatterError } from "./frontmatter-yaml";
-import { hasC1, validatePath } from "./validate";
+import { hasC1, pathError } from "./validate";
 
 export type NoteMeta = {
   readonly path: string | null;
@@ -45,8 +45,8 @@ export class MetaError extends Error {
  * held to the full rule where it is typed, imported or created.
  */
 export function checkMeta(meta: NoteMeta, heldPath?: string | null): void {
-  const pathIssue = validatePath(meta.path, { allowC1: hasC1(heldPath) })[0];
-  if (pathIssue) throw new MetaError(pathIssue.reason);
+  const pathIssue = pathError(meta.path, { allowC1: hasC1(heldPath) });
+  if (pathIssue) throw new MetaError(pathIssue);
   const fmIssue = frontmatterError(meta.frontmatter);
   if (fmIssue) throw new MetaError(fmIssue);
 }

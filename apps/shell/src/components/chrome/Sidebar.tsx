@@ -89,7 +89,7 @@ import {
   treeNodeKey,
   UNFILED,
 } from "@/lib/notes/tree";
-import { validatePath } from "@/lib/notes/validate";
+import { pathError } from "@/lib/notes/validate";
 import { realtime } from "@/lib/realtime";
 import { WORKSPACE_HOME } from "@/lib/routes";
 import {
@@ -497,9 +497,9 @@ export function Sidebar(props: Props) {
     if (name.length === 0) return; // empty/cancelled name creates nothing
     const full = parentPath ? `${parentPath}/${name}` : name;
     setMutationError(null);
-    const errors = validatePath(full);
-    if (errors.length > 0) {
-      setMutationError(errors[0]?.reason ?? null);
+    const invalid = pathError(full);
+    if (invalid) {
+      setMutationError(invalid);
       return;
     }
     try {
@@ -598,9 +598,9 @@ export function Sidebar(props: Props) {
       setMutationError(UNFILED_IS_TAKEN);
       return;
     }
-    const issue = validatePath(name)[0];
+    const issue = pathError(name);
     if (issue) {
-      setMutationError(issue.reason);
+      setMutationError(issue);
       return;
     }
     const taken = takenPathRefusal(fileUnfiledPaths(liveNotes(), name));
@@ -680,9 +680,9 @@ export function Sidebar(props: Props) {
       }
       const path = withLeaf(target.currentPath, leaf);
       if (path === target.currentPath) return;
-      const errors = validatePath(path);
-      if (errors.length > 0) {
-        setMutationError(errors[0]?.reason ?? null);
+      const invalid = pathError(path);
+      if (invalid) {
+        setMutationError(invalid);
         return;
       }
       await transport.notes.updateMetadata(target.noteId, { path });
@@ -710,9 +710,9 @@ export function Sidebar(props: Props) {
       planNoteMoveRules(rules, store.allNotes(), noteId, note.path, next),
     );
     if (move === undefined) return;
-    const errors = validatePath(next);
-    if (errors.length > 0) {
-      setMutationError(errors[0]?.reason ?? null);
+    const invalid = pathError(next);
+    if (invalid) {
+      setMutationError(invalid);
       return;
     }
     const taken = takenPathRefusal(new Map([[noteId, next]]));
@@ -801,9 +801,9 @@ export function Sidebar(props: Props) {
     targetFolder: string | null,
   ) {
     if (newFolderPath === srcPath) return; // no-op
-    const errors = validatePath(newFolderPath);
-    if (errors.length > 0) {
-      setMutationError(errors[0]?.reason ?? null);
+    const invalid = pathError(newFolderPath);
+    if (invalid) {
+      setMutationError(invalid);
       return;
     }
     const taken = takenPathRefusal(folderMovePaths(liveNotes(), srcPath, newFolderPath));
