@@ -2473,7 +2473,7 @@ describe("editor serialise: spaces, pasted atoms and code under other marks", ()
     const { readFileSync } = await import("node:fs");
     const { resolve } = await import("node:path");
     const style = document.createElement("style");
-    style.textContent = readFileSync(resolve(process.cwd(), "src/styles/global.css"), "utf8");
+    style.textContent = readFileSync(resolve(process.cwd(), "src/styles/editor.css"), "utf8");
     document.head.append(style);
     const host = document.createElement("div");
     host.className = "superstow-editor";
