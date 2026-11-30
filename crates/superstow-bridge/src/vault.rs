@@ -1080,19 +1080,9 @@ pub(crate) mod tests {
         let server = crate::api::fake::serve(vec![(
             "GET",
             "/bridge/session".into(),
-            json!({ "bridge_id": "pair_1", "account_id": "acct_theirs",
-                    "shared_key_version": 1, "wrapped_shared_key": wrap })
-            .to_string(),
+            crate::api::fake::session_json("acct_theirs", 1, &wrap).to_string(),
         )]);
-        let open = |bound| {
-            Vault::open(
-                Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
-                &pair,
-                bound,
-                0,
-                Some(APPROVED),
-            )
-        };
+        let open = |bound| open_as(&server, &pair, bound, 0, Some(APPROVED));
         assert!(
             open(None).is_ok(),
             "an unbound bridge binds on its first open"
@@ -1115,20 +1105,11 @@ pub(crate) mod tests {
             (
                 "GET",
                 "/bridge/session".into(),
-                json!({ "bridge_id": "pair_1", "account_id": "acct_mine",
-                        "shared_key_version": 1, "wrapped_shared_key": wrap })
-                .to_string(),
+                crate::api::fake::session_json("acct_mine", 1, &wrap).to_string(),
             ),
             ("GET", "/bridge/rules".into(), "null".into()),
         ]);
-        let mut vault = Vault::open(
-            Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
-            &pair,
-            None,
-            0,
-            Some(APPROVED),
-        )
-        .expect("opens");
+        let mut vault = open_vault(&server, &pair);
         // Cached a moment ago, before the person took inbox off trusted.
         vault.rules = vec![rule("inbox", "trusted", "folder")];
         vault.rules_at = Some(Instant::now());
@@ -1162,14 +1143,7 @@ pub(crate) mod tests {
                 json!({ "payload": sealed, "version": version }).to_string(),
             )],
         );
-        Vault::open(
-            Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
-            pair,
-            None,
-            0,
-            Some(APPROVED),
-        )
-        .expect("opens")
+        open_vault(&server, pair)
     }
 
     /// The rules for bridges open only under the version they were sealed for: an
@@ -1226,24 +1200,32 @@ pub(crate) mod tests {
         crate::api::fake::serve(vec![(
             "GET",
             "/bridge/session".into(),
-            json!({ "bridge_id": "pair_1", "account_id": "acct_mine",
-                    "shared_key_version": version, "wrapped_shared_key": wrap })
-            .to_string(),
+            crate::api::fake::session_json("acct_mine", version, wrap).to_string(),
         )])
     }
 
-    fn open_with(
-        pair: &BridgeKeyPair,
+    /// Open `pair`'s vault on `server` with the bridge's token, as a run bound
+    /// to `bound` that has opened shared key `highest` before, checking the
+    /// wrap with `secret`.
+    pub(crate) fn open_as(
         server: &str,
+        pair: &BridgeKeyPair,
+        bound: Option<&str>,
+        highest: u32,
         secret: Option<&str>,
     ) -> Result<Vault, VaultError> {
         Vault::open(
             Client::new(server, Some("pair_1.secret".into())).expect("loopback"),
             pair,
-            None,
-            0,
+            bound,
+            highest,
             secret,
         )
+    }
+
+    /// A new bridge's vault on `server`, approved with `APPROVED`, opened.
+    pub(crate) fn open_vault(server: &str, pair: &BridgeKeyPair) -> Vault {
+        open_as(server, pair, None, 0, Some(APPROVED)).expect("opens")
     }
 
     /// The server can seal anything to the bridge's public key. A bare key is
@@ -1257,7 +1239,7 @@ pub(crate) mod tests {
             &superstow_crypto::ad_for_bridge_wrap("acct_mine", 1),
         )
         .expect("seals");
-        let refused = open_with(&pair, &serve_wrap(&forged, 1), Some(APPROVED))
+        let refused = open_as(&serve_wrap(&forged, 1), &pair, None, 0, Some(APPROVED))
             .err()
             .expect("refused");
         assert!(matches!(refused, VaultError::UnverifiedKey));
@@ -1275,7 +1257,7 @@ pub(crate) mod tests {
         )
         .expect("seals");
         assert!(matches!(
-            open_with(&pair, &serve_wrap(&forged, 1), Some(APPROVED)),
+            open_as(&serve_wrap(&forged, 1), &pair, None, 0, Some(APPROVED)),
             Err(VaultError::UnverifiedKey)
         ));
     }
@@ -1286,7 +1268,13 @@ pub(crate) mod tests {
         let pair = BridgeKeyPair::generate();
         let wrap = wrap_for(&pair, "acct_mine", 1);
         assert!(matches!(
-            open_with(&pair, &serve_wrap(&wrap, 1), Some("ZZZZZZZZZZZZZZZZ")),
+            open_as(
+                &serve_wrap(&wrap, 1),
+                &pair,
+                None,
+                0,
+                Some("ZZZZZZZZZZZZZZZZ")
+            ),
             Err(VaultError::UnverifiedKey)
         ));
     }
@@ -1298,7 +1286,7 @@ pub(crate) mod tests {
         let pair = BridgeKeyPair::generate();
         let wrap = wrap_for(&pair, "acct_mine", 1);
         assert!(matches!(
-            open_with(&pair, &serve_wrap(&wrap, 1), None),
+            open_as(&serve_wrap(&wrap, 1), &pair, None, 0, None),
             Err(VaultError::UnverifiedKey)
         ));
     }
@@ -1310,7 +1298,7 @@ pub(crate) mod tests {
         let pair = BridgeKeyPair::generate();
         let wrap = wrap_for(&pair, "acct_mine", 1);
         assert!(matches!(
-            open_with(&pair, &serve_wrap(&wrap, 2), Some(APPROVED)),
+            open_as(&serve_wrap(&wrap, 2), &pair, None, 0, Some(APPROVED)),
             Err(VaultError::KeyUnopenable)
         ));
     }
@@ -1353,7 +1341,7 @@ pub(crate) mod tests {
             &superstow_crypto::ad_for_bridge_wrap("acct_mine", 1),
         )
         .expect("seals");
-        let text = open_with(&pair, &serve_wrap(&forged, 1), Some(APPROVED))
+        let text = open_as(&serve_wrap(&forged, 1), &pair, None, 0, Some(APPROVED))
             .err()
             .expect("refused")
             .to_string();
@@ -1372,9 +1360,7 @@ pub(crate) mod tests {
         let mut all = vec![(
             "GET",
             "/bridge/session".into(),
-            json!({ "bridge_id": "pair_1", "account_id": "acct_mine",
-                    "shared_key_version": version, "wrapped_shared_key": wrap })
-            .to_string(),
+            crate::api::fake::session_json("acct_mine", version, &wrap).to_string(),
         )];
         all.extend(routes);
         crate::api::fake::serve(all)
@@ -1441,9 +1427,9 @@ pub(crate) mod tests {
             let batch_gone = std::sync::Arc::clone(&no_batch);
             let rules = std::sync::Arc::new(std::sync::Mutex::new(Value::Null));
             let rules_served = std::sync::Arc::clone(&rules);
-            let session = json!({ "bridge_id": "pair_1", "account_id": "acct_mine",
-                "shared_key_version": 1, "wrapped_shared_key": wrap_for(&pair, "acct_mine", 1) })
-            .to_string();
+            let session =
+                crate::api::fake::session_json("acct_mine", 1, &wrap_for(&pair, "acct_mine", 1))
+                    .to_string();
             let asked = std::sync::atomic::AtomicUsize::new(0);
             let (url, seen) = crate::api::fake::serve_headed(move |method, path, whole| {
                 if asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= budget {
@@ -1562,14 +1548,7 @@ pub(crate) mod tests {
 
         /// A bridge's vault on this server, opened.
         pub(crate) fn open(&self) -> Vault {
-            Vault::open(
-                Client::new(&self.url, Some("pair_1.secret".into())).expect("loopback"),
-                &self.pair,
-                None,
-                0,
-                Some(APPROVED),
-            )
-            .expect("opens")
+            open_vault(&self.url, &self.pair)
         }
 
         /// How many requests it has been asked.
@@ -1773,14 +1752,8 @@ pub(crate) mod tests {
     fn a_rotation_the_bridge_was_not_told_of_goes_unnoticed_here() {
         let pair = BridgeKeyPair::generate();
         let server = serve_at(&pair, 1, vec![]);
-        let vault = Vault::open(
-            Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
-            &pair,
-            None,
-            1,
-            Some(APPROVED),
-        )
-        .expect("the same version opens");
+        let vault =
+            open_as(&server, &pair, None, 1, Some(APPROVED)).expect("the same version opens");
         assert_eq!(vault.key_version(), 1);
     }
 
@@ -1791,15 +1764,7 @@ pub(crate) mod tests {
     fn a_session_below_the_highest_key_used_is_refused() {
         let pair = BridgeKeyPair::generate();
         let server = serve_at(&pair, 1, vec![]);
-        let open = |highest| {
-            Vault::open(
-                Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
-                &pair,
-                None,
-                highest,
-                Some(APPROVED),
-            )
-        };
+        let open = |highest| open_as(&server, &pair, None, highest, Some(APPROVED));
         assert!(matches!(open(2), Err(VaultError::OlderKey)));
         assert_eq!(open(1).expect("the same key opens").key_version(), 1);
         assert!(open(0).is_ok(), "a bridge that has opened nothing yet");
@@ -1825,14 +1790,7 @@ pub(crate) mod tests {
                 ("POST", "/bridge/proposals".into(), "{}".into()),
             ],
         );
-        let mut vault = Vault::open(
-            Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
-            &pair,
-            None,
-            0,
-            Some(APPROVED),
-        )
-        .expect("opens");
+        let mut vault = open_vault(&server, &pair);
         let sent = vault.propose_note(
             "inbox/x",
             "agent text",
@@ -1906,14 +1864,7 @@ pub(crate) mod tests {
             1,
             vec![("GET", "/bridge/notes".into(), rows.to_string())],
         );
-        let mut vault = Vault::open(
-            Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
-            &pair,
-            None,
-            0,
-            Some(APPROVED),
-        )
-        .expect("opens");
+        let mut vault = open_vault(&server, &pair);
         let mut listed: Vec<String> = vault
             .notes()
             .expect("lists")
@@ -1930,14 +1881,7 @@ pub(crate) mod tests {
     fn a_proposed_name_with_link_syntax_is_refused() {
         let pair = BridgeKeyPair::generate();
         let server = serve_at(&pair, 1, vec![]);
-        let mut vault = Vault::open(
-            Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
-            &pair,
-            None,
-            0,
-            Some(APPROVED),
-        )
-        .expect("opens");
+        let mut vault = open_vault(&server, &pair);
         for bad in ["inbox/a#b", "inbox/[x]", "a|b", "a^b"] {
             let sent = vault.propose_note(bad, "text", Map::new(), None, &Provenance::default());
             match sent {
@@ -1974,14 +1918,7 @@ pub(crate) mod tests {
             1,
             vec![("GET", "/bridge/notes".into(), rows.to_string())],
         );
-        let mut vault = Vault::open(
-            Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
-            &pair,
-            None,
-            0,
-            Some(APPROVED),
-        )
-        .expect("opens");
+        let mut vault = open_vault(&server, &pair);
         let sent = vault.propose_note(
             "inbox/idea",
             "agent text",

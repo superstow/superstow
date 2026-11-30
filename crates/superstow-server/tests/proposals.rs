@@ -1,34 +1,21 @@
-//! Integration tests for the proposals + WebSocket slice (6.5.E).
+//! Integration tests for the proposals slice (6.5.E).
 //!
-//! REST tests use `tower::ServiceExt::oneshot` (no TCP).
-//! WebSocket tests bind a real `TcpListener` so the upgrade handshake can
-//! complete; they use `tokio-tungstenite` as the client.
+//! Tests use `tower::ServiceExt::oneshot` (no TCP). The WebSocket tests are
+//! in `ws.rs`.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+mod common;
 
-use axum::{
-    body::Body,
-    extract::ConnectInfo,
-    http::{header, Method, Request, StatusCode},
-};
-use http_body_util::BodyExt;
+use axum::http::{Method, StatusCode};
+use common::*;
 use serde_json::{json, Value};
 use superstow_db::{
     pairings::{self, PairingRow},
-    pool::test_pool,
     proposals::{self, ProposalRow},
     ProposalStatus,
 };
-use superstow_server::{build_router, AppState};
 use tower::ServiceExt;
 
 // ─── helpers ───────────────────────────────────────────────────────────────
-
-const FAKE_HASH: &str = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
-
-fn fake_addr() -> SocketAddr {
-    SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 12345)
-}
 
 struct TestApp {
     router: axum::Router,
@@ -37,57 +24,13 @@ struct TestApp {
 
 impl TestApp {
     async fn new() -> Self {
-        let pool = test_pool().await;
-        let router = build_router(AppState::for_tests(pool.clone()));
+        let (router, pool) = test_app_and_db().await;
         TestApp { router, pool }
     }
 
-    /// Sign up and return `(account_id, bearer_token)`.
-    async fn signup(&self) -> (String, String) {
-        let req = req_json(
-            Method::POST,
-            "/api/v1/auth/signup",
-            json!({
-                "passphrase_hash": FAKE_HASH,
-                "kdf_params": {
-                    "algorithm": "argon2id",
-                    "v": 19, "t": 2, "m": 19456, "p": 1,
-                    "salt": "AAAAAAAAAAAAAAAAAAAAAA=="
-                }
-            }),
-        );
-        let res = self.router.clone().oneshot(req).await.unwrap();
-        let body = read_json(res.into_body()).await;
-        let token = body["bearer_token"].as_str().unwrap().to_string();
-        add_door(&self.router, &token).await;
-        (
-            body["account"]["account_id"].as_str().unwrap().to_string(),
-            token,
-        )
-    }
-
-    /// Create a note and return its NoteMetadata JSON.
-    async fn create_note(&self, token: &str) -> Value {
-        let req = authed(
-            req_json(
-                Method::POST,
-                "/api/v1/notes",
-                json!({
-                    "type": "capture",
-                    "initial_snapshot": {
-                        "payload": "c2VlZA==",
-                        "nonce": "",
-                        "associated_data": "",
-                        "op_count": 0
-                    },
-                    "initial_ops": []
-                }),
-            ),
-            token,
-        );
-        let res = self.router.clone().oneshot(req).await.unwrap();
-        assert_eq!(res.status(), StatusCode::CREATED);
-        read_json(res.into_body()).await
+    /// Sign up and add the passphrase door.
+    async fn signup(&self) -> Signup {
+        signup_with_door(&self.router).await
     }
 
     /// Insert a pairing row directly (bypasses HTTP to avoid needing MCP routes).
@@ -201,27 +144,23 @@ impl TestApp {
         snapshot_id: &str,
         payload: &str,
     ) -> StatusCode {
-        self.router
-            .clone()
-            .oneshot(authed(
-                req_json(
-                    Method::POST,
-                    &format!("/api/v1/proposals/{proposal_id}/accept"),
-                    json!({
-                        "edited_ops": [{
-                            "kind": "replace_body",
-                            "payload_ciphertext": payload,
-                            "nonce": "",
-                            "associated_data": ""
-                        }],
-                        "materialized_snapshot": { "snapshot_id": snapshot_id, "payload": payload }
-                    }),
-                ),
-                token,
-            ))
-            .await
-            .unwrap()
-            .status()
+        let (status, _) = send(
+            &self.router,
+            Method::POST,
+            &format!("/api/v1/proposals/{proposal_id}/accept"),
+            Auth::Session(token),
+            Some(json!({
+                "edited_ops": [{
+                    "kind": "replace_body",
+                    "payload_ciphertext": payload,
+                    "nonce": "",
+                    "associated_data": ""
+                }],
+                "materialized_snapshot": { "snapshot_id": snapshot_id, "payload": payload }
+            })),
+        )
+        .await;
+        status
     }
 
     /// `GET /account/proposals`, returning the parsed JSON array.
@@ -229,49 +168,17 @@ impl TestApp {
         let res = self
             .router
             .clone()
-            .oneshot(authed(
-                req_empty(Method::GET, &format!("/api/v1/account/proposals{query}")),
-                token,
+            .oneshot(request(
+                Method::GET,
+                &format!("/api/v1/account/proposals{query}"),
+                Auth::Session(token),
+                None,
             ))
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         read_json(res.into_body()).await
     }
-}
-
-fn req_json(method: Method, uri: &str, body: Value) -> Request<Body> {
-    let mut req = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(body.to_string()))
-        .unwrap();
-    req.extensions_mut().insert(ConnectInfo(fake_addr()));
-    req
-}
-
-fn req_empty(method: Method, uri: &str) -> Request<Body> {
-    let mut req = Request::builder()
-        .method(method)
-        .uri(uri)
-        .body(Body::empty())
-        .unwrap();
-    req.extensions_mut().insert(ConnectInfo(fake_addr()));
-    req
-}
-
-fn authed(mut req: Request<Body>, token: &str) -> Request<Body> {
-    req.headers_mut().insert(
-        header::AUTHORIZATION,
-        format!("Bearer {token}").parse().unwrap(),
-    );
-    req
-}
-
-async fn read_json(body: Body) -> Value {
-    let bytes = body.collect().await.unwrap().to_bytes();
-    serde_json::from_slice(&bytes).unwrap()
 }
 
 // ─── REST tests ────────────────────────────────────────────────────────────
@@ -282,7 +189,10 @@ async fn read_json(body: Body) -> Value {
 #[tokio::test]
 async fn a_list_with_no_status_or_an_unknown_one_is_refused() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_1", &account_id).await;
     app.insert_proposal(
         "prop_a",
@@ -298,9 +208,11 @@ async fn a_list_with_no_status_or_an_unknown_one_is_refused() {
         let res = app
             .router
             .clone()
-            .oneshot(authed(
-                req_empty(Method::GET, &format!("/api/v1/account/proposals{query}")),
-                &token,
+            .oneshot(request(
+                Method::GET,
+                &format!("/api/v1/account/proposals{query}"),
+                Auth::Session(&token),
+                None,
             ))
             .await
             .unwrap();
@@ -311,7 +223,10 @@ async fn a_list_with_no_status_or_an_unknown_one_is_refused() {
 #[tokio::test]
 async fn list_proposals_filter_pending() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_f", &account_id).await;
     app.insert_proposal(
         "prop_p",
@@ -335,9 +250,11 @@ async fn list_proposals_filter_pending() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_empty(Method::GET, "/api/v1/account/proposals?status=pending"),
-            &token,
+        .oneshot(request(
+            Method::GET,
+            "/api/v1/account/proposals?status=pending",
+            Auth::Session(&token),
+            None,
         ))
         .await
         .unwrap();
@@ -349,7 +266,10 @@ async fn list_proposals_filter_pending() {
 #[tokio::test]
 async fn list_proposals_filter_resolved() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_g", &account_id).await;
     app.insert_proposal(
         "prop_pe",
@@ -373,9 +293,11 @@ async fn list_proposals_filter_resolved() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_empty(Method::GET, "/api/v1/account/proposals?status=resolved"),
-            &token,
+        .oneshot(request(
+            Method::GET,
+            "/api/v1/account/proposals?status=resolved",
+            Auth::Session(&token),
+            None,
         ))
         .await
         .unwrap();
@@ -387,7 +309,10 @@ async fn list_proposals_filter_resolved() {
 #[tokio::test]
 async fn accept_proposal_happy_path() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_ah", &account_id).await;
     app.insert_proposal(
         "prop_ah",
@@ -402,13 +327,11 @@ async fn accept_proposal_happy_path() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_json(
-                Method::POST,
-                "/api/v1/proposals/prop_ah/accept",
-                json!({ "edited_ops": null }),
-            ),
-            &token,
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/proposals/prop_ah/accept",
+            Auth::Session(&token),
+            Some(json!({ "edited_ops": null })),
         ))
         .await
         .unwrap();
@@ -421,8 +344,11 @@ async fn accept_proposal_happy_path() {
 #[tokio::test]
 async fn accept_proposal_conflict_409() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
-    let note = app.create_note(&token).await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
+    let note = create_note(&app.router, &token).await;
     let note_id = note["note_id"].as_str().unwrap();
 
     app.insert_pairing("pair_c", &account_id).await;
@@ -464,13 +390,11 @@ async fn accept_proposal_conflict_409() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_json(
-                Method::POST,
-                "/api/v1/proposals/prop_c/accept",
-                json!({ "edited_ops": null }),
-            ),
-            &token,
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/proposals/prop_c/accept",
+            Auth::Session(&token),
+            Some(json!({ "edited_ops": null })),
         ))
         .await
         .unwrap();
@@ -482,8 +406,11 @@ async fn accept_proposal_conflict_409() {
 #[tokio::test]
 async fn accept_with_edited_ops_inserts_ops() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
-    let note = app.create_note(&token).await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
+    let note = create_note(&app.router, &token).await;
     let note_id = note["note_id"].as_str().unwrap();
 
     app.insert_pairing("pair_eo", &account_id).await;
@@ -521,20 +448,18 @@ async fn accept_with_edited_ops_inserts_ops() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_json(
-                Method::POST,
-                "/api/v1/proposals/prop_eo/accept",
-                json!({
-                    "edited_ops": [{
-                        "kind": "paragraph.replace",
-                        "payload_ciphertext": "cGF5bG9hZA==",
-                        "nonce": "",
-                        "associated_data": ""
-                    }]
-                }),
-            ),
-            &token,
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/proposals/prop_eo/accept",
+            Auth::Session(&token),
+            Some(json!({
+                "edited_ops": [{
+                    "kind": "paragraph.replace",
+                    "payload_ciphertext": "cGF5bG9hZA==",
+                    "nonce": "",
+                    "associated_data": ""
+                }]
+            })),
         ))
         .await
         .unwrap();
@@ -545,9 +470,11 @@ async fn accept_with_edited_ops_inserts_ops() {
     let res2 = app
         .router
         .clone()
-        .oneshot(authed(
-            req_empty(Method::GET, &format!("/api/v1/notes/{note_id}/ops")),
-            &token,
+        .oneshot(request(
+            Method::GET,
+            &format!("/api/v1/notes/{note_id}/ops"),
+            Auth::Session(&token),
+            None,
         ))
         .await
         .unwrap();
@@ -570,10 +497,13 @@ async fn accept_with_edited_ops_inserts_ops() {
 #[tokio::test]
 async fn accept_takes_a_large_materialized_snapshot() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_large", &account_id).await;
     for (n, size) in [(1, 1_600_000), (2, 6 * 1024 * 1024)] {
-        let note = app.create_note(&token).await;
+        let note = create_note(&app.router, &token).await;
         let proposal_id = format!("prop_large{n}");
         app.insert_edit_proposal(&proposal_id, &account_id, "pair_large", &note)
             .await;
@@ -594,8 +524,11 @@ async fn accept_takes_a_large_materialized_snapshot() {
 #[tokio::test]
 async fn accept_rejects_oversized_materialized_snapshot() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
-    let note = app.create_note(&token).await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
+    let note = create_note(&app.router, &token).await;
     app.insert_pairing("pair_big", &account_id).await;
     app.insert_edit_proposal("prop_big", &account_id, "pair_big", &note)
         .await;
@@ -612,8 +545,11 @@ async fn accept_rejects_oversized_materialized_snapshot() {
 #[tokio::test]
 async fn accept_rejects_a_malformed_snapshot_id() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
-    let note = app.create_note(&token).await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
+    let note = create_note(&app.router, &token).await;
     app.insert_pairing("pair_sid", &account_id).await;
     app.insert_edit_proposal("prop_sid", &account_id, "pair_sid", &note)
         .await;
@@ -635,8 +571,11 @@ async fn accept_rejects_a_malformed_snapshot_id() {
 #[tokio::test]
 async fn accept_rejects_an_unencoded_materialized_snapshot() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
-    let note = app.create_note(&token).await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
+    let note = create_note(&app.router, &token).await;
     let note_id = note["note_id"].as_str().unwrap();
     app.insert_pairing("pair_enc", &account_id).await;
     proposals::insert(
@@ -673,21 +612,19 @@ async fn accept_rejects_an_unencoded_materialized_snapshot() {
         let token = token.clone();
         async move {
             router
-                .oneshot(authed(
-                    req_json(
-                        Method::POST,
-                        "/api/v1/proposals/prop_enc/accept",
-                        json!({
-                            "edited_ops": [{
-                                "kind": "paragraph.replace",
-                                "payload_ciphertext": "cGF5bG9hZA==",
-                                "nonce": "",
-                                "associated_data": ""
-                            }],
-                            "materialized_snapshot": { "snapshot_id": "snap_enc", "payload": payload }
-                        }),
-                    ),
-                    &token,
+                .oneshot(request(
+                    Method::POST,
+                    "/api/v1/proposals/prop_enc/accept",
+                    Auth::Session(&token),
+                    Some(json!({
+                        "edited_ops": [{
+                            "kind": "paragraph.replace",
+                            "payload_ciphertext": "cGF5bG9hZA==",
+                            "nonce": "",
+                            "associated_data": ""
+                        }],
+                        "materialized_snapshot": { "snapshot_id": "snap_enc", "payload": payload }
+                    })),
                 ))
                 .await
                 .unwrap()
@@ -708,7 +645,10 @@ async fn accept_rejects_an_unencoded_materialized_snapshot() {
 #[tokio::test]
 async fn reject_proposal() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_rj", &account_id).await;
     app.insert_proposal(
         "prop_rj",
@@ -723,17 +663,15 @@ async fn reject_proposal() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_json(
-                Method::POST,
-                "/api/v1/proposals/prop_rj/reject",
-                json!({
-                    "reason_ciphertext": "cmVhc29u",
-                    "nonce": null,
-                    "associated_data": null
-                }),
-            ),
-            &token,
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/proposals/prop_rj/reject",
+            Auth::Session(&token),
+            Some(json!({
+                "reason_ciphertext": "cmVhc29u",
+                "nonce": null,
+                "associated_data": null
+            })),
         ))
         .await
         .unwrap();
@@ -746,7 +684,10 @@ async fn reject_proposal() {
 #[tokio::test]
 async fn dismiss_proposal_returns_204() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_dm", &account_id).await;
     app.insert_proposal(
         "prop_dm",
@@ -761,9 +702,11 @@ async fn dismiss_proposal_returns_204() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_empty(Method::DELETE, "/api/v1/proposals/prop_dm"),
-            &token,
+        .oneshot(request(
+            Method::DELETE,
+            "/api/v1/proposals/prop_dm",
+            Auth::Session(&token),
+            None,
         ))
         .await
         .unwrap();
@@ -773,7 +716,10 @@ async fn dismiss_proposal_returns_204() {
 #[tokio::test]
 async fn undo_within_window() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_uw", &account_id).await;
 
     // resolved_at = now (within 10 s window).
@@ -793,9 +739,11 @@ async fn undo_within_window() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_empty(Method::POST, "/api/v1/proposals/prop_uw/undo"),
-            &token,
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/proposals/prop_uw/undo",
+            Auth::Session(&token),
+            None,
         ))
         .await
         .unwrap();
@@ -808,7 +756,10 @@ async fn undo_within_window() {
 #[tokio::test]
 async fn undo_outside_window_returns_400() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_ow", &account_id).await;
 
     app.insert_proposal(
@@ -824,9 +775,11 @@ async fn undo_outside_window_returns_400() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_empty(Method::POST, "/api/v1/proposals/prop_ow/undo"),
-            &token,
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/proposals/prop_ow/undo",
+            Auth::Session(&token),
+            None,
         ))
         .await
         .unwrap();
@@ -836,7 +789,10 @@ async fn undo_outside_window_returns_400() {
 #[tokio::test]
 async fn undo_pending_is_idempotent() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_ip", &account_id).await;
     app.insert_proposal(
         "prop_ip",
@@ -851,9 +807,11 @@ async fn undo_pending_is_idempotent() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_empty(Method::POST, "/api/v1/proposals/prop_ip/undo"),
-            &token,
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/proposals/prop_ip/undo",
+            Auth::Session(&token),
+            None,
         ))
         .await
         .unwrap();
@@ -865,8 +823,14 @@ async fn undo_pending_is_idempotent() {
 #[tokio::test]
 async fn proposals_isolated_between_accounts() {
     let app = TestApp::new().await;
-    let (account_a, token_a) = app.signup().await;
-    let (account_b, token_b) = app.signup().await;
+    let Signup {
+        account: account_a,
+        session: token_a,
+    } = app.signup().await;
+    let Signup {
+        account: account_b,
+        session: token_b,
+    } = app.signup().await;
 
     app.insert_pairing("pair_ia", &account_a).await;
     app.insert_proposal(
@@ -883,9 +847,11 @@ async fn proposals_isolated_between_accounts() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_empty(Method::GET, "/api/v1/account/proposals?status=pending"),
-            &token_b,
+        .oneshot(request(
+            Method::GET,
+            "/api/v1/account/proposals?status=pending",
+            Auth::Session(&token_b),
+            None,
         ))
         .await
         .unwrap();
@@ -896,13 +862,11 @@ async fn proposals_isolated_between_accounts() {
     let res2 = app
         .router
         .clone()
-        .oneshot(authed(
-            req_json(
-                Method::POST,
-                "/api/v1/proposals/prop_ia/accept",
-                json!({ "edited_ops": null }),
-            ),
-            &token_b,
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/proposals/prop_ia/accept",
+            Auth::Session(&token_b),
+            Some(json!({ "edited_ops": null })),
         ))
         .await
         .unwrap();
@@ -917,7 +881,10 @@ async fn proposals_isolated_between_accounts() {
 #[tokio::test]
 async fn accept_non_pending_returns_400() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_np_a", &account_id).await;
     app.insert_proposal(
         "prop_np_a",
@@ -932,13 +899,11 @@ async fn accept_non_pending_returns_400() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_json(
-                Method::POST,
-                "/api/v1/proposals/prop_np_a/accept",
-                json!({ "edited_ops": null }),
-            ),
-            &token,
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/proposals/prop_np_a/accept",
+            Auth::Session(&token),
+            Some(json!({ "edited_ops": null })),
         ))
         .await
         .unwrap();
@@ -948,7 +913,10 @@ async fn accept_non_pending_returns_400() {
 #[tokio::test]
 async fn reject_non_pending_returns_400() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_np_r", &account_id).await;
     app.insert_proposal(
         "prop_np_r",
@@ -963,13 +931,11 @@ async fn reject_non_pending_returns_400() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_json(
-                Method::POST,
-                "/api/v1/proposals/prop_np_r/reject",
-                json!({ "reason_ciphertext": null, "nonce": null, "associated_data": null }),
-            ),
-            &token,
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/proposals/prop_np_r/reject",
+            Auth::Session(&token),
+            Some(json!({ "reason_ciphertext": null, "nonce": null, "associated_data": null })),
         ))
         .await
         .unwrap();
@@ -979,7 +945,10 @@ async fn reject_non_pending_returns_400() {
 #[tokio::test]
 async fn dismiss_non_pending_returns_400() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_np_d", &account_id).await;
     app.insert_proposal(
         "prop_np_d",
@@ -994,9 +963,11 @@ async fn dismiss_non_pending_returns_400() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_empty(Method::DELETE, "/api/v1/proposals/prop_np_d"),
-            &token,
+        .oneshot(request(
+            Method::DELETE,
+            "/api/v1/proposals/prop_np_d",
+            Auth::Session(&token),
+            None,
         ))
         .await
         .unwrap();
@@ -1006,7 +977,10 @@ async fn dismiss_non_pending_returns_400() {
 #[tokio::test]
 async fn edited_ops_without_target_note_returns_400() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_nt", &account_id).await;
     // Proposal has no target_note_id.
     app.insert_proposal(
@@ -1022,20 +996,18 @@ async fn edited_ops_without_target_note_returns_400() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_json(
-                Method::POST,
-                "/api/v1/proposals/prop_nt/accept",
-                json!({
-                    "edited_ops": [{
-                        "kind": "paragraph.replace",
-                        "payload_ciphertext": "cGF5bG9hZA==",
-                        "nonce": "",
-                        "associated_data": ""
-                    }]
-                }),
-            ),
-            &token,
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/proposals/prop_nt/accept",
+            Auth::Session(&token),
+            Some(json!({
+                "edited_ops": [{
+                    "kind": "paragraph.replace",
+                    "payload_ciphertext": "cGF5bG9hZA==",
+                    "nonce": "",
+                    "associated_data": ""
+                }]
+            })),
         ))
         .await
         .unwrap();
@@ -1047,9 +1019,12 @@ async fn edited_ops_without_target_note_returns_400() {
 #[tokio::test]
 async fn stale_read_hint_when_note_updated() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     // Create a note — this gives us a note with a real updated_at.
-    let note_meta = app.create_note(&token).await;
+    let note_meta = create_note(&app.router, &token).await;
     let note_id = note_meta["note_id"].as_str().unwrap();
 
     app.insert_pairing("pair_sr", &account_id).await;
@@ -1088,9 +1063,11 @@ async fn stale_read_hint_when_note_updated() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_empty(Method::GET, "/api/v1/account/proposals?status=pending"),
-            &token,
+        .oneshot(request(
+            Method::GET,
+            "/api/v1/account/proposals?status=pending",
+            Auth::Session(&token),
+            None,
         ))
         .await
         .unwrap();
@@ -1114,7 +1091,10 @@ async fn stale_read_hint_when_note_updated() {
 #[tokio::test]
 async fn pending_proposals_serialise_an_empty_hints_array() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_h", &account_id).await;
     // Pending, no target note and no stored hints -> nothing to report.
     app.insert_proposal(
@@ -1142,7 +1122,10 @@ async fn pending_proposals_serialise_an_empty_hints_array() {
 #[tokio::test]
 async fn the_pending_list_does_not_read_a_resolved_proposals_seal() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_s", &account_id).await;
     app.insert_proposal(
         "prop_pending",
@@ -1186,7 +1169,10 @@ async fn the_pending_list_does_not_read_a_resolved_proposals_seal() {
 #[tokio::test]
 async fn resolved_proposals_omit_the_hints_field() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
     app.insert_pairing("pair_r", &account_id).await;
     app.insert_proposal(
         "prop_r",
@@ -1215,8 +1201,11 @@ async fn resolved_proposals_omit_the_hints_field() {
 #[tokio::test]
 async fn stored_hints_are_merged_and_the_stale_hint_appended_last() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
-    let note_meta = app.create_note(&token).await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
+    let note_meta = create_note(&app.router, &token).await;
     let note_id = note_meta["note_id"].as_str().unwrap();
     app.insert_pairing("pair_m", &account_id).await;
 
@@ -1292,634 +1281,17 @@ async fn stored_hints_are_merged_and_the_stale_hint_appended_last() {
     );
 }
 
-// ─── WebSocket tests ───────────────────────────────────────────────────────
-
-#[tokio::test]
-async fn ws_unauthenticated_returns_401() {
-    let app = TestApp::new().await;
-
-    // Upgrade request without a bearer token — expect 401 before upgrade.
-    let req = {
-        let mut r = Request::builder()
-            .method(Method::GET)
-            .uri("/api/v1/ws")
-            .header(header::CONNECTION, "upgrade")
-            .header(header::UPGRADE, "websocket")
-            .header("sec-websocket-version", "13")
-            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
-            .body(Body::empty())
-            .unwrap();
-        r.extensions_mut().insert(ConnectInfo(fake_addr()));
-        r
-    };
-
-    let res = app.router.clone().oneshot(req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
-async fn ws_authenticated_upgrades_and_receives_events() {
-    use futures_util::{SinkExt, StreamExt};
-    use tokio::net::TcpListener;
-    use tokio_tungstenite::{connect_async, tungstenite::Message as WsMsg};
-
-    let pool = test_pool().await;
-    let state = AppState::for_tests(pool.clone());
-    let router = build_router(state.clone());
-
-    // Bind a real TCP listener so the WS upgrade can complete.
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            router.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .unwrap();
-    });
-
-    // Sign up via the pool-backed state (same pool the server uses).
-    // We need a real bearer token — use the router via HTTP first.
-    let http_pool = pool.clone();
-    let http_state = AppState::for_tests(http_pool);
-    let http_router = build_router(http_state);
-
-    let signup_req = req_json(
-        Method::POST,
-        "/api/v1/auth/signup",
-        json!({
-            "passphrase_hash": FAKE_HASH,
-            "kdf_params": {
-                "algorithm": "argon2id",
-                "v": 19, "t": 2, "m": 19456, "p": 1,
-                "salt": "AAAAAAAAAAAAAAAAAAAAAA=="
-            }
-        }),
-    );
-    let signup_res = http_router.oneshot(signup_req).await.unwrap();
-    let signup_body = read_json(signup_res.into_body()).await;
-    let token = signup_body["bearer_token"].as_str().unwrap().to_string();
-    let account_id = signup_body["account"]["account_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-
-    // Connect to the real server.
-    let url = format!("ws://{addr}/api/v1/ws"); // nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket
-    let req = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(
-        url.as_str(),
-    )
-    .unwrap();
-    let mut req = req;
-    req.headers_mut()
-        .insert("authorization", format!("Bearer {token}").parse().unwrap());
-
-    let (mut ws, _) = connect_async(req).await.expect("WS connect failed");
-
-    // Send hello frame.
-    ws.send(WsMsg::Text(
-        r#"{"type":"hello","since_event_id":0}"#.to_string(),
-    ))
-    .await
-    .unwrap();
-
-    // Publish a live event via the event bus.
-    let event_bus = state.event_bus.clone();
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    event_bus.publish(
-        &account_id,
-        std::sync::Arc::new(
-            r#"{"type":"note.updated","note_id":"note_test","snapshot_id":"snap_test"}"#
-                .to_string(),
-        ),
-    );
-
-    // Should receive the event within 1 s.
-    let msg = tokio::time::timeout(std::time::Duration::from_secs(1), ws.next())
-        .await
-        .expect("timed out waiting for WS event")
-        .unwrap()
-        .unwrap();
-
-    if let WsMsg::Text(text) = msg {
-        let v: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(v["type"], "note.updated");
-    } else {
-        panic!("expected text message, got {msg:?}");
-    }
-}
-
-#[tokio::test]
-async fn ws_excludes_events_from_own_origin() {
-    use futures_util::{SinkExt, StreamExt};
-    use tokio::net::TcpListener;
-    use tokio_tungstenite::{connect_async, tungstenite::Message as WsMsg};
-
-    let pool = test_pool().await;
-    let state = AppState::for_tests(pool.clone());
-    let router = build_router(state.clone());
-
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            router.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .unwrap();
-    });
-
-    // Sign up for a real bearer token + account id.
-    let http_router = build_router(AppState::for_tests(pool.clone()));
-    let signup_req = req_json(
-        Method::POST,
-        "/api/v1/auth/signup",
-        json!({
-            "passphrase_hash": FAKE_HASH,
-            "kdf_params": {
-                "algorithm": "argon2id",
-                "v": 19, "t": 2, "m": 19456, "p": 1,
-                "salt": "AAAAAAAAAAAAAAAAAAAAAA=="
-            }
-        }),
-    );
-    let signup_res = http_router.oneshot(signup_req).await.unwrap();
-    let signup_body = read_json(signup_res.into_body()).await;
-    let token = signup_body["bearer_token"].as_str().unwrap().to_string();
-    let account_id = signup_body["account"]["account_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-
-    let url = format!("ws://{addr}/api/v1/ws"); // nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket
-    let mut req = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(
-        url.as_str(),
-    )
-    .unwrap();
-    req.headers_mut()
-        .insert("authorization", format!("Bearer {token}").parse().unwrap());
-    let (mut ws, _) = connect_async(req).await.expect("WS connect failed");
-
-    // Hello with this connection's client id.
-    ws.send(WsMsg::Text(
-        r#"{"type":"hello","since_event_id":0,"client_id":"client-A"}"#.to_string(),
-    ))
-    .await
-    .unwrap();
-
-    let event_bus = state.event_bus.clone();
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    // This connection's own write — must be skipped (origin == client-A).
-    event_bus.publish(
-        &account_id,
-        std::sync::Arc::new(
-            r#"{"type":"note.updated","note_id":"own","origin":"client-A"}"#.to_string(),
-        ),
-    );
-    // Another client's write — must be delivered.
-    event_bus.publish(
-        &account_id,
-        std::sync::Arc::new(
-            r#"{"type":"note.updated","note_id":"remote","origin":"client-B"}"#.to_string(),
-        ),
-    );
-
-    // The own-origin event is filtered, so the first frame received is the remote one.
-    let msg = tokio::time::timeout(std::time::Duration::from_secs(1), ws.next())
-        .await
-        .expect("timed out waiting for WS event")
-        .unwrap()
-        .unwrap();
-    if let WsMsg::Text(text) = msg {
-        let v: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(v["note_id"], "remote");
-        // `origin` is a routing-only marker; it must be stripped before the
-        // event reaches a peer (so a tab can't harvest another tab's id).
-        assert!(v.get("origin").is_none(), "origin must be stripped: {v}");
-    } else {
-        panic!("expected text message, got {msg:?}");
-    }
-}
-
-#[tokio::test]
-async fn ws_event_replay_since_event_id() {
-    use futures_util::SinkExt;
-    use tokio_tungstenite::tungstenite::Message as WsMsg;
-
-    let (_state, pool, addr, token, account_id) = ws_test_server().await;
-    let id1 = insert_note_event(&pool, &account_id, "note_r1").await;
-    let id2 = insert_note_event(&pool, &account_id, "note_r2").await;
-
-    // Resume from id1: only id2 is replayed, and it says which event it is.
-    let mut ws = ws_connect(addr, &token).await;
-    ws.send(WsMsg::Text(format!(
-        r#"{{"type":"hello","since_event_id":{id1}}}"#
-    )))
-    .await
-    .unwrap();
-
-    let v = next_json(&mut ws).await;
-    assert_eq!(v["note_id"], "note_r2");
-    assert_eq!(v["event_id"], id2);
-}
-
-/// A replayed event says so, and a live one does not: a client that just
-/// connected can tell the history it is caught up on from what happens now,
-/// so it does not announce old events as new.
-#[tokio::test]
-async fn ws_marks_replayed_events_and_not_live_ones() {
-    use futures_util::SinkExt;
-    use tokio_tungstenite::tungstenite::Message as WsMsg;
-
-    let (state, pool, addr, token, account_id) = ws_test_server().await;
-    let old = insert_note_event(&pool, &account_id, "note_old").await;
-
-    let mut ws = ws_connect(addr, &token).await;
-    ws.send(WsMsg::Text(
-        r#"{"type":"hello","since_event_id":0}"#.to_string(),
-    ))
-    .await
-    .unwrap();
-    let v = next_json(&mut ws).await;
-    assert_eq!(
-        (
-            v["note_id"].clone(),
-            v["event_id"].clone(),
-            v["replayed"].clone()
-        ),
-        (json!("note_old"), json!(old), json!(true))
-    );
-
-    emit_live(
-        &state,
-        &pool,
-        &account_id,
-        "vault.changed",
-        &json!({ "type": "vault.changed" }),
-        "2026-05-23T00:02:00Z",
-    )
-    .await;
-    let v = next_json(&mut ws).await;
-    assert_eq!(v["type"], "vault.changed");
-    assert!(
-        v.get("replayed").is_none(),
-        "a live event is not replayed: {v}"
-    );
-}
-
-/// A client resuming from an event the ring has pruned would get a replay
-/// that looks complete but is not. It is told to re-read instead.
-#[tokio::test]
-async fn ws_resume_past_the_ring_sends_resync() {
-    use futures_util::SinkExt;
-    use tokio_tungstenite::tungstenite::Message as WsMsg;
-
-    let (_state, pool, addr, token, account_id) = ws_test_server().await;
-    let pruned = insert_note_event(&pool, &account_id, "note_old").await;
-    let newest = insert_note_event(&pool, &account_id, "note_new").await;
-    superstow_db::events::prune(&pool, &account_id, 1)
-        .await
-        .unwrap();
-
-    let mut ws = ws_connect(addr, &token).await;
-    ws.send(WsMsg::Text(format!(
-        r#"{{"type":"hello","since_event_id":{pruned}}}"#
-    )))
-    .await
-    .unwrap();
-
-    // It names the newest id, so the next reconnect resumes from there.
-    let v = next_json(&mut ws).await;
-    assert_eq!(v, json!({ "type": "resync", "event_id": newest }));
-}
-
-/// The same check covers a cursor from a different database, e.g. one reset
-/// in development: an id this account never had is not trusted either.
-#[tokio::test]
-async fn ws_resume_from_an_unknown_id_sends_resync() {
-    use futures_util::SinkExt;
-    use tokio_tungstenite::tungstenite::Message as WsMsg;
-
-    let (_state, _pool, addr, token, _account_id) = ws_test_server().await;
-    let mut ws = ws_connect(addr, &token).await;
-    ws.send(WsMsg::Text(
-        r#"{"type":"hello","since_event_id":999999}"#.to_string(),
-    ))
-    .await
-    .unwrap();
-    assert_eq!(
-        next_json(&mut ws).await,
-        json!({ "type": "resync", "event_id": 0 })
-    );
-}
-
-/// A live event carries its id too, so the client's cursor moves while it is
-/// connected and not only on replay.
-#[tokio::test]
-async fn ws_live_event_carries_its_event_id() {
-    use futures_util::SinkExt;
-    use tokio_tungstenite::tungstenite::Message as WsMsg;
-
-    let (state, pool, addr, token, account_id) = ws_test_server().await;
-    let mut ws = ws_connect(addr, &token).await;
-    ws.send(WsMsg::Text(
-        r#"{"type":"hello","since_event_id":0}"#.to_string(),
-    ))
-    .await
-    .unwrap();
-    // Let the server finish the (empty) replay and start streaming.
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-
-    emit_live(
-        &state,
-        &pool,
-        &account_id,
-        "vault.changed",
-        &json!({ "type": "vault.changed" }),
-        "2026-05-23T00:01:00Z",
-    )
-    .await;
-
-    let v = next_json(&mut ws).await;
-    assert_eq!(v["type"], "vault.changed");
-    let id = v["event_id"].as_i64().expect("live event has an event_id");
-    assert!(superstow_db::events::exists(&pool, &account_id, id)
-        .await
-        .unwrap());
-}
-
-/// A tab is not sent its own writes back, but it is sent their ids, so its
-/// resume point keeps up when it is the only one writing.
-#[tokio::test]
-async fn ws_own_write_sends_only_its_event_id() {
-    use futures_util::SinkExt;
-    use tokio_tungstenite::tungstenite::Message as WsMsg;
-
-    let (state, pool, addr, token, account_id) = ws_test_server().await;
-    let mut ws = ws_connect(addr, &token).await;
-    ws.send(WsMsg::Text(
-        r#"{"type":"hello","since_event_id":0,"client_id":"tab-1"}"#.to_string(),
-    ))
-    .await
-    .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-
-    emit_live(
-        &state,
-        &pool,
-        &account_id,
-        "note.updated",
-        &json!({ "type": "note.updated", "note_id": "n1", "origin": "tab-1" }),
-        "2026-05-23T00:01:00Z",
-    )
-    .await;
-
-    let v = next_json(&mut ws).await;
-    assert_eq!(v["type"], "cursor");
-    assert!(v["event_id"].as_i64().is_some());
-    assert!(v.get("note_id").is_none() && v.get("origin").is_none());
-}
-
-/// A server on a loopback port plus a signed-up account on it.
-async fn ws_test_server() -> (AppState, superstow_db::DbPool, SocketAddr, String, String) {
-    use tokio::net::TcpListener;
-
-    let pool = test_pool().await;
-    let state = AppState::for_tests(pool.clone());
-    let router = build_router(state.clone());
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            router.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .unwrap();
-    });
-
-    let signup_req = req_json(
-        Method::POST,
-        "/api/v1/auth/signup",
-        json!({
-            "passphrase_hash": FAKE_HASH,
-            "kdf_params": {
-                "algorithm": "argon2id",
-                "v": 19, "t": 2, "m": 19456, "p": 1,
-                "salt": "AAAAAAAAAAAAAAAAAAAAAA=="
-            }
-        }),
-    );
-    let res = build_router(state.clone())
-        .oneshot(signup_req)
-        .await
-        .unwrap();
-    let body = read_json(res.into_body()).await;
-    let token = body["bearer_token"].as_str().unwrap().to_string();
-    let account_id = body["account"]["account_id"].as_str().unwrap().to_string();
-    (state, pool, addr, token, account_id)
-}
-
-async fn insert_note_event(pool: &superstow_db::DbPool, account_id: &str, note_id: &str) -> i64 {
-    superstow_db::events::insert(
-        pool,
-        account_id,
-        "note.updated",
-        &json!({ "type": "note.updated", "note_id": note_id }).to_string(),
-        "2026-05-23T00:01:00Z",
-    )
-    .await
-    .unwrap()
-}
-
-/// Store an event and send it live with its id, as a write does once it has
-/// committed, without going through a route.
-async fn emit_live(
-    state: &AppState,
-    pool: &superstow_db::DbPool,
-    account_id: &str,
-    event_type: &str,
-    payload: &Value,
-    at: &str,
-) {
-    let payload = payload.to_string();
-    let event_id = superstow_db::events::insert(pool, account_id, event_type, &payload, at)
-        .await
-        .unwrap();
-    state.event_bus.publish(
-        account_id,
-        std::sync::Arc::new(superstow_engine::events::with_event_id(&payload, event_id)),
-    );
-}
-
-type TestWs =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
-async fn ws_connect(addr: SocketAddr, token: &str) -> TestWs {
-    let url = format!("ws://{addr}/api/v1/ws"); // nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket
-    let mut req = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(
-        url.as_str(),
-    )
-    .unwrap();
-    req.headers_mut()
-        .insert("authorization", format!("Bearer {token}").parse().unwrap());
-    tokio_tungstenite::connect_async(req).await.unwrap().0
-}
-
-async fn next_json(ws: &mut TestWs) -> Value {
-    use futures_util::StreamExt;
-    use tokio_tungstenite::tungstenite::Message as WsMsg;
-
-    let msg = tokio::time::timeout(std::time::Duration::from_secs(2), ws.next())
-        .await
-        .expect("timed out waiting for a frame")
-        .unwrap()
-        .unwrap();
-    match msg {
-        WsMsg::Text(text) => serde_json::from_str(&text).unwrap(),
-        other => panic!("expected a text frame, got {other:?}"),
-    }
-}
-
-#[tokio::test]
-async fn ws_heartbeat_closes_on_missed_pongs() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::{TcpListener, TcpStream};
-
-    let pool = test_pool().await;
-    // Very short ping interval so the test completes in ~300 ms.
-    let state = AppState {
-        ws_ping_interval: std::time::Duration::from_millis(100),
-        ..AppState::for_tests(pool.clone())
-    };
-    let router = build_router(state);
-
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            router.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .unwrap();
-    });
-
-    // Sign up via a separate http router (same pool).
-    let http_router = build_router(AppState::for_tests(pool.clone()));
-    let signup_body = {
-        let req = req_json(
-            Method::POST,
-            "/api/v1/auth/signup",
-            json!({
-                "passphrase_hash": FAKE_HASH,
-                "kdf_params": {
-                    "algorithm": "argon2id",
-                    "v": 19, "t": 2, "m": 19456, "p": 1,
-                    "salt": "AAAAAAAAAAAAAAAAAAAAAA=="
-                }
-            }),
-        );
-        read_json(http_router.oneshot(req).await.unwrap().into_body()).await
-    };
-    let token = signup_body["bearer_token"].as_str().unwrap().to_string();
-
-    // Use raw TCP rather than tokio-tungstenite: the library auto-flushes a
-    // pong reply on every poll_next(), so a high-level client can never
-    // test the missed-pong closure path.
-    let mut stream = TcpStream::connect(addr).await.unwrap();
-    let upgrade = format!(
-        "GET /api/v1/ws HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\n\
-         Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
-         Sec-WebSocket-Version: 13\r\nAuthorization: Bearer {token}\r\n\r\n"
-    );
-    stream.write_all(upgrade.as_bytes()).await.unwrap();
-
-    let mut buf = vec![0u8; 2048];
-    let n = stream.read(&mut buf).await.unwrap();
-    assert!(
-        String::from_utf8_lossy(&buf[..n]).contains("101"),
-        "expected 101 Switching Protocols"
-    );
-
-    // Send hello frame (masked text, RFC 6455 §5.2).
-    stream
-        .write_all(&ws_masked_text_frame(
-            br#"{"type":"hello","since_event_id":0}"#,
-        ))
-        .await
-        .unwrap();
-
-    // Do NOT send pong replies. After 2 consecutive missed pongs the server
-    // must close the connection (2 × 100 ms = ~200 ms).
-    let closed = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        let mut buf = [0u8; 512];
-        loop {
-            let n = stream.read(&mut buf).await.unwrap_or(0);
-            if n == 0 {
-                return; // EOF — server closed TCP
-            }
-            // Opcode 0x8 = Close frame.
-            if (buf[0] & 0x0F) == 0x8 {
-                return;
-            }
-        }
-    })
-    .await;
-    assert!(
-        closed.is_ok(),
-        "server did not close the connection within 2 s"
-    );
-}
-
-// ─── misc helpers ──────────────────────────────────────────────────────────
-
-/// Build a masked WebSocket text frame (RFC 6455 §5.2). Test-only; only
-/// supports payloads < 126 bytes.
-fn ws_masked_text_frame(payload: &[u8]) -> Vec<u8> {
-    let mask: [u8; 4] = [0x37, 0xfa, 0x21, 0x3d];
-    assert!(payload.len() < 126, "extend for larger payloads if needed");
-    let mut frame = Vec::with_capacity(2 + 4 + payload.len());
-    frame.push(0x81); // FIN=1, opcode=text(1)
-    frame.push(0x80 | payload.len() as u8); // MASK=1
-    frame.extend_from_slice(&mask);
-    frame.extend(payload.iter().enumerate().map(|(i, &b)| b ^ mask[i % 4]));
-    frame
-}
-
-/// Give the account its passphrase door, as the web app does right after
-/// signup. Note writes are refused without one.
-async fn add_door(app: &axum::Router, token: &str) {
-    let req = authed(
-        req_json(
-            Method::PUT,
-            "/api/v1/account/key-wraps/passphrase",
-            json!({
-                "wrapped_key": "dGVzdC13cmFw",
-                "kdf_params": {
-                    "algorithm": "argon2id",
-                    "v": 19, "t": 2, "m": 19456, "p": 1,
-                    "salt": "AAAAAAAAAAAAAAAAAAAAAA=="
-                }
-            }),
-        ),
-        token,
-    );
-    let res = app.clone().oneshot(req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::NO_CONTENT);
-}
-
 /// Accepting an edit and undoing it both move the note's head, so both tell
 /// other tabs with `note.updated`, and the notes list names the head they
 /// moved it to: a client that cached the old body must not keep showing it.
 #[tokio::test]
 async fn accept_and_undo_announce_the_moved_head() {
     let app = TestApp::new().await;
-    let (account_id, token) = app.signup().await;
-    let note = app.create_note(&token).await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
+    let note = create_note(&app.router, &token).await;
     let note_id = note["note_id"].as_str().unwrap().to_string();
     app.insert_pairing("pair_hd", &account_id).await;
     app.insert_proposal(
@@ -1940,9 +1312,11 @@ async fn accept_and_undo_announce_the_moved_head() {
 
     let head = |router: axum::Router, token: String, note_id: String| async move {
         let res = router
-            .oneshot(authed(
-                req_empty(Method::GET, "/api/v1/account/notes"),
-                &token,
+            .oneshot(request(
+                Method::GET,
+                "/api/v1/account/notes",
+                Auth::Session(&token),
+                None,
             ))
             .await
             .unwrap();
@@ -1961,19 +1335,17 @@ async fn accept_and_undo_announce_the_moved_head() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_json(
-                Method::POST,
-                "/api/v1/proposals/prop_hd/accept",
-                json!({
-                    "materialized_snapshot": {
-                        "snapshot_id": "snap_accepted",
-                        "payload": "bmV3",
-                        "seal_key": 0
-                    }
-                }),
-            ),
-            &token,
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/proposals/prop_hd/accept",
+            Auth::Session(&token),
+            Some(json!({
+                "materialized_snapshot": {
+                    "snapshot_id": "snap_accepted",
+                    "payload": "bmV3",
+                    "seal_key": 0
+                }
+            })),
         ))
         .await
         .unwrap();
@@ -1986,9 +1358,11 @@ async fn accept_and_undo_announce_the_moved_head() {
     let res = app
         .router
         .clone()
-        .oneshot(authed(
-            req_empty(Method::POST, "/api/v1/proposals/prop_hd/undo"),
-            &token,
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/proposals/prop_hd/undo",
+            Auth::Session(&token),
+            None,
         ))
         .await
         .unwrap();

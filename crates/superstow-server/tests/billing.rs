@@ -1,22 +1,21 @@
 //! Plans, the Dodo Payments webhook, limits, and closing an account.
 
+mod common;
+
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
 use axum::{
     body::Body,
     extract::ConnectInfo,
-    http::{header, Method, Request, StatusCode},
+    http::{Method, Request, StatusCode},
 };
-use http_body_util::BodyExt;
+use common::*;
 use serde_json::{json, Value};
 use superstow_db::pool::test_pool;
 use superstow_server::billing::{now_secs, sign_webhook, DodoConfig};
 use superstow_server::{build_router, AppState};
 use tower::ServiceExt;
-
-const FAKE_HASH: &str = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
 // Not a real key: the base64 of "test-only-signing-key", split so secret
 // scanners do not read the literal as a leaked webhook secret.
 const SECRET: &str = concat!("whsec_", "dGVzdC1vbmx5LXNpZ25pbmcta2V5");
@@ -65,53 +64,6 @@ fn app_with_billing(db: superstow_db::DbPool, api_base: &str) -> axum::Router {
     build_router(state)
 }
 
-async fn send(
-    app: &axum::Router,
-    method: Method,
-    uri: &str,
-    token: Option<&str>,
-    body: Option<Value>,
-) -> (StatusCode, Value) {
-    let mut req = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header(header::CONTENT_TYPE, "application/json");
-    if let Some(t) = token {
-        req = req.header(header::AUTHORIZATION, format!("Bearer {t}"));
-    }
-    let mut req = req
-        .body(body.map_or_else(Body::empty, |b| Body::from(b.to_string())))
-        .unwrap();
-    req.extensions_mut().insert(ConnectInfo(SocketAddr::new(
-        IpAddr::V4(Ipv4Addr::LOCALHOST),
-        9,
-    )));
-    let res = app.clone().oneshot(req).await.unwrap();
-    let status = res.status();
-    let bytes = res.into_body().collect().await.unwrap().to_bytes();
-    (
-        status,
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-    )
-}
-
-async fn signup(app: &axum::Router) -> (String, String) {
-    let (_, body) = send(
-        app,
-        Method::POST,
-        "/api/v1/auth/signup",
-        None,
-        Some(json!({ "passphrase_hash": FAKE_HASH, "kdf_params": {
-            "algorithm": "argon2id", "v": 19, "t": 2, "m": 19456, "p": 1,
-            "salt": "AAAAAAAAAAAAAAAAAAAAAA==" } })),
-    )
-    .await;
-    (
-        body["bearer_token"].as_str().unwrap().to_string(),
-        body["account"]["account_id"].as_str().unwrap().to_string(),
-    )
-}
-
 async fn webhook(app: &axum::Router, id: &str, event: Value, signed: bool) -> StatusCode {
     let body = event.to_string();
     let ts = now_secs().to_string();
@@ -128,10 +80,7 @@ async fn webhook(app: &axum::Router, id: &str, event: Value, signed: bool) -> St
         .header("webhook-signature", sig)
         .body(Body::from(body))
         .unwrap();
-    req.extensions_mut().insert(ConnectInfo(SocketAddr::new(
-        IpAddr::V4(Ipv4Addr::LOCALHOST),
-        9,
-    )));
+    req.extensions_mut().insert(ConnectInfo(client_addr()));
     app.clone().oneshot(req).await.unwrap().status()
 }
 
@@ -160,8 +109,18 @@ fn refunded(payment_id: &str) -> Value {
 async fn a_paid_order_extends_time_once_and_a_refund_takes_it_back() {
     let (dodo, payments) = fake_dodo().await;
     let app = app_with_billing(test_pool().await, &dodo);
-    let (token, account) = signup(&app).await;
-    let (_, before) = send(&app, Method::GET, "/api/v1/billing", Some(&token), None).await;
+    let Signup {
+        session: token,
+        account,
+    } = signup(&app).await;
+    let (_, before) = send(
+        &app,
+        Method::GET,
+        "/api/v1/billing",
+        Auth::Session(&token),
+        None,
+    )
+    .await;
     assert_eq!(before["plan"], json!("free"));
     assert_eq!(before["enabled"], json!(true));
     assert_eq!(before["bridge_limit"], json!(1));
@@ -176,7 +135,14 @@ async fn a_paid_order_extends_time_once_and_a_refund_takes_it_back() {
         webhook(&app, "msg_1", paid("pay_1", &account, "pdt_3m", 3), true).await,
         StatusCode::OK
     );
-    let (_, after) = send(&app, Method::GET, "/api/v1/billing", Some(&token), None).await;
+    let (_, after) = send(
+        &app,
+        Method::GET,
+        "/api/v1/billing",
+        Auth::Session(&token),
+        None,
+    )
+    .await;
     assert_eq!(after["plan"], json!("paid"));
     assert_eq!(after["bridge_limit"], Value::Null);
     assert_eq!(after["payments"][0]["currency"], json!("usd"));
@@ -185,7 +151,14 @@ async fn a_paid_order_extends_time_once_and_a_refund_takes_it_back() {
     // The same delivery again, or the same payment in another delivery: once.
     webhook(&app, "msg_1", paid("pay_1", &account, "pdt_3m", 3), true).await;
     webhook(&app, "msg_2", paid("pay_1", &account, "pdt_3m", 3), true).await;
-    let (_, again) = send(&app, Method::GET, "/api/v1/billing", Some(&token), None).await;
+    let (_, again) = send(
+        &app,
+        Method::GET,
+        "/api/v1/billing",
+        Auth::Session(&token),
+        None,
+    )
+    .await;
     assert_eq!(again["paid_through_at"].as_str().unwrap(), through);
     assert_eq!(again["payments"].as_array().unwrap().len(), 1);
 
@@ -194,7 +167,14 @@ async fn a_paid_order_extends_time_once_and_a_refund_takes_it_back() {
         webhook(&app, "msg_3", paid("pay_2", &account, "pdt_1m", 12), true).await,
         StatusCode::ACCEPTED
     );
-    let (_, same) = send(&app, Method::GET, "/api/v1/billing", Some(&token), None).await;
+    let (_, same) = send(
+        &app,
+        Method::GET,
+        "/api/v1/billing",
+        Auth::Session(&token),
+        None,
+    )
+    .await;
     assert_eq!(same["paid_through_at"].as_str().unwrap(), through);
 
     // A partial refund changes nothing.
@@ -204,7 +184,14 @@ async fn a_paid_order_extends_time_once_and_a_refund_takes_it_back() {
         webhook(&app, "msg_4", partial, true).await,
         StatusCode::ACCEPTED
     );
-    let (_, same) = send(&app, Method::GET, "/api/v1/billing", Some(&token), None).await;
+    let (_, same) = send(
+        &app,
+        Method::GET,
+        "/api/v1/billing",
+        Auth::Session(&token),
+        None,
+    )
+    .await;
     assert_eq!(same["plan"], json!("paid"));
 
     // A full refund, while Dodo cannot be asked about the payment: 502, so
@@ -218,7 +205,14 @@ async fn a_paid_order_extends_time_once_and_a_refund_takes_it_back() {
         webhook(&app, "msg_5", refunded("pay_1"), true).await,
         StatusCode::OK
     );
-    let (_, refunded) = send(&app, Method::GET, "/api/v1/billing", Some(&token), None).await;
+    let (_, refunded) = send(
+        &app,
+        Method::GET,
+        "/api/v1/billing",
+        Auth::Session(&token),
+        None,
+    )
+    .await;
     assert_eq!(refunded["plan"], json!("free"));
     assert_eq!(refunded["payments"][0]["status"], json!("refunded"));
 }
@@ -229,7 +223,10 @@ async fn a_paid_order_extends_time_once_and_a_refund_takes_it_back() {
 async fn a_refund_that_arrives_first_cancels_the_payment_after_it() {
     let (dodo, payments) = fake_dodo().await;
     let app = app_with_billing(test_pool().await, &dodo);
-    let (token, account) = signup(&app).await;
+    let Signup {
+        session: token,
+        account,
+    } = signup(&app).await;
     put(&payments, payment("pay_r", &account, "pdt_1m", 1));
     assert_eq!(
         webhook(&app, "msg_r1", refunded("pay_r"), true).await,
@@ -239,15 +236,29 @@ async fn a_refund_that_arrives_first_cancels_the_payment_after_it() {
         webhook(&app, "msg_r2", paid("pay_r", &account, "pdt_1m", 1), true).await,
         StatusCode::OK
     );
-    let (_, summary) = send(&app, Method::GET, "/api/v1/billing", Some(&token), None).await;
+    let (_, summary) = send(
+        &app,
+        Method::GET,
+        "/api/v1/billing",
+        Auth::Session(&token),
+        None,
+    )
+    .await;
     assert_eq!(summary["plan"], json!("free"));
 }
 
 #[tokio::test]
 async fn without_payment_settings_the_server_takes_no_payments() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (token, _) = signup(&app).await;
-    let (_, summary) = send(&app, Method::GET, "/api/v1/billing", Some(&token), None).await;
+    let app = test_app().await;
+    let Signup { session: token, .. } = signup(&app).await;
+    let (_, summary) = send(
+        &app,
+        Method::GET,
+        "/api/v1/billing",
+        Auth::Session(&token),
+        None,
+    )
+    .await;
     assert_eq!(summary["enabled"], json!(false));
     // A server without plans limits nobody.
     assert_eq!(summary["storage_limit"], Value::Null);
@@ -256,7 +267,7 @@ async fn without_payment_settings_the_server_takes_no_payments() {
         &app,
         Method::POST,
         "/api/v1/billing/checkout",
-        Some(&token),
+        Auth::Session(&token),
         Some(json!({ "months": 1 })),
     )
     .await;
@@ -265,7 +276,7 @@ async fn without_payment_settings_the_server_takes_no_payments() {
         &app,
         Method::POST,
         "/api/v1/billing/checkout",
-        Some(&token),
+        Auth::Session(&token),
         Some(json!({ "months": 2 })),
     )
     .await;
@@ -276,18 +287,30 @@ async fn without_payment_settings_the_server_takes_no_payments() {
 async fn closing_an_account_needs_the_passphrase_and_removes_everything() {
     let db = test_pool().await;
     let app = app_with_billing(db.clone(), "http://127.0.0.1:9");
-    let (token, account) = signup(&app).await;
+    let Signup {
+        session: token,
+        account,
+    } = signup(&app).await;
     webhook(&app, "msg_9", paid("pay_9", &account, "pdt_1m", 1), true).await;
 
-    let (status, _) = send(&app, Method::DELETE, "/api/v1/account", Some(&token),
-        Some(json!({ "passphrase_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" }))).await;
+    let wrong = json!({
+        "passphrase_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    });
+    let (status, _) = send(
+        &app,
+        Method::DELETE,
+        "/api/v1/account",
+        Auth::Session(&token),
+        Some(wrong),
+    )
+    .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     let (status, _) = send(
         &app,
         Method::DELETE,
         "/api/v1/account",
-        Some(&token),
+        Auth::Session(&token),
         Some(json!({ "passphrase_hash": FAKE_HASH })),
     )
     .await;
@@ -308,6 +331,13 @@ async fn closing_an_account_needs_the_passphrase_and_removes_everything() {
         .unwrap();
         assert_eq!(n, 0, "{table} still holds rows for the account");
     }
-    let (status, _) = send(&app, Method::GET, "/api/v1/billing", Some(&token), None).await;
+    let (status, _) = send(
+        &app,
+        Method::GET,
+        "/api/v1/billing",
+        Auth::Session(&token),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
