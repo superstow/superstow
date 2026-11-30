@@ -1,5 +1,5 @@
 import { createSignal, onCleanup } from "solid-js";
-import { ApiErrorResponse } from "@/lib/api/errors";
+import { errorText } from "@/lib/api/errors";
 
 /** How long a first click stays armed before it quietly disarms. */
 export const ARMED_TIMEOUT_MS = 5000;
@@ -33,7 +33,7 @@ export function createArmedAction(action: (id: string) => Promise<void>, failure
     try {
       await action(id);
     } catch (err) {
-      setError(err instanceof ApiErrorResponse || err instanceof Error ? err.message : failure);
+      setError(errorText(err, failure));
     } finally {
       setPendingId(null);
     }

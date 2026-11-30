@@ -1,5 +1,6 @@
 import { createEffect, createSignal, createUniqueId, on, onCleanup, Show } from "solid-js";
 import { createLinkSuggest, type LinkSuggestSource } from "@/components/notes/LinkSuggest";
+import { errorText } from "@/lib/api/errors";
 import type { Frontmatter } from "@/lib/api/types";
 import { frontmatterToYaml, parseFrontmatterYaml } from "@/lib/notes/frontmatter-yaml";
 import { openLinkAt, yamlLinkEdit } from "@/lib/notes/link-suggest";
@@ -58,7 +59,7 @@ export function FrontmatterYamlField(props: {
       saving.catch((e: unknown) => {
         // The store has reverted by now; put the person's text back with why.
         setDraft(text);
-        setError(`Couldn't save: ${e instanceof Error ? e.message : "the server refused it."}`);
+        setError(`Couldn't save: ${errorText(e, "the server refused it.")}`);
       });
     }
   }

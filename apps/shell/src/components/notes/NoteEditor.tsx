@@ -7,6 +7,7 @@ import { DocumentScroll } from "@/components/notes/DocumentScroll";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { type SaveState, SaveStatus } from "@/components/primitives/SaveStatus";
+import { apiDetail, isConflict } from "@/lib/api/errors";
 import type { NoteStructure } from "@/lib/api/types";
 import { loadMarkdown, type SourceMap, spliceMarkdown } from "@/lib/editor/splice";
 import { createEditor, type EditorHandle } from "@/lib/editor/view";
@@ -220,9 +221,8 @@ export function NoteEditor(props: Props) {
     } catch (err) {
       let head: Promise<DecryptedSnapshot> | null = null;
       if (
-        err instanceof ApiErrorResponse &&
-        err.code === "conflict" &&
-        err.details?.sharing_changed !== true &&
+        isConflict(err) &&
+        apiDetail(err, "sharing_changed") !== true &&
         lostSave?.base === baseSnapshotId
       ) {
         // Try again after a stall: the stalled save may have landed after all,
@@ -250,8 +250,8 @@ export function NoteEditor(props: Props) {
         });
         return false;
       }
-      if (err instanceof ApiErrorResponse && err.code === "conflict") {
-        const sharing = err.details?.sharing_changed === true;
+      if (isConflict(err)) {
+        const sharing = apiDetail(err, "sharing_changed") === true;
         conflictHead = sharing ? null : (head ?? readTheirs());
         setCardNote(sharing ? "sharing" : null);
         setState("conflict");

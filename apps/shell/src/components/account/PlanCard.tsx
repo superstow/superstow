@@ -2,6 +2,7 @@ import { createResource, createSignal, For, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/primitives/Modal";
 import { UsageMeter } from "@/components/primitives/UsageMeter";
+import { errorText } from "@/lib/api/errors";
 import {
   DURATIONS,
   durationLabel,
@@ -131,7 +132,7 @@ function AddTimeDialog(props: {
       }
       window.location.assign(url);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't start the payment.");
+      setError(errorText(err, "Couldn't start the payment."));
       setBusy(false);
     }
   }
