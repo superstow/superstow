@@ -4,7 +4,13 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { decodeMeta, encodeMeta, type NoteMeta } from "@/lib/notes/sealed-meta";
+import {
+  checkMeta,
+  decodeMeta,
+  encodeMeta,
+  MetaError,
+  type NoteMeta,
+} from "@/lib/notes/sealed-meta";
 
 const encode = (record: Record<string, unknown>) =>
   new TextEncoder().encode(JSON.stringify(record));
@@ -42,5 +48,23 @@ describe("sealed note metadata: the import marker", () => {
       ),
     );
     expect(plain.v).toBe(1);
+  });
+});
+
+describe("sealed note metadata: a path with a C1 control", () => {
+  const meta = (path: string): NoteMeta => ({ path, frontmatter: {}, structure: null });
+
+  it("is refused for a note that does not have one yet", () => {
+    expect(() => checkMeta(meta("work/a\u0085"))).toThrow(MetaError);
+    expect(() => checkMeta(meta("work/a\u0085"), "work/a")).toThrow(MetaError);
+  });
+
+  it("is kept by a note that already has one, through a re-seal or a folder move", () => {
+    expect(decodeMeta(encodeMeta(meta("work/a\u0085"), "work/a\u0085")).path).toBe("work/a\u0085");
+    expect(() => checkMeta(meta("team/a\u0085"), "work/a\u0085")).not.toThrow();
+  });
+
+  it("does not let other control characters through for such a note", () => {
+    expect(() => checkMeta(meta("work/a\u0085\u0001"), "work/a\u0085")).toThrow(MetaError);
   });
 });

@@ -746,8 +746,14 @@ export function createSealedVault({
 
   /* ─────────────────────────── sealing ─────────────────────────── */
 
-  function sealMeta(noteId: string, meta: NoteMeta, sealKey: number): string {
-    return encryptEnvelope(encodeMeta(meta), keyFor(sealKey), adForNoteMeta(noteId));
+  /** `heldPath`: the path the row holds now, for a note that has one (see `checkMeta`). */
+  function sealMeta(
+    noteId: string,
+    meta: NoteMeta,
+    sealKey: number,
+    heldPath?: string | null,
+  ): string {
+    return encryptEnvelope(encodeMeta(meta, heldPath), keyFor(sealKey), adForNoteMeta(noteId));
   }
 
   /** Sealed for the version this write makes, which the server will give it. */
@@ -1588,7 +1594,7 @@ export function createSealedVault({
       changes.push({
         note_id: id,
         expected_version,
-        ...(meta && under ? { meta: sealMeta(id, meta, under.key) } : {}),
+        ...(meta && under ? { meta: sealMeta(id, meta, under.key, current.meta.path) } : {}),
         ...(levels.has(id)
           ? { access: levels.get(id), ...(held.has(id) ? { level_confirmed: false } : {}) }
           : {}),

@@ -679,6 +679,72 @@ describe("the seal gate, on the fake server", () => {
     expect(server.notes.get(note.note_id)?.snapshot.seal_key).toBe(0);
   });
 
+  describe("a note whose path already holds a C1 control", () => {
+    // Allowed by the browser before both sides refused C1, so a live note can hold one.
+    const C1_PATH = "work/a\u0085";
+
+    async function heldWithC1(): Promise<string> {
+      const note = await transport.notes.createNote({ body: "x", path: "work/a" });
+      const row = server.notes.get(note.note_id);
+      if (!row) throw new Error("note missing");
+      const key = await contentKey();
+      row.meta = encryptEnvelope(
+        encodeMeta({ path: C1_PATH, frontmatter: {}, structure: null }, C1_PATH),
+        key,
+        adForNoteMeta(note.note_id),
+      );
+      row.meta_version += 1;
+      key.fill(0);
+      const listed = (await transport.notes.list()).find((n) => n.note_id === note.note_id);
+      expect(listed?.path).toBe(C1_PATH);
+      return note.note_id;
+    }
+
+    async function pathOn(id: string): Promise<string | null> {
+      const row = server.notes.get(id);
+      if (!row?.meta) throw new Error("note missing");
+      const key = await contentKey();
+      const sealKey = row.seal_key ?? 0;
+      const opened = decryptEnvelope(
+        row.meta,
+        sealKey === 0 ? key : sharedKeyFor(key, sealKey),
+        adForNoteMeta(id),
+      );
+      key.fill(0);
+      return (JSON.parse(new TextDecoder().decode(opened)) as { path: string | null }).path;
+    }
+
+    it("is re-sealed when its folder is shared and when the key rotates", async () => {
+      const id = await heldWithC1();
+      await transport.folders.settings.set("work", "shared");
+      expect(server.notes.get(id)?.seal_key).toBe(1);
+      await approve(0x91, "breq_c1_a");
+      const victim = await approve(0x92, "breq_c1_b");
+
+      await transport.bridges.revoke(victim.bridge_id);
+
+      expect(server.sharedKeyVersion()).toBe(2);
+      expect(server.notes.get(id)?.seal_key).toBe(2);
+      expect(await pathOn(id)).toBe(C1_PATH);
+    });
+
+    it("moves with its folder", async () => {
+      const id = await heldWithC1();
+
+      await transport.folders.dirs.move("work", "team");
+
+      expect(await pathOn(id)).toBe("team/a\u0085");
+    });
+
+    it("cannot be renamed to another path that adds one", async () => {
+      const note = await transport.notes.createNote({ body: "x", path: "work/b" });
+
+      await expect(
+        transport.notes.updateMetadata(note.note_id, { path: "work/b\u0085" }),
+      ).rejects.toThrow(/control characters/);
+    });
+  });
+
   it("75: a create the server refuses because a rotation is owed rotates, then lands", async () => {
     await transport.notes.createNote({ body: "x", path: "work/a" });
     await transport.folders.settings.set("work", "shared");
