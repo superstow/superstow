@@ -344,6 +344,30 @@ export function resolveLink(
   return best;
 }
 
+/** What a link's inner text names: a heading in the note it is written in, a
+ *  note (at a heading or not), or a note that is not there. */
+export type InnerTarget =
+  | { readonly kind: "here"; readonly heading: string }
+  | { readonly kind: "note"; readonly note: LinkNote; readonly heading: string | null }
+  | { readonly kind: "missing"; readonly link: Link };
+
+/**
+ * What the text between a link's brackets names, seen from a note at
+ * `fromPath` (null: unfiled). Null when it is no link at all.
+ */
+export function resolveInner(
+  inner: string,
+  fromPath: string | null,
+  index: LinkIndex,
+): InnerTarget | null {
+  const own = sameNoteHeading(inner);
+  if (own !== null) return { kind: "here", heading: own };
+  const link = parseInner(inner);
+  if (!link) return null;
+  const note = resolveLink(link.target, fromPath, index);
+  return note ? { kind: "note", note, heading: link.heading } : { kind: "missing", link };
+}
+
 /** The notes a cleaned, lower-cased target could name. */
 function candidatesFor(key: string, index: LinkIndex): ReadonlyArray<LinkNote> | undefined {
   if (!key.startsWith("/")) return (key.includes("/") ? index.byPath : index.byName).get(key);
