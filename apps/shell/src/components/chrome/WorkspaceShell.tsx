@@ -5,7 +5,7 @@ import { CommandPalette } from "@/components/chrome/CommandPalette";
 import { TopBar } from "@/components/chrome/TopBar";
 import { type ExplorerActions, WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
 import { unlockUrlReturningTo } from "@/lib/auth/return-to";
-import { isDialogOpen } from "@/lib/keyboard/registry";
+import { isDialogOpen, matchesCombo } from "@/lib/keyboard/registry";
 import { applyInfoPanelOpen, applySidebarCollapsed, getUiPrefs } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 import { NARROW_QUERY } from "@/lib/ui/workspace-layout";
@@ -187,7 +187,7 @@ export function WorkspaceShell(props: Props) {
       }
       // Mod+K opens the palette from anywhere, the editor included, and
       // closes it again.
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
+      if (matchesCombo("Mod+k", e)) {
         if (isDialogOpen() && !palette()) return;
         e.preventDefault();
         if (palette()) closePalette();
