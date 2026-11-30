@@ -493,6 +493,62 @@ async fn accept_rejects_oversized_materialized_snapshot() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
+/// Each edited op is held to the note body limit, as a note save's ops are, so
+/// an op past it is refused with a reason naming the op and the limit. The
+/// proposal stays pending: a second accept with an op at the limit succeeds.
+#[tokio::test]
+async fn accept_rejects_an_oversized_edited_op() {
+    let app = TestApp::new().await;
+    let Signup {
+        account: account_id,
+        session: token,
+    } = app.signup().await;
+    let note = create_note(&app.router, &token).await;
+    app.insert_pairing("pair_op", &account_id).await;
+    app.insert_edit_proposal("prop_op", &account_id, "pair_op", &note)
+        .await;
+    let limit = superstow_engine::sealed::MAX_SNAPSHOT_BYTES;
+    let op = |payload: String| {
+        json!({
+            "kind": "replace_body",
+            "payload_ciphertext": payload,
+            "nonce": "",
+            "associated_data": ""
+        })
+    };
+    let (status, body) = send(
+        &app.router,
+        Method::POST,
+        "/api/v1/proposals/prop_op/accept",
+        Auth::Session(&token),
+        Some(json!({
+            "edited_ops": [op("bmV3".into()), op("A".repeat(limit + 1))],
+            "materialized_snapshot": { "snapshot_id": "snap_op", "payload": "bmV3" }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid_input");
+    let message = body["message"].as_str().unwrap();
+    assert!(
+        message.contains("edited_ops[1]") && message.contains(&limit.to_string()),
+        "{message}"
+    );
+
+    let (status, _) = send(
+        &app.router,
+        Method::POST,
+        "/api/v1/proposals/prop_op/accept",
+        Auth::Session(&token),
+        Some(json!({
+            "edited_ops": [op("A".repeat(limit))],
+            "materialized_snapshot": { "snapshot_id": "snap_op", "payload": "bmV3" }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
 /// The accepted head's id is held to the same client id rule as a note
 /// save's snapshot id, so one with a path separator or past 64 characters is
 /// refused.

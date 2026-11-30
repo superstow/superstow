@@ -594,6 +594,93 @@ async fn a_large_note_can_be_created_and_saved() {
     assert_eq!(status, StatusCode::OK);
 }
 
+/// Each op a note save or create carries is held to the note body limit, as an
+/// accepted edit's ops are, so one past it is refused with a reason naming the
+/// op and the limit. An op at the limit is saved.
+#[tokio::test]
+async fn a_note_op_over_the_body_limit_is_refused() {
+    let app = test_app().await;
+    let token = signup_with_door(&app).await.session;
+    let limit = superstow_engine::sealed::MAX_SNAPSHOT_BYTES;
+    let op = |payload: String| {
+        json!({
+            "kind": "paragraph.replace",
+            "payload_ciphertext": payload,
+            "nonce": "",
+            "associated_data": ""
+        })
+    };
+    let refused_for = |body: &Value, field: &str| {
+        assert_eq!(body["code"], json!("invalid_input"));
+        let message = body["message"].as_str().unwrap();
+        assert!(
+            message.contains(field) && message.contains(&limit.to_string()),
+            "{message}"
+        );
+    };
+
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/notes",
+        Auth::Session(&token),
+        Some(json!({
+            "initial_snapshot": {
+                "payload": "Ym9keQ==", "nonce": "", "associated_data": "", "op_count": 0
+            },
+            "initial_ops": [op("A".repeat(limit + 1))]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    refused_for(&body, "initial_ops[0]");
+
+    let note = create_note(&app, &token).await;
+    let note_id = note["note_id"].as_str().unwrap();
+    let head = send(
+        &app,
+        Method::GET,
+        &format!("/api/v1/notes/{note_id}"),
+        Auth::Session(&token),
+        None,
+    )
+    .await
+    .1;
+    let save = |snapshot_id: &str, ops: Value| {
+        json!({
+            "previous_snapshot_id": head["snapshot_id"],
+            "snapshot": {
+                "snapshot_id": snapshot_id,
+                "payload": "Ym9keQ==", "nonce": "", "associated_data": "", "op_count": 2
+            },
+            "ops": ops
+        })
+    };
+    let (status, body) = send(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/notes/{note_id}"),
+        Auth::Session(&token),
+        Some(save(
+            "snap_op0001",
+            json!([op("b3AxCg==".into()), op("A".repeat(limit + 1))]),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    refused_for(&body, "ops[1]");
+
+    let (status, _) = send(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/notes/{note_id}"),
+        Auth::Session(&token),
+        Some(save("snap_op0001", json!([op("A".repeat(limit))]))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
 /// A request far past what one note can hold is refused for its size before
 /// it is read, with a 413 the app can name.
 #[tokio::test]
