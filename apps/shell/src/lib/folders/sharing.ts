@@ -9,6 +9,7 @@
  */
 
 import type { Access, FolderSetting, RuleKind } from "@/lib/api/types";
+import { isInSubtree } from "@/lib/notes/paths";
 
 /**
  * One rule. `kind` decides reach: a folder rule covers its subtree, a file
@@ -25,14 +26,9 @@ export function rulesFrom(settings: ReadonlyArray<FolderSetting>): ReadonlyArray
   return settings.map((s) => ({ folderPath: s.folder_path, access: s.access, kind: s.kind }));
 }
 
-/** Whether `folder` is `path` itself or one of its ancestors. */
-function covers(folder: string, path: string): boolean {
-  return path === folder || path.startsWith(`${folder}/`);
-}
-
 /** Whether a rule reaches `path` at all. A file rule reaches only itself. */
 function ruleCovers(rule: AccessRule, path: string): boolean {
-  return rule.kind === "file" ? path === rule.folderPath : covers(rule.folderPath, path);
+  return rule.kind === "file" ? path === rule.folderPath : isInSubtree(rule.folderPath, path);
 }
 
 /**

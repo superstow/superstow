@@ -23,6 +23,12 @@ export function displayNameFromPath(path: string | null): string | null {
   return tail ?? null;
 }
 
+/** A folder's name as a person reads it: its last segment, or the path as
+ *  given when it has none to show. */
+export function folderLabel(path: string): string {
+  return displayNameFromPath(path) ?? path;
+}
+
 export function noteDisplayName(
   meta: Pick<NoteMetadata, "path" | "note_id" | "unfiled_name">,
 ): string {

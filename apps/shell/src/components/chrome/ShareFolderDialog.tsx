@@ -1,5 +1,6 @@
 import { Button } from "@/components/primitives/Button";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/primitives/Modal";
+import { leafName } from "@/lib/notes/paths";
 
 type Props = {
   /** Full path of the folder about to be shared. */
@@ -31,7 +32,7 @@ type Props = {
  * that quietly becomes false the day that feature ships.
  */
 export function ShareFolderDialog(props: Props) {
-  const folderName = () => props.folderPath.split("/").pop() ?? props.folderPath;
+  const folderName = () => leafName(props.folderPath);
   return (
     <Modal open onClose={props.onCancel} labelledBy="share-folder-title">
       <ModalHeader id="share-folder-title">

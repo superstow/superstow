@@ -15,7 +15,7 @@ import type { NoteMetadata } from "@/lib/api/types";
 import { displayCombo } from "@/lib/keyboard/registry";
 import { createEmptyNote } from "@/lib/notes/create-note";
 import { noteDisplayName } from "@/lib/notes/display-name";
-import { isUnderPath } from "@/lib/notes/paths";
+import { isUnderPath, parentFolder } from "@/lib/notes/paths";
 import { createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
 import { applyTheme, getOpenTabs } from "@/lib/theme";
 import { transport } from "@/lib/transport";
@@ -40,12 +40,8 @@ type Option =
 const NOTE_ROUTE = /^\/notes\/([^/?#]+)/;
 const MAX_NOTES = 20;
 
-/** The folder a path sits in, or null at the top level. */
-function folderOf(path: string | null): string | null {
-  if (!path) return null;
-  const i = path.lastIndexOf("/");
-  return i > 0 ? path.slice(0, i) : null;
-}
+/** The folder a path sits in, or null at the top level (a leading "/" too). */
+const folderOf = (path: string | null): string | null => parentFolder(path) || null;
 
 /** How well a name answers the query: 3 exact, 2 starts with it, 1 has it. */
 function matchScore(name: string, query: string): number {

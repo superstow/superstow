@@ -80,16 +80,17 @@ export function rewriteDescendantPath(
 }
 
 /**
- * Self-subtree guard for folder drag: true when the drop target
- * `maybeAncestor` is the source folder itself or one of its descendants —
- * i.e. the move would drop `folderPath` into its own subtree, which creates
- * a cycle and loops the prefix rewrite. Such a move is rejected. Root
- * (`null`) is never inside any folder's subtree, so dropping onto root
- * always passes.
+ * Whether `path` is the folder `folderPath` itself or lies below it. Root
+ * (`null`) is inside no folder. Unlike `isUnderPath`, an empty `path` is inside
+ * an empty `folderPath`, as the bridge's copy of the access rules has it.
+ *
+ * Folder drag uses it as the self-subtree guard: dropping `folderPath` onto
+ * itself or one of its descendants would create a cycle and loop the prefix
+ * rewrite, so such a move is rejected, and dropping onto root always passes.
  */
-export function isInSubtree(folderPath: string, maybeAncestor: string | null): boolean {
-  if (maybeAncestor === null) return false;
-  return maybeAncestor === folderPath || isUnderPath(maybeAncestor, folderPath);
+export function isInSubtree(folderPath: string, path: string | null): boolean {
+  if (path === null) return false;
+  return path === folderPath || isUnderPath(path, folderPath);
 }
 
 /**

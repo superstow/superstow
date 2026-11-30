@@ -1,6 +1,7 @@
 import { For, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/primitives/Modal";
+import { leafName } from "@/lib/notes/paths";
 import type { TreeLeaf } from "@/lib/notes/tree";
 
 type Props = {
@@ -20,7 +21,7 @@ type Props = {
  * marker and all notes under its path prefix are soft-deleted together.
  */
 export function DeleteFolderDialog(props: Props) {
-  const folderName = () => props.folderPath.split("/").pop() ?? props.folderPath;
+  const folderName = () => leafName(props.folderPath);
   return (
     <Modal open onClose={props.onCancel} labelledBy="delete-folder-title">
       <ModalHeader id="delete-folder-title">Delete folder “{folderName()}”?</ModalHeader>

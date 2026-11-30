@@ -39,6 +39,7 @@ import {
   readImportArchive,
   readPickedFolder,
 } from "@/lib/notes/markdown-import-files";
+import { parentFolder } from "@/lib/notes/paths";
 import { transport } from "@/lib/transport";
 import { createCopy } from "@/lib/ui/copy";
 import { SettingMessage, SettingsCard } from "./SettingsCard";
@@ -430,8 +431,8 @@ function PreviewState(props: {
   const folders = createMemo(() => {
     const set = new Set<string>();
     for (const n of props.plan.notes) {
-      const slash = n.path.lastIndexOf("/");
-      if (slash > 0) set.add(n.path.slice(0, slash));
+      const parent = parentFolder(n.path);
+      if (parent) set.add(parent);
     }
     return set.size;
   });

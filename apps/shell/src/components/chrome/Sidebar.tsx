@@ -54,7 +54,7 @@ import {
 } from "@/lib/folders/sharing";
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { createEmptyNote } from "@/lib/notes/create-note";
-import { displayNameFromPath, noteDisplayName } from "@/lib/notes/display-name";
+import { displayNameFromPath, folderLabel, noteDisplayName } from "@/lib/notes/display-name";
 import { nameRefusal, noteAlreadyThere, takenPath } from "@/lib/notes/links";
 import {
   copyPath,
@@ -224,7 +224,7 @@ export function Sidebar(props: Props) {
     return accessMarkFor(
       accessStateOf(key, rules, kind),
       () => parentLevelOf(key, rules, kind),
-      (from) => displayNameFromPath(from) ?? from,
+      folderLabel,
     );
   };
   // Feed the builder live notes AND trashed notes: it routes deleted_at rows
@@ -359,7 +359,7 @@ export function Sidebar(props: Props) {
   const resolvedBookmarks = createMemo<ReadonlyArray<ResolvedBookmark>>(() =>
     bookmarks().flatMap((bookmark): ResolvedBookmark[] => {
       if (bookmark.kind === "folder") {
-        const label = displayNameFromPath(bookmark.folderPath) ?? bookmark.folderPath;
+        const label = folderLabel(bookmark.folderPath);
         return [{ bookmark, label }];
       }
       const note = notesById().get(bookmark.noteId);
@@ -377,8 +377,7 @@ export function Sidebar(props: Props) {
     // row it names is actually on screen.
     setOpenFolders((prev) => {
       const next = new Set<string>(prev);
-      const parts = bookmark.folderPath.split("/");
-      for (let i = 1; i <= parts.length; i++) next.add(parts.slice(0, i).join("/"));
+      for (const folder of withAncestors([bookmark.folderPath])) next.add(folder);
       applyExpandedFolders(next);
       return next;
     });
@@ -770,7 +769,7 @@ export function Sidebar(props: Props) {
       message: moveNotice(
         effect,
         displayNameFromPath(path) ?? path,
-        dest === null ? null : (displayNameFromPath(dest) ?? dest),
+        dest === null ? null : folderLabel(dest),
       ),
       durationMs: 8000,
     });
@@ -1071,7 +1070,7 @@ export function Sidebar(props: Props) {
               displayNameFromPath(only.folder_path) ?? only.folder_path,
               displayNameFromPath(parentFolder(only.folder_path)),
             )
-          : `${held.length} notes in "${displayNameFromPath(scope) ?? scope}" stayed private, though agents can read where they are.`,
+          : `${held.length} notes in "${folderLabel(scope)}" stayed private, though agents can read where they are.`,
       durationMs: 8000,
     });
   }

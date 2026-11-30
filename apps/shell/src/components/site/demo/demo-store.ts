@@ -2,7 +2,7 @@ import { batch, createMemo, createSignal } from "solid-js";
 import type { Access, NoteMetadata, RuleKind } from "@/lib/api/types";
 import { type AccessMarkSpec, accessMarkFor } from "@/lib/folders/access-levels";
 import { type AccessRule, accessStateOf, parentLevelOf } from "@/lib/folders/sharing";
-import { displayNameFromPath } from "@/lib/notes/display-name";
+import { folderLabel } from "@/lib/notes/display-name";
 import { closeTab, openTab } from "@/lib/notes/open-tabs";
 import { buildNoteTree, type TreeNode } from "@/lib/notes/tree";
 import {
@@ -66,7 +66,7 @@ export function createDemoVault(initial: DemoScene = "private") {
     return accessMarkFor(
       accessStateOf(key, r, kind),
       () => parentLevelOf(key, r, kind),
-      (from) => displayNameFromPath(from) ?? from,
+      folderLabel,
     );
   }
 
