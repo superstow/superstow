@@ -639,6 +639,67 @@ describe("ReviewEditorPanel — frontmatter rail and destination", () => {
     expect(created?.path).toBe("decisions/right-folder");
   });
 
+  it("a changed destination survives a reload through the draft", async () => {
+    await unlockForTest();
+    const p = store.proposals.get("prop-002");
+    if (!p) throw new Error("seed proposal prop-002 is missing");
+    store.proposals.set("prop-002", { ...p, path: "captures/wrong-folder" });
+
+    const first = renderAtInShell("prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByTestId("edit-frontmatter"));
+    const dest = await screen.findByTestId("review-field-path");
+    fireEvent.input(dest, { target: { value: "decisions/right-folder" } });
+    // Leaving flushes the pending save, as a reload after the debounce would.
+    first.unmount();
+    await waitFor(async () =>
+      expect((await transport.drafts.load("prop-002"))?.path).toBe("decisions/right-folder"),
+    );
+
+    renderAtInShell("prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByTestId("edit-frontmatter"));
+    const reloaded = (await screen.findByTestId("review-field-path")) as HTMLInputElement;
+    expect(reloaded.value).toBe("decisions/right-folder");
+
+    // The restored destination still counts as a retarget on accept.
+    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
+    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
+    const notes = await transport.notes.list();
+    const created = notes.find((n) => !["note-001", "note-002", "note-003"].includes(n.note_id));
+    expect(created?.path).toBe("decisions/right-folder");
+  });
+
+  it("a blank destination is saved as no path, so a reload shows the proposal's", async () => {
+    await unlockForTest();
+    const p = store.proposals.get("prop-002");
+    if (!p) throw new Error("seed proposal prop-002 is missing");
+    store.proposals.set("prop-002", { ...p, path: "captures/as-proposed" });
+
+    const first = renderAtInShell("prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByTestId("edit-frontmatter"));
+    const dest = await screen.findByTestId("review-field-path");
+    fireEvent.input(dest, { target: { value: "   " } });
+    first.unmount();
+    await waitFor(async () => expect(await transport.drafts.load("prop-002")).not.toBeNull());
+    expect((await transport.drafts.load("prop-002"))?.path).toBeNull();
+
+    renderAtInShell("prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByTestId("edit-frontmatter"));
+    const reloaded = (await screen.findByTestId("review-field-path")) as HTMLInputElement;
+    expect(reloaded.value).toBe("captures/as-proposed");
+  });
+
   it("an untouched accept still files it exactly where the proposal said", async () => {
     await unlockForTest();
     const p = store.proposals.get("prop-002");

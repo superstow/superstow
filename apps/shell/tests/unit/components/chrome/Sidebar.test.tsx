@@ -424,6 +424,142 @@ describe("Sidebar", () => {
     );
   });
 
+  /* ── Trash: deleting for good takes a second click ── */
+
+  /** Render, open the bin, and spy on both purges (calls go through). */
+  async function openBin(waitForRow: string) {
+    const notePurge = vi.spyOn(transport.notes, "purge");
+    const folderPurge = vi.spyOn(transport.folders.dirs, "purge");
+    onTestFinished(() => {
+      notePurge.mockRestore();
+      folderPurge.mockRestore();
+    });
+    await renderSidebar();
+    fireEvent.click(await screen.findByTestId("trash-toggle", {}, { timeout: 3000 }));
+    await waitFor(() => expect(screen.getByText(waitForRow)).toBeInTheDocument());
+    return { notePurge, folderPurge };
+  }
+
+  function trashNote002() {
+    const n = store.notes.get("note-002");
+    if (!n) throw new Error("seed changed");
+    store.notes.set("note-002", { ...n, deleted_at: "2026-06-20T00:00:00Z" });
+  }
+
+  it("arms Delete permanently on the first click and deletes only on the second", async () => {
+    trashNote002();
+    const { notePurge } = await openBin("mock-layer");
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete mock-layer permanently" }));
+    // Armed: the button says what the next click does, and nothing is gone.
+    const armed = await screen.findByRole("button", {
+      name: "Click again to delete mock-layer permanently",
+    });
+    expect(armed).toHaveTextContent("Click again to delete");
+    expect(notePurge).not.toHaveBeenCalled();
+    expect(store.notes.has("note-002")).toBe(true);
+
+    fireEvent.click(armed);
+    await waitFor(() => expect(notePurge).toHaveBeenCalledWith("note-002"));
+    await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull());
+    expect(store.notes.has("note-002")).toBe(false);
+  });
+
+  it("disarms Delete permanently on Escape, on the pointer leaving, and on blur", async () => {
+    trashNote002();
+    const { notePurge } = await openBin("mock-layer");
+    const button = screen.getByRole("button", { name: "Delete mock-layer permanently" });
+    const armedName = "Click again to delete mock-layer permanently";
+
+    fireEvent.click(button);
+    await screen.findByRole("button", { name: armedName });
+    fireEvent.keyDown(button, { key: "Escape" });
+    await screen.findByRole("button", { name: "Delete mock-layer permanently" });
+
+    fireEvent.click(button);
+    await screen.findByRole("button", { name: armedName });
+    fireEvent.mouseLeave(button);
+    await screen.findByRole("button", { name: "Delete mock-layer permanently" });
+
+    fireEvent.click(button);
+    await screen.findByRole("button", { name: armedName });
+    fireEvent.blur(button);
+    await screen.findByRole("button", { name: "Delete mock-layer permanently" });
+
+    // Each click after a disarm only armed it again.
+    expect(notePurge).not.toHaveBeenCalled();
+    expect(store.notes.has("note-002")).toBe(true);
+  });
+
+  it("arms Delete permanently on a folder, and the bin matches the vault after it goes", async () => {
+    // note-002 (decisions/mock-layer) goes to the bin with its folder.
+    await transport.folders.dirs.delete("decisions");
+    const { folderPurge } = await openBin("mock-layer");
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete decisions permanently" }));
+    const armed = await screen.findByRole("button", {
+      name: "Click again to delete decisions permanently",
+    });
+    expect(folderPurge).not.toHaveBeenCalled();
+
+    fireEvent.click(armed);
+    await waitFor(() => expect(folderPurge).toHaveBeenCalledWith("decisions"));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /Delete decisions permanently/ })).toBeNull(),
+    );
+    // No stale rows: what the bin shows is what the vault still holds in the
+    // trash. Purging a folder drops its marker; its trashed notes stay.
+    const trashedNotes = (await transport.notes.list({ include_deleted: true }))
+      .filter((n) => n.deleted_at !== null)
+      .map((n) => n.note_id);
+    const trashedFolders = (await transport.folders.dirs.list({ include_deleted: true })).filter(
+      (f) => f.deleted_at !== null,
+    );
+    expect(trashedFolders).toEqual([]);
+    expect(trashedNotes).toContain("note-002");
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", { name: /^Restore / })).toHaveLength(
+        trashedNotes.length,
+      ),
+    );
+  });
+
+  it("arms Empty trash on the first click and empties only on the second", async () => {
+    await transport.folders.dirs.delete("decisions");
+    const { notePurge, folderPurge } = await openBin("mock-layer");
+
+    fireEvent.click(screen.getByRole("button", { name: "Empty trash" }));
+    const armed = await screen.findByRole("button", { name: "Click again to empty trash" });
+    expect(notePurge).not.toHaveBeenCalled();
+    expect(folderPurge).not.toHaveBeenCalled();
+
+    fireEvent.click(armed);
+    await waitFor(() => expect(folderPurge).toHaveBeenCalledWith("decisions"));
+    await waitFor(() => expect(notePurge).toHaveBeenCalledWith("note-002"));
+    await screen.findByText("Trash is empty.");
+    expect(store.notes.has("note-002")).toBe(false);
+  });
+
+  it("disarms Empty trash on Escape", async () => {
+    trashNote002();
+    const { notePurge } = await openBin("mock-layer");
+    const button = screen.getByRole("button", { name: "Empty trash" });
+
+    // The Escape that disarms stops at the button, so it does not also close
+    // a drawer or clear a selection through a document-level listener.
+    const onDocumentEscape = vi.fn();
+    document.addEventListener("keydown", onDocumentEscape);
+    onTestFinished(() => document.removeEventListener("keydown", onDocumentEscape));
+
+    fireEvent.click(button);
+    await screen.findByRole("button", { name: "Click again to empty trash" });
+    fireEvent.keyDown(button, { key: "Escape" });
+    await screen.findByRole("button", { name: "Empty trash" });
+    expect(onDocumentEscape).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    expect(notePurge).not.toHaveBeenCalled();
+  });
+
   /* ── 04c: right-click create ── */
 
   it("right-clicking a folder offers New note/folder and creates inside it", async () => {

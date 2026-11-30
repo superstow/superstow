@@ -301,6 +301,7 @@ describe("writes that change usage refresh the meter", () => {
     await meterReads(0);
   });
 
+  // Deleting for good arms on the first click and runs on the second.
   describe("emptying the trash, in the explorer's own footer", () => {
     function renderSidebar() {
       applyExpandedFolders(new Set(["captures", "decisions", "projects"]));
@@ -329,6 +330,7 @@ describe("writes that change usage refresh the meter", () => {
       await trashOneNote();
       used = 1 * MB;
       fireEvent.click(await screen.findByRole("button", { name: "Empty trash" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Click again to empty trash" }));
       await footerReads("1 MB");
     });
 
@@ -340,6 +342,9 @@ describe("writes that change usage refresh the meter", () => {
       fireEvent.click(screen.getByRole("button", { name: /^Trash/ }));
       used = 1 * MB;
       fireEvent.click(await screen.findByRole("button", { name: "Delete captures permanently" }));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Click again to delete captures permanently" }),
+      );
       await footerReads("1 MB");
     });
 
@@ -348,7 +353,8 @@ describe("writes that change usage refresh the meter", () => {
       await footerReads("0 B");
       await trashOneNote();
       used = 1 * MB;
-      fireEvent.click(await screen.findByRole("button", { name: /permanently$/ }));
+      fireEvent.click(await screen.findByRole("button", { name: /^Delete .* permanently$/ }));
+      fireEvent.click(await screen.findByRole("button", { name: /^Click again to delete / }));
       await footerReads("1 MB");
     });
   });

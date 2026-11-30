@@ -50,5 +50,15 @@ export function createArmedAction(action: (id: string) => Promise<void>, failure
     timer = setTimeout(() => setArmedId(null), ARMED_TIMEOUT_MS);
   }
 
-  return { armedId, pendingId, error, click };
+  /**
+   * Stand down without running: Escape, or the pointer or focus moving away.
+   * Only `id` is disarmed, so leaving one button never disarms another.
+   */
+  function disarm(id: string) {
+    if (armedId() !== id) return;
+    clear();
+    setArmedId(null);
+  }
+
+  return { armedId, pendingId, error, click, disarm };
 }

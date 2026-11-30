@@ -24,8 +24,8 @@ const stopMirror = mirrorOpenState({ isUnlocked: unlocked });
 afterEach(() => setUnlocked(false));
 afterAll(() => stopMirror());
 
-function renderFrame() {
-  renderRouted(() => <SiteLayout>page</SiteLayout>, "/");
+function renderFrame(path = "/") {
+  renderRouted(() => <SiteLayout>page</SiteLayout>, path);
 }
 
 describe("SiteLayout", () => {
@@ -40,5 +40,27 @@ describe("SiteLayout", () => {
     setUnlocked(true);
     expect(screen.getAllByRole("link", { name: "Open your vault" }).length).toBeGreaterThan(0);
     expect(screen.queryByRole("link", { name: "Sign in" })).toBeNull();
+  });
+
+  it("renders a page whose #hash is a malformed escape, scrolling nowhere", () => {
+    const frame = vi.spyOn(window, "requestAnimationFrame");
+    try {
+      expect(() => renderFrame("/security#%E0")).not.toThrow();
+      expect(screen.getByRole("main")).toHaveTextContent("page");
+      // A hash that names nothing never starts the wait for its element.
+      expect(frame).not.toHaveBeenCalled();
+    } finally {
+      frame.mockRestore();
+    }
+  });
+
+  it("waits for the element a well-formed #hash names", () => {
+    const frame = vi.spyOn(window, "requestAnimationFrame");
+    try {
+      renderFrame("/security#trust");
+      expect(frame).toHaveBeenCalled();
+    } finally {
+      frame.mockRestore();
+    }
   });
 });
