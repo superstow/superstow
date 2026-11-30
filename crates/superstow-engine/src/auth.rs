@@ -59,6 +59,9 @@ pub const DEVICE_LIFETIME_DAYS: i64 = 400;
 const MAX_DEVICES_PER_ACCOUNT: u32 = 20;
 /// The longest device cookie looked up. Ours are much shorter.
 const MAX_DEVICE_COOKIE_LEN: usize = 128;
+/// The least time between two writes of a session's `last_seen_at`, so a busy
+/// session is not one database write per request.
+const SESSION_LAST_SEEN_INTERVAL: time::Duration = time::Duration::minutes(10);
 
 /// The stored form of a device cookie for one account. The account id is
 /// hashed in, so one browser signed in to several accounts leaves nothing in
@@ -490,6 +493,25 @@ impl Engine {
     /// identity for everything that follows.
     pub async fn resolve_session(&self, bearer: &str) -> EngineResult<Option<SessionRow>> {
         Ok(sessions::get_live(&self.db, &session_id_for(bearer)).await?)
+    }
+
+    /// Record that `session` was just used, at most once per
+    /// `SESSION_LAST_SEEN_INTERVAL`: the stored `last_seen_at` is what is
+    /// compared, so nothing is held in memory per session. A stored time that
+    /// does not parse, or that is later than now (the clock was set back), is
+    /// replaced.
+    pub async fn record_session_use(&self, session: &SessionRow) -> EngineResult<()> {
+        let now = OffsetDateTime::now_utc();
+        let recent = matches!(
+            OffsetDateTime::parse(&session.last_seen_at, &Rfc3339),
+            Ok(seen) if seen <= now && now - seen < SESSION_LAST_SEEN_INTERVAL
+        );
+        if recent {
+            return Ok(());
+        }
+        let now = now.format(&Rfc3339).expect("Rfc3339 formatting infallible");
+        sessions::touch_last_seen(&self.db, &session.session_id, &session.account_id, &now).await?;
+        Ok(())
     }
 
     /// Revoke one session. Returns `true` if a matching row was removed.
