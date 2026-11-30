@@ -5,26 +5,29 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
-import { createApiClient } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import type { KdfParams, Proposal } from "@/lib/api/types";
-import { clientIdStore } from "@/lib/client-id";
+import type { Proposal } from "@/lib/api/types";
 import {
   adForProposal,
   adForVaultDoc,
   decryptEnvelope,
-  deriveKek,
   encryptEnvelope,
-  fingerprintOf,
   sharedKeyFor,
-  unwrapContentKey,
 } from "@/lib/crypto";
 import { type BridgePin, decodeBridges, decodeRules } from "@/lib/folders/vault-docs";
-import { createTestSessionStore } from "@/lib/session/store";
 import { TransportLockedError } from "@/lib/transport/errors";
-import { createHttpTransport } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
 import { APPROVAL_SECRET, type FakeServer, installFakeServer, reboundDoc } from "./fake-server";
+import {
+  approveBridge,
+  bridgeKey,
+  contentKey,
+  intercept,
+  json,
+  TEST_KDF as KDF,
+  TEST_SECRET as SECRET,
+  unlockedHttpTransport as unlocked,
+} from "./harness";
 
 const wrappedFor = vi.hoisted(() => [] as Uint8Array[]);
 vi.mock("@/lib/crypto", async (original) => {
@@ -44,53 +47,13 @@ vi.mock("@/lib/crypto", async (original) => {
   };
 });
 
-const KDF: KdfParams = {
-  algorithm: "argon2id",
-  v: 19,
-  t: 2,
-  m: 19456,
-  p: 1,
-  salt: "AAECAwQFBgcICQoLDA0ODw==",
-};
-const SECRET = {
-  passphrase: "correct horse battery staple",
-  accountId: "ACRN-TEST-0001",
-  kdfParams: KDF,
-};
-
-async function unlocked(): Promise<Transport> {
-  const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
-  const t = createHttpTransport({ api, draftBackend: {} as never });
-  await t.unlock(SECRET);
-  return t;
-}
-
 const b64 = (pk: Uint8Array) =>
   btoa(String.fromCharCode(...pk))
     .replace(/\+/g, "-")
     .replace(/\//g, "_")
     .replace(/=+$/, "");
 
-function bridgeKey(fill: number): { b64: string; fingerprint: string } {
-  const pk = new Uint8Array(32).fill(fill);
-  return { b64: b64(pk), fingerprint: fingerprintOf(pk) };
-}
-
-const json = (status: number, body: unknown) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-
 const down = () => json(503, { code: "unavailable", message: "down" });
-
-function intercept(answer: (method: string, path: string, body: unknown) => Response | null) {
-  const spy = globalThis.fetch as unknown as MockInstance<typeof fetch>;
-  const inner = spy.getMockImplementation();
-  if (!inner) throw new Error("fake server not installed");
-  spy.mockImplementation(async (input, init) => {
-    const method = init?.method ?? "GET";
-    const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
-    return answer(method, new URL(String(input)).pathname, body) ?? inner(input, init);
-  });
-}
 
 const noAnswer = (): never => {
   throw new TypeError("Failed to fetch");
@@ -116,32 +79,15 @@ describe("bridge pins", () => {
     vi.restoreAllMocks();
   });
 
-  async function approveOn(t: Transport, fill: number, id: string) {
-    const k = bridgeKey(fill);
-    server.addBridgeRequest({
-      request_id: id,
-      public_key: k.b64,
-      fingerprint: k.fingerprint,
-      label: id,
-    });
-    const r = await t.bridges.find(k.fingerprint);
-    return t.bridges.approve(r as NonNullable<typeof r>, APPROVAL_SECRET);
-  }
+  const approveOn = (t: Transport, fill: number, id: string) => approveBridge(server, t, fill, id);
   const approve = (fill: number, id: string) => approveOn(transport, fill, id);
-
-  async function contentKey(): Promise<Uint8Array> {
-    const door = server.wraps[0];
-    if (!door) throw new Error("the account has no door");
-    const kek = await deriveKek(SECRET.passphrase, door.kdf_params);
-    return unwrapContentKey(door.wrapped_key, kek, SECRET.accountId);
-  }
 
   /** The bridges document as stored. */
   async function pins(): Promise<ReadonlyArray<BridgePin>> {
     const doc = server.docs.get("bridges");
     if (!doc) return [];
     return decodeBridges(
-      decryptEnvelope(doc.payload, await contentKey(), adForVaultDoc("bridges", doc.version)),
+      decryptEnvelope(doc.payload, await contentKey(server), adForVaultDoc("bridges", doc.version)),
     ).pins;
   }
   const pinnedKeys = async () => (await pins()).map((p) => p.key);
@@ -151,7 +97,7 @@ describe("bridge pins", () => {
     server.docs.set("bridges", {
       payload: encryptEnvelope(
         new TextEncoder().encode(JSON.stringify(value)),
-        await contentKey(),
+        await contentKey(server),
         adForVaultDoc("bridges", doc?.version ?? 1),
       ),
       version: doc?.version ?? 1,
@@ -297,7 +243,7 @@ describe("bridge pins", () => {
       await transport.notes.list();
       row(bridge.bridge_id).revoked_at = "2026-11-04T00:00:00Z";
       server.acceptsFor(note.note_id);
-      const key = await contentKey();
+      const key = await contentKey(server);
       const proposal = {
         proposal_id: "prop_1",
         target_note_id: note.note_id,
@@ -1709,7 +1655,7 @@ describe("bridge pins", () => {
       expect(server.sharedKeyVersion()).toBe(2);
       const doc = server.docs.get("shared_rules");
       if (!doc) throw new Error("no shared rules");
-      const key = await contentKey();
+      const key = await contentKey(server);
       expect(() =>
         decryptEnvelope(
           doc.payload,
@@ -1762,7 +1708,7 @@ describe("bridge pins", () => {
       const rules = decodeRules(
         decryptEnvelope(
           doc.payload,
-          sharedKeyFor(await contentKey(), 2),
+          sharedKeyFor(await contentKey(server), 2),
           adForVaultDoc("shared_rules", doc.version),
         ),
       );

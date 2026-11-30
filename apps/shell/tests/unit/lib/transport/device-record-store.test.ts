@@ -5,10 +5,7 @@
 
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createApiClient } from "@/lib/api/client";
-import type { KdfParams } from "@/lib/api/types";
 import { clientIdStore } from "@/lib/client-id";
-import { createTestSessionStore } from "@/lib/session/store";
 import {
   createIdbBackend,
   type DeviceRecord,
@@ -19,10 +16,15 @@ import {
   RECORD_DEADLINE_MS,
   withRecordLock,
 } from "@/lib/transport/device-record";
-import { createHttpTransport } from "@/lib/transport/http";
 import { createSealGate } from "@/lib/transport/seal-gate";
 import { createSealedVault } from "@/lib/transport/sealed-vault";
 import { installFakeServer } from "./fake-server";
+import {
+  TEST_KDF as KDF,
+  makeHttpTransport,
+  TEST_SECRET as SECRET,
+  unlockedHttpTransport,
+} from "./harness";
 
 const rec = (over: Partial<DeviceRecord>): DeviceRecord => ({ ...EMPTY_RECORD, ...over });
 const marks = {
@@ -251,29 +253,7 @@ describe("plain IndexedDB", () => {
   });
 
   describe("on a real transport", () => {
-    const KDF: KdfParams = {
-      algorithm: "argon2id",
-      v: 19,
-      t: 2,
-      m: 19456,
-      p: 1,
-      salt: "AAECAwQFBgcICQoLDA0ODw==",
-    };
-    const SECRET = {
-      passphrase: "correct horse battery staple",
-      accountId: "ACRN-TEST-0001",
-      kdfParams: KDF,
-    };
-    const page = async () => {
-      const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
-      const t = createHttpTransport({
-        api,
-        draftBackend: {} as never,
-        deviceBackend: createIdbBackend(),
-      });
-      await t.unlock(SECRET);
-      return t;
-    };
+    const page = () => unlockedHttpTransport({ deviceBackend: createIdbBackend() });
     afterEach(() => vi.restoreAllMocks());
 
     it("holds the floor across a reload, sealed: its name and value say nothing", async () => {
@@ -391,20 +371,6 @@ describe("the record's lock", () => {
 });
 
 describe("Forget this device", () => {
-  const KDF: KdfParams = {
-    algorithm: "argon2id",
-    v: 19,
-    t: 2,
-    m: 19456,
-    p: 1,
-    salt: "AAECAwQFBgcICQoLDA0ODw==",
-  };
-  const SECRET = {
-    passphrase: "correct horse battery staple",
-    accountId: "ACRN-TEST-0001",
-    kdfParams: KDF,
-  };
-
   /** Every record in the real IndexedDB store. */
   function records(): Promise<ReadonlyArray<unknown>> {
     return new Promise((resolve, reject) => {
@@ -426,11 +392,7 @@ describe("Forget this device", () => {
   }
 
   function page() {
-    return createHttpTransport({
-      api: createApiClient({ sessionStore: createTestSessionStore(), clientIdStore }),
-      draftBackend: {} as never,
-      deviceBackend: createIdbBackend(),
-    } as Parameters<typeof createHttpTransport>[0]);
+    return makeHttpTransport({ deviceBackend: createIdbBackend() });
   }
 
   async function clearRecords() {
@@ -522,14 +484,12 @@ describe("Forget this device", () => {
   it("is refused when locked, and a failure to delete keeps the page as it was", async () => {
     const t = page();
     await expect(t.forgetDevice()).rejects.toThrow(/locked/);
-    const broken = createHttpTransport({
-      api: createApiClient({ sessionStore: createTestSessionStore(), clientIdStore }),
-      draftBackend: {} as never,
+    const broken = makeHttpTransport({
       deviceBackend: {
         ...createIdbBackend(),
         delete: () => Promise.reject(new Error("no")),
       },
-    } as Parameters<typeof createHttpTransport>[0]);
+    });
     await broken.unlock(SECRET);
     await expect(broken.forgetDevice()).rejects.toThrow();
     expect(broken.isUnlocked()).toBe(true);

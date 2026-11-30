@@ -5,19 +5,10 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import type { CreateKeyWrapRequest, KdfParams, KeyWrap } from "@/lib/api/types";
+import type { CreateKeyWrapRequest, KeyWrap } from "@/lib/api/types";
 import { deriveKek, generateContentKey, wrapContentKey } from "@/lib/crypto";
 import { MissingKeyWrapError, openContentKey } from "@/lib/transport/web-key";
-
-const KDF: KdfParams = {
-  algorithm: "argon2id",
-  v: 19,
-  t: 2,
-  m: 19456,
-  p: 1,
-  salt: "AAECAwQFBgcICQoLDA0ODw==",
-};
-const SECRET = { passphrase: "a passphrase", accountId: "ACRN-TEST-0001", kdfParams: KDF };
+import { TEST_KDF as KDF, TEST_SECRET as SECRET } from "./harness";
 
 const conflict = () => new ApiErrorResponse(409, { code: "conflict", message: "has a door" });
 const serverError = () => new ApiErrorResponse(500, { code: "server_error", message: "oops" });
