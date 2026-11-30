@@ -22,7 +22,8 @@ export const ACCOUNT_NUMBER_CHAR = new RegExp(`[${ACCOUNT_NUMBER_ALPHABET}]`);
 /**
  * Extract an account number from arbitrary text. Lets users paste the
  * whole recovery card into the Step 3 verify field without picking out
- * the number themselves.
+ * the number themselves. Only the canonical form: `normalizeAccountNumber`
+ * accepts the looser ones too.
  */
 export function extractAccountNumber(input: string): string | null {
   const match = input.match(ACCOUNT_NUMBER_REGEX);
@@ -45,8 +46,8 @@ export function extractAccountNumber(input: string): string | null {
 export function normalizeAccountNumber(raw: string): string | null {
   // Fast path: a fully-formed canonical number anywhere in the input.
   // Covers paste-the-recovery-card and already-formatted entries.
-  const match = raw.match(ACCOUNT_NUMBER_REGEX);
-  if (match) return match[0];
+  const found = extractAccountNumber(raw);
+  if (found) return found;
 
   // Slow path: extract every Crockford base32 character from the upper-cased
   // input and check whether exactly 16 remain. Tolerates spaces, dashes,
