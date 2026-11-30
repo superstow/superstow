@@ -1,7 +1,8 @@
-import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
-import { render, screen, waitFor } from "@solidjs/testing-library";
+import { Route } from "@solidjs/router";
+import { screen, waitFor } from "@solidjs/testing-library";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { BillingSummary } from "@/lib/api/types";
+import { renderRoutes } from "../../../support/router";
 
 let summary: BillingSummary = {
   enabled: true,
@@ -24,13 +25,7 @@ const { BillingReturn } = await import("@/components/account/BillingReturn");
 const { PAID_THROUGH_BEFORE_KEY } = await import("@/components/account/PlanCard");
 
 function renderAt(url: string) {
-  const history = createMemoryHistory();
-  history.set({ value: url });
-  return render(() => (
-    <MemoryRouter history={history}>
-      <Route path="/billing/return" component={BillingReturn} />
-    </MemoryRouter>
-  ));
+  return renderRoutes(url, () => <Route path="/billing/return" component={BillingReturn} />);
 }
 
 beforeEach(() => {

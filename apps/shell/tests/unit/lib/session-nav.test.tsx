@@ -8,8 +8,7 @@
  * alone, and the difference was invisible until you tried it.
  */
 
-import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
-import { render, waitFor } from "@solidjs/testing-library";
+import { waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { finishedImport, resetImportRunForTest, startImport } from "@/lib/notes/import-run";
 import { buildImportPlan } from "@/lib/notes/markdown-import";
@@ -17,24 +16,16 @@ import { sessionStore } from "@/lib/session";
 import { useSessionNav } from "@/lib/session-nav";
 import { transport } from "@/lib/transport";
 import { seed } from "../../support/fake-transport";
+import { renderRouted } from "../../support/router";
 import { lockForTest, unlockForTest } from "../../support/unlock";
 
 /** Mount the hook at `path` and hand back its callbacks plus the history. */
 function navAt(path: string) {
-  const history = createMemoryHistory();
-  history.set({ value: path });
   let nav!: ReturnType<typeof useSessionNav>;
-  render(() => (
-    <MemoryRouter history={history}>
-      <Route
-        path="*"
-        component={() => {
-          nav = useSessionNav();
-          return null;
-        }}
-      />
-    </MemoryRouter>
-  ));
+  const { history } = renderRouted(() => {
+    nav = useSessionNav();
+    return null;
+  }, path);
   return { nav, history };
 }
 

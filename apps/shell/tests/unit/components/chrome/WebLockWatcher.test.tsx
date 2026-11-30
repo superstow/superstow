@@ -4,8 +4,7 @@
  * with a return path back to where they were.
  */
 
-import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
-import { fireEvent, render } from "@solidjs/testing-library";
+import { fireEvent } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebLockWatcher } from "@/components/chrome/WebLockWatcher";
 import { NetworkError } from "@/lib/api/client";
@@ -21,19 +20,13 @@ import { useSessionNav } from "@/lib/session-nav";
 import { applyIdleLockMinutes } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 import { seed } from "../../../support/fake-transport";
+import { renderRouted } from "../../../support/router";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 const MINUTE = 60_000;
 
 function mountAt(path: string) {
-  const history = createMemoryHistory();
-  history.set({ value: path });
-  render(() => (
-    <MemoryRouter history={history}>
-      <Route path="*" component={() => <WebLockWatcher />} />
-    </MemoryRouter>
-  ));
-  return history;
+  return renderRouted(() => <WebLockWatcher />, path).history;
 }
 
 beforeEach(async () => {
@@ -164,19 +157,10 @@ describe("WebLockWatcher", () => {
       hidden: 0,
     });
     let lock!: () => void;
-    const history = createMemoryHistory();
-    history.set({ value: "/settings" });
-    render(() => (
-      <MemoryRouter history={history}>
-        <Route
-          path="*"
-          component={() => {
-            lock = useSessionNav().lockVault;
-            return <WebLockWatcher />;
-          }}
-        />
-      </MemoryRouter>
-    ));
+    renderRouted(() => {
+      lock = useSessionNav().lockVault;
+      return <WebLockWatcher />;
+    }, "/settings");
     lock();
     await vi.advanceTimersByTimeAsync(0);
     expect(transport.isUnlocked()).toBe(false);

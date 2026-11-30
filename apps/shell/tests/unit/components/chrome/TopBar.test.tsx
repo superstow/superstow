@@ -3,8 +3,7 @@
  * button, the review count and the frontmatter toggle.
  */
 
-import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
-import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TopBar } from "@/components/chrome/TopBar";
 import { WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
@@ -15,6 +14,7 @@ import { WORKSPACE_HOME } from "@/lib/routes";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { seed, store } from "../../../support/fake-transport";
+import { renderRouted } from "../../../support/router";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 import { createWorkspaceUi } from "../../../support/workspace-ui";
 
@@ -34,20 +34,14 @@ afterEach(() => {
 
 function renderBar(path = "/welcome") {
   const ui = createWorkspaceUi();
-  const history = createMemoryHistory();
-  history.set({ value: path });
-  render(() => (
-    <MemoryRouter history={history}>
-      <Route
-        path="*"
-        component={() => (
-          <WorkspaceUiProvider value={ui}>
-            <TopBar statusRef={() => {}} />
-          </WorkspaceUiProvider>
-        )}
-      />
-    </MemoryRouter>
-  ));
+  const { history } = renderRouted(
+    () => (
+      <WorkspaceUiProvider value={ui}>
+        <TopBar statusRef={() => {}} />
+      </WorkspaceUiProvider>
+    ),
+    path,
+  );
   return { ui, history };
 }
 
@@ -64,11 +58,7 @@ describe("TopBar", () => {
     const waiting = (await transport.proposals.list("pending")).length;
     expect(waiting).toBeGreaterThan(0);
     renderBar();
-    const chip = await screen.findByRole(
-      "link",
-      { name: `${waiting} to review` },
-      { timeout: 3000 },
-    );
+    const chip = await screen.findByRole("link", { name: `${waiting} to review` });
     expect(chip).toHaveAttribute("href", "/reviewing");
     expect(chip).not.toHaveAttribute("aria-disabled");
   });
@@ -76,11 +66,7 @@ describe("TopBar", () => {
   it("keeps the count's name when a narrow screen shows only the number", async () => {
     const waiting = (await transport.proposals.list("pending")).length;
     renderBar();
-    const chip = await screen.findByRole(
-      "link",
-      { name: `${waiting} to review` },
-      { timeout: 3000 },
-    );
+    const chip = await screen.findByRole("link", { name: `${waiting} to review` });
     // On a narrow screen the stylesheet hides the words so the bar fits;
     // jsdom applies no media queries, so hide them here as it would.
     const label = chip.querySelector<HTMLElement>(".topbar-chip__label");
@@ -93,11 +79,7 @@ describe("TopBar", () => {
   it("keeps the review entry with an empty queue, disabled and saying so", async () => {
     store.proposals.clear();
     renderBar();
-    const chip = await screen.findByRole(
-      "button",
-      { name: "Nothing to review" },
-      { timeout: 3000 },
-    );
+    const chip = await screen.findByRole("button", { name: "Nothing to review" });
     expect(chip).toHaveAttribute("aria-disabled", "true");
     expect(chip).toHaveAttribute("title", "The review queue is empty");
     expect(screen.queryByRole("link", { name: /review/ })).toBeNull();
@@ -106,11 +88,7 @@ describe("TopBar", () => {
   it("keeps the empty entry's name when a narrow screen shows only its icon", async () => {
     store.proposals.clear();
     renderBar();
-    const chip = await screen.findByRole(
-      "button",
-      { name: "Nothing to review" },
-      { timeout: 3000 },
-    );
+    const chip = await screen.findByRole("button", { name: "Nothing to review" });
     // On a narrow screen the stylesheet hides the words and shows an icon;
     // jsdom applies no media queries, so hide the words here as it would.
     const label = chip.querySelector<HTMLElement>(".topbar-chip__label");

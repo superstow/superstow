@@ -8,7 +8,7 @@
  * every mounted reader shares that one request.
  */
 
-import { createMemoryHistory, MemoryRouter, Route, useParams } from "@solidjs/router";
+import { MemoryRouter, Route, useParams } from "@solidjs/router";
 import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -19,6 +19,7 @@ import { _resetMockBusForTests } from "@/lib/realtime/bus";
 import { endSession, sessionStore } from "@/lib/session";
 import { applyExpandedFolders } from "@/lib/theme";
 import { seed } from "../../../support/fake-transport";
+import { memoryHistoryAt, renderRouted } from "../../../support/router";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 const MB = 1024 * 1024;
@@ -250,8 +251,7 @@ describe("writes that change usage refresh the meter", () => {
       const params = useParams<{ id: string }>();
       return <ReviewEditorPanel proposalId={params.id} />;
     }
-    const history = createMemoryHistory();
-    history.set({ value: "/reviewing/edit/prop-002" });
+    const history = memoryHistoryAt("/reviewing/edit/prop-002");
     render(() => (
       <>
         <Meter />
@@ -305,13 +305,7 @@ describe("writes that change usage refresh the meter", () => {
   describe("emptying the trash, in the explorer's own footer", () => {
     function renderSidebar() {
       applyExpandedFolders(new Set(["captures", "decisions", "projects"]));
-      const history = createMemoryHistory();
-      history.set({ value: "/welcome" });
-      render(() => (
-        <MemoryRouter history={history}>
-          <Route path="*" component={() => <Sidebar />} />
-        </MemoryRouter>
-      ));
+      renderRouted(() => <Sidebar />, "/welcome");
     }
     const footerReads = (figure: string) =>
       waitFor(() =>

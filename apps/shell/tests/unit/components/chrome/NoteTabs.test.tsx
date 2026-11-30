@@ -3,8 +3,7 @@
  * a neighbour, and the strip is a nav of links with the open note marked.
  */
 
-import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
-import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { NoteTabs } from "@/components/chrome/NoteTabs";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
@@ -12,17 +11,11 @@ import { WORKSPACE_HOME } from "@/lib/routes";
 import { sessionStore } from "@/lib/session";
 import { applyOpenTabs, getOpenTabs } from "@/lib/theme";
 import { seed } from "../../../support/fake-transport";
+import { renderRouted } from "../../../support/router";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 function renderAt(path: string) {
-  const history = createMemoryHistory();
-  history.set({ value: path });
-  render(() => (
-    <MemoryRouter history={history}>
-      <Route path="*" component={NoteTabs} />
-    </MemoryRouter>
-  ));
-  return history;
+  return renderRouted(NoteTabs, path).history;
 }
 
 beforeEach(async () => {

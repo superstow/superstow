@@ -3,25 +3,19 @@
  * entry, never from separate share and trust switches.
  */
 
-import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
-import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Sidebar } from "@/components/chrome/Sidebar";
 import { _resetFolderSettingsStoreForTests } from "@/lib/folders/settings-store";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { applyBookmarks, applyExpandedFolders } from "@/lib/theme";
 import { seed } from "../../../support/fake-transport";
+import { renderRouted } from "../../../support/router";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 function renderSidebar() {
-  const history = createMemoryHistory();
-  history.set({ value: "/welcome" });
-  return render(() => (
-    <MemoryRouter history={history}>
-      <Route path="*" component={() => <Sidebar />} />
-    </MemoryRouter>
-  ));
+  return renderRouted(() => <Sidebar />, "/welcome");
 }
 
 beforeEach(async () => {
@@ -42,9 +36,7 @@ afterEach(() => {
 describe("Sidebar context menus", () => {
   it("offers agent access on a folder", async () => {
     renderSidebar();
-    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument());
 
     fireEvent.contextMenu(screen.getByText("decisions"), { clientX: 50, clientY: 50 });
     await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());

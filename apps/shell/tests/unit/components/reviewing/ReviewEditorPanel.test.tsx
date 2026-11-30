@@ -5,8 +5,8 @@
  * the proposal, clear the working copy, and return to the queue).
  */
 
-import { createMemoryHistory, MemoryRouter, Route, useParams } from "@solidjs/router";
-import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { MemoryRouter, Route, useParams } from "@solidjs/router";
+import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import { createRoot, type JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { takeCarried } from "@/components/reviewing/left-note";
@@ -16,6 +16,7 @@ import { _resetMockBusForTests } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { seed, store } from "../../../support/fake-transport";
+import { memoryHistoryAt, renderRoutes } from "../../../support/router";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 import { createWorkspaceUi, renderWithUi } from "../../../support/workspace-ui";
 
@@ -24,33 +25,27 @@ function PanelAtParam(): JSX.Element {
   return <ReviewEditorPanel proposalId={params.id} />;
 }
 
+/** The queue, and the editor at a proposal's id. */
+const reviewRoutes = () => (
+  <>
+    <Route
+      path="/reviewing"
+      component={(): JSX.Element => <div data-testid="queue-sentinel">QUEUE</div>}
+    />
+    <Route path="/reviewing/edit/:id" component={PanelAtParam} />
+  </>
+);
+
 function renderAt(proposalId: string) {
-  const history = createMemoryHistory();
-  history.set({ value: `/reviewing/edit/${proposalId}` });
-  return render(() => (
-    <MemoryRouter history={history}>
-      <Route
-        path="/reviewing"
-        component={(): JSX.Element => <div data-testid="queue-sentinel">QUEUE</div>}
-      />
-      <Route path="/reviewing/edit/:id" component={PanelAtParam} />
-    </MemoryRouter>
-  ));
+  return renderRoutes(`/reviewing/edit/${proposalId}`, reviewRoutes);
 }
 
 /** Like renderAt, but inside a WorkspaceUiProvider so the shell-drawer rail renders. */
 function renderAtInShell(proposalId: string) {
   const ui = createWorkspaceUi();
-  const history = createMemoryHistory();
-  history.set({ value: `/reviewing/edit/${proposalId}` });
+  const history = memoryHistoryAt(`/reviewing/edit/${proposalId}`);
   const utils = renderWithUi(ui, () => (
-    <MemoryRouter history={history}>
-      <Route
-        path="/reviewing"
-        component={(): JSX.Element => <div data-testid="queue-sentinel">QUEUE</div>}
-      />
-      <Route path="/reviewing/edit/:id" component={PanelAtParam} />
-    </MemoryRouter>
+    <MemoryRouter history={history}>{reviewRoutes()}</MemoryRouter>
   ));
   return { ui, ...utils };
 }

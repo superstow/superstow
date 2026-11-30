@@ -4,8 +4,8 @@
  * at the path it gives.
  */
 
-import { createMemoryHistory, MemoryRouter, Route, useLocation } from "@solidjs/router";
-import { render, waitFor } from "@solidjs/testing-library";
+import { useLocation } from "@solidjs/router";
+import { waitFor } from "@solidjs/testing-library";
 import { createEffect, createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createNoteLinks, linkedHeading, type NoteLinks } from "@/components/notes/note-links";
@@ -14,6 +14,7 @@ import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { seed } from "../../../support/fake-transport";
+import { renderRouted } from "../../../support/router";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 function note(id: string, path: string | null): NoteMetadata {
@@ -43,32 +44,23 @@ afterEach(() => {
 });
 
 function setup(create = true, notes: () => ReadonlyArray<NoteMetadata> = () => NOTES) {
-  const history = createMemoryHistory();
-  history.set({ value: "/notes/self" });
   let links!: NoteLinks;
   let state: unknown = null;
   const errors: Array<string | null> = [];
-  render(() => (
-    <MemoryRouter history={history}>
-      <Route
-        path="*"
-        component={() => {
-          const location = useLocation();
-          links = createNoteLinks({
-            noteId: () => "self",
-            path: () => "work/Pricing",
-            notes,
-            create,
-            onError: (m) => errors.push(m),
-          });
-          createEffect(() => {
-            state = location.state;
-          });
-          return null;
-        }}
-      />
-    </MemoryRouter>
-  ));
+  const { history } = renderRouted(() => {
+    const location = useLocation();
+    links = createNoteLinks({
+      noteId: () => "self",
+      path: () => "work/Pricing",
+      notes,
+      create,
+      onError: (m) => errors.push(m),
+    });
+    createEffect(() => {
+      state = location.state;
+    });
+    return null;
+  }, "/notes/self");
   const here = { scrollToHeading: vi.fn(() => true) };
   return { history, links, here, errors, state: () => state };
 }

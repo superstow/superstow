@@ -4,7 +4,6 @@
  * says why agents' changes now wait.
  */
 
-import { MemoryRouter, Route } from "@solidjs/router";
 import { render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
@@ -16,6 +15,7 @@ import {
 import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { seed } from "../../../support/fake-transport";
+import { renderRouted } from "../../../support/router";
 import { unlockForTest } from "../../../support/unlock";
 
 const base: BillingSummary = {
@@ -121,17 +121,10 @@ describe("AgentAccessCard by plan", () => {
     summary = { ...base, paid_through_at: "2020-01-01T00:00:00Z" };
     await transport.folders.settings.set("decisions", "trusted");
     vi.spyOn(console, "error").mockImplementation(() => {});
-    render(() => (
-      <MemoryRouter>
-        <Route
-          path="*"
-          component={() => (
-            <RouteErrorBoundary>
-              <AgentAccessCard />
-            </RouteErrorBoundary>
-          )}
-        />
-      </MemoryRouter>
+    renderRouted(() => (
+      <RouteErrorBoundary>
+        <AgentAccessCard />
+      </RouteErrorBoundary>
     ));
     await screen.findByTestId("agent-access-lapsed");
     const list = vi.spyOn(transport.folders.settings, "list").mockRejectedValue(new Error("502"));

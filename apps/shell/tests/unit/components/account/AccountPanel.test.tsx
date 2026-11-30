@@ -3,27 +3,14 @@
  * and exercise the identity card and the sessions card.
  */
 
-import { MemoryRouter, Route } from "@solidjs/router";
-import { render, screen, waitFor } from "@solidjs/testing-library";
-import type { JSX } from "solid-js";
+import { screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AccountPanel } from "@/components/account/AccountPanel";
 import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { SEED_ACCOUNT_ID, seed } from "../../../support/fake-transport";
-
-/**
- * Render a component inside a router context. AppShell uses <A>, which
- * requires it.
- */
-function renderRouted(component: () => JSX.Element) {
-  return render(() => (
-    <MemoryRouter>
-      <Route path="*" component={component} />
-    </MemoryRouter>
-  ));
-}
+import { renderRouted } from "../../../support/router";
 
 beforeEach(() => {
   sessionStore.signOut();
@@ -46,9 +33,7 @@ const renderInLayout = () =>
 describe("AccountPanel", () => {
   it("renders the seeded account information", async () => {
     renderRouted(() => <AccountPanel />);
-    await waitFor(() => expect(screen.getByText(SEED_ACCOUNT_ID)).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await waitFor(() => expect(screen.getByText(SEED_ACCOUNT_ID)).toBeInTheDocument());
     expect(screen.getByText("Active")).toBeInTheDocument();
   });
 
@@ -71,8 +56,6 @@ describe("AccountPanel", () => {
 
   it("shows the account's sessions", async () => {
     renderRouted(() => <AccountPanel />);
-    await waitFor(() => expect(screen.getByText("Sessions")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await waitFor(() => expect(screen.getByText("Sessions")).toBeInTheDocument());
   });
 });
