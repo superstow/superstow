@@ -9,6 +9,7 @@ use sqlx::{Executor, FromRow, Sqlite};
 
 use crate::error::DbError;
 use crate::pool::DbPool;
+use crate::sql::{bind_in, placeholders, MAX_IN_LIST};
 
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
 pub struct BridgeRequestRow {
@@ -389,15 +390,15 @@ pub async fn shared_head(
     // The head is chosen first and only then checked: filtering on the key
     // before picking the head would hand back an older shared-era snapshot of
     // a note whose current head is sealed under the content key.
-    Ok(sqlx::query_as::<_, SharedHeadRow>(
+    Ok(sqlx::query_as::<_, SharedHeadRow>(concat!(
         "SELECT head.note_id, head.snapshot_id, head.payload, head.seal_key FROM ( \
            SELECT s.note_id, s.snapshot_id, s.payload, s.seal_key \
            FROM snapshots s JOIN notes n ON s.note_id = n.note_id \
            WHERE n.note_id = ? AND n.account_id = ? AND n.deleted_at IS NULL \
-             AND n.access IN ('shared', 'trusted') \
-           ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1 \
-         ) AS head WHERE head.seal_key > 0",
-    )
+             AND n.access IN ('shared', 'trusted') ",
+        head_first!("s"),
+        " ) AS head WHERE head.seal_key > 0",
+    ))
     .bind(note_id)
     .bind(account_id)
     .fetch_optional(pool)
@@ -415,19 +416,14 @@ pub async fn proposal_seals(
 ) -> Result<std::collections::HashMap<String, (i64, Option<String>)>, DbError> {
     let mut seals = std::collections::HashMap::new();
     // Under SQLite's limit on bound variables, however long the list is.
-    for ids in proposal_ids.chunks(500) {
-        let placeholders = std::iter::repeat_n("?", ids.len())
-            .collect::<Vec<_>>()
-            .join(", ");
+    for ids in proposal_ids.chunks(MAX_IN_LIST) {
         let sql = format!(
             "SELECT proposal_id, seal_key, meta FROM proposals \
-             WHERE account_id = ? AND seal_key > 0 AND proposal_id IN ({placeholders})"
+             WHERE account_id = ? AND seal_key > 0 AND proposal_id IN ({})",
+            placeholders(ids.len())
         );
-        let mut query = sqlx::query_as::<_, (String, i64, Option<String>)>(&sql).bind(account_id);
-        for id in ids {
-            query = query.bind(*id);
-        }
-        for (id, key, meta) in query.fetch_all(pool).await? {
+        let query = sqlx::query_as::<_, (String, i64, Option<String>)>(&sql).bind(account_id);
+        for (id, key, meta) in bind_in(query, ids).fetch_all(pool).await? {
             seals.insert(id, (key, meta));
         }
     }

@@ -166,6 +166,7 @@ impl From<superstow_engine::EngineError> for ApiError {
             EngineError::QuotaExceeded(m) => {
                 ApiError::new(StatusCode::PAYMENT_REQUIRED, ApiErrorCode::QuotaExceeded, m)
             }
+            EngineError::NoKeyWrap => ApiError::no_key_wrap(),
             EngineError::Conflict { message, details } => {
                 let e = ApiError::conflict(message);
                 if details.is_null() {

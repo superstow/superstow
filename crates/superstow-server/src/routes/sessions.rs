@@ -16,14 +16,9 @@ pub async fn list(
     let rows = state.engine.list_sessions(&auth.account_id).await?;
     let out = rows
         .into_iter()
-        .map(|row| Session {
-            is_current: row.session_id == auth.session_id,
-            session_id: row.session_id,
-            account_id: row.account_id,
-            created_at: row.created_at,
-            last_seen_at: row.last_seen_at,
-            user_agent: row.user_agent,
-            expires_at: row.expires_at,
+        .map(|row| {
+            let is_current = row.session_id == auth.session_id;
+            Session::of(row, is_current)
         })
         .collect();
     Ok(Json(out))

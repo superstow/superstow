@@ -13,7 +13,6 @@ use superstow_db::{
     proposals::{self, ProposalRow},
     ProposalStatus,
 };
-use tower::ServiceExt;
 
 // ─── helpers ───────────────────────────────────────────────────────────────
 
@@ -149,19 +148,16 @@ impl TestApp {
 
     /// `GET /account/proposals`, returning the parsed JSON array.
     async fn list_proposals(&self, token: &str, query: &str) -> Value {
-        let res = self
-            .router
-            .clone()
-            .oneshot(request(
-                Method::GET,
-                &format!("/api/v1/account/proposals{query}"),
-                Auth::Session(token),
-                None,
-            ))
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
-        read_json(res.into_body()).await
+        let (status, body) = send(
+            &self.router,
+            Method::GET,
+            &format!("/api/v1/account/proposals{query}"),
+            Auth::Session(token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        body
     }
 }
 
@@ -189,18 +185,15 @@ async fn a_list_with_no_status_or_an_unknown_one_is_refused() {
     .await;
 
     for query in ["", "?status=", "?status=PENDING", "?status=all"] {
-        let res = app
-            .router
-            .clone()
-            .oneshot(request(
-                Method::GET,
-                &format!("/api/v1/account/proposals{query}"),
-                Auth::Session(&token),
-                None,
-            ))
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{query}");
+        let (status, _) = send(
+            &app.router,
+            Method::GET,
+            &format!("/api/v1/account/proposals{query}"),
+            Auth::Session(&token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
     }
 }
 
@@ -231,18 +224,14 @@ async fn list_proposals_filter_pending() {
     )
     .await;
 
-    let res = app
-        .router
-        .clone()
-        .oneshot(request(
-            Method::GET,
-            "/api/v1/account/proposals?status=pending",
-            Auth::Session(&token),
-            None,
-        ))
-        .await
-        .unwrap();
-    let body = read_json(res.into_body()).await;
+    let (_, body) = send(
+        &app.router,
+        Method::GET,
+        "/api/v1/account/proposals?status=pending",
+        Auth::Session(&token),
+        None,
+    )
+    .await;
     assert_eq!(body.as_array().unwrap().len(), 1);
     assert_eq!(body[0]["proposal_id"], "prop_p");
 }
@@ -274,18 +263,14 @@ async fn list_proposals_filter_resolved() {
     )
     .await;
 
-    let res = app
-        .router
-        .clone()
-        .oneshot(request(
-            Method::GET,
-            "/api/v1/account/proposals?status=resolved",
-            Auth::Session(&token),
-            None,
-        ))
-        .await
-        .unwrap();
-    let body = read_json(res.into_body()).await;
+    let (_, body) = send(
+        &app.router,
+        Method::GET,
+        "/api/v1/account/proposals?status=resolved",
+        Auth::Session(&token),
+        None,
+    )
+    .await;
     assert_eq!(body.as_array().unwrap().len(), 1);
     assert_eq!(body[0]["proposal_id"], "prop_ac");
 }
@@ -308,19 +293,15 @@ async fn accept_proposal_happy_path() {
     )
     .await;
 
-    let res = app
-        .router
-        .clone()
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/proposals/prop_ah/accept",
-            Auth::Session(&token),
-            Some(json!({ "edited_ops": null })),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let body = read_json(res.into_body()).await;
+    let (status, body) = send(
+        &app.router,
+        Method::POST,
+        "/api/v1/proposals/prop_ah/accept",
+        Auth::Session(&token),
+        Some(json!({ "edited_ops": null })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
     assert_eq!(body["status"], "accepted");
     assert!(body["resolved_at"].as_str().is_some());
 }
@@ -371,19 +352,15 @@ async fn accept_proposal_conflict_409() {
 
     // The note was just created (updated_at = now), which is already far newer
     // than the proposal's created_at of 2020-01-01. No additional PATCH needed.
-    let res = app
-        .router
-        .clone()
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/proposals/prop_c/accept",
-            Auth::Session(&token),
-            Some(json!({ "edited_ops": null })),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::CONFLICT);
-    let body = read_json(res.into_body()).await;
+    let (status, body) = send(
+        &app.router,
+        Method::POST,
+        "/api/v1/proposals/prop_c/accept",
+        Auth::Session(&token),
+        Some(json!({ "edited_ops": null })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(body["code"], "conflict");
 }
 
@@ -429,40 +406,33 @@ async fn accept_with_edited_ops_inserts_ops() {
     .await
     .unwrap();
 
-    let res = app
-        .router
-        .clone()
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/proposals/prop_eo/accept",
-            Auth::Session(&token),
-            Some(json!({
-                "edited_ops": [{
-                    "kind": "paragraph.replace",
-                    "payload_ciphertext": "cGF5bG9hZA==",
-                    "nonce": "",
-                    "associated_data": ""
-                }]
-            })),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
+    let (status, _) = send(
+        &app.router,
+        Method::POST,
+        "/api/v1/proposals/prop_eo/accept",
+        Auth::Session(&token),
+        Some(json!({
+            "edited_ops": [{
+                "kind": "paragraph.replace",
+                "payload_ciphertext": "cGF5bG9hZA==",
+                "nonce": "",
+                "associated_data": ""
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
 
     // Verify ops were inserted, carrying the proposal's agent provenance as
     // immutable history (pairing + model + prompt hint + session).
-    let res2 = app
-        .router
-        .clone()
-        .oneshot(request(
-            Method::GET,
-            &format!("/api/v1/notes/{note_id}/ops"),
-            Auth::Session(&token),
-            None,
-        ))
-        .await
-        .unwrap();
-    let ops_body = read_json(res2.into_body()).await;
+    let (_, ops_body) = send(
+        &app.router,
+        Method::GET,
+        &format!("/api/v1/notes/{note_id}/ops"),
+        Auth::Session(&token),
+        None,
+    )
+    .await;
     assert_eq!(ops_body.as_array().unwrap().len(), 1);
     assert_eq!(ops_body[0]["kind"], "paragraph.replace");
     assert_eq!(ops_body[0]["provenance"]["pairing_id"], "pair_eo");
@@ -595,24 +565,23 @@ async fn accept_rejects_an_unencoded_materialized_snapshot() {
         let router = app.router.clone();
         let token = token.clone();
         async move {
-            router
-                .oneshot(request(
-                    Method::POST,
-                    "/api/v1/proposals/prop_enc/accept",
-                    Auth::Session(&token),
-                    Some(json!({
-                        "edited_ops": [{
-                            "kind": "paragraph.replace",
-                            "payload_ciphertext": "cGF5bG9hZA==",
-                            "nonce": "",
-                            "associated_data": ""
-                        }],
-                        "materialized_snapshot": { "snapshot_id": "snap_enc", "payload": payload }
-                    })),
-                ))
-                .await
-                .unwrap()
-                .status()
+            send(
+                &router,
+                Method::POST,
+                "/api/v1/proposals/prop_enc/accept",
+                Auth::Session(&token),
+                Some(json!({
+                    "edited_ops": [{
+                        "kind": "paragraph.replace",
+                        "payload_ciphertext": "cGF5bG9hZA==",
+                        "nonce": "",
+                        "associated_data": ""
+                    }],
+                    "materialized_snapshot": { "snapshot_id": "snap_enc", "payload": payload }
+                })),
+            )
+            .await
+            .0
         }
     };
     for payload in [format!("\0{}", "A".repeat(4096)), "\u{e9}".repeat(10)] {
@@ -644,23 +613,19 @@ async fn reject_proposal() {
     )
     .await;
 
-    let res = app
-        .router
-        .clone()
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/proposals/prop_rj/reject",
-            Auth::Session(&token),
-            Some(json!({
-                "reason_ciphertext": "cmVhc29u",
-                "nonce": null,
-                "associated_data": null
-            })),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let body = read_json(res.into_body()).await;
+    let (status, body) = send(
+        &app.router,
+        Method::POST,
+        "/api/v1/proposals/prop_rj/reject",
+        Auth::Session(&token),
+        Some(json!({
+            "reason_ciphertext": "cmVhc29u",
+            "nonce": null,
+            "associated_data": null
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
     assert_eq!(body["status"], "rejected");
     assert_eq!(body["resolution_reason_ciphertext"], "cmVhc29u");
 }
@@ -683,18 +648,15 @@ async fn dismiss_proposal_returns_204() {
     )
     .await;
 
-    let res = app
-        .router
-        .clone()
-        .oneshot(request(
-            Method::DELETE,
-            "/api/v1/proposals/prop_dm",
-            Auth::Session(&token),
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let (status, _) = send(
+        &app.router,
+        Method::DELETE,
+        "/api/v1/proposals/prop_dm",
+        Auth::Session(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
 }
 
 #[tokio::test]
@@ -720,19 +682,15 @@ async fn undo_within_window() {
     )
     .await;
 
-    let res = app
-        .router
-        .clone()
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/proposals/prop_uw/undo",
-            Auth::Session(&token),
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let body = read_json(res.into_body()).await;
+    let (status, body) = send(
+        &app.router,
+        Method::POST,
+        "/api/v1/proposals/prop_uw/undo",
+        Auth::Session(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
     assert_eq!(body["status"], "pending");
     assert_eq!(body["resolved_at"], Value::Null);
 }
@@ -756,18 +714,15 @@ async fn undo_outside_window_returns_400() {
     )
     .await;
 
-    let res = app
-        .router
-        .clone()
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/proposals/prop_ow/undo",
-            Auth::Session(&token),
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let (status, _) = send(
+        &app.router,
+        Method::POST,
+        "/api/v1/proposals/prop_ow/undo",
+        Auth::Session(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
@@ -788,19 +743,15 @@ async fn undo_pending_is_idempotent() {
     )
     .await;
 
-    let res = app
-        .router
-        .clone()
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/proposals/prop_ip/undo",
-            Auth::Session(&token),
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let body = read_json(res.into_body()).await;
+    let (status, body) = send(
+        &app.router,
+        Method::POST,
+        "/api/v1/proposals/prop_ip/undo",
+        Auth::Session(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
     assert_eq!(body["status"], "pending");
 }
 
@@ -828,33 +779,26 @@ async fn proposals_isolated_between_accounts() {
     .await;
 
     // Account B should not see Account A's proposal.
-    let res = app
-        .router
-        .clone()
-        .oneshot(request(
-            Method::GET,
-            "/api/v1/account/proposals?status=pending",
-            Auth::Session(&token_b),
-            None,
-        ))
-        .await
-        .unwrap();
-    let body = read_json(res.into_body()).await;
+    let (_, body) = send(
+        &app.router,
+        Method::GET,
+        "/api/v1/account/proposals?status=pending",
+        Auth::Session(&token_b),
+        None,
+    )
+    .await;
     assert_eq!(body.as_array().unwrap().len(), 0);
 
     // Account B cannot accept A's proposal.
-    let res2 = app
-        .router
-        .clone()
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/proposals/prop_ia/accept",
-            Auth::Session(&token_b),
-            Some(json!({ "edited_ops": null })),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res2.status(), StatusCode::NOT_FOUND);
+    let (status, _) = send(
+        &app.router,
+        Method::POST,
+        "/api/v1/proposals/prop_ia/accept",
+        Auth::Session(&token_b),
+        Some(json!({ "edited_ops": null })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 
     // Suppress unused warning from second signup.
     let _ = (account_b, token_a);
@@ -880,18 +824,15 @@ async fn accept_non_pending_returns_400() {
     )
     .await;
 
-    let res = app
-        .router
-        .clone()
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/proposals/prop_np_a/accept",
-            Auth::Session(&token),
-            Some(json!({ "edited_ops": null })),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let (status, _) = send(
+        &app.router,
+        Method::POST,
+        "/api/v1/proposals/prop_np_a/accept",
+        Auth::Session(&token),
+        Some(json!({ "edited_ops": null })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
@@ -912,18 +853,15 @@ async fn reject_non_pending_returns_400() {
     )
     .await;
 
-    let res = app
-        .router
-        .clone()
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/proposals/prop_np_r/reject",
-            Auth::Session(&token),
-            Some(json!({ "reason_ciphertext": null, "nonce": null, "associated_data": null })),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let (status, _) = send(
+        &app.router,
+        Method::POST,
+        "/api/v1/proposals/prop_np_r/reject",
+        Auth::Session(&token),
+        Some(json!({ "reason_ciphertext": null, "nonce": null, "associated_data": null })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
@@ -944,18 +882,15 @@ async fn dismiss_non_pending_returns_400() {
     )
     .await;
 
-    let res = app
-        .router
-        .clone()
-        .oneshot(request(
-            Method::DELETE,
-            "/api/v1/proposals/prop_np_d",
-            Auth::Session(&token),
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let (status, _) = send(
+        &app.router,
+        Method::DELETE,
+        "/api/v1/proposals/prop_np_d",
+        Auth::Session(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
@@ -977,25 +912,22 @@ async fn edited_ops_without_target_note_returns_400() {
     )
     .await;
 
-    let res = app
-        .router
-        .clone()
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/proposals/prop_nt/accept",
-            Auth::Session(&token),
-            Some(json!({
-                "edited_ops": [{
-                    "kind": "paragraph.replace",
-                    "payload_ciphertext": "cGF5bG9hZA==",
-                    "nonce": "",
-                    "associated_data": ""
-                }]
-            })),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let (status, _) = send(
+        &app.router,
+        Method::POST,
+        "/api/v1/proposals/prop_nt/accept",
+        Auth::Session(&token),
+        Some(json!({
+            "edited_ops": [{
+                "kind": "paragraph.replace",
+                "payload_ciphertext": "cGF5bG9hZA==",
+                "nonce": "",
+                "associated_data": ""
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 // ─── Hints tests ───────────────────────────────────────────────────────────
@@ -1044,19 +976,15 @@ async fn stale_read_hint_when_note_updated() {
     .await
     .unwrap();
 
-    let res = app
-        .router
-        .clone()
-        .oneshot(request(
-            Method::GET,
-            "/api/v1/account/proposals?status=pending",
-            Auth::Session(&token),
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let body = read_json(res.into_body()).await;
+    let (status, body) = send(
+        &app.router,
+        Method::GET,
+        "/api/v1/account/proposals?status=pending",
+        Auth::Session(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
     let proposals = body.as_array().unwrap();
     assert_eq!(proposals.len(), 1);
     let hints = proposals[0]["hints"].as_array().unwrap();
@@ -1295,16 +1223,14 @@ async fn accept_and_undo_announce_the_moved_head() {
         .unwrap();
 
     let head = |router: axum::Router, token: String, note_id: String| async move {
-        let res = router
-            .oneshot(request(
-                Method::GET,
-                "/api/v1/account/notes",
-                Auth::Session(&token),
-                None,
-            ))
-            .await
-            .unwrap();
-        let notes = read_json(res.into_body()).await;
+        let (_, notes) = send(
+            &router,
+            Method::GET,
+            "/api/v1/account/notes",
+            Auth::Session(&token),
+            None,
+        )
+        .await;
         notes
             .as_array()
             .unwrap()
@@ -1316,41 +1242,35 @@ async fn accept_and_undo_announce_the_moved_head() {
     let before = head(app.router.clone(), token.clone(), note_id.clone()).await;
     assert!(before.as_str().unwrap().starts_with("snap_"));
 
-    let res = app
-        .router
-        .clone()
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/proposals/prop_hd/accept",
-            Auth::Session(&token),
-            Some(json!({
-                "materialized_snapshot": {
-                    "snapshot_id": "snap_accepted",
-                    "payload": "bmV3",
-                    "seal_key": 0
-                }
-            })),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
+    let (status, _) = send(
+        &app.router,
+        Method::POST,
+        "/api/v1/proposals/prop_hd/accept",
+        Auth::Session(&token),
+        Some(json!({
+            "materialized_snapshot": {
+                "snapshot_id": "snap_accepted",
+                "payload": "bmV3",
+                "seal_key": 0
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
     assert_eq!(
         head(app.router.clone(), token.clone(), note_id.clone()).await,
         json!("snap_accepted")
     );
 
-    let res = app
-        .router
-        .clone()
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/proposals/prop_hd/undo",
-            Auth::Session(&token),
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
+    let (status, _) = send(
+        &app.router,
+        Method::POST,
+        "/api/v1/proposals/prop_hd/undo",
+        Auth::Session(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
     assert_eq!(
         head(app.router.clone(), token.clone(), note_id.clone()).await,
         before

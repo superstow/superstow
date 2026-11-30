@@ -22,41 +22,13 @@ use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::wire::{Proposal, ProposalHint, ProposalListQuery, ProposalRejectRequest};
 
-fn proposal_from_row(row: &ProposalRow) -> Proposal {
-    Proposal {
-        proposal_id: row.proposal_id.clone(),
-        target_note_id: row.target_note_id.clone(),
-        pairing_id: row.pairing_id.clone(),
-        body_ciphertext: row.body_ciphertext.clone(),
-        nonce: row.nonce.clone(),
-        associated_data: row.associated_data.clone(),
-        status: row.status,
-        created_at: row.created_at.clone(),
-        resolved_at: row.resolved_at.clone(),
-        resolution_reason_ciphertext: row.resolution_reason_ciphertext.clone(),
-        hints: None,
-        auto_accepted: row.auto_accepted,
-        frontmatter: row
-            .frontmatter_json
-            .as_deref()
-            .and_then(|s| serde_json::from_str(s).ok()),
-        model: row.model.clone(),
-        prompt_hint: row.prompt_hint.clone(),
-        summary: row.summary.clone(),
-        session_id: row.session_id.clone(),
-        base_snapshot_id: row.base_snapshot_id.clone(),
-        seal_key: 0,
-        meta: None,
-    }
-}
-
 /// Build the `{ "type": <event_type>, "proposal": <Proposal> }` event payload
 /// the WS layer delivers. Passed to the engine so the wire DTO projection stays
 /// in the transport layer while the engine owns emission timing.
 fn proposal_event(event_type: &str, row: &ProposalRow) -> serde_json::Value {
     serde_json::json!({
         "type": event_type,
-        "proposal": proposal_from_row(row),
+        "proposal": Proposal::from(row),
     })
 }
 
@@ -67,7 +39,7 @@ fn proposal_with_hints(item: &ProposalWithTarget) -> Proposal {
     // `hints: null`; pending ones serialise `[]` even when empty, so this early
     // return is load-bearing for the wire shape.
     if row.status != ProposalStatus::Pending {
-        return proposal_from_row(row);
+        return Proposal::from(row);
     }
 
     let mut hints: Vec<ProposalHint> = vec![];
@@ -96,7 +68,7 @@ fn proposal_with_hints(item: &ProposalWithTarget) -> Proposal {
 
     Proposal {
         hints: Some(hints),
-        ..proposal_from_row(row)
+        ..Proposal::from(row)
     }
 }
 
@@ -147,14 +119,14 @@ pub async fn accept(
     Path(proposal_id): Path<String>,
     Json(input): Json<ProposalAcceptInput>,
 ) -> ApiResult<Json<Proposal>> {
-    super::account::require_key_wrap(&state, &ctx.account_id).await?;
+    state.engine.require_key_wrap(&ctx.account_id).await?;
     let updated = state
         .engine
         .accept_proposal(&ctx.account_id, &proposal_id, input, |row| {
             proposal_event("proposal.resolved", row)
         })
         .await?;
-    Ok(Json(proposal_from_row(&updated)))
+    Ok(Json(Proposal::from(&updated)))
 }
 
 pub async fn reject(
@@ -172,7 +144,7 @@ pub async fn reject(
             |row| proposal_event("proposal.resolved", row),
         )
         .await?;
-    Ok(Json(proposal_from_row(&updated)))
+    Ok(Json(Proposal::from(&updated)))
 }
 
 pub async fn dismiss(
@@ -210,5 +182,5 @@ pub async fn undo(
             proposal_event("proposal.created", row)
         })
         .await?;
-    Ok(Json(proposal_from_row(&updated)))
+    Ok(Json(Proposal::from(&updated)))
 }

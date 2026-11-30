@@ -74,11 +74,6 @@ fn parse(ts: &str) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(ts, &Rfc3339).ok()
 }
 
-fn format(ts: OffsetDateTime) -> String {
-    ts.format(&Rfc3339)
-        .expect("Rfc3339 formatting is infallible")
-}
-
 /// `ts` moved by `months` calendar months (negative goes back), keeping the
 /// time of day; a day the target month lacks becomes its last day (31 Jan
 /// plus one month is 28 or 29 Feb).
@@ -132,8 +127,8 @@ impl Engine {
             return Ok(0);
         }
         let now = OffsetDateTime::now_utc();
-        let before = format(now - time::Duration::days(days));
-        Ok(billing::prune_free_history(&self.db, &before, &format(now)).await?)
+        let before = crate::iso(now - time::Duration::days(days));
+        Ok(billing::prune_free_history(&self.db, &before, &crate::iso(now)).await?)
     }
 
     pub async fn plan(&self, account_id: &str) -> EngineResult<Plan> {
@@ -210,7 +205,7 @@ impl Engine {
             return Err(EngineError::invalid_input("unknown duration"));
         }
         let now_dt = OffsetDateTime::now_utc();
-        let now = format(now_dt);
+        let now = crate::iso(now_dt);
         let mut tx = self.begin().await?;
         if accounts::get_by_id(&mut *tx, &order.account_id)
             .await?
@@ -247,7 +242,7 @@ impl Engine {
             .and_then(parse)
             .filter(|t| *t > now_dt)
             .unwrap_or(now_dt);
-        let until = format(add_months(current, order.months));
+        let until = crate::iso(add_months(current, order.months));
         billing::set_paid_through(&mut *tx, &order.account_id, Some(&until)).await?;
         tx.commit().await.map_err(DbError::from)?;
         Ok(true)
@@ -261,7 +256,7 @@ impl Engine {
     /// finds the order already there and adds nothing.
     pub async fn record_refund(&self, refund: RefundedOrder) -> EngineResult<bool> {
         let now_dt = OffsetDateTime::now_utc();
-        let now = format(now_dt);
+        let now = crate::iso(now_dt);
         let mut tx = self.begin().await?;
         let Some(payment) =
             billing::mark_refunded(&mut *tx, refund.provider, &refund.order_id, &now).await?
@@ -298,7 +293,7 @@ impl Engine {
         {
             let back = add_months(current, -payment.months);
             let until = if back > now_dt {
-                Some(format(back))
+                Some(crate::iso(back))
             } else {
                 None
             };

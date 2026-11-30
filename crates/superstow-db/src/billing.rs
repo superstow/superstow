@@ -9,6 +9,7 @@ use sqlx::{Executor, FromRow, Sqlite};
 
 use crate::error::DbError;
 use crate::pool::DbPool;
+use crate::sql::{bind_in, placeholders};
 
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
 pub struct PaymentRow {
@@ -116,17 +117,18 @@ pub async fn storage_bytes(
     executor: impl Executor<'_, Database = Sqlite>,
     account_id: &str,
 ) -> Result<i64, DbError> {
-    let (bytes,): (i64,) = sqlx::query_as(
+    let (bytes,): (i64,) = sqlx::query_as(concat!(
         "SELECT \
            COALESCE((SELECT SUM(length(s.payload)) FROM notes n JOIN snapshots s \
-                       ON s.rowid = (SELECT s2.rowid FROM snapshots s2 WHERE s2.note_id = n.note_id \
-                                     ORDER BY s2.created_at DESC, s2.rowid DESC LIMIT 1) \
+                       ON s.rowid = (SELECT s2.rowid FROM snapshots s2 WHERE s2.note_id = n.note_id ",
+        head_first!("s2"),
+        ") \
                      WHERE n.account_id = ?1), 0) \
          + COALESCE((SELECT SUM(length(COALESCE(meta, ''))) FROM notes WHERE account_id = ?1), 0) \
          + COALESCE((SELECT SUM(length(payload)) FROM vault_docs WHERE account_id = ?1), 0) \
          + COALESCE((SELECT SUM(length(body_ciphertext) + length(COALESCE(meta, ''))) \
                      FROM proposals WHERE account_id = ?1 AND status = 'pending'), 0)",
-    )
+    ))
     .bind(account_id)
     .fetch_one(executor)
     .await?;
@@ -153,16 +155,17 @@ pub async fn stored_usage(
 /// not paid through `now`: the free plan keeps a month of history. Returns
 /// how many snapshots went.
 pub async fn prune_free_history(pool: &DbPool, before: &str, now: &str) -> Result<u64, DbError> {
-    Ok(sqlx::query(
+    Ok(sqlx::query(concat!(
         "DELETE FROM snapshots WHERE created_at < ?1 \
            AND rowid NOT IN (SELECT (SELECT s2.rowid FROM snapshots s2 \
-                                     WHERE s2.note_id = n.note_id \
-                                     ORDER BY s2.created_at DESC, s2.rowid DESC LIMIT 1) \
+                                     WHERE s2.note_id = n.note_id ",
+        head_first!("s2"),
+        ") \
                              FROM notes n) \
            AND note_id IN (SELECT n.note_id FROM notes n JOIN accounts a \
                              ON a.account_id = n.account_id \
                            WHERE a.paid_through_at IS NULL OR a.paid_through_at <= ?2)",
-    )
+    ))
     .bind(before)
     .bind(now)
     .execute(pool)
@@ -180,16 +183,13 @@ pub async fn meta_bytes_of(
     if note_ids.is_empty() {
         return Ok(0);
     }
-    let placeholders = vec!["?"; note_ids.len()].join(", ");
     let sql = format!(
         "SELECT COALESCE(SUM(length(COALESCE(meta, ''))), 0) FROM notes \
-         WHERE account_id = ? AND note_id IN ({placeholders})"
+         WHERE account_id = ? AND note_id IN ({})",
+        placeholders(note_ids.len())
     );
-    let mut q = sqlx::query_as::<_, (i64,)>(&sql).bind(account_id);
-    for id in note_ids {
-        q = q.bind(*id);
-    }
-    Ok(q.fetch_one(executor).await?.0)
+    let q = sqlx::query_as::<_, (i64,)>(&sql).bind(account_id);
+    Ok(bind_in(q, note_ids).fetch_one(executor).await?.0)
 }
 
 /// Bridges connected now (approved, not revoked).

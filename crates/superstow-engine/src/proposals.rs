@@ -13,16 +13,17 @@
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use superstow_db::{
-    bridges, events, notes,
+    bridges, notes,
     notes::NoteRow,
     ops,
     proposals::{self, ProposalRow},
     snapshots::{self, SnapshotRow},
-    DbError, ProposalStatus,
+    ProposalStatus,
 };
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 use crate::error::{EngineError, EngineResult};
+use crate::events::EventBatch;
 use crate::input::{ProposalAcceptInput, ProposalUndoInput};
 use crate::ops::{build_op_rows, OpProvenance};
 use crate::{now_iso, Engine};
@@ -175,24 +176,26 @@ pub struct StaleReadHint {
 }
 
 /// Record a `note.updated` for a note whose head a proposal moved, inside the
-/// caller's transaction, so the event exists only if the change does. Returns
-/// it for `emit_committed`. No `origin`: every tab, the acting one included,
+/// caller's transaction, so the event exists only if the change does, and
+/// queue it on `events`. No `origin`: every tab, the acting one included,
 /// refreshes the note.
 async fn note_updated(
     tx: &mut sqlx::Transaction<'static, sqlx::Sqlite>,
+    events: &mut EventBatch,
     account_id: &str,
     note_id: &str,
     snapshot_id: Option<&str>,
     now: &str,
-) -> EngineResult<(i64, String)> {
+) -> EngineResult<()> {
     let payload = serde_json::to_string(&json!({
         "type": "note.updated",
         "note_id": note_id,
         "snapshot_id": snapshot_id,
         "origin": Value::Null,
     }))?;
-    let event_id = events::insert(&mut **tx, account_id, "note.updated", &payload, now).await?;
-    Ok((event_id, payload))
+    events
+        .record(tx, account_id, "note.updated", payload, now)
+        .await
 }
 
 /// The origin a proposal's agent leaves on a note it made: the same fields an
@@ -401,30 +404,22 @@ impl Engine {
 
         let updated = resolved_row(&proposal, ProposalStatus::Accepted, Some(now.clone()), None);
         let payload_str = serde_json::to_string(&event_builder(&updated))?;
-        let event_id = events::insert(
-            &mut *tx,
-            account_id,
-            "proposal.resolved",
-            &payload_str,
-            &now,
-        )
-        .await?;
-        let mut emitted = vec![(event_id, payload_str)];
+        let mut events = EventBatch::default();
+        events
+            .record(&mut tx, account_id, "proposal.resolved", payload_str, &now)
+            .await?;
         // The target's body changed: other tabs and devices refresh it.
         if let (Some(note_id), Some(snap)) =
             (&proposal.target_note_id, &input.materialized_snapshot)
         {
-            emitted.push(
-                note_updated(&mut tx, account_id, note_id, Some(&snap.snapshot_id), &now).await?,
-            );
+            let head = Some(snap.snapshot_id.as_str());
+            note_updated(&mut tx, &mut events, account_id, note_id, head, &now).await?;
         }
         // The new note now has an origin: other tabs and devices list it again.
         if let Some(note_id) = &input.note_id {
-            emitted.push(note_updated(&mut tx, account_id, note_id, None, &now).await?);
+            note_updated(&mut tx, &mut events, account_id, note_id, None, &now).await?;
         }
-        tx.commit().await.map_err(DbError::from)?;
-
-        self.emit_committed(account_id, emitted).await;
+        self.commit_and_emit(tx, account_id, events).await?;
         Ok(updated)
     }
 
@@ -516,11 +511,11 @@ impl Engine {
             reason_ciphertext.map(str::to_string),
         );
         let payload_str = serde_json::to_string(&event_builder(&updated))?;
-        let event_id = events::insert(&mut *tx, account_id, event_type, &payload_str, &now).await?;
-        tx.commit().await.map_err(DbError::from)?;
-
-        self.emit_committed(account_id, vec![(event_id, payload_str)])
-            .await;
+        let mut events = EventBatch::default();
+        events
+            .record(&mut tx, account_id, event_type, payload_str, &now)
+            .await?;
+        self.commit_and_emit(tx, account_id, events).await?;
         Ok(updated)
     }
 
@@ -605,7 +600,8 @@ impl Engine {
 
         let now = now_iso();
 
-        let mut restored = None;
+        // Recorded before the reopened proposal's own event but sent after it.
+        let mut restored = EventBatch::default();
         // A new note's accept recorded the proposal's origin on the note the
         // browser named; the undo takes it off, so the note reads as it did
         // before and a later accept of the reopened proposal can record it
@@ -618,7 +614,7 @@ impl Engine {
                     && notes::clear_origin_if(&mut *tx, note_id, account_id, &origin_of(&proposal))
                         .await?
                 {
-                    restored = Some(note_updated(&mut tx, account_id, note_id, None, &now).await?);
+                    note_updated(&mut tx, &mut restored, account_id, note_id, None, &now).await?;
                 }
             }
         }
@@ -639,9 +635,8 @@ impl Engine {
                     notes::touch_updated_at(&mut *tx, note_id, account_id, restored_at).await?;
                 }
                 // The head went back: other tabs and devices refresh it.
-                let head = snap.as_ref().map(|s| s.snapshot_id.clone());
-                restored =
-                    Some(note_updated(&mut tx, account_id, note_id, head.as_deref(), &now).await?);
+                let head = snap.as_ref().map(|s| s.snapshot_id.as_str());
+                note_updated(&mut tx, &mut restored, account_id, note_id, head, &now).await?;
             }
         }
         set_status_from(
@@ -657,13 +652,12 @@ impl Engine {
 
         let updated = resolved_row(&proposal, ProposalStatus::Pending, None, None);
         let payload_str = serde_json::to_string(&event_builder(&updated))?;
-        let event_id =
-            events::insert(&mut *tx, account_id, "proposal.created", &payload_str, &now).await?;
-        tx.commit().await.map_err(DbError::from)?;
-
-        let mut emitted = vec![(event_id, payload_str)];
-        emitted.extend(restored);
-        self.emit_committed(account_id, emitted).await;
+        let mut events = EventBatch::default();
+        events
+            .record(&mut tx, account_id, "proposal.created", payload_str, &now)
+            .await?;
+        events.append(restored);
+        self.commit_and_emit(tx, account_id, events).await?;
         Ok(updated)
     }
 

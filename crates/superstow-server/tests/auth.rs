@@ -21,18 +21,15 @@ const FAKE_HASH_ALT: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fed
 #[tokio::test]
 async fn signup_happy_path() {
     let app = test_app().await;
-    let response = app
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/auth/signup",
-            Auth::None,
-            Some(signup_body(FAKE_HASH)),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-
-    let body = read_json(response.into_body()).await;
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/auth/signup",
+        Auth::None,
+        Some(signup_body(FAKE_HASH)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
     let account_id = body["account"]["account_id"].as_str().unwrap();
     assert!(account_id.starts_with("ACRN-"));
     assert_eq!(body["account"]["status"], "active");
@@ -62,53 +59,46 @@ async fn invite_only_app(code: &str) -> axum::Router {
 async fn an_invite_only_server_refuses_a_signup_without_the_code() {
     let app = invite_only_app("let-me-in").await;
     for invite in [None, Some(""), Some("let-me-i"), Some("let-me-in-please")] {
-        let response = app
-            .clone()
-            .oneshot(request(
-                Method::POST,
-                "/api/v1/auth/signup",
-                Auth::None,
-                Some(signup_body_with_invite(FAKE_HASH, invite)),
-            ))
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{invite:?}");
-        assert_eq!(
-            read_json(response.into_body()).await["code"],
-            "invite_required"
-        );
+        let (status, body) = send(
+            &app,
+            Method::POST,
+            "/api/v1/auth/signup",
+            Auth::None,
+            Some(signup_body_with_invite(FAKE_HASH, invite)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{invite:?}");
+        assert_eq!(body["code"], "invite_required");
     }
 }
 
 #[tokio::test]
 async fn an_invite_only_server_accepts_the_code() {
     let app = invite_only_app("let-me-in").await;
-    let response = app
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/auth/signup",
-            Auth::None,
-            // Stray whitespace from a pasted code is forgiven.
-            Some(signup_body_with_invite(FAKE_HASH, Some(" let-me-in "))),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        "/api/v1/auth/signup",
+        Auth::None,
+        // Stray whitespace from a pasted code is forgiven.
+        Some(signup_body_with_invite(FAKE_HASH, Some(" let-me-in "))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
 }
 
 #[tokio::test]
 async fn an_open_server_ignores_an_invite_code() {
     let app = test_app().await;
-    let response = app
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/auth/signup",
-            Auth::None,
-            Some(signup_body_with_invite(FAKE_HASH, Some("anything"))),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        "/api/v1/auth/signup",
+        Auth::None,
+        Some(signup_body_with_invite(FAKE_HASH, Some("anything"))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -127,26 +117,24 @@ async fn signups_are_capped_per_client() {
             Some(signup_body(FAKE_HASH)),
         )
     };
-    let first = app.clone().oneshot(signup()).await.unwrap();
-    assert_eq!(first.status(), StatusCode::OK);
-    let second = app.clone().oneshot(signup()).await.unwrap();
-    assert_eq!(second.status(), StatusCode::TOO_MANY_REQUESTS);
+    let (status, _) = call(&app, signup()).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(&app, signup()).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 }
 
 #[tokio::test]
 async fn signup_rejects_short_hash() {
     let app = test_app().await;
-    let response = app
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/auth/signup",
-            Auth::None,
-            Some(signup_body("abc")),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body = read_json(response.into_body()).await;
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/auth/signup",
+        Auth::None,
+        Some(signup_body("abc")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["code"], "passphrase_too_weak");
 }
 
@@ -161,20 +149,16 @@ async fn signup_rejects_non_argon2id() {
             "salt": "AAA="
         }
     });
-    let response = app
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/auth/signup",
-            Auth::None,
-            Some(bad),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(
-        read_json(response.into_body()).await["code"],
-        "invalid_input"
-    );
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/auth/signup",
+        Auth::None,
+        Some(bad),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid_input");
 }
 
 /* ─────────────────────── login-params ─────────────────────── */
@@ -187,17 +171,15 @@ async fn login_params_returns_kdf_for_known_account() {
         ..
     } = signup(&app).await;
 
-    let response = app
-        .oneshot(request(
-            Method::GET,
-            &format!("/api/v1/auth/login-params?account_id={account_id}"),
-            Auth::None,
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = read_json(response.into_body()).await;
+    let (status, body) = send(
+        &app,
+        Method::GET,
+        &format!("/api/v1/auth/login-params?account_id={account_id}"),
+        Auth::None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
     assert_eq!(body["kdf_params"]["algorithm"], "argon2id");
     assert_eq!(body["kdf_params"]["v"], 19);
 }
@@ -215,16 +197,15 @@ async fn login_params_for_an_unknown_account_look_like_a_real_one() {
     let params = |id: String| {
         let app = app.clone();
         async move {
-            let response = app
-                .oneshot(request(
-                    Method::GET,
-                    &format!("/api/v1/auth/login-params?account_id={id}"),
-                    Auth::None,
-                    None,
-                ))
-                .await
-                .unwrap();
-            (response.status(), read_json(response.into_body()).await)
+            let (status, body) = send(
+                &app,
+                Method::GET,
+                &format!("/api/v1/auth/login-params?account_id={id}"),
+                Auth::None,
+                None,
+            )
+            .await;
+            (status, body)
         }
     };
 
@@ -256,23 +237,13 @@ async fn login_params_for_an_unknown_account_look_like_a_real_one() {
 #[tokio::test]
 async fn oversized_account_id_is_refused_and_not_stored() {
     let (app, db) = test_app_and_db().await;
-    let body = json!({"account_id": "A".repeat(100_000), "passphrase_hash": FAKE_HASH});
-    let response = app
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/auth/login",
-            Auth::None,
-            Some(body),
-        ))
-        .await
-        .unwrap();
+    let (status, _) = sign_in(&app, &"A".repeat(100_000), FAKE_HASH).await;
     assert!(
         matches!(
-            response.status(),
+            status,
             StatusCode::UNAUTHORIZED | StatusCode::PAYLOAD_TOO_LARGE
         ),
-        "got {}",
-        response.status()
+        "got {status}"
     );
     let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM auth_failures")
         .fetch_one(&db)
@@ -292,16 +263,15 @@ async fn a_well_formed_login_over_the_body_limit_is_refused() {
         "passphrase_hash": FAKE_HASH,
         "padding": "x".repeat(5 * 1024),
     });
-    let response = app
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/auth/login",
-            Auth::None,
-            Some(body),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        Auth::None,
+        Some(body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM auth_failures")
         .fetch_one(&db)
         .await
@@ -317,19 +287,8 @@ async fn login_with_correct_hash_mints_new_session() {
         session: signup_token,
     } = signup(&app).await;
 
-    let body = json!({"account_id": account_id, "passphrase_hash": FAKE_HASH});
-    let response = app
-        .clone()
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/auth/login",
-            Auth::None,
-            Some(body),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = read_json(response.into_body()).await;
+    let (status, body) = sign_in(&app, &account_id, FAKE_HASH).await;
+    assert_eq!(status, StatusCode::OK);
     let new_token = body["bearer_token"].as_str().unwrap();
     assert_ne!(new_token, signup_token, "login should mint a fresh session");
     assert_eq!(body["account"]["account_id"], account_id);
@@ -345,39 +304,29 @@ async fn login_remember_false_yields_a_shorter_session() {
 
     let long_body =
         json!({"account_id": account_id, "passphrase_hash": FAKE_HASH, "remember": true});
-    let long_res = app
-        .clone()
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/auth/login",
-            Auth::None,
-            Some(long_body),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(long_res.status(), StatusCode::OK);
-    let long = read_json(long_res.into_body()).await["session"]["expires_at"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        Auth::None,
+        Some(long_body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let long = body["session"]["expires_at"].as_str().unwrap().to_string();
 
     let short_body =
         json!({"account_id": account_id, "passphrase_hash": FAKE_HASH, "remember": false});
-    let short_res = app
-        .clone()
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/auth/login",
-            Auth::None,
-            Some(short_body),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(short_res.status(), StatusCode::OK);
-    let short = read_json(short_res.into_body()).await["session"]["expires_at"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        Auth::None,
+        Some(short_body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let short = body["session"]["expires_at"].as_str().unwrap().to_string();
 
     // RFC3339 strings sort chronologically: the unremembered session expires first.
     assert!(
@@ -394,37 +343,16 @@ async fn login_with_wrong_hash_returns_401() {
         ..
     } = signup(&app).await;
 
-    let body = json!({"account_id": account_id, "passphrase_hash": FAKE_HASH_ALT});
-    let response = app
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/auth/login",
-            Auth::None,
-            Some(body),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(
-        read_json(response.into_body()).await["code"],
-        "not_authenticated"
-    );
+    let (status, body) = sign_in(&app, &account_id, FAKE_HASH_ALT).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["code"], "not_authenticated");
 }
 
 #[tokio::test]
 async fn login_with_unknown_account_returns_401() {
     let app = test_app().await;
-    let body = json!({"account_id": "ACRN-NONE-NONE-NONE-NONE", "passphrase_hash": FAKE_HASH});
-    let response = app
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/auth/login",
-            Auth::None,
-            Some(body),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let (status, _) = sign_in(&app, "ACRN-NONE-NONE-NONE-NONE", FAKE_HASH).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -435,35 +363,15 @@ async fn five_failed_logins_trigger_rate_limit() {
         ..
     } = signup(&app).await;
 
-    let bad = || json!({"account_id": account_id, "passphrase_hash": FAKE_HASH_ALT});
-
     // First 5 wrong attempts: 401 each.
     for _ in 0..5 {
-        let r = app
-            .clone()
-            .oneshot(request(
-                Method::POST,
-                "/api/v1/auth/login",
-                Auth::None,
-                Some(bad()),
-            ))
-            .await
-            .unwrap();
-        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+        let (status, _) = sign_in(&app, &account_id, FAKE_HASH_ALT).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
     // 6th attempt: 429 from the rate limiter.
-    let r = app
-        .clone()
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/auth/login",
-            Auth::None,
-            Some(bad()),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(read_json(r.into_body()).await["code"], "rate_limited");
+    let (status, body) = sign_in(&app, &account_id, FAKE_HASH_ALT).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(body["code"], "rate_limited");
 }
 
 /// Unlocking a signed-in device logs in again with the session cookie. While
@@ -479,40 +387,24 @@ async fn a_signed_in_device_unlocks_while_the_account_is_locked() {
     } = signup(&app).await;
     let login = |hash: &str| json!({"account_id": account_id, "passphrase_hash": hash});
     for _ in 0..6 {
-        app.clone()
-            .oneshot(request(
-                Method::POST,
-                "/api/v1/auth/login",
-                Auth::None,
-                Some(login(FAKE_HASH_ALT)),
-            ))
-            .await
-            .unwrap();
+        sign_in(&app, &account_id, FAKE_HASH_ALT).await;
     }
-    let r = app
-        .clone()
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/auth/login",
-            Auth::None,
-            Some(login(FAKE_HASH)),
-        ))
-        .await
-        .unwrap();
+    let (status, _) = sign_in(&app, &account_id, FAKE_HASH).await;
     assert_eq!(
-        r.status(),
+        status,
         StatusCode::TOO_MANY_REQUESTS,
         "the account is locked"
     );
 
-    let unlock = request(
+    let (status, _) = send(
+        &app,
         Method::POST,
         "/api/v1/auth/login",
         Auth::SessionCookie(&token),
         Some(login(FAKE_HASH)),
-    );
-    let r = app.clone().oneshot(unlock).await.unwrap();
-    assert_eq!(r.status(), StatusCode::OK);
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
 }
 
 /// Spec 58: a device whose session has lapsed, or that signed out, still
@@ -550,14 +442,11 @@ async fn a_device_that_signed_in_before_signs_in_while_the_account_is_locked() {
     };
 
     for _ in 0..6 {
-        app.clone()
-            .oneshot(login(FAKE_HASH_ALT, None))
-            .await
-            .unwrap();
+        sign_in(&app, &account_id, FAKE_HASH_ALT).await;
     }
     for cookie in [None, Some("dev_MADEUP0000000000000000000000")] {
-        let r = app.clone().oneshot(login(FAKE_HASH, cookie)).await.unwrap();
-        assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS, "{cookie:?}");
+        let (status, _) = call(&app, login(FAKE_HASH, cookie)).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{cookie:?}");
     }
 
     let r = app
@@ -631,15 +520,15 @@ async fn per_ip_limits_key_on_the_forwarded_client_behind_the_proxy() {
     };
 
     for _ in 0..2 {
-        let r = app.clone().oneshot(from("203.0.113.7")).await.unwrap();
-        assert_ne!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+        let (status, _) = call(&app, from("203.0.113.7")).await;
+        assert_ne!(status, StatusCode::TOO_MANY_REQUESTS);
     }
-    let r = app.clone().oneshot(from("203.0.113.7")).await.unwrap();
-    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    let (status, _) = call(&app, from("203.0.113.7")).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 
     // Another client behind the same proxy has its own budget.
-    let r = app.clone().oneshot(from("198.51.100.4")).await.unwrap();
-    assert_ne!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    let (status, _) = call(&app, from("198.51.100.4")).await;
+    assert_ne!(status, StatusCode::TOO_MANY_REQUESTS);
 }
 
 /// Every login with a new account number writes a failure row, so the login
@@ -663,15 +552,15 @@ async fn logins_share_a_budget_across_an_ipv6_48() {
     };
 
     for client in ["2001:db8:1:1::1", "2001:db8:1:2::1"] {
-        let r = app.clone().oneshot(from(client)).await.unwrap();
-        assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "{client}");
+        let (status, _) = call(&app, from(client)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{client}");
     }
-    let r = app.clone().oneshot(from("2001:db8:1:3::1")).await.unwrap();
-    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    let (status, _) = call(&app, from("2001:db8:1:3::1")).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 
     // The next /48 has its own.
-    let r = app.clone().oneshot(from("2001:db8:2::1")).await.unwrap();
-    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let (status, _) = call(&app, from("2001:db8:2::1")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 /// An app whose login limit is two a minute, as one /48 would see it.
@@ -695,10 +584,7 @@ async fn spend_the_48(app: &axum::Router, neighbour: &str) {
             Auth::None,
             Some(body.clone()),
         );
-        app.clone()
-            .oneshot(forwarded_for(req, neighbour))
-            .await
-            .unwrap();
+        call(app, forwarded_for(req, neighbour)).await;
     }
 }
 
@@ -723,12 +609,8 @@ async fn a_neighbour_spending_the_48_does_not_refuse_an_owners_account_changes()
         Auth::Session(&token),
         Some(change),
     );
-    let r = app
-        .clone()
-        .oneshot(forwarded_for(req, "2001:db8:1:2::1"))
-        .await
-        .unwrap();
-    assert_ne!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    let (status, _) = call(&app, forwarded_for(req, "2001:db8:1:2::1")).await;
+    assert_ne!(status, StatusCode::TOO_MANY_REQUESTS);
 
     let req = request(
         Method::DELETE,
@@ -736,12 +618,8 @@ async fn a_neighbour_spending_the_48_does_not_refuse_an_owners_account_changes()
         Auth::Session(&token),
         Some(json!({"passphrase_hash": FAKE_HASH_ALT})),
     );
-    let r = app
-        .clone()
-        .oneshot(forwarded_for(req, "2001:db8:1:2::1"))
-        .await
-        .unwrap();
-    assert_ne!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    let (status, _) = call(&app, forwarded_for(req, "2001:db8:1:2::1")).await;
+    assert_ne!(status, StatusCode::TOO_MANY_REQUESTS);
 }
 
 /// A device that signed in to the account before still signs in while a
@@ -776,11 +654,11 @@ async fn a_known_device_signs_in_while_a_neighbour_spends_the_48() {
         forwarded_for(req, "2001:db8:1:2::1")
     };
     for cookie in [None, Some("dev_MADEUP0000000000000000000000")] {
-        let r = app.clone().oneshot(login(cookie)).await.unwrap();
-        assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS, "{cookie:?}");
+        let (status, _) = call(&app, login(cookie)).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{cookie:?}");
     }
-    let r = app.clone().oneshot(login(Some(&device))).await.unwrap();
-    assert_eq!(r.status(), StatusCode::OK);
+    let (status, _) = call(&app, login(Some(&device))).await;
+    assert_eq!(status, StatusCode::OK);
 }
 
 /* ─────────────────────── account (authed) ─────────────────────── */
@@ -793,17 +671,15 @@ async fn get_account_with_bearer() {
         session: token,
     } = signup(&app).await;
 
-    let response = app
-        .oneshot(request(
-            Method::GET,
-            "/api/v1/account",
-            Auth::Session(&token),
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = read_json(response.into_body()).await;
+    let (status, body) = send(
+        &app,
+        Method::GET,
+        "/api/v1/account",
+        Auth::Session(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
     assert_eq!(body["account_id"], account_id);
     assert_eq!(body["status"], "active");
     // Sensitive fields must NOT be on the wire.
@@ -814,26 +690,22 @@ async fn get_account_with_bearer() {
 #[tokio::test]
 async fn get_account_without_token_returns_401() {
     let app = test_app().await;
-    let response = app
-        .oneshot(request(Method::GET, "/api/v1/account", Auth::None, None))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let (status, _) = send(&app, Method::GET, "/api/v1/account", Auth::None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
 async fn get_account_with_invalid_token_returns_401() {
     let app = test_app().await;
-    let response = app
-        .oneshot(request(
-            Method::GET,
-            "/api/v1/account",
-            Auth::Session("sess_bogus"),
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let (status, _) = send(
+        &app,
+        Method::GET,
+        "/api/v1/account",
+        Auth::Session("sess_bogus"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -841,30 +713,29 @@ async fn cookie_auth_works() {
     let app = test_app().await;
     let Signup { session: token, .. } = signup(&app).await;
 
-    let req = request(
+    let (status, _) = send(
+        &app,
         Method::GET,
         "/api/v1/account",
         Auth::SessionCookie(&token),
         None,
-    );
-
-    let response = app.oneshot(req).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
 }
 
 /* ─────────────────────── sign-out ─────────────────────── */
 
 async fn account_status_with(app: &axum::Router, token: &str) -> StatusCode {
-    app.clone()
-        .oneshot(request(
-            Method::GET,
-            "/api/v1/account",
-            Auth::Session(token),
-            None,
-        ))
-        .await
-        .unwrap()
-        .status()
+    send(
+        app,
+        Method::GET,
+        "/api/v1/account",
+        Auth::Session(token),
+        None,
+    )
+    .await
+    .0
 }
 
 /// Each tab keeps its own session, and the cookie carries the newest one, so
@@ -935,17 +806,15 @@ async fn list_sessions_marks_current() {
     let app = test_app().await;
     let Signup { session: token, .. } = signup(&app).await;
 
-    let response = app
-        .oneshot(request(
-            Method::GET,
-            "/api/v1/sessions",
-            Auth::Session(&token),
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = read_json(response.into_body()).await;
+    let (status, body) = send(
+        &app,
+        Method::GET,
+        "/api/v1/sessions",
+        Auth::Session(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
     let arr = body.as_array().unwrap();
     assert_eq!(arr.len(), 1);
     // The list names sessions by hash, so it never hands out a token.
@@ -958,63 +827,51 @@ async fn delete_own_session_returns_204() {
     let app = test_app().await;
     let Signup { session: token, .. } = signup(&app).await;
 
-    let response = app
-        .oneshot(request(
-            Method::DELETE,
-            &format!("/api/v1/sessions/{}", session_id_for(&token)),
-            Auth::Session(&token),
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let (status, _) = send(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/sessions/{}", session_id_for(&token)),
+        Auth::Session(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
 }
 
 #[tokio::test]
 async fn delete_other_accounts_session_returns_404() {
     let app = test_app().await;
     // Two separate signups.
-    let r1 = app
-        .clone()
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/auth/signup",
-            Auth::None,
-            Some(signup_body(FAKE_HASH)),
-        ))
-        .await
-        .unwrap();
-    let token_a = read_json(r1.into_body()).await["bearer_token"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let (_, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/auth/signup",
+        Auth::None,
+        Some(signup_body(FAKE_HASH)),
+    )
+    .await;
+    let token_a = body["bearer_token"].as_str().unwrap().to_string();
 
-    let r2 = app
-        .clone()
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/auth/signup",
-            Auth::None,
-            Some(signup_body(FAKE_HASH_ALT)),
-        ))
-        .await
-        .unwrap();
-    let token_b = read_json(r2.into_body()).await["bearer_token"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let (_, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/auth/signup",
+        Auth::None,
+        Some(signup_body(FAKE_HASH_ALT)),
+    )
+    .await;
+    let token_b = body["bearer_token"].as_str().unwrap().to_string();
 
     // A tries to delete B's session.
-    let response = app
-        .oneshot(request(
-            Method::DELETE,
-            &format!("/api/v1/sessions/{}", session_id_for(&token_b)),
-            Auth::Session(&token_a),
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let (status, _) = send(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/sessions/{}", session_id_for(&token_b)),
+        Auth::Session(&token_a),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 /// A signed-up session whose stored `last_seen_at` is `stamp`.
@@ -1113,30 +970,11 @@ async fn login_with_malformed_hash_returns_401() {
         ..
     } = signup(&app).await;
 
-    let too_short = json!({"account_id": account_id, "passphrase_hash": "abc"});
-    let r = app
-        .clone()
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/auth/login",
-            Auth::None,
-            Some(too_short),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let (status, _) = sign_in(&app, &account_id, "abc").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-    let bad_chars = json!({"account_id": account_id, "passphrase_hash": "Z".repeat(64)});
-    let r = app
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/auth/login",
-            Auth::None,
-            Some(bad_chars),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let (status, _) = sign_in(&app, &account_id, &"Z".repeat(64)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -1153,20 +991,16 @@ async fn signup_rejects_out_of_range_kdf_params() {
             "salt": "AAAAAAAAAAAAAAAAAAAAAA=="
         }
     });
-    let response = app
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/auth/signup",
-            Auth::None,
-            Some(body),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(
-        read_json(response.into_body()).await["code"],
-        "invalid_input"
-    );
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/auth/signup",
+        Auth::None,
+        Some(body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid_input");
 }
 
 #[tokio::test]
@@ -1180,16 +1014,15 @@ async fn signup_rejects_weak_memory() {
             "salt": "AAAAAAAAAAAAAAAAAAAAAA=="
         }
     });
-    let response = app
-        .oneshot(request(
-            Method::POST,
-            "/api/v1/auth/signup",
-            Auth::None,
-            Some(body),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        "/api/v1/auth/signup",
+        Auth::None,
+        Some(body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

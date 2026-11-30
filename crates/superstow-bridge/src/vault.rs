@@ -142,8 +142,62 @@ where
 #[derive(Debug, Clone, Deserialize)]
 struct Rule {
     folder_path: String,
-    access: String,
+    access: Access,
     kind: String,
+}
+
+/// An agent access level, ordered from most private to most open as the
+/// browser orders them. Read from text, anything unknown counts as private,
+/// the safe end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(from = "String")]
+pub enum Access {
+    Private,
+    Shared,
+    Trusted,
+}
+
+impl Access {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Access::Private => "private",
+            Access::Shared => "shared",
+            Access::Trusted => "trusted",
+        }
+    }
+
+    /// Whether an agent may see what is at this level.
+    pub fn is_open(self) -> bool {
+        self >= Access::Shared
+    }
+}
+
+impl From<&str> for Access {
+    fn from(level: &str) -> Self {
+        match level {
+            "shared" => Access::Shared,
+            "trusted" => Access::Trusted,
+            _ => Access::Private,
+        }
+    }
+}
+
+impl From<String> for Access {
+    fn from(level: String) -> Self {
+        Access::from(level.as_str())
+    }
+}
+
+impl std::fmt::Display for Access {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Whether `path` is `folder` or lies below it.
+pub(crate) fn at_or_under(path: &str, folder: &str) -> bool {
+    path.strip_prefix(folder)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// What a note's body and head are, as read.
@@ -591,7 +645,7 @@ impl Vault {
     /// reads them: a cached copy could still trust a folder the person has
     /// just taken off trusted. With no covering rule, private.
     #[cfg(test)]
-    pub fn level_at(&mut self, path: &str) -> Result<String, VaultError> {
+    pub fn level_at(&mut self, path: &str) -> Result<Access, VaultError> {
         self.rules_at = None;
         Ok(resolve(path, self.rules()?))
     }
@@ -610,10 +664,10 @@ impl Vault {
         match covering(path, &self.rules) {
             None if self.root_blocked => Err(VaultError::Invalid(PROPOSAL_REFUSED.into())),
             None => Ok(Placement::Unshared),
-            Some(rule) => match openness(&rule.access) {
-                2 => Ok(Placement::Trusted),
-                1 => Ok(Placement::Review),
-                _ => Err(VaultError::Invalid(PROPOSAL_REFUSED.into())),
+            Some(rule) => match rule.access {
+                Access::Trusted => Ok(Placement::Trusted),
+                Access::Shared => Ok(Placement::Review),
+                Access::Private => Err(VaultError::Invalid(PROPOSAL_REFUSED.into())),
             },
         }
     }
@@ -740,8 +794,8 @@ impl Vault {
         let ruled = note
             .path
             .as_deref()
-            .map_or_else(|| "private".to_string(), |p| resolve(p, rules));
-        if (note.access == "trusted") != (ruled == "trusted") {
+            .map_or(Access::Private, |p| resolve(p, rules));
+        if (Access::from(note.access.as_str()) == Access::Trusted) != (ruled == Access::Trusted) {
             eprintln!(
                 "superstow-bridge: the server lists {} as {} but the sealed rules say {}; sending the edit for review",
                 note.note_id, note.access, ruled
@@ -854,16 +908,6 @@ pub struct Provenance {
     pub session_id: Option<String>,
 }
 
-/// A level's place from most private to most open, as the browser orders
-/// them. Anything unknown counts as private, the safe end.
-fn openness(access: &str) -> u8 {
-    match access {
-        "shared" => 1,
-        "trusted" => 2,
-        _ => 0,
-    }
-}
-
 /// Where a new note would go, as the rules say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Placement {
@@ -888,15 +932,15 @@ fn covering<'a>(path: &str, rules: &'a [Rule]) -> Option<&'a Rule> {
             if r.kind == "file" {
                 r.folder_path == path
             } else {
-                path == r.folder_path || path.starts_with(&format!("{}/", r.folder_path))
+                at_or_under(path, &r.folder_path)
             }
         })
-        .min_by_key(|r| (Reverse(r.folder_path.len()), openness(&r.access)))
+        .min_by_key(|r| (Reverse(r.folder_path.len()), r.access))
 }
 
 /// The nearest covering rule's level (see [`covering`]), or private with none.
-fn resolve(path: &str, rules: &[Rule]) -> String {
-    covering(path, rules).map_or_else(|| "private".to_string(), |r| r.access.clone())
+fn resolve(path: &str, rules: &[Rule]) -> Access {
+    covering(path, rules).map_or(Access::Private, |r| r.access)
 }
 
 /// The folder rules a bridge holds (note rules left out: they cover one note,
@@ -906,7 +950,7 @@ pub struct FolderLevels(Vec<Rule>);
 impl FolderLevels {
     /// The level the rules give the folder at `path`: the nearest covering
     /// folder rule's, or private with none.
-    pub fn level(&self, path: &str) -> String {
+    pub fn level(&self, path: &str) -> Access {
         resolve(path, &self.0)
     }
 
@@ -915,7 +959,7 @@ impl FolderLevels {
     pub fn open(&self) -> impl Iterator<Item = &str> {
         self.0
             .iter()
-            .filter(|r| r.access == "shared" || r.access == "trusted")
+            .filter(|r| r.access.is_open())
             .map(|r| r.folder_path.as_str())
     }
 
@@ -940,7 +984,8 @@ impl FolderLevels {
 /// level is plain text it could change; the rules are sealed. An unfiled
 /// note has no path for a rule to cover, so it is never trusted.
 fn lands_directly(server_access: &str, path: Option<&str>, rules: &[Rule]) -> bool {
-    server_access == "trusted" && path.is_some_and(|p| resolve(p, rules) == "trusted")
+    Access::from(server_access) == Access::Trusted
+        && path.is_some_and(|p| resolve(p, rules) == Access::Trusted)
 }
 
 /// The longest path, in characters (Unicode scalar values), as the browser
@@ -1010,11 +1055,11 @@ pub(crate) mod tests {
             rule("capture/journal", "private", "folder"),
             rule("capture/journal/ok", "trusted", "file"),
         ];
-        assert_eq!(resolve("capture/idea", &rules), "trusted");
-        assert_eq!(resolve("capture/journal/day", &rules), "private");
-        assert_eq!(resolve("capture/journal/ok", &rules), "trusted");
-        assert_eq!(resolve("captured/x", &rules), "private");
-        assert_eq!(resolve("elsewhere", &rules), "private");
+        assert_eq!(resolve("capture/idea", &rules), Access::Trusted);
+        assert_eq!(resolve("capture/journal/day", &rules), Access::Private);
+        assert_eq!(resolve("capture/journal/ok", &rules), Access::Trusted);
+        assert_eq!(resolve("captured/x", &rules), Access::Private);
+        assert_eq!(resolve("elsewhere", &rules), Access::Private);
     }
 
     /// The web app's resolver reads the same cases, so the two cannot drift.
@@ -1054,8 +1099,8 @@ pub(crate) mod tests {
             let got = case
                 .path
                 .as_deref()
-                .map_or_else(|| "private".to_string(), |p| resolve(p, &rules));
-            assert_eq!(got, case.expect, "{}", case.name);
+                .map_or(Access::Private, |p| resolve(p, &rules));
+            assert_eq!(got.as_str(), case.expect, "{}", case.name);
         }
     }
 
@@ -1113,7 +1158,7 @@ pub(crate) mod tests {
         // Cached a moment ago, before the person took inbox off trusted.
         vault.rules = vec![rule("inbox", "trusted", "folder")];
         vault.rules_at = Some(Instant::now());
-        assert_eq!(vault.level_at("inbox/y").unwrap(), "private");
+        assert_eq!(vault.level_at("inbox/y").unwrap(), Access::Private);
     }
 
     /// The sealed rules for bridges, trusting `inbox`, as the browser seals them
@@ -1169,14 +1214,14 @@ pub(crate) mod tests {
         let pair = BridgeKeyPair::generate();
         let sealed = trusted_inbox_rules(3);
         let mut fresh = vault_with_rules(&pair, &sealed, 3);
-        assert_eq!(fresh.level_at("inbox/y").unwrap(), "trusted");
+        assert_eq!(fresh.level_at("inbox/y").unwrap(), Access::Trusted);
         assert_eq!(fresh.rules_version(), 3, "the mark moves to what opened");
 
         let mut same = vault_with_rules(&pair, &sealed, 3).with_rules_floor(3);
-        assert_eq!(same.level_at("inbox/y").unwrap(), "trusted");
+        assert_eq!(same.level_at("inbox/y").unwrap(), Access::Trusted);
 
         let mut behind = vault_with_rules(&pair, &sealed, 3).with_rules_floor(4);
-        assert_eq!(behind.level_at("inbox/y").unwrap(), "private");
+        assert_eq!(behind.level_at("inbox/y").unwrap(), Access::Private);
         assert_eq!(behind.rules_version(), 4, "an older copy moves nothing");
     }
 
@@ -1932,16 +1977,6 @@ pub(crate) mod tests {
                 "{why}"
             ),
             other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn paths_follow_the_browser_rules() {
-        for ok in ["a", "a/b c", "notes/2026-10-10"] {
-            assert!(check_path(ok).is_ok(), "{ok}");
-        }
-        for bad in ["", "/a", "a/", "a//b", "../x", "a/./b", " a", "a\u{7}"] {
-            assert!(check_path(bad).is_err(), "{bad:?}");
         }
     }
 

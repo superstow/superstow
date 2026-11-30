@@ -6,11 +6,12 @@
 use std::io::{BufRead, Write};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
 
 use crate::api::HEADS_PER_REQUEST;
 use crate::folders;
-use crate::vault::{Note, Provenance, Vault, VaultError};
+use crate::vault::{at_or_under, Note, Provenance, Vault, VaultError};
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
 /// How many results a list or search returns unless asked for fewer.
@@ -129,6 +130,11 @@ fn arg_str<'a>(args: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str)
 }
 
+/// A string argument the tool cannot go without.
+fn required<'a>(args: &'a Map<String, Value>, key: &str) -> Result<&'a str, VaultError> {
+    arg_str(args, key).ok_or_else(|| VaultError::Invalid(format!("{key} is required")))
+}
+
 /// The limit the agent asked for: the default when left out (or null), else a
 /// whole number from 1 to [`MAX_LIMIT`]. Anything else is refused with the
 /// range, rather than quietly read as the nearest allowed value, so an agent
@@ -167,10 +173,14 @@ fn cursor_for(note: &Note) -> String {
     URL_SAFE_NO_PAD.encode(json!([note.path, note.note_id]).to_string())
 }
 
-/// The cursor the agent passed back, if any (null or empty is none). One the
-/// bridge did not give is refused rather than read as the first page.
-fn cursor(args: &Map<String, Value>) -> Result<Option<Cursor>, VaultError> {
-    let given = match args.get("cursor") {
+/// A cursor an agent passed back, if any (null or empty is none), decoded as
+/// the tool that gave it encoded it: base64url JSON. One that does not decode
+/// as a `T` is refused with `refused`, rather than read as the first page.
+pub(crate) fn decode_cursor<T: DeserializeOwned>(
+    given: Option<&Value>,
+    refused: &str,
+) -> Result<Option<T>, VaultError> {
+    let given = match given {
         None | Some(Value::Null) => return Ok(None),
         Some(Value::String(c)) if c.trim().is_empty() => return Ok(None),
         Some(given) => given,
@@ -178,15 +188,19 @@ fn cursor(args: &Map<String, Value>) -> Result<Option<Cursor>, VaultError> {
     given
         .as_str()
         .and_then(|c| URL_SAFE_NO_PAD.decode(c.trim()).ok())
-        .and_then(|bytes| serde_json::from_slice::<Cursor>(&bytes).ok())
+        .and_then(|bytes| serde_json::from_slice::<T>(&bytes).ok())
         .map(Some)
-        .ok_or_else(|| {
-            VaultError::Invalid(
-                "That cursor is not one this bridge gave. Leave cursor out to start from the \
-                 first page."
-                    .into(),
-            )
-        })
+        .ok_or_else(|| VaultError::Invalid(refused.into()))
+}
+
+/// The note cursor the agent passed back, if any. One the bridge did not give
+/// is refused.
+fn cursor(args: &Map<String, Value>) -> Result<Option<Cursor>, VaultError> {
+    decode_cursor(
+        args.get("cursor"),
+        "That cursor is not one this bridge gave. Leave cursor out to start from the first \
+         page.",
+    )
 }
 
 /// How many of `notes` (in the vault's order) come at or before `cursor`.
@@ -237,229 +251,247 @@ fn run_tool(
     name: &str,
     args: &Map<String, Value>,
 ) -> Result<String, VaultError> {
-    // Only the model name travels readable. The summary is the agent's words
-    // about the note, so it goes sealed with the proposal, never here.
-    let provenance = Provenance {
-        model: arg_str(args, "model").map(|m| m.chars().take(100).collect()),
-        session_id: None,
-    };
     match name {
-        "list_folders" => {
-            let n = limit(args)?;
-            let folder = arg_str(args, "folder")
-                .map(|f| f.trim_matches('/'))
-                .filter(|f| !f.is_empty())
-                .map(str::to_string);
-            let after = folders::cursor(args.get("cursor"))?;
-            let levels = vault.folder_levels()?;
-            Ok(folders::list(
-                vault.notes()?,
-                &levels,
-                folder.as_deref(),
-                after.as_deref(),
-                n,
-            ))
-        }
-        "list_notes" => {
-            let folder = arg_str(args, "folder").map(|f| f.trim_matches('/').to_string());
-            let n = limit(args)?;
-            let after = cursor(args)?;
-            let notes = vault.notes()?;
-            let inside: Vec<&Note> = notes
-                .iter()
-                .filter(|note| match (&folder, &note.path) {
-                    (None, _) => true,
-                    (Some(f), Some(p)) => p == f || p.starts_with(&format!("{f}/")),
-                    (Some(_), None) => false,
-                })
-                .collect();
-            let total = inside.len();
-            let start = skipped(&inside, after.as_ref());
-            let page = &inside[start..total.min(start + n)];
-            let lines: Vec<String> = page
-                .iter()
-                .map(|note| {
-                    format!(
-                        "{}  ({}, {})",
-                        note.path.as_deref().unwrap_or("(unfiled)"),
-                        note.note_id,
-                        note.access
-                    )
-                })
-                .collect();
-            let (first, last) = (start + 1, start + page.len());
-            Ok(match page.last() {
-                None if total == 0 => "No shared notes here. The user shares notes and folders \
-                     from the superstow web app."
-                    .into(),
-                None => format!("Nothing after that cursor: the list ended at {total} notes."),
-                Some(end) if last < total => format!(
-                    "{}\n\nCut off: notes {first}-{last} of {total} shown. For the next page, \
-                     call list_notes again with the same folder and cursor set to next_cursor.\n\
-                     next_cursor: {}",
-                    lines.join("\n"),
-                    cursor_for(end)
-                ),
-                Some(_) => format!(
-                    "{}\n\nEnd of the list: notes {first}-{last} of {total}.",
-                    lines.join("\n")
-                ),
-            })
-        }
-        "read_note" => {
-            let wanted = arg_str(args, "note")
-                .ok_or_else(|| VaultError::Invalid("note is required".into()))?;
-            let (note, body) = vault.read(wanted)?;
-            Ok(format!(
-                "path: {}\nid: {}\naccess: {}\nsnapshot_id: {}\nfrontmatter: {}\n\n{}",
-                note.path.as_deref().unwrap_or("(unfiled)"),
-                note.note_id,
-                note.access,
-                body.snapshot_id,
-                Value::Object(note.frontmatter.clone()),
-                body.text
-            ))
-        }
-        "search_notes" => {
-            let query = arg_str(args, "query").unwrap_or("").to_lowercase();
-            let terms: Vec<&str> = query.split_whitespace().take(16).collect();
-            if terms.is_empty() {
-                return Err(VaultError::Invalid("query is required".into()));
-            }
-            let n = limit(args)?;
-            let after = cursor(args)?;
-            let notes = vault.notes()?.to_vec();
-            let start = skipped(&notes, after.as_ref());
-            let rest = &notes[start..];
-            let mut hits = Vec::new();
-            let mut unreadable = 0;
-            // Set when the search stops at its limit with notes still unread.
-            let mut next = None;
-            // A batch read's worth at a time, so a search that has its hits
-            // early reads no further.
-            'notes: for chunk in rest.chunks(HEADS_PER_REQUEST) {
-                let heads: Vec<String> = chunk
-                    .iter()
-                    .map(|note| {
-                        format!(
-                            "{} {}",
-                            note.path.as_deref().unwrap_or(""),
-                            Value::Object(note.frontmatter.clone())
-                        )
-                        .to_lowercase()
-                    })
-                    .collect();
-                let unmatched: Vec<&str> = chunk
-                    .iter()
-                    .zip(&heads)
-                    .filter(|(_, head)| !terms.iter().all(|t| head.contains(t)))
-                    .map(|(note, _)| note.note_id.as_str())
-                    .collect();
-                // A note deleted since the listing is left out, and one that
-                // will not open is counted and said, once it is searched past:
-                // a later page that resumes before it counts it instead. A
-                // failed request ends the search: answering that nothing
-                // matched when notes went unread would be a wrong answer.
-                let bodies = vault.bodies(&unmatched)?;
-                for (note, head) in chunk.iter().zip(&heads) {
-                    if bodies.unreadable.contains(&note.note_id) {
-                        unreadable += 1;
-                        continue;
-                    }
-                    let body = bodies
-                        .texts
-                        .get(&note.note_id)
-                        .map(|b| b.to_lowercase())
-                        .unwrap_or_default();
-                    if terms.iter().all(|t| head.contains(t) || body.contains(t)) {
-                        hits.push(format!(
-                            "{}  ({})",
-                            note.path.as_deref().unwrap_or("(unfiled)"),
-                            note.note_id
-                        ));
-                        if hits.len() >= n {
-                            if rest.last().is_some_and(|l| l.note_id != note.note_id) {
-                                next = Some(cursor_for(note));
-                            }
-                            break 'notes;
-                        }
-                    }
-                }
-            }
-            let found = match (hits.is_empty(), unreadable) {
-                // Earlier pages may have matched: say only that none is left.
-                (true, 0) if after.is_some() => "No more matches after that cursor: every \
-                     shared note has now been searched."
-                    .into(),
-                (true, 0) => "No shared note matches.".into(),
-                (true, n) => {
-                    format!("No match in the notes that could be read; {n} could not be read.")
-                }
-                (false, 0) => hits.join("\n"),
-                (false, 1) => format!("{}\n\n1 shared note could not be read.", hits.join("\n")),
-                (false, n) => format!("{}\n\n{n} shared notes could not be read.", hits.join("\n")),
-            };
-            Ok(match next {
-                None => found,
-                Some(c) => format!(
-                    "{found}\n\nStopped at the limit of {n} matches before searching every \
-                     note, so more may match. To search on, call search_notes again with the \
-                     same query and cursor set to next_cursor.\nnext_cursor: {c}"
-                ),
-            })
-        }
-        "propose_note" => {
-            let path = arg_str(args, "path")
-                .ok_or_else(|| VaultError::Invalid("path is required".into()))?;
-            let body = arg_str(args, "body")
-                .ok_or_else(|| VaultError::Invalid("body is required".into()))?;
-            let frontmatter = args
-                .get("frontmatter")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
-            let res = vault.propose_note(
-                path,
-                body,
-                frontmatter,
-                arg_str(args, "summary"),
-                &provenance,
-            )?;
-            Ok(describe(&res, path))
-        }
-        "propose_edit" => {
-            let wanted = arg_str(args, "note")
-                .ok_or_else(|| VaultError::Invalid("note is required".into()))?;
-            let base = arg_str(args, "base_snapshot_id").ok_or_else(|| {
-                VaultError::Invalid("base_snapshot_id is required; read the note first".into())
-            })?;
-            let body = arg_str(args, "body")
-                .ok_or_else(|| VaultError::Invalid("body is required".into()))?;
-            let frontmatter = match args.get("frontmatter") {
-                None => None,
-                Some(Value::Object(map)) => Some(map),
-                Some(_) => {
-                    return Err(VaultError::Invalid(
-                        "frontmatter must be an object of keys and values".into(),
-                    ))
-                }
-            };
-            let note = vault.find(wanted)?;
-            let res = vault.propose_edit(
-                &note,
-                base,
-                body,
-                frontmatter,
-                arg_str(args, "summary"),
-                &provenance,
-            )?;
-            Ok(describe(
-                &res,
-                note.path.as_deref().unwrap_or(&note.note_id),
-            ))
-        }
+        "list_folders" => list_folders(vault, args),
+        "list_notes" => list_notes(vault, args),
+        "read_note" => read_note(vault, args),
+        "search_notes" => search_notes(vault, args),
+        "propose_note" => propose_note(vault, args),
+        "propose_edit" => propose_edit(vault, args),
         other => Err(VaultError::Invalid(format!("unknown tool {other}"))),
     }
+}
+
+/// Who is writing, as the agent says. Only the model name travels readable.
+/// The summary is the agent's words about the note, so it goes sealed with
+/// the proposal, never here.
+fn provenance(args: &Map<String, Value>) -> Provenance {
+    Provenance {
+        model: arg_str(args, "model").map(|m| m.chars().take(100).collect()),
+        session_id: None,
+    }
+}
+
+/// `list_folders`: one level of the shared folders (see [`folders::list`]).
+fn list_folders(vault: &mut Vault, args: &Map<String, Value>) -> Result<String, VaultError> {
+    let n = limit(args)?;
+    let folder = arg_str(args, "folder")
+        .map(|f| f.trim_matches('/'))
+        .filter(|f| !f.is_empty())
+        .map(str::to_string);
+    let after = folders::cursor(args.get("cursor"))?;
+    let levels = vault.folder_levels()?;
+    Ok(folders::list(
+        vault.notes()?,
+        &levels,
+        folder.as_deref(),
+        after.as_deref(),
+        n,
+    ))
+}
+
+/// `list_notes`: a page of the shared notes, at or under a folder if one is named.
+fn list_notes(vault: &mut Vault, args: &Map<String, Value>) -> Result<String, VaultError> {
+    let folder = arg_str(args, "folder").map(|f| f.trim_matches('/').to_string());
+    let n = limit(args)?;
+    let after = cursor(args)?;
+    let notes = vault.notes()?;
+    let inside: Vec<&Note> = notes
+        .iter()
+        .filter(|note| match (&folder, &note.path) {
+            (None, _) => true,
+            (Some(f), Some(p)) => at_or_under(p, f),
+            (Some(_), None) => false,
+        })
+        .collect();
+    let total = inside.len();
+    let start = skipped(&inside, after.as_ref());
+    let page = &inside[start..total.min(start + n)];
+    let lines: Vec<String> = page
+        .iter()
+        .map(|note| {
+            format!(
+                "{}  ({}, {})",
+                note.path.as_deref().unwrap_or("(unfiled)"),
+                note.note_id,
+                note.access
+            )
+        })
+        .collect();
+    let (first, last) = (start + 1, start + page.len());
+    Ok(match page.last() {
+        None if total == 0 => "No shared notes here. The user shares notes and folders \
+             from the superstow web app."
+            .into(),
+        None => format!("Nothing after that cursor: the list ended at {total} notes."),
+        Some(end) if last < total => format!(
+            "{}\n\nCut off: notes {first}-{last} of {total} shown. For the next page, \
+             call list_notes again with the same folder and cursor set to next_cursor.\n\
+             next_cursor: {}",
+            lines.join("\n"),
+            cursor_for(end)
+        ),
+        Some(_) => format!(
+            "{}\n\nEnd of the list: notes {first}-{last} of {total}.",
+            lines.join("\n")
+        ),
+    })
+}
+
+/// `read_note`: one shared note's body and frontmatter.
+fn read_note(vault: &mut Vault, args: &Map<String, Value>) -> Result<String, VaultError> {
+    let wanted = required(args, "note")?;
+    let (note, body) = vault.read(wanted)?;
+    Ok(format!(
+        "path: {}\nid: {}\naccess: {}\nsnapshot_id: {}\nfrontmatter: {}\n\n{}",
+        note.path.as_deref().unwrap_or("(unfiled)"),
+        note.note_id,
+        note.access,
+        body.snapshot_id,
+        Value::Object(note.frontmatter.clone()),
+        body.text
+    ))
+}
+
+/// `search_notes`: the shared notes whose path, frontmatter or text hold
+/// every word of the query, a page of matches at a time.
+fn search_notes(vault: &mut Vault, args: &Map<String, Value>) -> Result<String, VaultError> {
+    let query = arg_str(args, "query").unwrap_or("").to_lowercase();
+    let terms: Vec<&str> = query.split_whitespace().take(16).collect();
+    if terms.is_empty() {
+        return Err(VaultError::Invalid("query is required".into()));
+    }
+    let n = limit(args)?;
+    let after = cursor(args)?;
+    let notes = vault.notes()?.to_vec();
+    let start = skipped(&notes, after.as_ref());
+    let rest = &notes[start..];
+    let mut hits = Vec::new();
+    let mut unreadable = 0;
+    // Set when the search stops at its limit with notes still unread.
+    let mut next = None;
+    // A batch read's worth at a time, so a search that has its hits
+    // early reads no further.
+    'notes: for chunk in rest.chunks(HEADS_PER_REQUEST) {
+        let heads: Vec<String> = chunk
+            .iter()
+            .map(|note| {
+                format!(
+                    "{} {}",
+                    note.path.as_deref().unwrap_or(""),
+                    Value::Object(note.frontmatter.clone())
+                )
+                .to_lowercase()
+            })
+            .collect();
+        let unmatched: Vec<&str> = chunk
+            .iter()
+            .zip(&heads)
+            .filter(|(_, head)| !terms.iter().all(|t| head.contains(t)))
+            .map(|(note, _)| note.note_id.as_str())
+            .collect();
+        // A note deleted since the listing is left out, and one that
+        // will not open is counted and said, once it is searched past:
+        // a later page that resumes before it counts it instead. A
+        // failed request ends the search: answering that nothing
+        // matched when notes went unread would be a wrong answer.
+        let bodies = vault.bodies(&unmatched)?;
+        for (note, head) in chunk.iter().zip(&heads) {
+            if bodies.unreadable.contains(&note.note_id) {
+                unreadable += 1;
+                continue;
+            }
+            let body = bodies
+                .texts
+                .get(&note.note_id)
+                .map(|b| b.to_lowercase())
+                .unwrap_or_default();
+            if terms.iter().all(|t| head.contains(t) || body.contains(t)) {
+                hits.push(format!(
+                    "{}  ({})",
+                    note.path.as_deref().unwrap_or("(unfiled)"),
+                    note.note_id
+                ));
+                if hits.len() >= n {
+                    if rest.last().is_some_and(|l| l.note_id != note.note_id) {
+                        next = Some(cursor_for(note));
+                    }
+                    break 'notes;
+                }
+            }
+        }
+    }
+    let found = match (hits.is_empty(), unreadable) {
+        // Earlier pages may have matched: say only that none is left.
+        (true, 0) if after.is_some() => "No more matches after that cursor: every \
+             shared note has now been searched."
+            .into(),
+        (true, 0) => "No shared note matches.".into(),
+        (true, n) => {
+            format!("No match in the notes that could be read; {n} could not be read.")
+        }
+        (false, 0) => hits.join("\n"),
+        (false, 1) => format!("{}\n\n1 shared note could not be read.", hits.join("\n")),
+        (false, n) => format!("{}\n\n{n} shared notes could not be read.", hits.join("\n")),
+    };
+    Ok(match next {
+        None => found,
+        Some(c) => format!(
+            "{found}\n\nStopped at the limit of {n} matches before searching every \
+             note, so more may match. To search on, call search_notes again with the \
+             same query and cursor set to next_cursor.\nnext_cursor: {c}"
+        ),
+    })
+}
+
+/// `propose_note`: propose a new note.
+fn propose_note(vault: &mut Vault, args: &Map<String, Value>) -> Result<String, VaultError> {
+    let path = required(args, "path")?;
+    let body = required(args, "body")?;
+    let frontmatter = args
+        .get("frontmatter")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let res = vault.propose_note(
+        path,
+        body,
+        frontmatter,
+        arg_str(args, "summary"),
+        &provenance(args),
+    )?;
+    Ok(describe(&res, path))
+}
+
+/// `propose_edit`: propose a new body, and perhaps frontmatter, for a shared note.
+fn propose_edit(vault: &mut Vault, args: &Map<String, Value>) -> Result<String, VaultError> {
+    let wanted = required(args, "note")?;
+    let base = arg_str(args, "base_snapshot_id").ok_or_else(|| {
+        VaultError::Invalid("base_snapshot_id is required; read the note first".into())
+    })?;
+    let body = required(args, "body")?;
+    let frontmatter = match args.get("frontmatter") {
+        None => None,
+        Some(Value::Object(map)) => Some(map),
+        Some(_) => {
+            return Err(VaultError::Invalid(
+                "frontmatter must be an object of keys and values".into(),
+            ))
+        }
+    };
+    let note = vault.find(wanted)?;
+    let res = vault.propose_edit(
+        &note,
+        base,
+        body,
+        frontmatter,
+        arg_str(args, "summary"),
+        &provenance(args),
+    )?;
+    Ok(describe(
+        &res,
+        note.path.as_deref().unwrap_or(&note.note_id),
+    ))
 }
 
 fn describe(res: &Value, path: &str) -> String {
@@ -583,10 +615,8 @@ mod tests {
             if self.vault.is_none() {
                 let server = self.servers.get(self.opened).ok_or("no server left")?;
                 self.opened += 1;
-                let client = crate::api::Client::new(server, Some("pair_1.secret".into()))
-                    .map_err(|e| e.to_string())?;
-                let v = Vault::open(
-                    client,
+                let v = crate::vault::tests::open_as(
+                    server,
                     &self.pair,
                     None,
                     self.highest,

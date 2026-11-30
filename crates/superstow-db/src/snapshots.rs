@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Executor, FromRow};
 
 use crate::error::DbError;
+use crate::sql::{bind_in, placeholders};
 
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
 pub struct SnapshotRow {
@@ -82,16 +83,17 @@ pub async fn body_moved_from(
     note_id: &str,
     base: &str,
 ) -> Result<bool, DbError> {
-    let (moved,): (bool,) = sqlx::query_as(
+    let (moved,): (bool,) = sqlx::query_as(concat!(
         "SELECT COALESCE( \
            (SELECT COALESCE(s.body_of, s.snapshot_id) FROM snapshots s \
             JOIN notes n ON s.note_id = n.note_id \
-            WHERE s.note_id = ?1 AND n.account_id = ?2 \
-            ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1), '') \
+            WHERE s.note_id = ?1 AND n.account_id = ?2 ",
+        head_first!("s"),
+        "), '') \
          IS NOT COALESCE( \
            (SELECT COALESCE(body_of, snapshot_id) FROM snapshots \
             WHERE snapshot_id = ?3 AND note_id = ?1), ?3)",
-    )
+    ))
     .bind(note_id)
     .bind(account_id)
     .bind(base)
@@ -127,14 +129,14 @@ pub async fn get_latest_for_note(
     note_id: &str,
     account_id: &str,
 ) -> Result<Option<SnapshotRow>, DbError> {
-    let row = sqlx::query_as::<_, SnapshotRow>(
+    let row = sqlx::query_as::<_, SnapshotRow>(concat!(
         "SELECT s.snapshot_id, s.note_id, s.payload, s.nonce, \
                 s.associated_data, s.op_count, s.created_at \
          FROM snapshots s \
          JOIN notes n ON s.note_id = n.note_id \
-         WHERE s.note_id = ? AND n.account_id = ? \
-         ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1",
-    )
+         WHERE s.note_id = ? AND n.account_id = ? ",
+        head_first!("s"),
+    ))
     .bind(note_id)
     .bind(account_id)
     .fetch_optional(executor)
@@ -172,19 +174,14 @@ pub async fn body_ids(
     if snapshot_ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let placeholders = std::iter::repeat_n("?", snapshot_ids.len())
-        .collect::<Vec<_>>()
-        .join(", ");
     let sql = format!(
         "SELECT s.snapshot_id, s.note_id, COALESCE(s.body_of, s.snapshot_id) \
          FROM snapshots s JOIN notes n ON s.note_id = n.note_id \
-         WHERE n.account_id = ? AND s.snapshot_id IN ({placeholders})"
+         WHERE n.account_id = ? AND s.snapshot_id IN ({})",
+        placeholders(snapshot_ids.len())
     );
-    let mut query = sqlx::query_as::<_, (String, String, String)>(&sql).bind(account_id);
-    for id in snapshot_ids {
-        query = query.bind(id);
-    }
-    Ok(query
+    let query = sqlx::query_as::<_, (String, String, String)>(&sql).bind(account_id);
+    Ok(bind_in(query, snapshot_ids)
         .fetch_all(executor)
         .await?
         .into_iter()
@@ -207,22 +204,20 @@ async fn latest_snapshot_rows(
     if note_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let placeholders = std::iter::repeat_n("?", note_ids.len())
-        .collect::<Vec<_>>()
-        .join(", ");
     let sql = format!(
-        "SELECT n.note_id, \
-                (SELECT COALESCE(s.body_of, s.snapshot_id) FROM snapshots s \
-                 WHERE s.note_id = n.note_id \
-                 ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1) AS head \
-         FROM notes n \
-         WHERE n.account_id = ? AND n.note_id IN ({placeholders}) AND head IS NOT NULL"
+        concat!(
+            "SELECT n.note_id, \
+                    (SELECT COALESCE(s.body_of, s.snapshot_id) FROM snapshots s \
+                     WHERE s.note_id = n.note_id ",
+            head_first!("s"),
+            ") AS head \
+             FROM notes n \
+             WHERE n.account_id = ? AND n.note_id IN ({}) AND head IS NOT NULL"
+        ),
+        placeholders(note_ids.len())
     );
-    let mut query = sqlx::query_as::<_, (String, String)>(&sql).bind(account_id);
-    for id in note_ids {
-        query = query.bind(id);
-    }
-    Ok(query.fetch_all(executor).await?)
+    let query = sqlx::query_as::<_, (String, String)>(&sql).bind(account_id);
+    Ok(bind_in(query, note_ids).fetch_all(executor).await?)
 }
 
 /// Delete snapshots for a note created at exactly `at`. Used by proposal-undo to
