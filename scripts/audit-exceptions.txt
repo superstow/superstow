@@ -20,8 +20,9 @@
 # Build tooling only (vinxi > nitropack > @vercel/nft and archiver > glob).
 # Needs an AbortSignal passed to glob, which nothing in the build does. Fixed
 # only in glob 14, which needs minimatch 11 and the new dependency that brings
-# (still so in 14.0.7, re-reviewed 2026-11-29).
-GHSA-3g3m-2fjr-6pw4  glob       14.0.7  build-only, fix needs a new major
+# (still so in 15.0.0, which also moves to path-scurry 4 and drops Node 18;
+# re-reviewed 2026-11-30).
+GHSA-3g3m-2fjr-6pw4  glob       15.0.0  build-only, fix needs a new major
 # Build tooling only (the same glob, and readdir-glob). The DoS needs an
 # attacker-supplied pattern; the build only expands patterns from our config.
 # Fixed only in minimatch 11, which adds a dependency (still so in 11.0.9,
