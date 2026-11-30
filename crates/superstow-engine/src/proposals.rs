@@ -780,7 +780,7 @@ mod tests {
     use superstow_core::{new_note_id, new_proposal_id};
     use superstow_db::{
         accounts::{self, AccountRow},
-        pairings::{self, PairingRow},
+        pairings,
         pool::test_pool,
         AccountStatus,
     };
@@ -810,25 +810,9 @@ mod tests {
         .await
         .unwrap();
         // proposals.pairing_id carries an FK onto mcp_pairings.
-        pairings::insert(
-            &engine.db,
-            &PairingRow {
-                pairing_id: "pair-q".into(),
-                account_id: ACCOUNT.into(),
-                label: "t".into(),
-                wrapped_content_key: None,
-                pairing_key: None,
-                bearer_token_hash: None,
-                created_at: EARLY.into(),
-                last_used_at: None,
-                revoked_at: None,
-                expires_at: None,
-                rate_limit_per_minute: None,
-                auto_accept_hourly_cap: None,
-            },
-        )
-        .await
-        .unwrap();
+        pairings::insert_for_tests(&engine.db, "pair-q", ACCOUNT, EARLY)
+            .await
+            .unwrap();
         engine
     }
 

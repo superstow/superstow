@@ -261,7 +261,7 @@ pub async fn set_hints(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pairings::{self, tests::pairing_sample, tests::pool_with_account};
+    use crate::pairings::{self, tests::pool_with_account};
 
     fn proposal_sample(
         proposal_id: &str,
@@ -296,7 +296,7 @@ mod tests {
 
     async fn setup_with_pairing() -> DbPool {
         let pool = pool_with_account("ACRN-PROP").await;
-        pairings::insert(&pool, &pairing_sample("pair_p", "ACRN-PROP"))
+        pairings::insert_for_tests(&pool, "pair_p", "ACRN-PROP", "2026-05-23T00:00:00Z")
             .await
             .unwrap();
         pool

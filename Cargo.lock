@@ -2201,19 +2201,11 @@ dependencies = [
 name = "superstow-cli"
 version = "0.0.0"
 dependencies = [
- "argon2",
- "axum",
- "base64",
  "clap",
  "dotenvy",
- "hex",
- "serde_json",
  "sqlx",
- "superstow-core",
  "superstow-db",
- "superstow-server",
  "tempfile",
- "time",
  "tokio",
  "tracing-subscriber",
 ]

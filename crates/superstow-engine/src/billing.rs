@@ -375,25 +375,9 @@ mod tests {
             .await
             .unwrap();
         }
-        superstow_db::pairings::insert(
-            &engine.db,
-            &superstow_db::pairings::PairingRow {
-                pairing_id: PAIRING.into(),
-                account_id: USAGE_ACCOUNT.into(),
-                label: "t".into(),
-                wrapped_content_key: None,
-                pairing_key: None,
-                bearer_token_hash: None,
-                created_at: LONG_AGO.into(),
-                last_used_at: None,
-                revoked_at: None,
-                expires_at: None,
-                rate_limit_per_minute: None,
-                auto_accept_hourly_cap: None,
-            },
-        )
-        .await
-        .unwrap();
+        superstow_db::pairings::insert_for_tests(&engine.db, PAIRING, USAGE_ACCOUNT, LONG_AGO)
+            .await
+            .unwrap();
         engine
     }
 

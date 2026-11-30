@@ -42,17 +42,13 @@ which has two visible effects in development:
   reloading" in the terminal). That relocks the vault. It happens once per
   dependency and never in a production build.
 
-## Dev credentials
+## Dev accounts
 
-The `seed` command inserts a fixed dev account for local testing:
-
-| Field | Value |
-|---|---|
-| Account ID | `ACRN-A3F2-7B7C-4D6E-2F2C` |
-| Passphrase | `correcthorsebatterystaple` |
-| Pre-loaded | 3 notes, 2 sessions, 1 MCP pairing |
-
-These are public fixtures. Never use them against a real database.
+There is no fixed dev account. The first time you run `just dev-web` the
+database is empty, so sign up in the web app. Sign-up needs no invite code
+unless `SIGNUP_INVITE_CODE` is set. The account and its notes stay in
+`/tmp/superstow-web-dev` (or the folder you pass to `just dev-web`) across runs
+until you delete that folder.
 
 ## Running checks and tests
 
@@ -67,23 +63,14 @@ just test    # cargo nextest + vitest
 |---|---|---|
 | `DATABASE_URL` | `sqlite://./data/superstow.db` | SQLite path. File is created on first run; parent directory must exist. |
 | `BIND_ADDR` | `127.0.0.1:3000` | Host and port to listen on. |
-| `SUPERSTOW_ALLOW_SEED` | _(unset)_ | Set to `1` to allow the `seed` command. Guards against accidental use on real data. |
 
-The binary loads `.env` automatically if the file exists in the working directory.
+`superstow-server` reads these from its environment only. The admin CLI reads
+`DATABASE_URL` the same way, and also from a `.env` file in the working
+directory.
 
 ## CLI reference
 
 All commands: `cargo run -p superstow-cli -- <command>` during development, or `./superstow-cli <command>` from a release binary.
-
-### `serve`
-
-Start the HTTP API server. It serves no frontend and no MCP endpoint.
-
-```
-serve
-```
-
-All configuration is via env vars or `.env`.
 
 ### `migrate`
 
@@ -94,8 +81,3 @@ migrate [--check]
 ```
 
 `--check` opens the database read-only and lists the pending migrations without applying them. It exits 0 when the schema is current, 1 when anything is pending and 2 when the check itself fails (a missing database file, a half-applied migration, a migration edited since it ran, or one from a newer build), so a script can run it before an upgrade. It never creates a missing database file and never changes the database's contents, but on a WAL database SQLite may create the `-wal` and `-shm` files beside it, so run it as the user the server runs as.
-
-### `seed`
-
-Insert the dev fixture account. Requires `SUPERSTOW_ALLOW_SEED=1`. Idempotent.
-

@@ -9,7 +9,7 @@ use axum::http::{Method, StatusCode};
 use common::*;
 use serde_json::{json, Value};
 use superstow_db::{
-    pairings::{self, PairingRow},
+    pairings,
     proposals::{self, ProposalRow},
     ProposalStatus,
 };
@@ -35,25 +35,9 @@ impl TestApp {
 
     /// Insert a pairing row directly (bypasses HTTP to avoid needing MCP routes).
     async fn insert_pairing(&self, pairing_id: &str, account_id: &str) {
-        pairings::insert(
-            &self.pool,
-            &PairingRow {
-                pairing_id: pairing_id.to_string(),
-                account_id: account_id.to_string(),
-                label: "test pairing".to_string(),
-                wrapped_content_key: Some("key".to_string()),
-                pairing_key: Some("pkey".to_string()),
-                bearer_token_hash: Some("hash".to_string()),
-                created_at: "2026-05-23T00:00:00Z".to_string(),
-                last_used_at: None,
-                revoked_at: None,
-                expires_at: None,
-                rate_limit_per_minute: None,
-                auto_accept_hourly_cap: None,
-            },
-        )
-        .await
-        .unwrap();
+        pairings::insert_for_tests(&self.pool, pairing_id, account_id, "2026-05-23T00:00:00Z")
+            .await
+            .unwrap();
     }
 
     /// Insert a proposal row directly.
