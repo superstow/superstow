@@ -6,7 +6,12 @@ import { Input } from "@/components/primitives/Input";
 import { PageHeader } from "@/components/primitives/PageHeader";
 import { BRIDGE_LIMIT_MESSAGE, errorText } from "@/lib/api/errors";
 import type { Bridge, BridgeRequest } from "@/lib/api/types";
-import { approvalSecretFor, forgetApprovalSecret, parseApprovalCode } from "@/lib/bridge-approval";
+import {
+  approvalSecretFor,
+  foldCode,
+  forgetApprovalSecret,
+  parseApprovalCode,
+} from "@/lib/bridge-approval";
 import { BRIDGE_LABEL_MAX, bridgeLabelProblem, cleanBridgeLabel } from "@/lib/bridges/label";
 import { relativeTime } from "@/lib/format/datetime";
 import { transport } from "@/lib/transport";
@@ -373,7 +378,8 @@ function Connected(props: { readonly bridge: Bridge }) {
   );
 }
 
-/** A code as typed or linked: case and separators do not matter. */
+/** A code as typed or linked: case and separators do not matter, and the
+ *  look-alikes fold as the code itself does (a typed O is a 0). */
 function plain(code: string): string {
-  return code.toUpperCase().replace(/[^0-9A-Z]/g, "");
+  return foldCode(code).replace(/[^0-9A-Z]/g, "");
 }

@@ -120,6 +120,14 @@ describe("ApproveBridge", () => {
     expect(approvalSecretFor("KG48S-00QZX")).toBeNull();
   });
 
+  it("a confirmation folds look-alikes as the code does: a typed O is a 0", async () => {
+    openedByLink("KG48S-00QZX");
+    renderAt("/connect?code=KG48S-00QZX");
+    confirmCode("ooqzx");
+    await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
+    expect(bridges.find).toHaveBeenCalledWith("KG48S-00QZX");
+  });
+
   it("after an approve, says the bridge is connected by its name and what to do next", async () => {
     openedByLink("KG48S-00QZX");
     renderAt("/connect?code=KG48S-00QZX");
