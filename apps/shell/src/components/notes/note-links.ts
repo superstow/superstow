@@ -19,6 +19,7 @@ import {
   resolveLink,
   sameNoteHeading,
 } from "@/lib/notes/links";
+import { noteHref } from "@/lib/routes";
 
 /** What an editor needs to open and mark the links in a note's text. */
 export type NoteLinks = {
@@ -105,7 +106,7 @@ export function createNoteLinks(opts: {
       return;
     }
     const state: LinkState | undefined = heading ? { heading } : undefined;
-    navigate(`/notes/${noteId}`, state ? { state } : undefined);
+    navigate(noteHref(noteId), state ? { state } : undefined);
   }
 
   let creating = false;
@@ -127,7 +128,7 @@ export function createNoteLinks(opts: {
     creating = true;
     try {
       const made = await createLinkedNote(link);
-      navigate(`/notes/${made.note_id}`);
+      navigate(noteHref(made.note_id));
     } catch (err) {
       opts.onError?.(err instanceof LinkedNoteError ? err.message : "Couldn't make that note.");
     } finally {

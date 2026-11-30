@@ -1,5 +1,5 @@
 import { Key } from "@solid-primitives/keyed";
-import { useLocation, useNavigate } from "@solidjs/router";
+import { useNavigate } from "@solidjs/router";
 import {
   createEffect,
   createMemo,
@@ -91,7 +91,7 @@ import {
 } from "@/lib/notes/tree";
 import { pathError } from "@/lib/notes/validate";
 import { realtime } from "@/lib/realtime";
-import { WORKSPACE_HOME } from "@/lib/routes";
+import { noteHref, useActiveNoteId, WORKSPACE_HOME } from "@/lib/routes";
 import {
   applyBookmarks,
   applyExpandedFolders,
@@ -163,7 +163,6 @@ export function Sidebar(props: Props) {
     enableFolderSettingsOnClient();
   });
 
-  const location = useLocation();
   const navigate = useNavigate();
   const billing = useBillingSummary();
   const storage = useStorageReadout(billing);
@@ -171,10 +170,7 @@ export function Sidebar(props: Props) {
   const ui = useWorkspaceUi();
   const moveToasts = createToastStack();
 
-  const activeNoteId = createMemo(() => {
-    const m = location.pathname.match(/^\/notes\/([^/]+)/);
-    return m?.[1] ?? null;
-  });
+  const activeNoteId = useActiveNoteId();
 
   /* ─── Explorer: the folder tree is the only spatial view ─── */
 
@@ -370,7 +366,7 @@ export function Sidebar(props: Props) {
   /** Open a bookmark: the note, or the folder expanded and revealed. */
   function openBookmark(bookmark: Bookmark) {
     if (bookmark.kind === "note") {
-      navigate(`/notes/${bookmark.noteId}`);
+      navigate(noteHref(bookmark.noteId));
       return;
     }
     // A folder is a place, not a route: expand it and every ancestor so the
@@ -421,7 +417,7 @@ export function Sidebar(props: Props) {
         frontmatter: note.frontmatter,
       });
       refetchNotes();
-      navigate(`/notes/${created.note_id}`);
+      navigate(noteHref(created.note_id));
     } catch (err) {
       setMutationError(errorText(err, "Couldn't make a copy."));
     }
@@ -470,7 +466,7 @@ export function Sidebar(props: Props) {
     setCreatingNote(true);
     setMutationError(null);
     try {
-      navigate(`/notes/${await createEmptyNote(folderPath, liveNotes())}`);
+      navigate(noteHref(await createEmptyNote(folderPath, liveNotes())));
     } catch (err) {
       setMutationError(errorText(err, "Couldn't create note."));
     } finally {
@@ -1891,7 +1887,7 @@ type NoteListItemProps = {
 function NoteListItem(props: NoteListItemProps) {
   const navigate = useNavigate();
   const label = () => noteDisplayName(props.note);
-  const href = () => `/notes/${props.note.note_id}`;
+  const href = () => noteHref(props.note.note_id);
   const target = (): MenuTarget => ({
     kind: "note",
     noteId: props.note.note_id,

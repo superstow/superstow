@@ -22,6 +22,7 @@ import { type Link, linkIndex, outgoingLinks } from "@/lib/notes/links";
 import { type BridgeLookup, noteOrigin } from "@/lib/notes/origin";
 import { createNotesStore } from "@/lib/notes/store";
 import { refreshTextLinks, textLinksState } from "@/lib/notes/text-link-index";
+import { noteHref } from "@/lib/routes";
 import { transport } from "@/lib/transport";
 
 /** How long the notes must sit still before their text is read again. */
@@ -112,7 +113,7 @@ export function NoteRightPane(props: Props) {
     setCreateError(null);
     try {
       const made = await createLinkedNote(link);
-      navigate(`/notes/${made.note_id}`);
+      navigate(noteHref(made.note_id));
     } catch (err) {
       setCreateError(err instanceof LinkedNoteError ? err.message : "Couldn't make that note.");
     } finally {
@@ -156,7 +157,7 @@ export function NoteRightPane(props: Props) {
                   disabled={out.note === null && creating()}
                   onClick={() => {
                     const to = out.note;
-                    if (to) navigate(`/notes/${to.note_id}`);
+                    if (to) navigate(noteHref(to.note_id));
                     else void createLinked(out.link);
                   }}
                 >
@@ -190,7 +191,7 @@ export function NoteRightPane(props: Props) {
                     <button
                       type="button"
                       class="w-full text-left px-3 py-[5px] font-sans text-[12.5px] text-fg-secondary cursor-pointer bg-transparent transition-colors duration-fast ease-superstow hover:text-fg hover:bg-surface focus-ring"
-                      onClick={() => navigate(`/notes/${note.note_id}`)}
+                      onClick={() => navigate(noteHref(note.note_id))}
                       data-testid="referenced-by-row"
                     >
                       {noteDisplayName(note)}
@@ -208,7 +209,7 @@ export function NoteRightPane(props: Props) {
                   <button
                     type="button"
                     class="w-full text-left px-3 py-[5px] cursor-pointer bg-transparent transition-colors duration-fast ease-superstow hover:bg-surface focus-ring group"
-                    onClick={() => navigate(`/notes/${mention.note.note_id}`)}
+                    onClick={() => navigate(noteHref(mention.note.note_id))}
                     data-testid="mentioned-in-row"
                   >
                     <span class="block truncate font-sans text-[12.5px] text-fg-secondary group-hover:text-fg">

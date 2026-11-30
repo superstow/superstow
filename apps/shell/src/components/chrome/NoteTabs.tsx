@@ -1,14 +1,12 @@
-import { useLocation, useNavigate } from "@solidjs/router";
+import { useNavigate } from "@solidjs/router";
 import { createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { NoteTabsView } from "@/components/chrome/NoteTabsView";
 import { isDialogOpen } from "@/lib/keyboard/registry";
 import { noteDisplayName } from "@/lib/notes/display-name";
 import { closeTab, openTab, pruneTabs, stepTab } from "@/lib/notes/open-tabs";
 import { createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
-import { WORKSPACE_HOME } from "@/lib/routes";
+import { noteHref, useActiveNoteId, WORKSPACE_HOME } from "@/lib/routes";
 import { applyOpenTabs, getOpenTabs } from "@/lib/theme";
-
-const NOTE_ROUTE = /^\/notes\/([^/?#]+)/;
 
 /**
  * Alt with [ and ] steps through the tabs, Alt+W closes the one showing.
@@ -33,7 +31,6 @@ const TAB_KEYS: Readonly<Record<string, "prev" | "next" | "close">> = {
  * the page is the note, so `aria-current` says which is showing.
  */
 export function NoteTabs() {
-  const location = useLocation();
   const navigate = useNavigate();
   const store = createNotesStore();
   onMount(() => enableNotesOnClient());
@@ -46,7 +43,7 @@ export function NoteTabs() {
   };
   onMount(() => setTabsRaw(getOpenTabs()));
 
-  const activeId = createMemo(() => NOTE_ROUTE.exec(location.pathname)?.[1] ?? null);
+  const activeId = useActiveNoteId();
 
   // Opening a note opens its tab, beside the one that was showing.
   let previousActive: string | null = null;
@@ -87,7 +84,7 @@ export function NoteTabs() {
     // Keep keyboard focus in the strip: on the tab that takes this one's place.
     const hadFocus = navEl?.contains(document.activeElement) ?? false;
     setTabs(rest);
-    if (id === activeId()) navigate(next ? `/notes/${next}` : WORKSPACE_HOME);
+    if (id === activeId()) navigate(next ? noteHref(next) : WORKSPACE_HOME);
     if (hadFocus && next) {
       queueMicrotask(() =>
         navEl?.querySelector<HTMLElement>(`[data-tab-id="${CSS.escape(next)}"]`)?.focus(),
@@ -110,7 +107,7 @@ export function NoteTabs() {
         return;
       }
       const to = stepTab(tabs(), active, action === "next" ? 1 : -1);
-      if (to && to !== active) navigate(`/notes/${to}`);
+      if (to && to !== active) navigate(noteHref(to));
     };
     document.addEventListener("keydown", onKey);
     onCleanup(() => document.removeEventListener("keydown", onKey));
@@ -122,7 +119,7 @@ export function NoteTabs() {
       activeId={activeId()}
       label={label}
       onClose={close}
-      hrefFor={(id) => `/notes/${id}`}
+      hrefFor={noteHref}
       ref={(el) => {
         navEl = el;
       }}

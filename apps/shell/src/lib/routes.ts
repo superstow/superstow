@@ -1,3 +1,6 @@
+import { useLocation } from "@solidjs/router";
+import { type Accessor, createMemo } from "solid-js";
+
 /**
  * The app's fixed destinations, named so no surface hard-codes a bare `"/"`.
  *
@@ -11,3 +14,21 @@ export const WORKSPACE_HOME = "/welcome";
 
 /** The public site's front page, for someone who has left the app. */
 export const SITE_HOME = "/";
+
+/** The address that opens the note `noteId`. */
+export function noteHref(noteId: string): string {
+  return `/notes/${noteId}`;
+}
+
+const NOTE_ROUTE = /^\/notes\/([^/?#]+)/;
+
+/** The id of the note an address opens, or null when it opens none. */
+export function noteIdFromPath(pathname: string): string | null {
+  return NOTE_ROUTE.exec(pathname)?.[1] ?? null;
+}
+
+/** The id of the note the current route opens, or null. For a component. */
+export function useActiveNoteId(): Accessor<string | null> {
+  const location = useLocation();
+  return createMemo(() => noteIdFromPath(location.pathname));
+}

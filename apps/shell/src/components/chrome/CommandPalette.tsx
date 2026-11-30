@@ -1,4 +1,4 @@
-import { useLocation, useNavigate } from "@solidjs/router";
+import { useNavigate } from "@solidjs/router";
 import {
   createEffect,
   createMemo,
@@ -17,6 +17,7 @@ import { createEmptyNote } from "@/lib/notes/create-note";
 import { noteDisplayName } from "@/lib/notes/display-name";
 import { isUnderPath, parentFolder } from "@/lib/notes/paths";
 import { createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
+import { noteHref, useActiveNoteId } from "@/lib/routes";
 import { applyTheme, getOpenTabs } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 
@@ -37,7 +38,6 @@ type Option =
   | { readonly kind: "command"; readonly command: Command }
   | { readonly kind: "note"; readonly note: NoteMetadata };
 
-const NOTE_ROUTE = /^\/notes\/([^/?#]+)/;
 const MAX_NOTES = 20;
 
 /** The folder a path sits in, or null at the top level (a leading "/" too). */
@@ -81,7 +81,7 @@ export function CommandPalette(props: {
 }) {
   const ui = useWorkspaceUi();
   const navigate = useNavigate();
-  const location = useLocation();
+  const activeNoteId = useActiveNoteId();
   const store = createNotesStore();
   onMount(() => enableNotesOnClient());
 
@@ -95,7 +95,7 @@ export function CommandPalette(props: {
 
   const byId = createMemo(() => new Map(store.allNotes().map((n) => [n.note_id, n])));
   const currentNote = createMemo(() => {
-    const id = NOTE_ROUTE.exec(location.pathname)?.[1];
+    const id = activeNoteId();
     return id ? (byId().get(id) ?? null) : null;
   });
   const here = () => folderOf(currentNote()?.path ?? null);
@@ -124,7 +124,7 @@ export function CommandPalette(props: {
         chip: chipFor(folder),
         keys: "Mod+n",
         run: () =>
-          void createEmptyNote(folder, store.liveNotes()).then((id) => navigate(`/notes/${id}`)),
+          void createEmptyNote(folder, store.liveNotes()).then((id) => navigate(noteHref(id))),
       },
     ];
     if (explorer) {
@@ -282,7 +282,7 @@ export function CommandPalette(props: {
   function choose(option: Option | undefined) {
     if (!option) return;
     if (option.kind === "command") runAndClose(option.command.run);
-    else runAndClose(() => navigate(`/notes/${option.note.note_id}`));
+    else runAndClose(() => navigate(noteHref(option.note.note_id)));
   }
 
   function onKeyDown(e: KeyboardEvent) {

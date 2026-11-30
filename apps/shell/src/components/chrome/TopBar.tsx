@@ -8,7 +8,7 @@ import { createToastStack, ToastStack } from "@/components/primitives/Toast";
 import { displayCombo } from "@/lib/keyboard/registry";
 import { createEmptyNote } from "@/lib/notes/create-note";
 import { usePendingCount } from "@/lib/proposals/pending-count";
-import { WORKSPACE_HOME } from "@/lib/routes";
+import { noteHref, WORKSPACE_HOME } from "@/lib/routes";
 
 /**
  * The bar across the top of the workspace, above the explorer and the page.
@@ -31,7 +31,7 @@ export function TopBar(props: {
     if (creating()) return;
     setCreating(true);
     try {
-      navigate(`/notes/${await createEmptyNote()}`);
+      navigate(noteHref(await createEmptyNote()));
     } catch {
       toasts.push({ message: "Couldn't create note.", tone: "danger" });
     } finally {
