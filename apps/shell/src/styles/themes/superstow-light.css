@@ -47,40 +47,22 @@
      would wash out on a pale surface. */
   --warn: #a4493d;
 
-  /* ── Legacy role tokens, aliased onto the palette above ──────── */
+  /* ── Theme-valued roles ───────────────────────────────────────
+     The roles that alias the palette the same way on every theme are in
+     tokens-roles.css; these are the ones light sets for itself. */
 
-  /* Surfaces */
-  --color-bg: var(--base);
-  --color-surface: var(--skin);
-  --color-surface-2: var(--skin);
-  --color-surface-raised: var(--raised);
-  --color-sidebar-bg: var(--base);
-  --color-paper: var(--raised);
-
-  /* Text */
-  --color-text: var(--t1);
-  --color-text-secondary: var(--t2);
-  --color-text-tertiary: var(--t3);
-
-  /* Hairlines — a touch stronger than dark's, because a light surface hides
+  /* Hairlines: a touch stronger than dark's, because a light surface hides
      a hairline more readily than a dark one reveals it. */
   --hairline-1: rgba(26, 26, 28, 0.16);
-  --hairline-2: var(--hair);
   --hairline-3: rgba(26, 26, 28, 0.06);
 
-  /* Accent */
-  --color-accent: var(--accent);
+  /* Accent tints */
   --color-accent-soft: rgba(176, 150, 112, 0.16);
   --color-accent-soft-2: rgba(176, 150, 112, 0.08);
   --color-accent-line: rgba(122, 102, 71, 0.36);
   --color-accent-sel: rgba(176, 150, 112, 0.3);
 
-  /* Status — achromatic except warning */
-  --color-danger: var(--t1);
-  --color-danger-soft: var(--hair);
-  --color-success: var(--t2);
-  --color-success-soft: var(--hair);
-  --color-warning: var(--warn);
+  /* Status: the warning tint */
   --color-warning-soft: rgba(164, 73, 61, 0.12);
 
   /* Elevation: shadows in the ink hue rather than neutral black, so a
@@ -97,11 +79,8 @@
   --palette-scrim: rgba(26, 26, 28, 0.14);
 
   /*
-     Tell the platform which mode it is drawing in. A `<select>` can be styled
-     down to its last pixel and the list it opens is still painted by the OS:
-     that popup is not in the document, so no CSS reaches it. This is the one
-     lever that does, and without it the dropdowns opened as bright native
-     lists over a dark app.
+     Tell the platform which mode it is drawing in, so the parts it paints
+     itself, such as scrollbars and native inputs, match the theme.
   */
   color-scheme: light;
 
@@ -122,6 +101,4 @@
   --ink-20: rgba(26, 26, 28, 0.2);
   --ink-32: rgba(26, 26, 28, 0.32);
   --ink-42: rgba(26, 26, 28, 0.42);
-  --ink-45: rgba(26, 26, 28, 0.45);
-  --ink-50: rgba(26, 26, 28, 0.5);
 }
