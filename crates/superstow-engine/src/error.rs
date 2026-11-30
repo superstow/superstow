@@ -21,9 +21,6 @@ pub enum EngineError {
         message: String,
         details: serde_json::Value,
     },
-    /// The account is not permitted to perform the operation.
-    #[error("{0}")]
-    NotAuthorized(String),
     /// A submitted passphrase hash fails the strength/shape rules at signup.
     #[error("{0}")]
     PassphraseTooWeak(String),

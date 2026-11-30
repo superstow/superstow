@@ -1553,16 +1553,15 @@ async fn ws_marks_replayed_events_and_not_live_ones() {
         (json!("note_old"), json!(old), json!(true))
     );
 
-    state
-        .engine
-        .emit_event(
-            &account_id,
-            "vault.changed",
-            &json!({ "type": "vault.changed" }),
-            "2026-05-23T00:02:00Z",
-        )
-        .await
-        .unwrap();
+    emit_live(
+        &state,
+        &pool,
+        &account_id,
+        "vault.changed",
+        &json!({ "type": "vault.changed" }),
+        "2026-05-23T00:02:00Z",
+    )
+    .await;
     let v = next_json(&mut ws).await;
     assert_eq!(v["type"], "vault.changed");
     assert!(
@@ -1634,16 +1633,15 @@ async fn ws_live_event_carries_its_event_id() {
     // Let the server finish the (empty) replay and start streaming.
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
-    state
-        .engine
-        .emit_event(
-            &account_id,
-            "vault.changed",
-            &json!({ "type": "vault.changed" }),
-            "2026-05-23T00:01:00Z",
-        )
-        .await
-        .unwrap();
+    emit_live(
+        &state,
+        &pool,
+        &account_id,
+        "vault.changed",
+        &json!({ "type": "vault.changed" }),
+        "2026-05-23T00:01:00Z",
+    )
+    .await;
 
     let v = next_json(&mut ws).await;
     assert_eq!(v["type"], "vault.changed");
@@ -1660,7 +1658,7 @@ async fn ws_own_write_sends_only_its_event_id() {
     use futures_util::SinkExt;
     use tokio_tungstenite::tungstenite::Message as WsMsg;
 
-    let (state, _pool, addr, token, account_id) = ws_test_server().await;
+    let (state, pool, addr, token, account_id) = ws_test_server().await;
     let mut ws = ws_connect(addr, &token).await;
     ws.send(WsMsg::Text(
         r#"{"type":"hello","since_event_id":0,"client_id":"tab-1"}"#.to_string(),
@@ -1669,16 +1667,15 @@ async fn ws_own_write_sends_only_its_event_id() {
     .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
-    state
-        .engine
-        .emit_event(
-            &account_id,
-            "note.updated",
-            &json!({ "type": "note.updated", "note_id": "n1", "origin": "tab-1" }),
-            "2026-05-23T00:01:00Z",
-        )
-        .await
-        .unwrap();
+    emit_live(
+        &state,
+        &pool,
+        &account_id,
+        "note.updated",
+        &json!({ "type": "note.updated", "note_id": "n1", "origin": "tab-1" }),
+        "2026-05-23T00:01:00Z",
+    )
+    .await;
 
     let v = next_json(&mut ws).await;
     assert_eq!(v["type"], "cursor");
@@ -1736,6 +1733,26 @@ async fn insert_note_event(pool: &superstow_db::DbPool, account_id: &str, note_i
     )
     .await
     .unwrap()
+}
+
+/// Store an event and send it live with its id, as a write does once it has
+/// committed, without going through a route.
+async fn emit_live(
+    state: &AppState,
+    pool: &superstow_db::DbPool,
+    account_id: &str,
+    event_type: &str,
+    payload: &Value,
+    at: &str,
+) {
+    let payload = payload.to_string();
+    let event_id = superstow_db::events::insert(pool, account_id, event_type, &payload, at)
+        .await
+        .unwrap();
+    state.event_bus.publish(
+        account_id,
+        std::sync::Arc::new(superstow_engine::events::with_event_id(&payload, event_id)),
+    );
 }
 
 type TestWs =

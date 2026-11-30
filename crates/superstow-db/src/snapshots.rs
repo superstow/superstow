@@ -330,7 +330,10 @@ mod tests {
         .await
         .unwrap();
 
-        assert!(notes::purge(&pool, "note_c", "ACRN-OWN").await.unwrap());
+        // The live purge path; a fresh note's metadata version is 0.
+        assert!(crate::sealed::purge_note(&pool, "ACRN-OWN", "note_c", 0)
+            .await
+            .unwrap());
         assert!(get_latest_for_note(&pool, "note_c", "ACRN-OWN")
             .await
             .unwrap()

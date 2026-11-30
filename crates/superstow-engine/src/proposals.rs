@@ -669,16 +669,6 @@ impl Engine {
 
     /* ───────────────────────────── reads ───────────────────────────── */
 
-    /// Proposals for the account, optionally narrowed to one exact status.
-    /// Pass `None` for every status.
-    pub async fn list_proposals(
-        &self,
-        account_id: &str,
-        status: Option<ProposalStatus>,
-    ) -> EngineResult<Vec<ProposalRow>> {
-        Ok(proposals::list_for_account(&self.db, account_id, status).await?)
-    }
-
     /// Read the review queue: proposals for the account, narrowed by
     /// `filter`, each paired with its target note and a staleness verdict.
     ///
