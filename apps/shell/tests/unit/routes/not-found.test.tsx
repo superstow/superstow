@@ -83,6 +83,21 @@ describe("unknown addresses", () => {
     expect(screen.queryByRole("heading", { name: HEADING })).toBeNull();
   });
 
+  it("asks search engines not to index it, and takes the request away on leaving", async () => {
+    const { unmount } = renderAt("/no-such-page");
+    await screen.findByRole("heading", { name: HEADING });
+    const robots = () => document.head.querySelector<HTMLMetaElement>('meta[name="robots"]');
+    expect(robots()?.content).toBe("noindex");
+    unmount();
+    expect(robots()).toBeNull();
+  });
+
+  it("a real page carries no robots tag", async () => {
+    renderAt("/pricing");
+    await screen.findByText(/no auto-renew/);
+    expect(document.head.querySelector('meta[name="robots"]')).toBeNull();
+  });
+
   it("the home page does not show it", async () => {
     renderAt("/");
     expect(await screen.findByText("landing")).toBeInTheDocument();
