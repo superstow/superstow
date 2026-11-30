@@ -17,6 +17,8 @@ export function ReviewFrontmatterRail(props: {
   frontmatter: Frontmatter;
   /** Where the note would land. `null` for an edit, whose target decides. */
   path: string | null;
+  /** Shown while the destination is blank: where Accept would file it. */
+  placeholder?: string;
   onChange: (next: Frontmatter) => void;
   /** Retarget before accepting. Absent for an edit. */
   onPathChange?: (next: string) => void;
@@ -36,7 +38,7 @@ export function ReviewFrontmatterRail(props: {
             <FormInput
               id={pathId}
               value={props.path ?? ""}
-              placeholder="Untitled at the vault root"
+              placeholder={props.placeholder ?? "Untitled at the vault root"}
               onInput={(e) => onPathChange()(e.currentTarget.value)}
               data-testid="review-field-path"
             />
