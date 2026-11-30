@@ -131,24 +131,6 @@ function byDeletedAtDesc(a: TrashItem, b: TrashItem): number {
 }
 
 /**
- * Every distinct folder path in the live tree, depth-first, parents before
- * children (so `captures` precedes `captures/2026-06`). Used by the agent
- * access card to offer the user's real folders. The Unfiled bucket is
- * excluded — it isn't a real path, so no rule can be keyed on it.
- */
-export function folderPaths(notes: ReadonlyArray<NoteMetadata>): ReadonlyArray<string> {
-  const { live } = buildNoteTree(notes);
-  const paths: string[] = [];
-  const walk = (node: TreeNode) => {
-    if (node.kind !== "folder") return;
-    if (node.path !== "" && node.name !== UNFILED) paths.push(node.path);
-    for (const child of node.children) walk(child);
-  };
-  for (const node of live) walk(node);
-  return paths;
-}
-
-/**
  * Live notes whose frontmatter links resolve to `noteId`: the inbound links a
  * delete would leave dangling. Excludes the target itself and soft-deleted
  * notes.

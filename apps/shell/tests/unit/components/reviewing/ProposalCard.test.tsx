@@ -85,24 +85,9 @@ describe("ProposalCard", () => {
     }
   });
 
-  it("renders the model and a shortened session id in the meta row", () => {
-    const item = makeItem({
-      proposal: makeProposal({
-        model: "claude-opus-4.8",
-        session_id: "b81d5c93-2f6a-4c07-8ab4-1e2d3c4b5a69",
-      }),
-    });
-    render(() => <ProposalCard item={item} />);
-    expect(screen.getByText("claude-opus-4.8")).toBeInTheDocument();
-    // Shortened for display; the full opaque id never reaches the meta row.
-    expect(screen.getByText("b81d5c93")).toBeInTheDocument();
-    expect(screen.queryByText(/b81d5c93-2f6a/)).not.toBeInTheDocument();
-  });
-
-  it("renders no session id when the proposal carries none", () => {
+  it("renders the model in the meta row", () => {
     render(() => <ProposalCard item={makeItem({ proposal: makeProposal({ model: "m" }) })} />);
     expect(screen.getByText("m")).toBeInTheDocument();
-    expect(screen.queryByText(/b81d5c93/)).not.toBeInTheDocument();
   });
 
   it("renders the body and pairing label", () => {

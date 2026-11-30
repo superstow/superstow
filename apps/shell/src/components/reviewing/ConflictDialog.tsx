@@ -1,14 +1,12 @@
-import { createUniqueId, For, Show } from "solid-js";
+import { createUniqueId } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/primitives/Modal";
-import type { ConflictDetails } from "@/lib/api/types";
 
 type Props = {
   open: boolean;
-  details: ConflictDetails | null;
   /** Open the edit-first panel so the user can rebase their accept on the new head. */
   onEditFirst: () => void;
-  /** Discard the proposal entirely — the changed paragraphs aren't worth a rewrite. */
+  /** Discard the proposal entirely: the changed note is not worth a rewrite. */
   onDiscard: () => void;
   /** Close without acting; the proposal stays pending in the queue. */
   onCancel: () => void;
@@ -34,24 +32,6 @@ export function ConflictDialog(props: Props) {
           proposal as-is would overwrite or duplicate the more recent content. Choose how to
           proceed.
         </p>
-        <Show when={props.details && props.details.changed_paragraphs.length > 0}>
-          <div
-            class="rounded-md border border-hairline-2 bg-surface-2 p-3 flex flex-col gap-2"
-            data-testid="conflict-changed-paragraphs"
-          >
-            <p class="eyebrow-label">Changed paragraphs</p>
-            <ul class="flex flex-col gap-1 list-none pl-0">
-              <For each={props.details?.changed_paragraphs ?? []}>
-                {(paragraph) => (
-                  <li class="font-mono text-caption text-fg-secondary">
-                    <span class="text-fg-tertiary">{paragraph.paragraph_id}</span>
-                    <span class="ml-2">{paragraph.preview}</span>
-                  </li>
-                )}
-              </For>
-            </ul>
-          </div>
-        </Show>
       </ModalBody>
       <ModalFooter>
         <Button variant="ghost" size="sm" onClick={props.onCancel}>

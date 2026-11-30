@@ -14,7 +14,7 @@ import { createStore } from "solid-js/store";
 import { Card } from "@/components/primitives/Card";
 import { PageHeader } from "@/components/primitives/PageHeader";
 import { createToastStack, ToastStack } from "@/components/primitives/Toast";
-import type { ConflictDetails, NoteMetadata, ProposalStatus } from "@/lib/api/types";
+import type { NoteMetadata, ProposalStatus } from "@/lib/api/types";
 import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { refetchNotes } from "@/lib/notes/store";
@@ -40,24 +40,6 @@ import { ShortcutsPanel } from "./ShortcutsPanel";
  */
 function isValidProposalId(id: unknown): id is string {
   return typeof id === "string" && /^prop-[a-z0-9-]+$/i.test(id);
-}
-
-function asConflictDetails(value: unknown): ConflictDetails | null {
-  if (!value || typeof value !== "object") return null;
-  const v = value as Record<string, unknown>;
-  if (typeof v.current_head_op_id !== "string" || !Array.isArray(v.changed_paragraphs)) {
-    return null;
-  }
-  // Validate each entry too — a malformed array slipping through here
-  // would render `undefined` strings in the dialog. Server is the trust
-  // boundary, but the cast above claims a fully-typed shape so we owe
-  // the runtime check.
-  for (const entry of v.changed_paragraphs) {
-    if (!entry || typeof entry !== "object") return null;
-    const e = entry as Record<string, unknown>;
-    if (typeof e.paragraph_id !== "string" || typeof e.preview !== "string") return null;
-  }
-  return value as ConflictDetails;
 }
 
 type Props = {
@@ -161,10 +143,7 @@ export function ReviewingPanel(props: Props) {
   const [focusedIndex, setFocusedIndex] = createSignal(0);
   // Single-active conflict dialog. v1 funnels conflicts one-at-a-time
   // through this dialog; bulk-conflict surfaces are out of scope.
-  const [conflict, setConflict] = createSignal<{
-    proposalId: string;
-    details: ConflictDetails | null;
-  } | null>(null);
+  const [conflict, setConflict] = createSignal<{ proposalId: string } | null>(null);
   const toasts = createToastStack();
   /** Tell the person about a note a discard left, until they close it. */
   const tellLeft = (left: LeftNote | null) => {
@@ -282,9 +261,9 @@ export function ReviewingPanel(props: Props) {
       setHidden(proposalId, false);
       // 409 conflicts route through the dedicated dialog so the user
       // can pick edit-first / discard / cancel against the changed
-      // target paragraphs. No toast — the dialog carries the message.
+      // target note. No toast: the dialog carries the message.
       if (err instanceof ApiErrorResponse && err.code === "conflict") {
-        setConflict({ proposalId, details: asConflictDetails(err.details) });
+        setConflict({ proposalId });
         return;
       }
       const msg =
@@ -786,7 +765,6 @@ export function ReviewingPanel(props: Props) {
 
       <ConflictDialog
         open={conflict() !== null}
-        details={conflict()?.details ?? null}
         onEditFirst={onConflictEditFirst}
         onDiscard={onConflictDiscard}
         onCancel={onConflictCancel}

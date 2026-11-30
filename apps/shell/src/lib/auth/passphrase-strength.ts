@@ -78,11 +78,6 @@ export function clearsNewPassphraseBar(passphrase: string, level: StrengthLevel)
   );
 }
 
-/** Whether a level clears the bar for use as the vault's only key. */
-export function isAcceptable(level: StrengthLevel): boolean {
-  return level === "good" || level === "strong";
-}
-
 export const STRENGTH_LABEL: Record<StrengthLevel, string> = {
   "too-short": "Too short",
   weak: "Weak",

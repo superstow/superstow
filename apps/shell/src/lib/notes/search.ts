@@ -34,7 +34,7 @@ function frontmatterText(note: NoteMetadata): string {
 }
 
 /** A note's score for `terms`, or null when any word is missing. */
-export function scoreNote(
+function scoreNote(
   note: NoteMetadata,
   body: string | null,
   terms: ReadonlyArray<string>,

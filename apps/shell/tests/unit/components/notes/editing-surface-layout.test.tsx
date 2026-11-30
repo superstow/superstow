@@ -58,15 +58,4 @@ describe("editing surface layout", () => {
       "mx-auto",
     );
   });
-
-  it("an unconstrained document column neither narrows nor centres", () => {
-    const { container } = render(() => (
-      <DocumentSurface constrain={false}>
-        <p>body</p>
-      </DocumentSurface>
-    ));
-    const cls = (container.firstElementChild as HTMLElement).className;
-    expect(cls).not.toContain("max-w-[var(--reading-width)]");
-    expect(cls).not.toContain("mx-auto");
-  });
 });

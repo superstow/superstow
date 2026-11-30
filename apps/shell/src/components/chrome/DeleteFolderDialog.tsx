@@ -4,14 +4,12 @@ import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/primiti
 import type { TreeLeaf } from "@/lib/notes/tree";
 
 type Props = {
-  open: boolean;
   /** Full path of the folder being deleted. */
   folderPath: string;
   /** Number of live notes that sit under this folder prefix. */
   noteCount: number;
   /** Live notes outside the folder whose frontmatter refs point at notes inside it. */
   referrers: ReadonlyArray<TreeLeaf>;
-  busy?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 };
@@ -24,7 +22,7 @@ type Props = {
 export function DeleteFolderDialog(props: Props) {
   const folderName = () => props.folderPath.split("/").pop() ?? props.folderPath;
   return (
-    <Modal open={props.open} onClose={props.onCancel} labelledBy="delete-folder-title">
+    <Modal open onClose={props.onCancel} labelledBy="delete-folder-title">
       <ModalHeader id="delete-folder-title">Delete folder “{folderName()}”?</ModalHeader>
       <ModalBody>
         <p class="font-sans text-caption text-fg-secondary">
@@ -63,10 +61,10 @@ export function DeleteFolderDialog(props: Props) {
         </p>
       </ModalBody>
       <ModalFooter>
-        <Button variant="ghost" size="sm" disabled={props.busy} onClick={props.onCancel}>
+        <Button variant="ghost" size="sm" onClick={props.onCancel}>
           Cancel
         </Button>
-        <Button variant="danger" size="sm" disabled={props.busy} onClick={props.onConfirm}>
+        <Button variant="danger" size="sm" onClick={props.onConfirm}>
           Move to Trash
         </Button>
       </ModalFooter>

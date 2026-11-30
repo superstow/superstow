@@ -338,12 +338,3 @@ export function buildImportPlan(files: ReadonlyArray<ImportFile>): ImportPlan {
     },
   };
 }
-
-/** The display name of a note path (its trailing segment). */
-export function displayName(path: string): string {
-  const tail = path
-    .split("/")
-    .filter((s) => s.length > 0)
-    .pop();
-  return tail ?? path;
-}

@@ -121,7 +121,7 @@ type Props = {
 };
 
 type MenuTarget =
-  | { kind: "note"; noteId: string; currentPath: string | null; trashed: boolean }
+  | { kind: "note"; noteId: string; currentPath: string | null }
   | { kind: "folder"; folderPath: string };
 
 type OpenMenu = { target: MenuTarget; x: number; y: number };
@@ -1654,7 +1654,6 @@ export function Sidebar(props: Props) {
       <Show when={deletePrompt()}>
         {(p) => (
           <DeleteNoteDialog
-            open
             noteName={p().noteName}
             referrers={p().referrers}
             onCancel={() => setDeletePrompt(null)}
@@ -1670,7 +1669,6 @@ export function Sidebar(props: Props) {
       <Show when={shareConfirm()}>
         {(p) => (
           <ShareFolderDialog
-            open
             folderPath={p().folderPath}
             noteCount={p().noteCount}
             level={p().level}
@@ -1688,7 +1686,6 @@ export function Sidebar(props: Props) {
       <Show when={deleteFolderPrompt()}>
         {(p) => (
           <DeleteFolderDialog
-            open
             folderPath={p().folderPath}
             noteCount={p().noteCount}
             referrers={p().referrers}
@@ -1884,7 +1881,6 @@ function NoteListItem(props: NoteListItemProps) {
     kind: "note",
     noteId: props.note.note_id,
     currentPath: props.note.path,
-    trashed: false,
   });
   const isEditing = () => {
     const editing = props.editing;

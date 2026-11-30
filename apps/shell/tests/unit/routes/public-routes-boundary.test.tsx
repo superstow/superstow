@@ -19,9 +19,9 @@ const boom = (): JSX.Element => {
   throw new Error("boom");
 };
 
-vi.mock("@/components/auth/WebSigninScreen", () => ({ default: () => boom() }));
-vi.mock("@/components/signup/WebSignupScreen", () => ({ default: () => boom() }));
-vi.mock("@/components/auth/WebUnlockScreen", () => ({ default: () => boom() }));
+vi.mock("@/components/auth/LoginForm", () => ({ LoginForm: () => boom() }));
+vi.mock("@/components/signup/SignupShell", () => ({ SignupShell: () => boom() }));
+vi.mock("@/components/auth/UnlockForm", () => ({ UnlockForm: () => boom() }));
 
 const SitePage = () => (
   <SiteRoutes {...({} as RouteSectionProps)}>

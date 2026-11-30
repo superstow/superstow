@@ -158,21 +158,6 @@ export function parentLevelOf(
 }
 
 /**
- * The write that makes `key` private: an explicit private rule when its parent
- * would otherwise keep it readable, or clearing its own rule when the parent
- * is private anyway. Writing private where clearing would do leaves a rule
- * behind that does nothing; clearing where a private rule is needed leaves it
- * readable, and the control looks broken.
- */
-export function privateWrite(
-  key: string,
-  rules: ReadonlyArray<AccessRule>,
-  kind: RuleKind = "folder",
-): Access | null {
-  return mayRead(parentLevelOf(key, rules, kind)) ? "private" : null;
-}
-
-/**
  * Above this many notes, opening a folder to agents asks first.
  *
  * A number rather than a proportion: what matters is how much leaves at once,

@@ -284,7 +284,3 @@ export function markdownToDoc(markdown: string, env?: object): Node {
   if (!parsed) return schema.topNodeType.createAndFill()!;
   return stampTableSources(parsed);
 }
-
-export function emptyDoc(): Node {
-  return schema.topNodeType.createAndFill()!;
-}

@@ -71,8 +71,6 @@ type Props = {
   onSaved?: (snapshot: DecryptedSnapshot) => void;
   onEncryptError?: (code: EnvelopeErrorCode) => void;
   onConflictReload?: () => void;
-  /** Offer "Keep mine" on the conflict card, as well as "Discard mine". */
-  onConflictKeepMine?: boolean;
   /** Opens and marks the links in the text. Without it they are inert. */
   links?: NoteLinks;
   /** A heading to open the note at (a link's `#Heading`): the top when the
@@ -670,7 +668,7 @@ export function NoteEditor(props: Props) {
                     <Button variant="secondary" size="sm" onClick={discardMine}>
                       Discard mine, load theirs
                     </Button>
-                    <Show when={props.onConflictKeepMine && cardNote() !== "sharing"}>
+                    <Show when={cardNote() !== "sharing"}>
                       <Button variant="secondary" size="sm" onClick={() => void keepMine()}>
                         Keep mine, overwrite theirs
                       </Button>
