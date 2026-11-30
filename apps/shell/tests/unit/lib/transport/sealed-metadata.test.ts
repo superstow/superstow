@@ -9,11 +9,11 @@ import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Access } from "@/lib/api/types";
-import { fingerprintOf } from "@/lib/crypto";
 import { registerOpenEditor } from "@/lib/notes/open-editors";
 import type { Transport } from "@/lib/transport/types";
-import { APPROVAL_SECRET, type FakeServer, installFakeServer, reboundDoc } from "./fake-server";
+import { type FakeServer, installFakeServer, reboundDoc } from "./fake-server";
 import {
+  approveBridge,
   TEST_KDF as KDF,
   TEST_SECRET as SECRET,
   unlockedHttpTransport as unlocked,
@@ -855,24 +855,8 @@ describe("notes a bridge filed", () => {
     await transport.folders.settings.set("work", "shared");
     const bad = await unopenableBridgeNote();
     await transport.notes.list();
-    for (const [id, fill] of [
-      ["breq_1", 0x31],
-      ["breq_2", 0x32],
-    ] as const) {
-      const pk = new Uint8Array(32).fill(fill);
-      const b64 = btoa(String.fromCharCode(...pk))
-        .replace(/\+/g, "-")
-        .replace(/\//g, "_")
-        .replace(/=+$/, "");
-      server.addBridgeRequest({
-        request_id: id,
-        public_key: b64,
-        fingerprint: fingerprintOf(pk),
-        label: id,
-      });
-      const r = await transport.bridges.find(fingerprintOf(pk));
-      await transport.bridges.approve(r as NonNullable<typeof r>, APPROVAL_SECRET);
-    }
+    await approveBridge(server, transport, 0x31, "breq_1");
+    await approveBridge(server, transport, 0x32, "breq_2");
 
     await expect(transport.bridges.revoke(server.bridges[1]?.bridge_id ?? "")).rejects.toThrow(
       /"journal\/x" could not be opened to move it to the new key/,

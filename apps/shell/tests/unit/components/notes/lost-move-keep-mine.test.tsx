@@ -20,39 +20,21 @@
 import { fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { NoteEditor } from "@/components/notes/NoteEditor";
-import { createApiClient } from "@/lib/api/client";
-import type { KdfParams } from "@/lib/api/types";
-import { clientIdStore } from "@/lib/client-id";
-import {
-  adForNoteMeta,
-  adForSnapshot,
-  deriveKek,
-  encryptEnvelope,
-  sharedKeyFor,
-  unwrapContentKey,
-} from "@/lib/crypto";
+import { adForNoteMeta, adForSnapshot, encryptEnvelope, sharedKeyFor } from "@/lib/crypto";
 import { encodeMeta } from "@/lib/notes/sealed-meta";
 import { forgetUnsavedEdits } from "@/lib/notes/unsaved-edits";
-import { createTestSessionStore } from "@/lib/session/store";
 import { transport } from "@/lib/transport";
-import { createHttpTransport } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
 import { type FakeServer, installFakeServer } from "../../lib/transport/fake-server";
+import {
+  contentKey,
+  json,
+  TEST_KDF as KDF,
+  memoryDeviceBackend,
+  unlockedHttpTransport,
+} from "../../lib/transport/harness";
 
-const KDF: KdfParams = {
-  algorithm: "argon2id",
-  v: 19,
-  t: 2,
-  m: 19456,
-  p: 1,
-  salt: "AAECAwQFBgcICQoLDA0ODw==",
-};
-const PASSPHRASE = "correct horse battery staple";
-const ACCOUNT = "ACRN-TEST-0001";
 const SAVE_WAIT = { timeout: 5_000 };
-
-const json = (status: number, body: unknown) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 function typeInEditor(text: string) {
   const editable = screen
@@ -69,26 +51,9 @@ describe("Keep mine after a move that landed with no answer", () => {
   let other: Transport | undefined;
   const records = [new Map<string, string>(), new Map<string, string>()];
 
-  async function device(index: number): Promise<Transport> {
+  function device(index: number): Promise<Transport> {
     const data = records[index] as Map<string, string>;
-    const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
-    const tab = createHttpTransport({
-      api,
-      draftBackend: {} as never,
-      deviceBackend: {
-        get: (k: string) => Promise.resolve(data.get(k)),
-        set: (k: string, v: string) => {
-          data.set(k, v);
-          return Promise.resolve();
-        },
-        delete: (k: string) => {
-          data.delete(k);
-          return Promise.resolve();
-        },
-      },
-    } as Parameters<typeof createHttpTransport>[0]);
-    await tab.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
-    return tab;
+    return unlockedHttpTransport({ deviceBackend: memoryDeviceBackend(data) });
   }
 
   beforeEach(async () => {
@@ -151,13 +116,7 @@ describe("Keep mine after a move that landed with no answer", () => {
     expect(row.seal_key ?? 0).toBe(0);
 
     // 4. A connected bridge seals metadata and a head under key 1; D is served those.
-    const door = server.wraps[0];
-    if (!door) throw new Error("no door");
-    const content = unwrapContentKey(
-      door.wrapped_key,
-      await deriveKek(PASSPHRASE, door.kdf_params),
-      ACCOUNT,
-    );
+    const content = await contentKey(server);
     const k1 = sharedKeyFor(content, 1);
     row.meta = encryptEnvelope(
       encodeMeta({ path: "own/a", frontmatter: {}, structure: null }),
