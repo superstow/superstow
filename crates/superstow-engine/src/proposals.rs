@@ -25,7 +25,7 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use crate::error::{EngineError, EngineResult};
 use crate::events::EventBatch;
 use crate::input::{ProposalAcceptInput, ProposalUndoInput};
-use crate::ops::{build_op_rows, OpProvenance};
+use crate::ops::{build_op_rows, validate_op_sizes, OpProvenance};
 use crate::{now_iso, Engine};
 
 /// Move a proposal to `to` with `proposals::update_status`, guarded on `from`,
@@ -232,11 +232,7 @@ async fn check_accepted_note(
     proposal: &ProposalRow,
     note_id: &str,
 ) -> EngineResult<()> {
-    if note_id.trim().is_empty() || note_id.len() > 128 {
-        return Err(EngineError::invalid_input(
-            "note_id is missing or malformed",
-        ));
-    }
+    crate::validation::validate_client_id(note_id, "note_id")?;
     let note = notes::get_by_id(&mut **tx, note_id, account_id)
         .await?
         .ok_or_else(|| EngineError::not_found("the note this accept names was not found"))?;
@@ -326,6 +322,9 @@ impl Engine {
                     "materialized_snapshot.snapshot_id",
                 )?;
                 crate::sealed::validate_body("materialized_snapshot.payload", &snap.payload)?;
+            }
+            if let Some(ops_input) = &input.edited_ops {
+                validate_op_sizes("edited_ops", ops_input)?;
             }
         } else if input.edited_ops.as_ref().is_some_and(|v| !v.is_empty()) {
             return Err(EngineError::invalid_input(
@@ -1675,6 +1674,38 @@ mod tests {
             origin_on(&engine, ACCOUNT, "note-older").await,
             [None, None, None, None]
         );
+    }
+
+    /// A new note's accept names its note with an id held to the rules every
+    /// other client-supplied id is, so a malformed one is refused as bad input
+    /// before it is looked up, even when a note by that id exists.
+    #[tokio::test]
+    async fn a_new_note_accept_refuses_a_malformed_note_id() {
+        let engine = queue_fixture().await;
+        let too_long = "n".repeat(65);
+        for note_id in ["note made", "note/made", too_long.as_str()] {
+            insert_made_note(&engine, ACCOUNT, note_id, LATE, None).await;
+            let id = insert_agent_proposal(&engine, EARLY).await;
+
+            let refused = engine
+                .accept_proposal(ACCOUNT, &id, accept_naming(note_id), |_| json!({}))
+                .await;
+
+            assert!(
+                matches!(refused, Err(EngineError::InvalidInput(_))),
+                "{note_id}: {refused:?}"
+            );
+            assert_eq!(
+                status_of(&engine, &id).await,
+                ProposalStatus::Pending,
+                "{note_id}"
+            );
+            assert_eq!(
+                origin_on(&engine, ACCOUNT, note_id).await,
+                [None, None, None, None],
+                "{note_id}"
+            );
+        }
     }
 
     #[tokio::test]
