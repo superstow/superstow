@@ -87,11 +87,12 @@ describe("editing surface layout", () => {
   });
 
   it("the column keeps its width on a laptop and grows on a large display", () => {
-    // Pane content widths with the sidebar open and the drawer shut, after
-    // the sheet's 48px gutters: 1440px, 1680px and 1920px wide windows.
-    expect(readingWidthAt(1096)).toBe(680);
-    expect(readingWidthAt(1336)).toBeGreaterThan(800);
-    expect(readingWidthAt(1576)).toBe(960);
+    // The sheet's content width, measured in a browser with the sidebar open
+    // and the drawer shut, at 1440px, 1680px and 1920px wide windows (the
+    // window less the sidebar, the pane's 32px gutters and the sheet's 48px).
+    expect(readingWidthAt(1032)).toBe(680);
+    expect(readingWidthAt(1272)).toBeGreaterThan(800);
+    expect(readingWidthAt(1512)).toBe(960);
     // and never past the cap, however wide the window.
     expect(readingWidthAt(3000)).toBe(960);
     // A narrow pane (a phone, the landing page demo) is never pushed wider
