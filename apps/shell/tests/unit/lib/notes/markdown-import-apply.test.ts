@@ -592,7 +592,8 @@ describe("applyImport over a network that drops", () => {
     const result = await applyImport(plan, { ...deps, wait: r.wait });
     expect(result.created).toBe(2);
     expect(result.failed).toBe(1);
-    expect(result.failures).toEqual([{ path: "n1.md", message: "too large" }]);
+    // The server's own words never show: the person reads this app's.
+    expect(result.failures).toEqual([{ path: "n1.md", message: "Couldn't import this note." }]);
     expect(r.waits).toEqual([]);
   });
 
@@ -608,7 +609,7 @@ describe("applyImport over a network that drops", () => {
     const r = recorder();
     const result = await applyImport(plan, { ...deps, createNote, wait: r.wait });
     expect(result.failed).toBe(1);
-    expect(result.failures).toEqual([{ path: "n0.md", message: "it broke" }]);
+    expect(result.failures).toEqual([{ path: "n0.md", message: "Couldn't import this note." }]);
     expect(result.created).toBe(1);
     expect(tries).toBe(5);
     expect(r.waits).toEqual([1000, 2000, 4000, 8000]);

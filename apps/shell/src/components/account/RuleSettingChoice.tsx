@@ -1,5 +1,6 @@
 import { createSignal, createUniqueId, type JSX, Show } from "solid-js";
 import { SegmentedControl, type SegmentedOption } from "@/components/primitives/SegmentedControl";
+import { errorText } from "@/lib/api/errors";
 import { createRuleSettingResource, refreshFolderSettings } from "@/lib/folders/settings-store";
 import { SettingRow } from "./SettingsCard";
 
@@ -35,7 +36,7 @@ export function RuleSettingChoice<T extends string>(props: {
       saved(next);
       refreshFolderSettings();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "That did not save. Try again.");
+      setError(errorText(err, "That did not save. Try again."));
     } finally {
       setChoosing(null);
     }

@@ -4,6 +4,7 @@ import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { Input } from "@/components/primitives/Input";
 import { PageHeader } from "@/components/primitives/PageHeader";
+import { BRIDGE_LIMIT_MESSAGE, errorText } from "@/lib/api/errors";
 import type { Bridge, BridgeRequest } from "@/lib/api/types";
 import { approvalSecretFor, forgetApprovalSecret, parseApprovalCode } from "@/lib/bridge-approval";
 import { BRIDGE_LABEL_MAX, bridgeLabelProblem, cleanBridgeLabel } from "@/lib/bridges/label";
@@ -85,7 +86,10 @@ export function ApproveBridge() {
       if (request) setName(request.label);
       setStage(request ? { kind: "found", request } : { kind: "missing" });
     } catch (err) {
-      setStage({ kind: "failed", message: err instanceof Error ? err.message : String(err) });
+      setStage({
+        kind: "failed",
+        message: errorText(err, "Couldn't look up that code. Try again."),
+      });
     }
   }
 
@@ -98,7 +102,10 @@ export function ApproveBridge() {
       forgetApprovalSecret();
       setStage({ kind: "approved", bridge });
     } catch (err) {
-      setStage({ kind: "failed", message: err instanceof Error ? err.message : String(err) });
+      setStage({
+        kind: "failed",
+        message: errorText(err, "Couldn't approve the bridge. Try again.", BRIDGE_LIMIT_MESSAGE),
+      });
     }
   }
 
@@ -108,7 +115,7 @@ export function ApproveBridge() {
       forgetApprovalSecret();
       setStage({ kind: "denied", disconnected: outcome === "disconnected" });
     } catch (err) {
-      setStage({ kind: "failed", message: err instanceof Error ? err.message : String(err) });
+      setStage({ kind: "failed", message: errorText(err, "Couldn't deny the bridge. Try again.") });
     }
   }
 

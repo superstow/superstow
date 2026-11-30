@@ -3,7 +3,7 @@ import { batch, createEffect, createSignal, For, on, onCleanup, onMount, Show } 
 import { ProposalPanelView } from "@/components/notes/ProposalPanelView";
 import { KeptBehindNotice } from "@/components/reviewing/KeptBehindNotice";
 import { type DecryptedProposal, projectProposals } from "@/components/reviewing/proposal-data";
-import { ApiErrorResponse } from "@/lib/api/errors";
+import { errorText, isConflict } from "@/lib/api/errors";
 import type { Proposal } from "@/lib/api/types";
 import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
 import { relativeTime } from "@/lib/format/datetime";
@@ -176,12 +176,9 @@ export function NoteProposals(props: Props) {
     } catch (err) {
       setError({
         id,
-        message:
-          err instanceof ApiErrorResponse && err.code === "conflict"
-            ? "This note changed after the agent read it. Open it in review to merge."
-            : err instanceof Error
-              ? err.message
-              : "That didn't work. Try again.",
+        message: isConflict(err)
+          ? "This note changed after the agent read it. Open it in review to merge."
+          : errorText(err, "That didn't work. Try again."),
       });
     } finally {
       setBusy(null);
@@ -199,7 +196,7 @@ export function NoteProposals(props: Props) {
       }
       await load();
     } catch (err) {
-      setError({ id: o.id, message: err instanceof Error ? err.message : "Undo failed." });
+      setError({ id: o.id, message: errorText(err, "Undo failed.") });
     } finally {
       setBusy(null);
     }

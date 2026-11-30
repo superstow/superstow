@@ -14,6 +14,7 @@ import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { createNoteLinks } from "@/components/notes/note-links";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
+import { errorText, isConflict } from "@/lib/api/errors";
 import type { Frontmatter } from "@/lib/api/types";
 import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
 import { diffInline } from "@/lib/diff/inline";
@@ -445,10 +446,10 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
     };
     void resolveWith(action).catch((err) => {
       setError(
-        err instanceof ApiErrorResponse && err.code === "conflict"
+        isConflict(err)
           ? "This note changed since the proposal was made. Go back to the queue to resolve the conflict."
           : err instanceof ApiErrorResponse
-            ? err.message
+            ? errorText(err, "Couldn't accept the proposal.")
             : "Couldn't accept the proposal.",
       );
     });
@@ -460,7 +461,11 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
       if (left) carryToQueue(leftNoteMessage(left));
     };
     void resolveWith(action).catch((err) => {
-      setError(err instanceof ApiErrorResponse ? err.message : "Couldn't discard the proposal.");
+      setError(
+        err instanceof ApiErrorResponse
+          ? errorText(err, "Couldn't discard the proposal.")
+          : "Couldn't discard the proposal.",
+      );
     });
   }
 

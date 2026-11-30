@@ -20,6 +20,7 @@ import { FolderGroup } from "@/components/primitives/FolderGroup";
 import { NoteRow } from "@/components/primitives/NoteRow";
 import { createToastStack, ToastStack } from "@/components/primitives/Toast";
 import { TreeIndent } from "@/components/primitives/TreeIndent";
+import { errorText } from "@/lib/api/errors";
 import type { Access, FolderSetting, NoteMetadata, RuleKind } from "@/lib/api/types";
 import { mayMarkTrusted } from "@/lib/billing/plans";
 import { refreshBillingSummary, useBillingSummary } from "@/lib/billing/use-billing-summary";
@@ -98,7 +99,7 @@ import {
   getBookmarks,
   getExpandedFolders,
 } from "@/lib/theme";
-import { ApiErrorResponse, transport } from "@/lib/transport";
+import { transport } from "@/lib/transport";
 import { createArmedAction } from "@/lib/ui/armed-action";
 import { heldLatest, loadedLatest } from "@/lib/ui/held-latest";
 import { isMenuKey } from "@/lib/ui/workspace-layout";
@@ -417,7 +418,7 @@ export function Sidebar(props: Props) {
       refetchNotes();
       navigate(`/notes/${created.note_id}`);
     } catch (err) {
-      setMutationError(messageFor(err, "Couldn't make a copy."));
+      setMutationError(errorText(err, "Couldn't make a copy."));
     }
   }
 
@@ -447,7 +448,7 @@ export function Sidebar(props: Props) {
       refetchNotes();
       void refetchFolders();
     } catch (err) {
-      setMutationError(messageFor(err, "Couldn't copy the folder."));
+      setMutationError(errorText(err, "Couldn't copy the folder."));
     }
   }
 
@@ -466,7 +467,7 @@ export function Sidebar(props: Props) {
     try {
       navigate(`/notes/${await createEmptyNote(folderPath, liveNotes())}`);
     } catch (err) {
-      setMutationError(messageFor(err, "Couldn't create note."));
+      setMutationError(errorText(err, "Couldn't create note."));
     } finally {
       setCreatingNote(false);
     }
@@ -502,7 +503,7 @@ export function Sidebar(props: Props) {
       await transport.folders.dirs.create(full, { stampDefault: true });
       void refetchFolders();
     } catch (err) {
-      setMutationError(messageFor(err, "Couldn't create folder."));
+      setMutationError(errorText(err, "Couldn't create folder."));
     }
   }
 
@@ -682,7 +683,7 @@ export function Sidebar(props: Props) {
       await transport.notes.updateMetadata(target.noteId, { path });
       refetchNotes();
     } catch (err) {
-      setMutationError(messageFor(err, "Rename failed."));
+      setMutationError(errorText(err, "Rename failed."));
     }
   }
 
@@ -732,7 +733,7 @@ export function Sidebar(props: Props) {
     } catch (err) {
       clearNoteOverlays(overlaid);
       refetchNotes();
-      setMutationError(messageFor(err, "Move failed."));
+      setMutationError(errorText(err, "Move failed."));
     }
   }
 
@@ -748,7 +749,7 @@ export function Sidebar(props: Props) {
     try {
       return plan(folderRules());
     } catch (err) {
-      setMutationError(messageFor(err, "Move failed."));
+      setMutationError(errorText(err, "Move failed."));
       return undefined;
     }
   }
@@ -844,7 +845,7 @@ export function Sidebar(props: Props) {
       moveOpenFolders(newFolderPath, srcPath);
       moveFolderBookmarks(newFolderPath, srcPath);
       void refetchFolders();
-      setMutationError(messageFor(err, "Move failed."));
+      setMutationError(errorText(err, "Move failed."));
     }
   }
 
@@ -951,7 +952,7 @@ export function Sidebar(props: Props) {
       refetchNotes();
       leaveIfViewing((active) => active === noteId);
     } catch (err) {
-      setMutationError(messageFor(err, "Delete failed."));
+      setMutationError(errorText(err, "Delete failed."));
     }
   }
 
@@ -971,7 +972,7 @@ export function Sidebar(props: Props) {
       // disappear without ever being the delete's target.
       leaveIfViewing(() => isUnderPath(activePath, folderPath));
     } catch (err) {
-      setMutationError(messageFor(err, "Delete folder failed."));
+      setMutationError(errorText(err, "Delete folder failed."));
     }
   }
 
@@ -982,7 +983,7 @@ export function Sidebar(props: Props) {
       await transport.folders.settings.set(key, access, kind);
       refreshFolderSettings();
     } catch (err) {
-      setMutationError(messageFor(err, "Couldn't change what agents can do here."));
+      setMutationError(errorText(err, "Couldn't change what agents can do here."));
     }
   }
 
@@ -1099,7 +1100,7 @@ export function Sidebar(props: Props) {
       if (finalPath) await announceRestore(rulesBefore, finalPath);
       announceNarrowed(restored.narrowed);
     } catch (err) {
-      setMutationError(messageFor(err, "Restore failed."));
+      setMutationError(errorText(err, "Restore failed."));
     }
   }
 
@@ -1110,7 +1111,7 @@ export function Sidebar(props: Props) {
       refetchNotes();
       refreshBillingSummary();
     } catch (err) {
-      setMutationError(messageFor(err, "Delete permanently failed."));
+      setMutationError(errorText(err, "Delete permanently failed."));
     }
   }
 
@@ -1124,7 +1125,7 @@ export function Sidebar(props: Props) {
       await announceRestore(rulesBefore, folderPath);
       announceNarrowed(restored.narrowed);
     } catch (err) {
-      setMutationError(messageFor(err, "Restore failed."));
+      setMutationError(errorText(err, "Restore failed."));
     }
   }
 
@@ -1135,7 +1136,7 @@ export function Sidebar(props: Props) {
       void refetchFolders();
       refreshBillingSummary();
     } catch (err) {
-      setMutationError(messageFor(err, "Delete permanently failed."));
+      setMutationError(errorText(err, "Delete permanently failed."));
     }
   }
 
@@ -1153,7 +1154,7 @@ export function Sidebar(props: Props) {
       refetchNotes();
       void refetchFolders();
     } catch (err) {
-      setMutationError(messageFor(err, "Empty trash failed."));
+      setMutationError(errorText(err, "Empty trash failed."));
     } finally {
       // Whatever went before a failure is gone for good, so usage dropped.
       refreshBillingSummary();
@@ -1730,7 +1731,7 @@ export function Sidebar(props: Props) {
               }
               await resolveAndMove(subject, dest);
             } catch (err) {
-              setMutationError(messageFor(err, "Move failed."));
+              setMutationError(errorText(err, "Move failed."));
             }
           };
 
@@ -2052,12 +2053,4 @@ function NewFolderRow(props: {
       />
     </div>
   );
-}
-
-/* ─── Helpers ─── */
-
-function messageFor(err: unknown, fallback: string): string {
-  if (err instanceof ApiErrorResponse) return err.message || fallback;
-  if (err instanceof Error) return err.message || fallback;
-  return fallback;
 }

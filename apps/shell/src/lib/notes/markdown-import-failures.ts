@@ -18,7 +18,7 @@ export type FailureClause = { readonly lead: string; readonly groups: FailureGro
 
 /** What each browser's fetch says when the request never reached a server. */
 const NETWORK =
-  /failed to fetch|load failed|networkerror|network request failed|network connection was lost|internet connection appears to be offline|could not reach the server/i;
+  /failed to fetch|load failed|networkerror|network request failed|network connection was lost|internet connection appears to be offline|could(?: not|n't) reach the server/i;
 const TIMEOUT = /^the server took too long to answer/i;
 /** A non-JSON error response, which the API client reports by status alone. */
 const BARE_STATUS = /^HTTP (\d{3})$/;
