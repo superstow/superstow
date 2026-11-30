@@ -330,7 +330,7 @@ describe("writes that change usage refresh the meter", () => {
       await trashOneNote();
       used = 1 * MB;
       fireEvent.click(await screen.findByRole("button", { name: "Empty trash" }));
-      fireEvent.click(await screen.findByRole("button", { name: "Click again to empty trash" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Delete 1 item forever?" }));
       await footerReads("1 MB");
     });
 
@@ -343,7 +343,9 @@ describe("writes that change usage refresh the meter", () => {
       used = 1 * MB;
       fireEvent.click(await screen.findByRole("button", { name: "Delete captures permanently" }));
       fireEvent.click(
-        await screen.findByRole("button", { name: "Click again to delete captures permanently" }),
+        await screen.findByRole("button", {
+          name: "Delete folder and 1 note forever? (captures)",
+        }),
       );
       await footerReads("1 MB");
     });
@@ -354,7 +356,7 @@ describe("writes that change usage refresh the meter", () => {
       await trashOneNote();
       used = 1 * MB;
       fireEvent.click(await screen.findByRole("button", { name: /^Delete .* permanently$/ }));
-      fireEvent.click(await screen.findByRole("button", { name: /^Click again to delete / }));
+      fireEvent.click(await screen.findByRole("button", { name: /^Delete forever\? / }));
       await footerReads("1 MB");
     });
   });

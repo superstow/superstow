@@ -137,7 +137,9 @@ describe("agent access through moves and the trash", () => {
 
       it("stays private once the folder was deleted for good", async () => {
         const note = await setup();
-        await transport.folders.dirs.purge("top/sec");
+        // A folder deleted for good takes its trashed notes, unless the note
+        // was not among those the person was told would go: as here.
+        await transport.folders.dirs.purge("top/sec", { notes: [] });
         await transport.notes.restore(note.note_id);
         stillPrivate(note.note_id);
       });

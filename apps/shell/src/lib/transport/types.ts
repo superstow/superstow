@@ -378,7 +378,10 @@ export interface FolderDirsGateway {
   move(from: string, to: string): Promise<Folder>;
   /** File every live note with no folder into this folder, in one change. */
   fileUnfiled(folderPath: string): Promise<Folder>;
-  purge(folderPath: string): Promise<void>;
+  /** Delete a trashed folder for good, with the trashed markers beneath it and
+   *  the trashed notes at or under it, in one change. `notes` limits the notes
+   *  to the ones the person was told would go; one no longer in the trash stays. */
+  purge(folderPath: string, opts?: { readonly notes?: ReadonlyArray<string> }): Promise<void>;
 }
 
 /**

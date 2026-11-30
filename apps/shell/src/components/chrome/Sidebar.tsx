@@ -76,6 +76,7 @@ import {
   reconcileNotes,
   refetchNotes,
 } from "@/lib/notes/store";
+import { purgeSteps, rowsGoingWith } from "@/lib/notes/trash";
 import {
   buildNoteTree,
   findReferrers,
@@ -113,6 +114,11 @@ const EMPTY_TRASH_KEY = "empty-trash";
 /** One key per bin row. A folder and a note can share a path, so the kind leads. */
 function trashItemKey(item: TrashItem): string {
   return item.kind === "folder" ? `folder:${item.path}` : `note:${item.note_id}`;
+}
+
+/** "1 note", "12 notes". */
+function counted(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? "" : "s"}`;
 }
 
 type Props = {
@@ -1103,17 +1109,6 @@ export function Sidebar(props: Props) {
     }
   }
 
-  async function purgeTrashNote(noteId: string) {
-    setMutationError(null);
-    try {
-      await transport.notes.purge(noteId);
-      refetchNotes();
-      refreshBillingSummary();
-    } catch (err) {
-      setMutationError(messageFor(err, "Delete permanently failed."));
-    }
-  }
-
   async function restoreTrashFolder(folderPath: string) {
     setMutationError(null);
     try {
@@ -1128,59 +1123,72 @@ export function Sidebar(props: Props) {
     }
   }
 
-  async function purgeTrashFolder(folderPath: string) {
+  // Delete bin rows for good: a folder takes the rows under it in one write,
+  // and a note goes on its own. A failure partway says how far it got. The bin
+  // is read again either way, so it shows what is left.
+  async function purgeRows(rows: ReadonlyArray<TrashItem>, failure: string) {
     setMutationError(null);
+    let done = 0;
     try {
-      await transport.folders.dirs.purge(folderPath);
-      void refetchFolders();
-      refreshBillingSummary();
-    } catch (err) {
-      setMutationError(messageFor(err, "Delete permanently failed."));
-    }
-  }
-
-  async function emptyTrash() {
-    setMutationError(null);
-    try {
-      const items = folderTree().trash;
-      for (const item of items) {
-        if (item.kind === "note") {
-          await transport.notes.purge(item.note_id);
-        } else {
-          await transport.folders.dirs.purge(item.path);
-        }
+      for (const step of purgeSteps(rows)) {
+        if (step.kind === "note") await transport.notes.purge(step.noteId);
+        else await transport.folders.dirs.purge(step.path, { notes: step.notes });
+        done += step.count;
       }
+    } catch (err) {
+      const left = rows.length - done;
+      setMutationError(
+        done > 0
+          ? `Deleted ${done} of ${counted(rows.length, "item")}, then it failed. ${left} ${left === 1 ? "is" : "are"} still in the trash.`
+          : messageFor(err, failure),
+      );
+    } finally {
       refetchNotes();
       void refetchFolders();
-    } catch (err) {
-      setMutationError(messageFor(err, "Empty trash failed."));
-    } finally {
       // Whatever went before a failure is gone for good, so usage dropped.
       refreshBillingSummary();
     }
   }
 
+  // The rows a purge button takes, read when it arms: what its label counts.
+  function rowsFor(key: string): ReadonlyArray<TrashItem> {
+    const bin = folderTree().trash;
+    if (key === EMPTY_TRASH_KEY) return bin;
+    const item = bin.find((t) => trashItemKey(t) === key);
+    return item ? rowsGoingWith(bin, item) : [];
+  }
+
+  // Of the rows taken when it armed, those still in the bin: a note restored
+  // meanwhile is live again and must not go.
+  function stillInBin(rows: ReadonlyArray<TrashItem>): ReadonlyArray<TrashItem> {
+    const bin = new Set(folderTree().trash.map(trashItemKey));
+    return rows.filter((t) => bin.has(trashItemKey(t)));
+  }
+
   // Deleting for good takes a second click: the first arms the button, and
   // Escape, the pointer or focus leaving, or a few seconds disarm it. One
   // target is armed at a time, a bin row or the whole bin, and every purge
-  // button waits while one runs. The purges report their own failures
+  // button waits while one runs. What goes is taken when it arms, so a note
+  // trashed meanwhile stays. The purges report their own failures
   // (setMutationError), so the helper's message never shows.
-  const purge = createArmedAction(async (key) => {
-    if (key === EMPTY_TRASH_KEY) return emptyTrash();
-    const item = folderTree().trash.find((t) => trashItemKey(t) === key);
-    if (item?.kind === "folder") return purgeTrashFolder(item.path);
-    if (item) return purgeTrashNote(item.note_id);
-  }, "Delete failed.");
+  const purge = createArmedAction(
+    (key, rows: ReadonlyArray<TrashItem>) =>
+      purgeRows(
+        stillInBin(rows),
+        key === EMPTY_TRASH_KEY ? "Empty trash failed." : "Delete permanently failed.",
+      ),
+    "Delete failed.",
+    rowsFor,
+  );
   const purging = () => purge.pendingId() !== null;
-  // Spread on a purge button, so each way of moving away disarms only it. The
-  // keydown listens on the button itself (not delegated), so the Escape that
-  // disarms stops there and does not also close a drawer or clear a selection.
+  /** How many rows the armed `key` takes (only those of `kind`, given one); 0 when not armed. */
+  const armedCount = (key: string, kind?: TrashItem["kind"]) =>
+    purge.armedId() === key
+      ? (purge.held() ?? []).filter((t) => kind === undefined || t.kind === kind).length
+      : 0;
+  // Spread on a purge button, so each way of moving away disarms only it.
+  // Escape is the helper's: it hears it wherever focus is, and stops it there.
   const disarmOn = (key: string) => ({
-    "on:keydown": (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || purge.armedId() !== key) return;
-      e.stopPropagation();
-      purge.disarm(key);
-    },
     onMouseLeave: () => purge.disarm(key),
     onBlur: () => purge.disarm(key),
   });
@@ -1372,6 +1380,15 @@ export function Sidebar(props: Props) {
           const name = isFolder ? item.path : item.name;
           const key = trashItemKey(item);
           const armed = () => purge.armedId() === key;
+          // A folder's trashed notes go with it, so its armed label counts them.
+          const notesGoing = () => (isFolder ? armedCount(key, "note") : 0);
+          // What the armed button says. Its accessible name starts with the same
+          // words, so a voice-control user can say what they see.
+          const armedText = () => {
+            if (!isFolder) return "Delete forever?";
+            const n = notesGoing();
+            return `Delete folder${n > 0 ? ` and ${counted(n, "note")}` : ""} forever?`;
+          };
           return (
             <div class="group flex items-center gap-1 px-2 py-1">
               <span
@@ -1400,12 +1417,8 @@ export function Sidebar(props: Props) {
                 <button
                   type="button"
                   class="inline-flex p-[3px] rounded-sm border-none bg-transparent text-danger hover:text-danger focus-ring"
-                  title={armed() ? "Click again to delete permanently" : "Delete permanently"}
-                  aria-label={
-                    armed()
-                      ? `Click again to delete ${name} permanently`
-                      : `Delete ${name} permanently`
-                  }
+                  title={armed() ? "Click again to confirm" : "Delete permanently"}
+                  aria-label={armed() ? `${armedText()} (${name})` : `Delete ${name} permanently`}
                   disabled={purging()}
                   onClick={() => purge.click(key)}
                   {...disarmOn(key)}
@@ -1414,8 +1427,10 @@ export function Sidebar(props: Props) {
                     when={armed()}
                     fallback={<span class="i-iconoir-trash icon-xs" aria-hidden="true" />}
                   >
-                    <span class="px-0.5 font-sans text-caption whitespace-nowrap">
-                      Click again to delete
+                    {/* Wraps rather than running past the narrow explorer: the
+                        warning is the part that has to show. */}
+                    <span class="px-0.5 font-sans text-caption leading-tight text-left">
+                      {armedText()}
                     </span>
                   </Show>
                 </button>
@@ -1522,7 +1537,7 @@ export function Sidebar(props: Props) {
                     </button>
                     <span class="font-sans text-sm font-medium text-fg">Trash</span>
                     <span class="truncate font-mono text-caption text-fg-tertiary tabular-nums">
-                      {trashCount()} {trashCount() === 1 ? "item" : "items"}
+                      {counted(trashCount(), "item")}
                     </span>
                   </div>
                   <Show when={trashCount() > 0}>
@@ -1536,7 +1551,7 @@ export function Sidebar(props: Props) {
                       {purge.pendingId() === EMPTY_TRASH_KEY
                         ? "Emptying…"
                         : purge.armedId() === EMPTY_TRASH_KEY
-                          ? "Click again to empty trash"
+                          ? `Delete ${counted(armedCount(EMPTY_TRASH_KEY), "item")} forever?`
                           : "Empty trash"}
                     </button>
                   </Show>

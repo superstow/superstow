@@ -453,9 +453,9 @@ describe("Sidebar", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete mock-layer permanently" }));
     // Armed: the button says what the next click does, and nothing is gone.
     const armed = await screen.findByRole("button", {
-      name: "Click again to delete mock-layer permanently",
+      name: "Delete forever? (mock-layer)",
     });
-    expect(armed).toHaveTextContent("Click again to delete");
+    expect(armed).toHaveTextContent("Delete forever?");
     expect(notePurge).not.toHaveBeenCalled();
     expect(store.notes.has("note-002")).toBe(true);
 
@@ -469,7 +469,7 @@ describe("Sidebar", () => {
     trashNote002();
     const { notePurge } = await openBin("mock-layer");
     const button = screen.getByRole("button", { name: "Delete mock-layer permanently" });
-    const armedName = "Click again to delete mock-layer permanently";
+    const armedName = "Delete forever? (mock-layer)";
 
     fireEvent.click(button);
     await screen.findByRole("button", { name: armedName });
@@ -497,18 +497,22 @@ describe("Sidebar", () => {
     const { folderPurge } = await openBin("mock-layer");
 
     fireEvent.click(screen.getByRole("button", { name: "Delete decisions permanently" }));
+    // Armed: it says the folder's note goes with it.
     const armed = await screen.findByRole("button", {
-      name: "Click again to delete decisions permanently",
+      name: "Delete folder and 1 note forever? (decisions)",
     });
+    expect(armed).toHaveTextContent("Delete folder and 1 note forever?");
     expect(folderPurge).not.toHaveBeenCalled();
 
     fireEvent.click(armed);
-    await waitFor(() => expect(folderPurge).toHaveBeenCalledWith("decisions"));
     await waitFor(() =>
-      expect(screen.queryByRole("button", { name: /Delete decisions permanently/ })).toBeNull(),
+      expect(folderPurge).toHaveBeenCalledWith("decisions", { notes: ["note-002"] }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /Delete decisions/ })).toBeNull(),
     );
     // No stale rows: what the bin shows is what the vault still holds in the
-    // trash. Purging a folder drops its marker; its trashed notes stay.
+    // trash. Purging a folder takes its trashed notes with it.
     const trashedNotes = (await transport.notes.list({ include_deleted: true }))
       .filter((n) => n.deleted_at !== null)
       .map((n) => n.note_id);
@@ -516,12 +520,50 @@ describe("Sidebar", () => {
       (f) => f.deleted_at !== null,
     );
     expect(trashedFolders).toEqual([]);
-    expect(trashedNotes).toContain("note-002");
+    expect(trashedNotes).not.toContain("note-002");
+    expect(store.notes.has("note-002")).toBe(false);
+    await screen.findByText("Trash is empty.");
+  });
+
+  it("deletes only the notes a folder's armed label counted", async () => {
+    await transport.folders.dirs.delete("decisions");
+    const { folderPurge } = await openBin("mock-layer");
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete decisions permanently" }));
+    await screen.findByRole("button", {
+      name: "Delete folder and 1 note forever? (decisions)",
+    });
+    // A note lands in the bin under the folder while it is armed.
+    const late = await transport.notes.createNote({ body: "x", path: "decisions/late" });
+    await transport.notes.delete(late.note_id);
+    refetchNotes();
+    await screen.findByText("late");
+    const armed = screen.getByRole("button", {
+      name: "Delete folder and 1 note forever? (decisions)",
+    });
+
+    fireEvent.click(armed);
     await waitFor(() =>
-      expect(screen.getAllByRole("button", { name: /^Restore / })).toHaveLength(
-        trashedNotes.length,
-      ),
+      expect(folderPurge).toHaveBeenCalledWith("decisions", { notes: ["note-002"] }),
     );
+    await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull());
+    expect(store.notes.has("note-002")).toBe(false);
+    expect(store.notes.has(late.note_id)).toBe(true);
+    expect(screen.getByText("late")).toBeInTheDocument();
+  });
+
+  it("names no notes when a trashed folder holds none", async () => {
+    await transport.folders.dirs.create("empty");
+    await transport.folders.dirs.delete("empty");
+    const { folderPurge } = await openBin("empty");
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete empty permanently" }));
+    const armed = await screen.findByRole("button", {
+      name: "Delete folder forever? (empty)",
+    });
+    expect(armed).toHaveTextContent("Delete folder forever?");
+    fireEvent.click(armed);
+    await waitFor(() => expect(folderPurge).toHaveBeenCalledWith("empty", { notes: [] }));
   });
 
   it("arms Empty trash on the first click and empties only on the second", async () => {
@@ -529,15 +571,85 @@ describe("Sidebar", () => {
     const { notePurge, folderPurge } = await openBin("mock-layer");
 
     fireEvent.click(screen.getByRole("button", { name: "Empty trash" }));
-    const armed = await screen.findByRole("button", { name: "Click again to empty trash" });
+    // The folder and its note: what the label counts is what goes.
+    const armed = await screen.findByRole("button", { name: "Delete 2 items forever?" });
     expect(notePurge).not.toHaveBeenCalled();
     expect(folderPurge).not.toHaveBeenCalled();
 
     fireEvent.click(armed);
-    await waitFor(() => expect(folderPurge).toHaveBeenCalledWith("decisions"));
-    await waitFor(() => expect(notePurge).toHaveBeenCalledWith("note-002"));
+    // The folder takes its note in the same write.
+    await waitFor(() =>
+      expect(folderPurge).toHaveBeenCalledWith("decisions", { notes: ["note-002"] }),
+    );
     await screen.findByText("Trash is empty.");
+    expect(notePurge).not.toHaveBeenCalled();
     expect(store.notes.has("note-002")).toBe(false);
+  });
+
+  it("empties only what was in the bin when Empty trash was armed", async () => {
+    trashNote002();
+    const { notePurge } = await openBin("mock-layer");
+
+    fireEvent.click(screen.getByRole("button", { name: "Empty trash" }));
+    await screen.findByRole("button", { name: "Delete 1 item forever?" });
+    // A note goes to the trash while it is armed.
+    await transport.notes.delete("note-001");
+    refetchNotes();
+    await screen.findByText("2026-05-16");
+    const armed = screen.getByRole("button", { name: "Delete 1 item forever?" });
+
+    fireEvent.click(armed);
+    await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull());
+    expect(notePurge).toHaveBeenCalledTimes(1);
+    expect(notePurge).toHaveBeenCalledWith("note-002");
+    expect(store.notes.has("note-001")).toBe(true);
+    expect(screen.getByText("2026-05-16")).toBeInTheDocument();
+  });
+
+  it("leaves a note restored while Empty trash was armed", async () => {
+    trashNote002();
+    const n1 = store.notes.get("note-001");
+    if (!n1) throw new Error("seed changed");
+    store.notes.set("note-001", { ...n1, deleted_at: "2026-06-20T00:00:00Z" });
+    const { notePurge } = await openBin("mock-layer");
+
+    fireEvent.click(screen.getByRole("button", { name: "Empty trash" }));
+    await screen.findByRole("button", { name: "Delete 2 items forever?" });
+    // Brought back while it is armed (another tab, say): it is live again.
+    await transport.notes.restore("note-001");
+    refetchNotes();
+    await waitFor(() => expect(screen.queryByText("2026-05-16")).toBeNull());
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete 2 items forever?" }));
+    await screen.findByText("Trash is empty.");
+    expect(notePurge).toHaveBeenCalledTimes(1);
+    expect(notePurge).toHaveBeenCalledWith("note-002");
+    expect(store.notes.get("note-001")?.deleted_at).toBeNull();
+  });
+
+  it("says how many went when Empty trash stops partway", async () => {
+    for (const id of ["note-001", "note-002", "note-003"]) {
+      const n = store.notes.get(id);
+      if (!n) throw new Error("seed changed");
+      store.notes.set(id, { ...n, deleted_at: "2026-06-20T00:00:00Z" });
+    }
+    const realPurge = transport.notes.purge;
+    const { notePurge } = await openBin("mock-layer");
+    let calls = 0;
+    notePurge.mockImplementation(async (noteId) => {
+      calls += 1;
+      if (calls === 2) throw new Error("offline");
+      return realPurge(noteId);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Empty trash" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete 3 items forever?" }));
+    await screen.findByText("Deleted 1 of 3 items, then it failed. 2 are still in the trash.");
+    expect(notePurge).toHaveBeenCalledTimes(2);
+    // The bin shows what is left.
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", { name: /^Restore / })).toHaveLength(2),
+    );
   });
 
   it("disarms Empty trash on Escape", async () => {
@@ -545,15 +657,32 @@ describe("Sidebar", () => {
     const { notePurge } = await openBin("mock-layer");
     const button = screen.getByRole("button", { name: "Empty trash" });
 
-    // The Escape that disarms stops at the button, so it does not also close
-    // a drawer or clear a selection through a document-level listener.
+    // The Escape that disarms stops there, so it does not also close a drawer
+    // or clear a selection through a document-level listener.
     const onDocumentEscape = vi.fn();
     document.addEventListener("keydown", onDocumentEscape);
     onTestFinished(() => document.removeEventListener("keydown", onDocumentEscape));
 
     fireEvent.click(button);
-    await screen.findByRole("button", { name: "Click again to empty trash" });
+    await screen.findByRole("button", { name: "Delete 1 item forever?" });
     fireEvent.keyDown(button, { key: "Escape" });
+    await screen.findByRole("button", { name: "Empty trash" });
+    expect(onDocumentEscape).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    expect(notePurge).not.toHaveBeenCalled();
+  });
+
+  it("disarms on Escape with focus elsewhere, as after a click in Safari", async () => {
+    trashNote002();
+    const { notePurge } = await openBin("mock-layer");
+    const button = screen.getByRole("button", { name: "Empty trash" });
+    const onDocumentEscape = vi.fn();
+    document.addEventListener("keydown", onDocumentEscape);
+    onTestFinished(() => document.removeEventListener("keydown", onDocumentEscape));
+
+    fireEvent.click(button);
+    await screen.findByRole("button", { name: "Delete 1 item forever?" });
+    fireEvent.keyDown(document.body, { key: "Escape" });
     await screen.findByRole("button", { name: "Empty trash" });
     expect(onDocumentEscape).not.toHaveBeenCalled();
     fireEvent.click(button);
