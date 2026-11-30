@@ -13,7 +13,7 @@
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use superstow_db::{
-    bridges, notes,
+    billing, bridges, notes,
     notes::NoteRow,
     ops,
     proposals::{self, ProposalRow},
@@ -25,7 +25,7 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use crate::error::{EngineError, EngineResult};
 use crate::events::EventBatch;
 use crate::input::{ProposalAcceptInput, ProposalUndoInput};
-use crate::ops::{build_op_rows, OpProvenance};
+use crate::ops::{build_op_rows, validate_op_sizes, OpProvenance};
 use crate::{now_iso, Engine};
 
 /// Move a proposal to `to` with `proposals::update_status`, guarded on `from`,
@@ -232,11 +232,7 @@ async fn check_accepted_note(
     proposal: &ProposalRow,
     note_id: &str,
 ) -> EngineResult<()> {
-    if note_id.trim().is_empty() || note_id.len() > 128 {
-        return Err(EngineError::invalid_input(
-            "note_id is missing or malformed",
-        ));
-    }
+    crate::validation::validate_client_id(note_id, "note_id")?;
     let note = notes::get_by_id(&mut **tx, note_id, account_id)
         .await?
         .ok_or_else(|| EngineError::not_found("the note this accept names was not found"))?;
@@ -327,6 +323,9 @@ impl Engine {
                 )?;
                 crate::sealed::validate_body("materialized_snapshot.payload", &snap.payload)?;
             }
+            if let Some(ops_input) = &input.edited_ops {
+                validate_op_sizes("edited_ops", ops_input)?;
+            }
         } else if input.edited_ops.as_ref().is_some_and(|v| !v.is_empty()) {
             return Err(EngineError::invalid_input(
                 "edited_ops only apply to an edit; accept a new note by creating it first",
@@ -364,6 +363,21 @@ impl Engine {
             if let Some(snap) = &input.materialized_snapshot {
                 crate::sealed::require_seal_key(&mut tx, account_id, note_id, snap.seal_key)
                     .await?;
+                // Charged as a save is, for what the new head adds over the one
+                // it replaces, less what the accept frees: a waiting proposal
+                // counts against storage and stops counting once accepted. So
+                // only a net growth is refused on a full account.
+                let head_len = snapshots::get_latest_for_note(&mut *tx, note_id, account_id)
+                    .await?
+                    .map_or(0, |head| head.payload.len() as i64);
+                let freed =
+                    billing::pending_proposal_bytes(&mut *tx, account_id, proposal_id).await?;
+                self.check_storage(
+                    &mut tx,
+                    account_id,
+                    snap.payload.len() as i64 - head_len - freed,
+                )
+                .await?;
                 let snapshot_row = SnapshotRow {
                     snapshot_id: snap.snapshot_id.clone(),
                     note_id: note_id.to_string(),
@@ -1660,6 +1674,38 @@ mod tests {
             origin_on(&engine, ACCOUNT, "note-older").await,
             [None, None, None, None]
         );
+    }
+
+    /// A new note's accept names its note with an id held to the rules every
+    /// other client-supplied id is, so a malformed one is refused as bad input
+    /// before it is looked up, even when a note by that id exists.
+    #[tokio::test]
+    async fn a_new_note_accept_refuses_a_malformed_note_id() {
+        let engine = queue_fixture().await;
+        let too_long = "n".repeat(65);
+        for note_id in ["note made", "note/made", too_long.as_str()] {
+            insert_made_note(&engine, ACCOUNT, note_id, LATE, None).await;
+            let id = insert_agent_proposal(&engine, EARLY).await;
+
+            let refused = engine
+                .accept_proposal(ACCOUNT, &id, accept_naming(note_id), |_| json!({}))
+                .await;
+
+            assert!(
+                matches!(refused, Err(EngineError::InvalidInput(_))),
+                "{note_id}: {refused:?}"
+            );
+            assert_eq!(
+                status_of(&engine, &id).await,
+                ProposalStatus::Pending,
+                "{note_id}"
+            );
+            assert_eq!(
+                origin_on(&engine, ACCOUNT, note_id).await,
+                [None, None, None, None],
+                "{note_id}"
+            );
+        }
     }
 
     #[tokio::test]

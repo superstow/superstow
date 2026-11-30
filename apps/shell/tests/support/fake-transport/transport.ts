@@ -73,14 +73,18 @@ function fail(
   code: ApiErrorCode,
   message: string,
   details?: Record<string, unknown>,
+  forPerson = false,
 ): never {
-  throw new ApiErrorResponse(status, { code, message, details });
+  throw new ApiErrorResponse(status, { code, message, details }, forPerson);
 }
 
 const notFound = (message: string): never => fail(404, "not_found", message);
 const invalidInput = (message: string): never => fail(400, "invalid_input", message);
 const conflict = (message: string, details?: Record<string, unknown>): never =>
   fail(409, "conflict", message, details);
+/** A conflict the web transport's own planner refuses, in words it wrote for
+ *  the person, as it does. */
+const planConflict = (message: string): never => fail(409, "conflict", message, undefined, true);
 
 function requireUnlocked(): void {
   if (!store.unlocked) throw new TransportLockedError();
@@ -365,7 +369,7 @@ function moveFolder(from: string, to: string) {
     (n) => n.deleted_at === null && isUnder(n.path, to),
   );
   if ((target && target.deleted_at === null) || occupiedByNote) {
-    conflict("a folder with that name already exists there");
+    planConflict("a folder with that name already exists there");
   }
   // The move is atomic: every note, marker and rule under the prefix is
   // rewritten together. The source marker need not exist.
@@ -455,7 +459,7 @@ export function createFakeTransport(): Transport {
         // As the web transport: a path another live note has is refused.
         if (typeof input.path === "string" && input.path !== note.path) {
           const taken = takenPath(linkSources(), new Map([[noteId, input.path]]));
-          if (taken !== null) fail(409, "conflict", noteAlreadyThere(taken));
+          if (taken !== null) planConflict(noteAlreadyThere(taken));
         }
         if (input.frontmatter !== undefined) note.frontmatter = input.frontmatter;
         // Tri-state path: absent leaves it, null unfiles, a value moves.
@@ -635,7 +639,7 @@ export function createFakeTransport(): Transport {
         async create(folderPath) {
           requireUnlocked();
           const existing = store.folders.get(folderPath);
-          if (existing && existing.deleted_at === null) conflict("folder already exists");
+          if (existing && existing.deleted_at === null) planConflict("folder already exists");
           const folder = { folder_path: folderPath, deleted_at: null };
           store.folders.set(folderPath, folder);
           return folder;

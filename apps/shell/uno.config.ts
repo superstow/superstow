@@ -81,7 +81,6 @@ export default defineConfig({
       "surface-2": "var(--color-surface-2)",
       "surface-raised": "var(--color-surface-raised)",
       sidebar: "var(--color-sidebar-bg)",
-      paper: "var(--color-paper)",
       fg: "var(--color-text)",
       "fg-secondary": "var(--color-text-secondary)",
       "fg-tertiary": "var(--color-text-tertiary)",
@@ -111,8 +110,6 @@ export default defineConfig({
       "ink-20": "var(--ink-20)",
       "ink-32": "var(--ink-32)",
       "ink-42": "var(--ink-42)",
-      "ink-45": "var(--ink-45)",
-      "ink-50": "var(--ink-50)",
       // Hairlines are exposed as colors too (for `bg-hairline-N` on dividers
       // and similar). borderColor entries below alias the same values for
       // border-utility ergonomics.
@@ -157,7 +154,6 @@ export default defineConfig({
     },
     fontSize: {
       hero: ["var(--type-hero)", { lineHeight: "1.05", letterSpacing: "-0.018em" }],
-      display: ["var(--type-display)", { lineHeight: "1.1", letterSpacing: "-0.014em" }],
       h1: ["var(--type-h1)", { lineHeight: "1.15", letterSpacing: "-0.012em" }],
       h2: ["var(--type-h2)", { lineHeight: "1.25", letterSpacing: "-0.008em" }],
       h3: ["var(--type-h3)", { lineHeight: "1.35", letterSpacing: "-0.004em" }],

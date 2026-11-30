@@ -19,6 +19,7 @@ import { zipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ImportCard } from "@/components/account/ImportCard";
 import { NetworkError } from "@/lib/api/client";
+import { NETWORK_MESSAGE } from "@/lib/api/errors";
 import { importRunning, resetImportRunForTest } from "@/lib/notes/import-run";
 import { endSession, sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
@@ -717,7 +718,7 @@ describe("ImportCard failure list", () => {
     await failAll(25);
     expect(rows()).toHaveLength(20);
     expect(rows()[0]).toHaveTextContent("vault/note-0.md");
-    expect(rows()[0]).toHaveTextContent("Failed to fetch");
+    expect(rows()[0]).toHaveTextContent(NETWORK_MESSAGE);
 
     const toggle = screen.getByRole("button", { name: "Show all (25)" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
@@ -751,8 +752,8 @@ describe("ImportCard failure list", () => {
     const text = writeText.mock.calls[0]?.[0] ?? "";
     const lines = text.split("\n");
     expect(lines).toHaveLength(25);
-    expect(lines[0]).toBe("vault/note-0.md: Failed to fetch");
-    expect(lines[24]).toBe("vault/note-24.md: Failed to fetch");
+    expect(lines[0]).toBe(`vault/note-0.md: ${NETWORK_MESSAGE}`);
+    expect(lines[24]).toBe(`vault/note-24.md: ${NETWORK_MESSAGE}`);
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Copied"));
   }, 15000);
 });
