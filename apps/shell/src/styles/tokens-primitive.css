@@ -69,7 +69,11 @@
   --icon-xl: 24px;
 
   /* ── Reading width (Appearance preference) ─────────────────── */
-  --reading-width: 680px;
+  /* Grows with the pane the editing column sits in, not the window, so the
+     sidebar and the info drawer count: 680px on a laptop-sized pane, up to
+     960px on a large display. `cqi` resolves against the nearest size
+     container, which is the editing sheet (see PaperSheet). */
+  --reading-width: clamp(680px, 62cqi, 960px);
 
   /* ── Sidebar (note explorer) ───────────────────────────────── */
   --sidebar-width: 248px;

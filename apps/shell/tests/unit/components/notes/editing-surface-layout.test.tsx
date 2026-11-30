@@ -11,12 +11,38 @@
  *    sheet and left a band on the right that could not be filled. The sheet
  *    was centred; the column inside it was not, which is why measuring the
  *    sheet found nothing wrong.
+ *
+ * Then the column itself: it was a fixed 680px on every display, so on a
+ * large monitor most of the pane was empty margin. It now grows with the pane
+ * it sits in (a container query, so the sidebar and drawer count), from 680px
+ * up to a cap.
  */
 
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { render } from "@solidjs/testing-library";
 import { describe, expect, it } from "vitest";
 import { DocumentSurface } from "@/components/notes/DocumentSurface";
 import { PaperSheet } from "@/components/notes/PaperSheet";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const TOKENS_CSS = resolve(HERE, "..", "..", "..", "..", "src", "styles", "tokens-primitive.css");
+
+/**
+ * The reading width for a pane whose content box is `paneWidth` px wide.
+ * jsdom resolves neither `var()` nor container units, so this reads the token
+ * from the real stylesheet and evaluates its `clamp(min, Ncqi, max)` here.
+ */
+function readingWidthAt(paneWidth: number): number {
+  const css = readFileSync(TOKENS_CSS, "utf8");
+  const m = /--reading-width:\s*clamp\(\s*(\d+)px\s*,\s*(\d+(?:\.\d+)?)cqi\s*,\s*(\d+)px\s*\)/.exec(
+    css,
+  );
+  expect(m, "--reading-width should be clamp(<min>px, <n>cqi, <max>px)").not.toBeNull();
+  const [min, pct, max] = [Number(m?.[1]), Number(m?.[2]), Number(m?.[3])];
+  return Math.min(max, Math.max(min, (pct / 100) * paneWidth));
+}
 
 describe("editing surface layout", () => {
   it("the sheet carries no page-card decoration", () => {
@@ -41,9 +67,36 @@ describe("editing surface layout", () => {
         <p>body</p>
       </PaperSheet>
     ));
+    const sheet = container.firstElementChild as HTMLElement;
+    expect(sheet.className).toContain("mx-auto");
+    const column = sheet.firstElementChild as HTMLElement;
+    expect(column.className).toContain("mx-auto");
+    expect(column.className).toContain("max-w-[var(--reading-width)]");
+  });
+
+  it("the sheet is the container the column measures against", () => {
+    const { container } = render(() => (
+      <PaperSheet>
+        <p>body</p>
+      </PaperSheet>
+    ));
     const cls = (container.firstElementChild as HTMLElement).className;
-    expect(cls).toContain("mx-auto");
-    expect(cls).toContain("max-w-[1000px]");
+    expect(cls).toContain("[container-type:inline-size]");
+    // A fixed cap on the sheet would stop the column growing past it.
+    expect(cls).not.toMatch(/max-w-\[\d+px\]/);
+  });
+
+  it("the column keeps its width on a laptop and grows on a large display", () => {
+    // Pane content widths with the sidebar open and the drawer shut, after
+    // the sheet's 48px gutters: 1440px, 1680px and 1920px wide windows.
+    expect(readingWidthAt(1096)).toBe(680);
+    expect(readingWidthAt(1336)).toBeGreaterThan(800);
+    expect(readingWidthAt(1576)).toBe(960);
+    // and never past the cap, however wide the window.
+    expect(readingWidthAt(3000)).toBe(960);
+    // A narrow pane (a phone, the landing page demo) is never pushed wider
+    // than today: the column fills it up to the old 680px.
+    expect(readingWidthAt(500)).toBe(680);
   });
 
   it("a constrained document column is centred, not just narrowed", () => {
