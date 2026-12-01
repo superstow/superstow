@@ -10,6 +10,7 @@ import {
   Show,
 } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
+import { ArmedButton } from "@/components/primitives/ArmedButton";
 import { Button } from "@/components/primitives/Button";
 import { Input } from "@/components/primitives/Input";
 import { errorText } from "@/lib/api/errors";
@@ -200,20 +201,14 @@ function BridgeRow(props: {
           >
             Rename
           </Button>
-          <Button
-            variant={props.action.armedId() === id() ? "danger" : "ghost"}
-            size="sm"
-            disabled={props.action.pendingId() === id()}
-            onClick={() => props.action.click(id())}
-          >
-            {props.action.pendingId() === id()
-              ? "Disconnecting…"
-              : props.action.armedId() === id()
-                ? "Confirm"
-                : props.bridge.revoke_unconfirmed
-                  ? "Retry"
-                  : "Disconnect"}
-          </Button>
+          <ArmedButton
+            action={props.action}
+            id={id()}
+            idleVariant="ghost"
+            label={props.bridge.revoke_unconfirmed ? "Retry" : "Disconnect"}
+            armedLabel="Confirm"
+            pendingLabel="Disconnecting…"
+          />
         </div>
       </Show>
     </li>

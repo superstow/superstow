@@ -1,5 +1,5 @@
 import { createSignal, Show } from "solid-js";
-import { Button } from "@/components/primitives/Button";
+import { ArmedButton } from "@/components/primitives/ArmedButton";
 import { transport } from "@/lib/transport";
 import { keptBehindMessage } from "@/lib/transport/errors";
 import { createArmedAction } from "@/lib/ui/armed-action";
@@ -32,18 +32,13 @@ export function KeptBehindNotice(props: { readonly item: DecryptedProposal }) {
         }
       >
         <div>
-          <Button
-            variant={disconnect.armedId() === bridgeId() ? "danger" : "secondary"}
-            size="sm"
-            disabled={disconnect.pendingId() === bridgeId()}
-            onClick={() => disconnect.click(bridgeId())}
-          >
-            {disconnect.pendingId() === bridgeId()
-              ? "Disconnecting…"
-              : disconnect.armedId() === bridgeId()
-                ? "Confirm"
-                : `Disconnect ${label()}`}
-          </Button>
+          <ArmedButton
+            action={disconnect}
+            id={bridgeId()}
+            label={`Disconnect ${label()}`}
+            armedLabel="Confirm"
+            pendingLabel="Disconnecting…"
+          />
         </div>
       </Show>
       <Show when={disconnect.error()}>
