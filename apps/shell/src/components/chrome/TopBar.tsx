@@ -4,11 +4,15 @@ import { NoteTabs } from "@/components/chrome/NoteTabs";
 import { NoticesButton } from "@/components/chrome/NoticesButton";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { BrandLockup } from "@/components/primitives/BrandLockup";
+import { iconButton } from "@/components/primitives/icon-button";
 import { createToastStack, ToastStack } from "@/components/primitives/Toast";
 import { displayCombo } from "@/lib/keyboard/registry";
 import { createEmptyNote } from "@/lib/notes/create-note";
 import { usePendingCount } from "@/lib/proposals/pending-count";
 import { noteHref, WORKSPACE_HOME } from "@/lib/routes";
+
+/** A quiet square icon button in the bar. */
+const BAR_BUTTON = iconButton({ size: "sm", tone: "quiet" });
 
 /**
  * The bar across the top of the workspace, above the explorer and the page.
@@ -54,7 +58,7 @@ export function TopBar(props: {
         </A>
         <button
           type="button"
-          class="topbar-ib focus-ring"
+          class={BAR_BUTTON}
           onClick={() => ui?.toggleSidebar()}
           aria-label={explorerOpen() ? "Hide explorer" : "Show explorer"}
           aria-expanded={explorerOpen()}
@@ -74,7 +78,7 @@ export function TopBar(props: {
         <NoteTabs />
         <button
           type="button"
-          class="topbar-ib focus-ring"
+          class={BAR_BUTTON}
           onClick={() => void newNote()}
           disabled={creating()}
           aria-label="New note"
@@ -143,7 +147,7 @@ export function TopBar(props: {
         <Show when={ui?.hasFrontmatter()}>
           <button
             type="button"
-            class="topbar-ib focus-ring"
+            class={BAR_BUTTON}
             onClick={() => ui?.toggleInfo()}
             aria-label={frontmatterOpen() ? "Hide frontmatter" : "Show frontmatter"}
             aria-expanded={frontmatterOpen()}

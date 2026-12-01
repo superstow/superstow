@@ -70,36 +70,6 @@
   display: none;
 }
 
-/* A quiet square icon button in the bar. */
-.topbar-ib {
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-md);
-  background: none;
-  color: var(--color-text-tertiary);
-  cursor: pointer;
-  transition:
-    color var(--motion-fast) var(--motion-easing),
-    background-color var(--motion-fast) var(--motion-easing);
-}
-.topbar-ib:hover {
-  color: var(--color-text);
-  background-color: var(--ink-06);
-}
-.topbar-ib[aria-expanded="true"] {
-  color: var(--color-text-secondary);
-}
-.topbar-ib:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-
 /* The command palette's box: looks like a search field, opens the palette. */
 .topbar-cmdk {
   display: flex;
