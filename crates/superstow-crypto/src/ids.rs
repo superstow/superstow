@@ -37,11 +37,6 @@ pub fn new_proposal_id() -> String {
     format!("prop_{}", encode_bytes(16))
 }
 
-/// `pair_<16 Crockford chars>`.
-pub fn new_pairing_id() -> String {
-    format!("pair_{}", encode_bytes(16))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,13 +87,6 @@ mod tests {
     fn proposal_id_prefix() {
         let id = new_proposal_id();
         assert!(id.starts_with("prop_"));
-        assert_eq!(id.len(), 5 + 16);
-    }
-
-    #[test]
-    fn pairing_id_prefix() {
-        let id = new_pairing_id();
-        assert!(id.starts_with("pair_"));
         assert_eq!(id.len(), 5 + 16);
     }
 

@@ -28,17 +28,15 @@ mod crockford;
 pub mod webpush;
 
 pub use ad::{
-    ad_for_bridge_wrap, ad_for_key_wrap, ad_for_mcp_wrapped_key, ad_for_note_meta,
-    ad_for_op_under_proposal, ad_for_proposal, ad_for_proposal_meta, ad_for_shared_key_wrap,
-    ad_for_snapshot, ad_for_vault_doc, ad_for_working_copy,
+    ad_for_bridge_wrap, ad_for_key_wrap, ad_for_note_meta, ad_for_op_under_proposal,
+    ad_for_proposal, ad_for_proposal_meta, ad_for_snapshot, ad_for_vault_doc,
 };
 pub use envelope::{decrypt_envelope, encrypt_envelope, EnvelopeError};
 pub use ids::{
-    new_account_id, new_note_id, new_op_id, new_pairing_id, new_proposal_id, new_session_id,
-    new_snapshot_id,
+    new_account_id, new_note_id, new_op_id, new_proposal_id, new_session_id, new_snapshot_id,
 };
 pub use kdf::{
     compute_passphrase_hash, derive_kek, stored_passphrase_hash, verify_passphrase_hash,
 };
-pub use shared_key::{derive_shared_key, derive_shared_key_version, SHARED_KEY_LABEL_V1};
+pub use shared_key::derive_shared_key_version;
 pub use token::{generate_pairing_bearer, random_secret, session_id_for, verify_pairing_bearer};
