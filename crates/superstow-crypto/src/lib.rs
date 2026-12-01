@@ -23,6 +23,9 @@ pub mod token;
 pub mod bridge_wrap;
 mod crockford;
 
+#[cfg(feature = "webpush")]
+pub mod webpush;
+
 pub use ad::{
     ad_for_bridge_wrap, ad_for_key_wrap, ad_for_mcp_wrapped_key, ad_for_note_meta,
     ad_for_op_under_proposal, ad_for_proposal, ad_for_proposal_meta, ad_for_shared_key_wrap,

@@ -18,4 +18,4 @@ pub use superstow_crypto::{
 // Module paths preserved for any caller reaching in by submodule.
 pub use superstow_crypto::{ad, bridge_wrap, envelope, ids, kdf, token};
 
-pub mod webpush;
+pub use superstow_crypto::webpush;
