@@ -1103,6 +1103,135 @@ async fn trusted_writes_land_only_with_paid_time() {
     assert_eq!(kept["access"], json!("trusted"));
 }
 
+/// Lowering a trusted folder needs neither paid time nor room: an account
+/// whose paid time has ended, storing more than the free plan holds, can move
+/// one to shared, to private, or back to what it inherits (here private, with
+/// no rule above it). Each is the browser's batch: the rules rewritten, and the
+/// note's level, re-sealed under the content key when it becomes private.
+#[tokio::test]
+async fn a_lapsed_account_over_its_limit_can_lower_a_trusted_folder() {
+    let db = test_pool().await;
+    let mut state = AppState::for_tests(db.clone());
+    state.engine = state.engine.clone().with_plan_limits(true);
+    let app = build_router(state);
+    let Signup { session, account } = signup_with_door(&app).await;
+    for id in ["note_trusted60", "note_trusted61", "note_trusted62"] {
+        note(&app, &session, id, "trusted").await;
+    }
+    approved_bridge(&app, &session, &account).await;
+
+    sqlx::query(
+        "UPDATE accounts SET paid_through_at = '2020-01-01T00:00:00Z', storage_bytes = ? \
+         WHERE account_id = ?",
+    )
+    .bind(superstow_engine::billing::FREE_STORAGE_BYTES * 2)
+    .bind(&account)
+    .execute(&db)
+    .await
+    .unwrap();
+    let charged = || {
+        let app = app.clone();
+        let session = session.clone();
+        async move {
+            send(
+                &app,
+                Method::POST,
+                "/api/v1/notes",
+                Auth::Session(&session),
+                Some(json!({
+                    "note_id": "note_private60", "meta": "bWV0YQ",
+                    "initial_snapshot": { "payload": "Ym9keQ", "nonce": "", "associated_data": "", "op_count": 0 },
+                    "initial_ops": []
+                })),
+            )
+            .await
+            .0
+        }
+    };
+    assert_eq!(charged().await, StatusCode::PAYMENT_REQUIRED);
+
+    let listed = |id: &'static str| {
+        let app = app.clone();
+        let session = session.clone();
+        async move {
+            let (_, all) = send(
+                &app,
+                Method::GET,
+                "/api/v1/account/notes",
+                Auth::Session(&session),
+                None,
+            )
+            .await;
+            all.as_array()
+                .unwrap()
+                .iter()
+                .find(|n| n["note_id"] == json!(id))
+                .unwrap()
+                .clone()
+        }
+    };
+    let lower = |id: &'static str, rules_version: i64, private: bool| {
+        let app = app.clone();
+        let session = session.clone();
+        async move {
+            let row = listed(id).await;
+            let mut change = json!({
+                "note_id": id, "expected_version": row["meta_version"],
+                "access": if private { "private" } else { "shared" },
+            });
+            if private {
+                let (_, head) = send(
+                    &app,
+                    Method::GET,
+                    &format!("/api/v1/notes/{id}"),
+                    Auth::Session(&session),
+                    None,
+                )
+                .await;
+                // The same text sealed again: metadata no longer than before.
+                change["meta"] = json!("cHJpdg");
+                change["seal_key"] = json!(0);
+                change["snapshot"] = json!({ "snapshot_id": format!("snap_low_{id}"),
+                                             "payload": "eA",
+                                             "previous_snapshot_id": head["snapshot_id"] });
+            }
+            let rules = |name: &str| json!({ "name": name, "payload": "cnVsZXM", "expected_version": rules_version });
+            let (status, body) = send(
+                &app,
+                Method::POST,
+                "/api/v1/notes/batch",
+                Auth::Session(&session),
+                Some(json!({
+                    "notes": [change],
+                    "docs": [rules("access_rules"), rules("shared_rules")],
+                })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{id}: {body}");
+        }
+    };
+
+    // To shared, to private, and to inherit.
+    lower("note_trusted60", 0, false).await;
+    lower("note_trusted61", 1, true).await;
+    lower("note_trusted62", 2, true).await;
+
+    for (id, access, seal_key) in [
+        ("note_trusted60", "shared", 1),
+        ("note_trusted61", "private", 0),
+        ("note_trusted62", "private", 0),
+    ] {
+        let row = listed(id).await;
+        assert_eq!(
+            (row["access"].clone(), row["seal_key"].clone()),
+            (json!(access), json!(seal_key)),
+            "{id}"
+        );
+    }
+    // Still over the limit, and still lapsed: lowering was never charged.
+    assert_eq!(charged().await, StatusCode::PAYMENT_REQUIRED);
+}
+
 #[tokio::test]
 async fn the_free_plan_connects_one_bridge() {
     let mut state = test_state().await;
