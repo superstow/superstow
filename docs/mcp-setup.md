@@ -41,6 +41,14 @@ keep running.
    `superstow-bridge connect` in your own terminal to see the full address.
 3. Ask the agent again. It can now read what you shared.
 
+One bridge serves one computer: every app you connect there uses the same
+bridge, so the free plan's one bridge covers them all. An app that runs as
+another user, in a sandbox that gives it another home directory (Flatpak,
+Snap, some app containers), or in WSL or Docker gets a bridge of its own,
+unless you point it at the same folder with `--home` or
+`SUPERSTOW_BRIDGE_HOME`; one started with another `--home` or `--server` is a
+bridge of its own too.
+
 Until the npm package is published, build it from source instead:
 `cargo build --release -p superstow-bridge`, then use
 `target/release/superstow-bridge --server https://your-superstow-address` as the

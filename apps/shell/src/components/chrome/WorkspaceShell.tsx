@@ -3,6 +3,7 @@ import { createEffect, createSignal, type JSX, on, onCleanup, onMount, Show } fr
 import { isServer } from "solid-js/web";
 import { CommandPalette } from "@/components/chrome/CommandPalette";
 import { TopBar } from "@/components/chrome/TopBar";
+import { useCreateNote } from "@/components/chrome/use-create-note";
 import { type ExplorerActions, WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
 import { unlockUrlReturningTo } from "@/lib/auth/return-to";
 import { isDialogOpen, matchesCombo } from "@/lib/keyboard/registry";
@@ -58,6 +59,9 @@ export function WorkspaceShell(props: Props) {
   const [explorerActions, setExplorerActions] = createSignal<ExplorerActions | null>(null);
   // The command palette: closed, or open on the whole vault (null) or a folder.
   const [palette, setPalette] = createSignal<{ scope: string | null } | null>(null);
+  // The palette's "New note", held here: the palette is gone by the time the
+  // note is made, and a failure toasts from the shell, so it goes with it.
+  const paletteNotes = useCreateNote();
   let paletteReturn: HTMLElement | null = null;
   const openPalette = (scope: string | null = null) => {
     if (!palette()) {
@@ -271,6 +275,7 @@ export function WorkspaceShell(props: Props) {
                 scope={p.scope}
                 onClose={closePalette}
                 onLockVault={props.onLockVault}
+                createNote={paletteNotes.createNote}
               />
             )}
           </Show>

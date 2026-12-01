@@ -45,7 +45,8 @@ export function Terms() {
         <ul>
           <li>
             The free plan has the limits shown on the <A href="/pricing">pricing page</A>. Paid time
-            is bought up front, adds more room and agents, and does not renew by itself.
+            is bought up front, adds more room and agents on more computers, and does not renew by
+            itself.
           </li>
           <li>
             Payments are taken by Dodo Payments, our merchant of record, under their terms. You can
@@ -55,9 +56,9 @@ export function Terms() {
           </li>
           <li>
             When paid time ends, the account goes back to the free plan and its limits. Your notes
-            stay, and their earlier versions are kept for 90 days; after that, as on the free plan,
-            earlier versions of a note older than 30 days are removed. Each note's latest version is
-            kept.
+            stay. For 30 days the paid plan's rule for earlier versions still applies (up to 90 days
+            back); after that, as on the free plan, earlier versions of a note older than 7 days are
+            removed. Each note's latest version is kept.
           </li>
         </ul>
 
