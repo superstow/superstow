@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TopBar } from "@/components/chrome/TopBar";
 import { WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
 import { NoteProposals } from "@/components/notes/NoteProposals";
+import { ReviewEditorPanel } from "@/components/reviewing/ReviewEditorPanel";
 import { ReviewingPanel } from "@/components/reviewing/ReviewingPanel";
 import type { Proposal, WsEvent } from "@/lib/api/types";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
@@ -118,5 +119,19 @@ describe("the shared pending proposals", () => {
     // The card and the note's panel both name it once the list is read again.
     await waitFor(() => expect(screen.getAllByText("dev-vps").length).toBeGreaterThanOrEqual(2));
     expect(bridges).toHaveBeenCalledTimes(1);
+  });
+
+  it("opening one proposal reads the list once and opens only that one", async () => {
+    const lists = vi.spyOn(transport.proposals, "list");
+    const bridges = vi.spyOn(transport.bridges, "list");
+    const opens = vi.spyOn(transport.proposals, "readBody");
+    renderRouted(() => <ReviewEditorPanel proposalId="prop-002" />, "/reviewing/edit/prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    expect(lists).toHaveBeenCalledTimes(1);
+    expect(bridges).toHaveBeenCalledTimes(1);
+    expect(opens).toHaveBeenCalledTimes(1);
+    expect(opens.mock.calls[0]?.[0].proposal_id).toBe("prop-002");
   });
 });

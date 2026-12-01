@@ -46,7 +46,9 @@ export interface OpenedPending<R> {
 export function useOpenedPending<R>(
   open: (pending: ReadonlyArray<Proposal>, bridges: ReadonlyArray<Bridge>) => Promise<R>,
 ): OpenedPending<R> {
-  const listed = pendingProposals.use();
+  // Fresh, as a surface that accepts and discards: never a read sent before
+  // it opened, which may still hold one settled just now.
+  const listed = pendingProposals.use({ fresh: true });
   const directory = useBridgeDirectory();
   const [opened, setOpened] = createSignal<R | undefined>(undefined);
   // Lists can change faster than they open; only the newest may land.

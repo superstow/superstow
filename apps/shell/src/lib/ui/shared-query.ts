@@ -31,8 +31,10 @@ export interface SharedQuery<T> {
    *  value it had. */
   readonly error: Accessor<unknown>;
   /** Hold the query for the calling component's lifetime, and read it on
-   *  mount. True once that read has landed or failed. */
-  use(): Accessor<boolean>;
+   *  mount: sharing a read already out, or with `fresh`, a read sent after
+   *  the mount (for a surface that acts on what it shows). True once that
+   *  read has landed or failed. */
+  use(opts?: { readonly fresh?: boolean }): Accessor<boolean>;
   /** Read, sharing a read already out: for a reader that wants what is there,
    *  not news of a change. */
   load(): Promise<void>;
@@ -98,10 +100,13 @@ export function createSharedQuery<T>(
   const query: SharedQuery<T> = {
     value,
     error,
-    use: () => {
+    use: (useOpts) => {
       hold();
       const [settled, setSettled] = createSignal(false);
-      onMount(() => void query.load().then(() => setSettled(true)));
+      onMount(() => {
+        const read = useOpts?.fresh ? query.refresh() : query.load();
+        void read.then(() => setSettled(true));
+      });
       return settled;
     },
     load: () => (held ? (inFlight ?? fresh()) : Promise.resolve()),

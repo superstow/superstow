@@ -54,6 +54,22 @@ describe("createSharedQuery", () => {
     await vi.waitFor(() => expect(query.value()).toBe(1));
   });
 
+  it("a fresh reader mounted while a read is out gets one sent after it", async () => {
+    const { read, answers } = heldReads<number>();
+    const query = createSharedQuery(read);
+    mountReaders(query, 1);
+    await settle();
+    render(() => {
+      query.use({ fresh: true });
+      return null;
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    answers[0]?.resolve(1);
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    answers[1]?.resolve(2);
+    await vi.waitFor(() => expect(query.value()).toBe(2));
+  });
+
   it("news while a read is out reads once more after it, however much news", async () => {
     const { read, answers } = heldReads<number>();
     const query = createSharedQuery(read);

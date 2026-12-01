@@ -89,7 +89,9 @@ type LoadState = Loaded | LoadFail;
  */
 async function loadForReview(proposalId: string, bridges: BridgeDirectory): Promise<LoadState> {
   if (!transport.isUnlocked()) return { kind: "unauthorized" };
-  await Promise.all([pendingProposals.load(), loadBridgeDirectory()]);
+  // Fresh: a read sent before the editor opened may still hold one settled
+  // just now.
+  await Promise.all([pendingProposals.refresh(), loadBridgeDirectory()]);
   const listed = pendingProposals.value();
   const failed = pendingProposals.error();
   if (failed !== undefined || listed === undefined) {
@@ -179,7 +181,7 @@ export function ReviewEditorPanel(props: Props) {
 
   // Held for as long as the editor is open, so the list and the names it was
   // loaded from are this session's.
-  pendingProposals.use();
+  pendingProposals.use({ fresh: true });
   const bridges = useBridgeDirectory();
   const [state] = createResource(
     () => props.proposalId,
