@@ -228,6 +228,68 @@ pub struct NoteOpsQuery {
     pub since: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct NoteVersionsQuery {
+    /// Versions first stored strictly before this time: the `next` of the
+    /// page before. Absent starts at the newest.
+    pub before: Option<String>,
+    /// How many versions one page holds, at most.
+    pub limit: Option<usize>,
+}
+
+/// One page of a note's history, newest first. The server sends ids and
+/// times only; each version is opened in the browser.
+#[derive(Debug, Clone, Serialize)]
+pub struct NoteVersions {
+    pub versions: Vec<NoteVersion>,
+    /// Pass as `before` for the next page; absent on the last.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+    /// Saves of a note less than this many seconds apart are one editing
+    /// session, as the history rule groups them.
+    pub session_gap_seconds: i64,
+    /// `"free"` or `"paid"`: whose rule keeps these versions. Absent on a
+    /// server without plans, which removes none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept_by: Option<&'static str>,
+    /// How many days back that rule keeps versions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept_days: Option<i64>,
+}
+
+/// One version of a note. Re-seals of one text are one version.
+#[derive(Debug, Clone, Serialize)]
+pub struct NoteVersion {
+    /// The snapshot to open it from (`GET /notes/:id/versions/:snapshot_id`).
+    pub snapshot_id: String,
+    /// Which text it is: every re-seal of it shares this id.
+    pub body_id: String,
+    /// When the text was stored.
+    pub created_at: String,
+    /// The text the note holds now.
+    pub current: bool,
+    /// The agent whose accepted edit wrote it, when one did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<AgentProvenance>,
+}
+
+impl From<superstow_db::history::ListedVersion> for NoteVersion {
+    fn from(v: superstow_db::history::ListedVersion) -> Self {
+        Self {
+            snapshot_id: v.snapshot_id,
+            body_id: v.body_id,
+            created_at: v.created_at,
+            current: v.current,
+            author: v.author.map(|a| AgentProvenance {
+                pairing_id: a.pairing_id,
+                model: a.model,
+                prompt_hint: None,
+                session_id: None,
+            }),
+        }
+    }
+}
+
 /* ─────────────────────── Proposals ───────────────────────── */
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

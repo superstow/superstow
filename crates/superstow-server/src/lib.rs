@@ -85,6 +85,14 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/notes/:id/ops", get(routes::notes::list_ops))
         .route(
+            "/api/v1/notes/:id/versions",
+            get(routes::notes::list_versions),
+        )
+        .route(
+            "/api/v1/notes/:id/versions/:snapshot_id",
+            get(routes::notes::get_version),
+        )
+        .route(
             "/api/v1/proposals/:id/accept",
             // An accepted edit carries a whole note body, as a save does.
             post(routes::proposals::accept).layer(DefaultBodyLimit::max(NOTE_BODY_LIMIT)),

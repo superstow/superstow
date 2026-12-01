@@ -1,4 +1,5 @@
-//! Notes endpoints: list, create, get, get several, patch (body), ops.
+//! Notes endpoints: list, create, get, get several, patch (body), ops, and a
+//! note's earlier versions.
 //!
 //! A note's path, frontmatter and structure travel sealed (`meta`). Changes to
 //! them, to its access level, its trash state, or deleting it for good, go
@@ -16,12 +17,16 @@ use axum::{
     Json,
 };
 use serde::Deserialize;
+use superstow_db::history::KeptBy;
 use superstow_engine::{NoteCreateInput, NotePatchInput};
 
 use crate::auth::AuthContext;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
-use crate::wire::{NoteListQuery, NoteOpsQuery, NoteRecord, NoteSnapshot, Op};
+use crate::wire::{
+    NoteListQuery, NoteOpsQuery, NoteRecord, NoteSnapshot, NoteVersion, NoteVersions,
+    NoteVersionsQuery, Op,
+};
 
 /// The originating client id from the `x-client-id` request header, if any.
 /// Passed to the engine so the emitted `note.updated` event carries an `origin`
@@ -197,4 +202,79 @@ pub async fn list_ops(
         .list_ops_since(&ctx.account_id, &note_id, since)
         .await?;
     Ok(Json(rows.iter().map(Op::from).collect()))
+}
+
+/// How many versions one page of a note's history holds when the request does
+/// not say, and at most.
+const VERSIONS_PAGE: usize = 200;
+const MAX_VERSIONS_PAGE: usize = 500;
+
+/// `GET /api/v1/notes/:id/versions`: the note's earlier versions, newest
+/// first, a page at a time: ids and times, never a body. What is listed is
+/// what the history rule keeps for the account's plan (see
+/// `superstow_db::history::list_versions`). Another account's note, or one in
+/// the trash, is a 404.
+pub async fn list_versions(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    Path(note_id): Path<String>,
+    Query(query): Query<NoteVersionsQuery>,
+) -> ApiResult<Json<NoteVersions>> {
+    let history = state
+        .engine
+        .note_history(&ctx.account_id, &note_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("note not found"))?;
+    let limit = query
+        .limit
+        .unwrap_or(VERSIONS_PAGE)
+        .clamp(1, MAX_VERSIONS_PAGE);
+    // Times compare as text, the order the list was read in.
+    let mut rest = history
+        .versions
+        .into_iter()
+        .filter(|v| {
+            query
+                .before
+                .as_deref()
+                .is_none_or(|b| v.created_at.as_str() < b)
+        })
+        .peekable();
+    let versions: Vec<NoteVersion> = rest.by_ref().take(limit).map(NoteVersion::from).collect();
+    let next = rest
+        .peek()
+        .and(versions.last())
+        .map(|v| v.created_at.clone());
+    let retention = &superstow_engine::billing::HISTORY_RETENTION;
+    let (kept_by, kept_days) = match history.kept_by {
+        Some(KeptBy::Free) => (Some("free"), Some(retention.free.per_day.whole_days())),
+        Some(KeptBy::Paid) => (Some("paid"), Some(retention.paid.per_day.whole_days())),
+        None => (None, None),
+    };
+    Ok(Json(NoteVersions {
+        versions,
+        next,
+        session_gap_seconds: retention.session_gap.whole_seconds(),
+        kept_by,
+        kept_days,
+    }))
+}
+
+/// `GET /api/v1/notes/:id/versions/:snapshot_id`: one earlier version, sealed,
+/// as the heads route answers a head, with the key it was sealed under. The
+/// browser opens it. A snapshot of another note, or of another account's, is
+/// a 404.
+pub async fn get_version(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    Path((note_id, snapshot_id)): Path<(String, String)>,
+) -> ApiResult<Json<NoteSnapshot>> {
+    let snap = state
+        .engine
+        .get_note_version(&ctx.account_id, &note_id, &snapshot_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("version not found"))?;
+    let mut out = NoteSnapshot::from(&snap);
+    out.seal_key = state.engine.snapshot_seal_key(&snap.snapshot_id).await?;
+    Ok(Json(out))
 }
