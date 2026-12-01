@@ -24,6 +24,9 @@ export type FakeNote = {
   imported?: true;
   /** The agent whose proposal made it, recorded when that proposal was accepted. */
   origin?: import("@/lib/api/types").AgentProvenance;
+  /** While a folder's trash holds it: its level then, and its own rule's level. */
+  trashed_level?: import("@/lib/api/types").Access;
+  trashed_access?: import("@/lib/api/types").Access;
   // Body state.
   body: string;
   snapshot_id: string;
@@ -97,7 +100,7 @@ export type Store = {
   } | null;
   notes: Map<string, FakeNote>;
   proposals: Map<string, FakeProposal>;
-  folders: Map<string, { folder_path: string; deleted_at: string | null }>;
+  folders: Map<string, import("@/lib/api/types").Folder>;
   folderSettings: Map<string, FakeFolderSetting>;
   /** Whether agents may propose where no rule covers the path. */
   rootProposals: import("@/lib/api/types").RootProposals;

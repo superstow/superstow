@@ -89,7 +89,7 @@ import { eachLimited } from "@/lib/notes/search";
 import { coalesce } from "./coalesce";
 import type { DeviceBackend } from "./device-record";
 import { createRecordSync } from "./device-record-sync";
-import { keptBehindMessage, TransportLockedError } from "./errors";
+import { keptBehindMessage, planErrorResponse, TransportLockedError } from "./errors";
 import { createSealGate, type Intent, type Refusal, type SealGate } from "./seal-gate";
 import type { SharingBlocked } from "./types";
 
@@ -247,11 +247,7 @@ const WOULD_NOT_OPEN = "Something this account sealed would not open, so this co
  *  it did when the server decided it. A decoder's words are for a developer,
  *  not the person. */
 export function asApiError(err: unknown): unknown {
-  if (err instanceof PlanError) {
-    const status = err.code === "conflict" ? 409 : err.code === "not_found" ? 404 : 400;
-    const code = err.code === "invalid" ? "invalid_input" : err.code;
-    return new ApiErrorResponse(status, { code, message: err.message }, true);
-  }
+  if (err instanceof PlanError) return planErrorResponse(err);
   if (err instanceof MetaError || err instanceof VaultDocError) {
     return new ApiErrorResponse(400, { code: "invalid_input", message: err.message });
   }
