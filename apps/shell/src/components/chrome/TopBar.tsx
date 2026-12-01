@@ -1,15 +1,14 @@
-import { A, useNavigate } from "@solidjs/router";
-import { createSignal, Show } from "solid-js";
+import { A } from "@solidjs/router";
+import { Show } from "solid-js";
 import { NoteTabs } from "@/components/chrome/NoteTabs";
 import { NoticesButton } from "@/components/chrome/NoticesButton";
+import { useCreateNote } from "@/components/chrome/use-create-note";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { BrandLockup } from "@/components/primitives/BrandLockup";
 import { iconButton } from "@/components/primitives/icon-button";
-import { createToastStack } from "@/components/primitives/Toast";
 import { displayCombo } from "@/lib/keyboard/registry";
-import { createEmptyNote } from "@/lib/notes/create-note";
 import { usePendingCount } from "@/lib/proposals/pending-count";
-import { noteHref, WORKSPACE_HOME } from "@/lib/routes";
+import { WORKSPACE_HOME } from "@/lib/routes";
 
 /** A quiet square icon button in the bar. */
 const BAR_BUTTON = iconButton({ size: "sm", tone: "quiet" });
@@ -26,22 +25,8 @@ export function TopBar(props: {
   statusRef: (el: HTMLElement) => void;
 }) {
   const ui = useWorkspaceUi();
-  const navigate = useNavigate();
   const pending = usePendingCount();
-  const toasts = createToastStack();
-  const [creating, setCreating] = createSignal(false);
-
-  async function newNote() {
-    if (creating()) return;
-    setCreating(true);
-    try {
-      navigate(noteHref(await createEmptyNote()));
-    } catch {
-      toasts.push({ message: "Couldn't create note.", tone: "danger" });
-    } finally {
-      setCreating(false);
-    }
-  }
+  const { creating, createNote: newNote } = useCreateNote();
 
   const explorerOpen = () => !(ui?.collapsed() ?? true);
   const frontmatterOpen = () => (ui?.infoOpen() ?? false) && (ui?.hasFrontmatter() ?? false);
