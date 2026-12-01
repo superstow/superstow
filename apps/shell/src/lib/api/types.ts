@@ -372,12 +372,14 @@ export type PushStatus = {
   readonly landed: boolean;
 };
 
-/** This device's subscription and switches (`PUT /push/subscription`). */
+/** This device's subscription and switches (`PUT /push/subscription`). A
+ *  switch left out keeps the device's choice (on for a device new to the
+ *  account). */
 export type PushSubscriptionRequest = {
   readonly endpoint: string;
   readonly keys: { readonly p256dh: string; readonly auth: string };
-  readonly waiting: boolean;
-  readonly landed: boolean;
+  readonly waiting?: boolean;
+  readonly landed?: boolean;
 };
 
 /* ─────────────────────── Billing ─────────────────────── */

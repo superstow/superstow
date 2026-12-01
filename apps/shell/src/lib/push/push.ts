@@ -110,17 +110,17 @@ async function subscribe(
   return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
 }
 
+/** The subscription as the server takes it, with the switches if given; left
+ *  out, the server keeps the device's choice. */
 function request(
   sub: PushSubscription,
-  waiting: boolean,
-  landed: boolean,
+  switches?: { readonly waiting: boolean; readonly landed: boolean },
 ): PushSubscriptionRequest {
   const json = sub.toJSON();
   return {
     endpoint: json.endpoint ?? sub.endpoint,
     keys: { p256dh: json.keys?.p256dh ?? "", auth: json.keys?.auth ?? "" },
-    waiting,
-    landed,
+    ...switches,
   };
 }
 
@@ -152,7 +152,7 @@ export async function turnOnPush(accountId: string, status: PushStatus): Promise
   }
   try {
     const sub = await subscribe(reg, status.public_key);
-    await transport.push.save(request(sub, true, true));
+    await transport.push.save(request(sub, { waiting: true, landed: true }));
   } catch {
     return "failed";
   }
@@ -164,7 +164,7 @@ export async function turnOnPush(accountId: string, status: PushStatus): Promise
 export async function savePushSwitches(waiting: boolean, landed: boolean): Promise<PushStatus> {
   const sub = await (await registration())?.pushManager.getSubscription();
   if (!sub) throw new Error("this device has no push subscription");
-  return transport.push.save(request(sub, waiting, landed));
+  return transport.push.save(request(sub, { waiting, landed }));
 }
 
 /**
@@ -211,7 +211,9 @@ export async function resyncPush(accountId: string): Promise<void> {
     const reg = await registration();
     if (!reg) return;
     const sub = await subscribe(reg, status.public_key);
-    await transport.push.save(request(sub, status.waiting, status.landed));
+    // No switches: the server keeps the ones this device had, though the
+    // unlock made it a new session.
+    await transport.push.save(request(sub));
   } catch {
     // The next unlock tries again.
   }

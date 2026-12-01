@@ -1,50 +1,30 @@
 /**
  * Settings, Notifications: Web Push for this device, turned on only from its
- * button, with a line for each reason it cannot work here.
+ * button, with a line for each reason it cannot work here. Run over the fake
+ * transport, which keeps subscriptions per session as the server does.
  */
 
-import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PushStatus, PushSubscriptionRequest } from "@/lib/api/types";
-import { installPushBrowser, removePushBrowser, SERVER_KEY } from "../../../support/push-browser";
-
-let status: PushStatus;
-const push = {
-  status: vi.fn(async () => status),
-  save: vi.fn(
-    async (body: PushSubscriptionRequest): Promise<PushStatus> => ({
-      ...status,
-      subscribed: true,
-      waiting: body.waiting,
-      landed: body.landed,
-    }),
-  ),
-  remove: vi.fn(async () => undefined),
-  test: vi.fn(async () => undefined),
-};
-
-vi.mock("@/lib/transport", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/transport")>();
-  return { ...actual, transport: { ...actual.transport, push } };
-});
-
-const { NotificationsCard } = await import("@/components/account/NotificationsCard");
-const { sessionStore } = await import("@/lib/session");
-const { getPushAccount } = await import("@/lib/theme");
-
-const OFF: PushStatus = {
-  available: true,
-  public_key: SERVER_KEY,
-  subscribed: false,
-  waiting: true,
-  landed: true,
-};
+import { NotificationsCard } from "@/components/account/NotificationsCard";
+import { resyncPush } from "@/lib/push/push";
+import { sessionStore } from "@/lib/session";
+import { getPushAccount } from "@/lib/theme";
+import { transport } from "@/lib/transport";
+import {
+  FAKE_PUSH_KEY,
+  SEED_ACCOUNT_ID,
+  SEED_KDF_PARAMS,
+  SEED_PASSPHRASE,
+  seed,
+  store,
+} from "../../../support/fake-transport";
+import { installPushBrowser, removePushBrowser } from "../../../support/push-browser";
 
 beforeEach(() => {
+  seed();
   localStorage.clear();
-  status = OFF;
-  for (const fn of Object.values(push)) fn.mockClear();
-  sessionStore.signIn("bearer", "ACCT-1");
+  sessionStore.signIn("bearer", SEED_ACCOUNT_ID);
 });
 
 afterEach(() => {
@@ -53,6 +33,7 @@ afterEach(() => {
 });
 
 const turnOn = () => screen.findByRole("button", { name: "Turn on for this device" });
+const mine = () => store.push.subscriptions.get(store.push.session);
 
 describe("NotificationsCard", () => {
   it("asks for nothing on load, and turns on from its button with both switches on", async () => {
@@ -64,15 +45,14 @@ describe("NotificationsCard", () => {
     expect(browser.requestPermission).toHaveBeenCalledTimes(1);
 
     expect(await screen.findByText("On for this device")).toBeInTheDocument();
-    expect(push.save).toHaveBeenCalledWith({
+    expect(mine()).toEqual({
       endpoint: "https://fcm.googleapis.com/fcm/send/device-1",
-      keys: { p256dh: "p256dh-1", auth: "auth-1" },
       waiting: true,
       landed: true,
     });
     expect(screen.getByRole("switch", { name: "Waiting for review" })).toBeChecked();
     expect(screen.getByRole("switch", { name: "Saved without review" })).toBeChecked();
-    expect(getPushAccount()).toBe("ACCT-1");
+    expect(getPushAccount()).toBe(SEED_ACCOUNT_ID);
   });
 
   it.each([
@@ -91,7 +71,7 @@ describe("NotificationsCard", () => {
       why: "a server without a key",
       setup: () => {
         installPushBrowser();
-        status = { ...OFF, available: false, public_key: null };
+        store.push.available = false;
       },
       says: /not set up on this server/,
     },
@@ -111,7 +91,7 @@ describe("NotificationsCard", () => {
     fireEvent.click(await turnOn());
     await waitFor(() => expect(browser.requestPermission).toHaveBeenCalled());
     if (shows) expect(await screen.findByText(shows)).toBeInTheDocument();
-    expect(push.save).not.toHaveBeenCalled();
+    expect(mine()).toBeUndefined();
     expect(getPushAccount()).toBeNull();
   });
 
@@ -120,7 +100,7 @@ describe("NotificationsCard", () => {
     render(() => <NotificationsCard />);
     fireEvent.click(await turnOn());
     expect(await screen.findByRole("alert")).toHaveTextContent(/could not set up notifications/);
-    expect(push.save).not.toHaveBeenCalled();
+    expect(mine()).toBeUndefined();
   });
 
   it("switches to a waiting new version first, since an old one may show nothing", async () => {
@@ -134,27 +114,51 @@ describe("NotificationsCard", () => {
 
   it("while on: sends a test, saves each switch, and turns off", async () => {
     const browser = installPushBrowser({ permission: "granted" });
-    browser.hold(SERVER_KEY);
-    status = { ...OFF, subscribed: true };
+    const held = browser.hold(FAKE_PUSH_KEY);
+    store.push.subscriptions.set(store.push.session, {
+      endpoint: held.endpoint,
+      waiting: true,
+      landed: true,
+    });
     render(() => <NotificationsCard />);
 
     fireEvent.click(await screen.findByRole("button", { name: "Send a test" }));
     expect(await screen.findByRole("status")).toHaveTextContent(/Sent/);
-    expect(push.test).toHaveBeenCalledTimes(1);
+    expect(store.push.tests).toBe(1);
 
     fireEvent.click(screen.getByRole("switch", { name: "Saved without review" }));
-    await waitFor(() =>
-      expect(push.save).toHaveBeenLastCalledWith(
-        expect.objectContaining({ waiting: true, landed: false }),
-      ),
-    );
+    await waitFor(() => expect(mine()?.landed).toBe(false));
+    expect(mine()?.waiting).toBe(true);
     expect(screen.getByRole("switch", { name: "Saved without review" })).not.toBeChecked();
 
-    const held = browser.held();
     fireEvent.click(screen.getByRole("button", { name: "Turn off" }));
     expect(await turnOn()).toBeInTheDocument();
-    expect(push.remove).toHaveBeenCalledTimes(1);
-    expect(held?.unsubscribe).toHaveBeenCalled();
+    expect(mine()).toBeUndefined();
+    expect(held.unsubscribe).toHaveBeenCalled();
     expect(browser.requestPermission).not.toHaveBeenCalled();
+  });
+
+  it("keeps a switch turned off through a lock and unlock", async () => {
+    installPushBrowser();
+    render(() => <NotificationsCard />);
+    fireEvent.click(await turnOn());
+    fireEvent.click(await screen.findByRole("switch", { name: "Saved without review" }));
+    await waitFor(() => expect(mine()?.landed).toBe(false));
+    cleanup();
+
+    // An unlock signs the device in as a new session and sends its
+    // subscription again.
+    transport.lock();
+    await transport.unlock({
+      passphrase: SEED_PASSPHRASE,
+      accountId: SEED_ACCOUNT_ID,
+      kdfParams: SEED_KDF_PARAMS,
+    });
+    await resyncPush(SEED_ACCOUNT_ID);
+
+    render(() => <NotificationsCard />);
+    expect(await screen.findByText("On for this device")).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Saved without review" })).not.toBeChecked();
+    expect(screen.getByRole("switch", { name: "Waiting for review" })).toBeChecked();
   });
 });

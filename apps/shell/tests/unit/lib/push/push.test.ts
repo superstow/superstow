@@ -1,60 +1,36 @@
 /**
  * This device's push subscription outside the Settings card: sent again after
  * an unlock, dropped at sign-out, and its notifications cleared once the page
- * they lead to is open.
+ * they lead to is open. Run over the fake transport, which keeps
+ * subscriptions per session as the server does.
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PushStatus } from "@/lib/api/types";
-import { installPushBrowser, removePushBrowser, SERVER_KEY } from "../../../support/push-browser";
-
-let status: PushStatus;
-const push = {
-  status: vi.fn(async () => status),
-  save: vi.fn(async () => status),
-  remove: vi.fn(async () => undefined),
-  test: vi.fn(async () => undefined),
-};
-const signOut = vi.fn(async () => undefined);
-
-vi.mock("@/lib/transport", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/transport")>();
-  return {
-    ...actual,
-    transport: { ...actual.transport, push, auth: { ...actual.transport.auth, signOut } },
-  };
-});
-
-const { closePushNotifications, resyncPush } = await import("@/lib/push/push");
-const { signOutOfServer } = await import("@/lib/session");
-const { applyPushAccount, getPushAccount } = await import("@/lib/theme");
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { closePushNotifications, resyncPush } from "@/lib/push/push";
+import { signOutOfServer } from "@/lib/session";
+import { applyPushAccount, getPushAccount } from "@/lib/theme";
+import { FAKE_PUSH_KEY, seed, store } from "../../../support/fake-transport";
+import { installPushBrowser, removePushBrowser } from "../../../support/push-browser";
 
 const OTHER_KEY =
   "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4";
 
+const mine = () => store.push.subscriptions.get(store.push.session);
+
 beforeEach(() => {
+  seed();
   localStorage.clear();
-  status = {
-    available: true,
-    public_key: SERVER_KEY,
-    subscribed: false,
-    waiting: true,
-    landed: false,
-  };
-  for (const fn of [...Object.values(push), signOut]) fn.mockClear();
 });
 
 afterEach(removePushBrowser);
 
 describe("resyncPush, after an unlock", () => {
-  it("sends the subscription again, with the switches the server holds, without asking", async () => {
+  it("sends the subscription again for the new session, without asking", async () => {
     const browser = installPushBrowser({ permission: "granted" });
-    const held = browser.hold(SERVER_KEY);
+    const held = browser.hold(FAKE_PUSH_KEY);
     applyPushAccount("ACCT-1");
     await resyncPush("ACCT-1");
-    expect(push.save).toHaveBeenCalledWith(
-      expect.objectContaining({ endpoint: held.endpoint, waiting: true, landed: false }),
-    );
+    expect(mine()?.endpoint).toBe(held.endpoint);
     expect(browser.subscribe).not.toHaveBeenCalled();
     expect(browser.requestPermission).not.toHaveBeenCalled();
   });
@@ -66,9 +42,7 @@ describe("resyncPush, after an unlock", () => {
     await resyncPush("ACCT-1");
     expect(old.unsubscribe).toHaveBeenCalled();
     expect(browser.subscribe).toHaveBeenCalledTimes(1);
-    expect(push.save).toHaveBeenCalledWith(
-      expect.objectContaining({ endpoint: browser.held()?.endpoint }),
-    );
+    expect(mine()?.endpoint).toBe(browser.held()?.endpoint);
     expect(browser.requestPermission).not.toHaveBeenCalled();
   });
 
@@ -77,24 +51,27 @@ describe("resyncPush, after an unlock", () => {
     { why: "permission was taken back", account: "ACCT-1", permission: "denied" },
   ] as const)("does nothing when $why", async ({ account, permission }) => {
     const browser = installPushBrowser({ permission });
-    browser.hold(SERVER_KEY);
+    browser.hold(FAKE_PUSH_KEY);
     applyPushAccount(account);
     await resyncPush("ACCT-1");
-    expect(push.status).not.toHaveBeenCalled();
-    expect(push.save).not.toHaveBeenCalled();
+    expect(mine()).toBeUndefined();
   });
 });
 
 describe("signing out", () => {
   it("removes the subscription and forgets it was on, so the next person starts off", async () => {
     const browser = installPushBrowser({ permission: "granted" });
-    const held = browser.hold(SERVER_KEY);
+    const held = browser.hold(FAKE_PUSH_KEY);
+    store.push.subscriptions.set(store.push.session, {
+      endpoint: held.endpoint,
+      waiting: true,
+      landed: true,
+    });
     applyPushAccount("ACCT-1");
     await signOutOfServer();
-    expect(push.remove).toHaveBeenCalledTimes(1);
+    expect(mine()).toBeUndefined();
     expect(held.unsubscribe).toHaveBeenCalled();
     expect(getPushAccount()).toBeNull();
-    expect(signOut).toHaveBeenCalledTimes(1);
   });
 });
 

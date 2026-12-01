@@ -83,6 +83,25 @@ export type FakePairing = {
   auto_accept_hourly_cap: number;
 };
 
+/** One device's push subscription, as the server keeps it. */
+export type FakePushSubscription = { endpoint: string; waiting: boolean; landed: boolean };
+
+/**
+ * Web Push as the server models it: one subscription per session, an unlock
+ * signs the device in as a new session, and a save that leaves a switch out
+ * keeps the device's choice (see `push_subscriptions::save` on the server).
+ */
+export type FakePush = {
+  /** Whether the server has a VAPID key. */
+  available: boolean;
+  publicKey: string;
+  /** The session this tab is signed in as; each unlock is a new one. */
+  session: number;
+  subscriptions: Map<number, FakePushSubscription>;
+  /** Test notifications asked for. */
+  tests: number;
+};
+
 export type Store = {
   account_id: string | null;
   /** The passphrase the vault opens with. */
@@ -115,9 +134,14 @@ export type Store = {
       updatedAt: number;
     }
   >;
+  push: FakePush;
   /** Monotonic id source, reset on seed so fixtures are stable within a file. */
   nextId: number;
 };
+
+/** A server key a browser can subscribe with. */
+export const FAKE_PUSH_KEY =
+  "BHc7VtLmmPTnzWHGhu4HZw9XiGjziXDsNLQsfSMTuotBLunbUzy9OSdjr1g4oz3rTcyO-JNYgDtPxrs1-oGw310";
 
 export const store: Store = freshStore();
 
@@ -136,6 +160,13 @@ function freshStore(): Store {
     pairings: new Map(),
     sessions: new Map(),
     drafts: new Map(),
+    push: {
+      available: true,
+      publicKey: FAKE_PUSH_KEY,
+      session: 1,
+      subscriptions: new Map(),
+      tests: 0,
+    },
     nextId: 1,
   };
 }

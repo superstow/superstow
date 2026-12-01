@@ -9,7 +9,7 @@
  * with the server's error code and status, or `TransportLockedError`, so
  * callers branch on them exactly as they do in the app.
  *
- * Sign-in, billing, push and bridges are not modelled, except listing the bridges:
+ * Sign-in, billing and bridges are not modelled, except listing the bridges:
  * a suite that needs one mocks it. Every access throws, so a surface that
  * reaches for one unmocked fails visibly instead of rendering empty.
  *
@@ -794,7 +794,55 @@ export function createFakeTransport(): Transport {
         })),
     },
     billing: notModelled<Transport["billing"]>("billing"),
-    push: notModelled<Transport["push"]>("push"),
+    push: {
+      async status() {
+        const push = store.push;
+        const mine = push.subscriptions.get(push.session);
+        return {
+          available: push.available,
+          public_key: push.available ? push.publicKey : null,
+          subscribed: mine !== undefined,
+          waiting: mine?.waiting ?? true,
+          landed: mine?.landed ?? true,
+        };
+      },
+      async save(body) {
+        const push = store.push;
+        if (!push.available) {
+          throw new ApiErrorResponse(404, {
+            code: "not_found",
+            message: "notifications are not set up on this server",
+          });
+        }
+        // A switch left out keeps the device's choice, as the server does.
+        const held =
+          [...push.subscriptions.values()].find((s) => s.endpoint === body.endpoint) ??
+          push.subscriptions.get(push.session);
+        for (const [session, s] of push.subscriptions) {
+          if (s.endpoint === body.endpoint && session !== push.session) {
+            push.subscriptions.delete(session);
+          }
+        }
+        push.subscriptions.set(push.session, {
+          endpoint: body.endpoint,
+          waiting: body.waiting ?? held?.waiting ?? true,
+          landed: body.landed ?? held?.landed ?? true,
+        });
+        return this.status();
+      },
+      async remove() {
+        store.push.subscriptions.delete(store.push.session);
+      },
+      async test() {
+        if (!store.push.subscriptions.has(store.push.session)) {
+          throw new ApiErrorResponse(404, {
+            code: "not_found",
+            message: "notifications are not on for this device",
+          });
+        }
+        store.push.tests += 1;
+      },
+    },
     changePassphrase: () => Promise.reject(new Error("the fake transport does not model this")),
     deleteAccount: () => Promise.reject(new Error("the fake transport does not model this")),
     forgetDevice: () => Promise.reject(new Error("the fake transport does not model this")),
@@ -809,6 +857,8 @@ export function createFakeTransport(): Transport {
         throw new WrongPassphraseError();
       }
       store.unlocked = true;
+      // The web's unlock signs in afresh, as a new session.
+      store.push.session += 1;
     },
     lock() {
       store.unlocked = false;
