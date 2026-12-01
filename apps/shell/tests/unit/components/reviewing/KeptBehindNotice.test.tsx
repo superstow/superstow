@@ -66,7 +66,7 @@ describe("the review card of a bridge kept on an old key", () => {
   it("knows a bridge is gone from the list of bridges, whether revoked or absent", async () => {
     const row = item({ kept_behind: true }).proposal;
     const pairing = (revoked_at: string | null) => ({
-      pairing_id: "pair_desk",
+      bridge_id: "pair_desk",
       label: "desk",
       revoked_at,
     });
@@ -82,13 +82,13 @@ describe("the review card of a bridge kept on an old key", () => {
   it("names the bridge by its short code too, as Settings does", async () => {
     const pairings = [
       {
-        pairing_id: "pair_desk",
+        bridge_id: "pair_desk",
         label: "bridge on box",
         fingerprint: "AAAAA-11111",
         revoked_at: null,
       },
       {
-        pairing_id: "pair_other",
+        bridge_id: "pair_other",
         label: "bridge on box",
         fingerprint: "BBBBB-22222",
         revoked_at: null,

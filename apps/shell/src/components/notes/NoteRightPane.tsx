@@ -2,7 +2,6 @@ import { useNavigate } from "@solidjs/router";
 import {
   createEffect,
   createMemo,
-  createResource,
   createSignal,
   createUniqueId,
   For,
@@ -15,6 +14,7 @@ import { FrontmatterYamlField } from "@/components/notes/FrontmatterYamlField";
 import { NoteOriginView } from "@/components/notes/NoteOriginView";
 import { RightPane } from "@/components/primitives/RightPane";
 import type { AgentProvenance, Frontmatter } from "@/lib/api/types";
+import { useBridgeDirectory } from "@/lib/bridges/directory";
 import { groupBackrefs, mentionedIn, referencedBy } from "@/lib/notes/backrefs";
 import { createLinkedNote, LinkedNoteError } from "@/lib/notes/create-linked";
 import { noteDisplayName } from "@/lib/notes/display-name";
@@ -23,7 +23,6 @@ import { type BridgeLookup, noteOrigin } from "@/lib/notes/origin";
 import { createNotesStore } from "@/lib/notes/store";
 import { refreshTextLinks, textLinksState } from "@/lib/notes/text-link-index";
 import { noteHref } from "@/lib/routes";
-import { transport } from "@/lib/transport";
 
 /** How long the notes must sit still before their text is read again. */
 const TEXT_LINKS_SETTLE_MS = 250;
@@ -48,21 +47,16 @@ type Props = {
 export function NoteRightPane(props: Props) {
   const store = createNotesStore();
 
-  // Resolve the origin bridge's current name. Fetch only when an agent made the
-  // note; read `.latest` (never the suspending accessor) per the explorer
-  // reactivity rule, since this pane renders under the shell's Suspense.
-  const [pairings] = createResource(
-    () => (props.origin ? "origin" : null),
-    () => transport.pairings.list(),
-    { initialValue: [] },
-  );
-  const bridges = (): BridgeLookup =>
-    // `.latest` throws on an errored resource, so the error is asked first.
-    pairings.error
-      ? { state: "failed" }
-      : pairings.loading
-        ? { state: "loading" }
-        : { state: "ready", pairings: pairings.latest };
+  // Resolve the origin bridge's current name, from the bridges read while an
+  // agent's note is shown (and only then).
+  const fromAgent = createMemo(() => props.origin !== undefined);
+  const directory = createMemo(() => (fromAgent() ? useBridgeDirectory() : null));
+  const bridges = (): BridgeLookup => {
+    const known = directory();
+    if (!known) return { state: "loading" };
+    const state = known.state();
+    return state === "ready" ? { state, find: known.find } : { state };
+  };
   const origin = () => noteOrigin({ origin: props.origin, imported: props.imported }, bridges());
 
   // Notes whose frontmatter links resolve to this one, grouped by key. Pure

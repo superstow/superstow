@@ -1,5 +1,5 @@
 import { A } from "@solidjs/router";
-import { batch, createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
+import { batch, createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { ProposalPanelView } from "@/components/notes/ProposalPanelView";
 import { KeptBehindNotice } from "@/components/reviewing/KeptBehindNotice";
 import { errorText, isConflict } from "@/lib/api/errors";
@@ -7,7 +7,7 @@ import type { Proposal } from "@/lib/api/types";
 import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
 import { relativeTime } from "@/lib/format/datetime";
 import { type DecryptedProposal, projectProposals } from "@/lib/proposals/proposal-data";
-import { realtime } from "@/lib/realtime";
+import { pendingProposals, useOpenedPending } from "@/lib/proposals/store";
 import { transport } from "@/lib/transport";
 
 type Props = {
@@ -95,50 +95,30 @@ export function NoteProposals(props: Props) {
   const [error, setError] = createSignal<{ id: string; message: string } | null>(null);
   const [outcome, setOutcome] = createSignal<Outcome | null>(null);
 
-  // Realtime events can start loads faster than they finish; only the newest
-  // may write, or a slow one started before an accept brings it back.
-  let loadSeq = 0;
-  async function load() {
-    const seq = ++loadSeq;
+  // This note's proposals, from the shared pending list: opened again as
+  // proposals arrive and resolve. The page's head and text are read as of each
+  // list, not followed: the verdicts are as of the list.
+  const { opened } = useOpenedPending(async (pending, bridges) => {
     const shown = props.snapshotId;
     const body = props.body;
-    try {
-      const [pending, pairings] = await Promise.all([
-        transport.proposals.list("pending"),
-        transport.pairings.list(),
-      ]);
-      const mine = pending.filter((p) => p.target_note_id === props.noteId);
-      const [next, behind] = await Promise.all([
-        mine.length === 0 ? [] : projectProposals(mine, pairings),
-        mine.some((p) => turnsOnThePage(p, shown))
-          ? serverHeadDiffers(props.noteId, shown, body)
-          : false,
-      ]);
-      if (seq === loadSeq) {
-        batch(() => {
-          setListed({ shown, behind });
-          setItems(next);
-        });
-      }
-    } catch (err) {
-      // The panel is a shortcut; the queue still has them.
-      console.warn("[superstow] note proposals failed to load", err);
-    }
-  }
-
-  onMount(() => {
-    void load();
-    const unsubscribe = realtime.subscribeToEvents((event) => {
-      if (
-        event.type === "proposal.created" ||
-        event.type === "proposal.resolved" ||
-        event.type === "resync"
-      ) {
-        void load();
-      }
-    });
-    onCleanup(unsubscribe);
+    const mine = pending.filter((p) => p.target_note_id === props.noteId);
+    const [next, behind] = await Promise.all([
+      mine.length === 0 ? [] : projectProposals(mine, bridges),
+      mine.some((p) => turnsOnThePage(p, shown))
+        ? serverHeadDiffers(props.noteId, shown, body)
+        : false,
+    ]);
+    return { items: next, listed: { shown, behind } };
   });
+  createEffect(
+    on(opened, (o) => {
+      if (!o) return;
+      batch(() => {
+        setListed(o.listed);
+        setItems(o.items);
+      });
+    }),
+  );
 
   // Undo is offered only while it can work and while it would undo only the
   // proposal: once the window closes, or once you type over the result, an
@@ -194,7 +174,7 @@ export function NoteProposals(props: Props) {
         props.onNoteChanged();
         refreshBillingSummary();
       }
-      await load();
+      await pendingProposals.refresh();
     } catch (err) {
       setError({ id: o.id, message: errorText(err, "Undo failed.") });
     } finally {

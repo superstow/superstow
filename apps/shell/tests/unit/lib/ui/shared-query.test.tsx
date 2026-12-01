@@ -106,6 +106,22 @@ describe("createSharedQuery", () => {
     expect(query.error()).toBeUndefined();
   });
 
+  it("tells no reader of a read that says the same", async () => {
+    const { read, answers } = heldReads<{ readonly n: number }>();
+    const query = createSharedQuery(read, { equals: (a, b) => a.n === b.n });
+    mountReaders(query, 1);
+    const first = { n: 1 };
+    answers[0]?.resolve(first);
+    await vi.waitFor(() => expect(query.value()).toBe(first));
+    void query.refresh();
+    answers[1]?.resolve({ n: 1 });
+    await settle();
+    expect(query.value()).toBe(first);
+    void query.refresh();
+    answers[2]?.resolve({ n: 2 });
+    await vi.waitFor(() => expect(query.value()).toEqual({ n: 2 }));
+  });
+
   it("watches only while something reads it", async () => {
     const stop = vi.fn();
     const watch = vi.fn(() => stop);

@@ -3,6 +3,7 @@ import { Badge } from "@/components/primitives/Badge";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import type { NoteMetadata } from "@/lib/api/types";
+import { openingName } from "@/lib/bridges/label";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
 import { keptBehindMessage } from "@/lib/transport/errors";
 
@@ -57,7 +58,7 @@ export function LandedOutsideCard(props: Props) {
             }
           >
             <p class="m-0 font-sans text-body text-danger" role="alert" data-testid="kept-behind">
-              {keptBehindMessage(props.pairingLabel, "note")}
+              {keptBehindMessage(openingName(props.pairingLabel), "note")}
             </p>
           </Show>
         }

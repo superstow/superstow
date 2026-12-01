@@ -9,6 +9,7 @@
  */
 
 import type { WsEvent } from "@/lib/api/types";
+import { openingName, UNKNOWN_BRIDGE } from "@/lib/bridges/label";
 
 /** What a notice says happened. */
 export type NoticeKind =
@@ -99,16 +100,16 @@ const plural = (count: number, one: string, many: string) => (count === 1 ? one 
  *  name is not known (a bridge from another device, before the list loads). */
 export function noticeText(notice: Notice, bridge: string | null): string {
   const n = notice.count;
-  const from = bridge ?? "a bridge";
+  const from = bridge ?? UNKNOWN_BRIDGE;
   switch (notice.kind) {
     case "proposal":
       return `${n} ${plural(n, "proposal", "proposals")} from ${from}`;
     case "landed":
       return `${n} ${plural(n, "change", "changes")} from ${from} saved to ${plural(n, "a trusted note", "trusted notes")}`;
     case "connected":
-      return `${bridge ?? "A bridge"} connected`;
+      return `${openingName(from)} connected`;
     case "disconnected":
-      return `${bridge ?? "A bridge"} disconnected`;
+      return `${openingName(from)} disconnected`;
   }
 }
 

@@ -9,7 +9,7 @@
  * with the server's error code and status, or `TransportLockedError`, so
  * callers branch on them exactly as they do in the app.
  *
- * Sign-in, bridges and billing are not modelled:
+ * Sign-in, billing and bridges are not modelled, except listing the bridges:
  * a suite that needs one mocks it. Every access throws, so a surface that
  * reaches for one unmocked fails visibly instead of rendering empty.
  *
@@ -94,6 +94,12 @@ function requireUnlocked(): void {
  *  callable, so a call fails with this message rather than "not a function". */
 function methodNotModelled(what: string): () => Promise<never> {
   return () => Promise.reject(new Error(`the fake transport does not model ${what}`));
+}
+
+/** Methods of a domain the fake models only in part: each call fails. Plain
+ *  properties, so a suite can still spy on one. */
+function notModelledMethods<T>(domain: string, names: ReadonlyArray<keyof T>): T {
+  return Object.fromEntries(names.map((name) => [name, methodNotModelled(domain)])) as T;
 }
 
 /** A domain the fake does not model. Every method access throws. */
@@ -769,7 +775,30 @@ export function createFakeTransport(): Transport {
       },
     },
     auth: notModelled<Transport["auth"]>("sign-in"),
-    bridges: notModelled<Transport["bridges"]>("bridges"),
+    bridges: {
+      ...notModelledMethods<Transport["bridges"]>("bridges", [
+        "find",
+        "approve",
+        "deny",
+        "rename",
+        "resecureChoices",
+        "resecure",
+        "sharingBlocked",
+        "revoke",
+      ]),
+      // The seeded bridges, by the names proposals and notes are labelled with.
+      list: async () =>
+        [...store.pairings.values()].map((p) => ({
+          bridge_id: p.pairing_id,
+          label: p.label,
+          public_key: "",
+          fingerprint: "",
+          shared_key_version: 1,
+          created_at: p.created_at,
+          last_used_at: p.last_used_at,
+          revoked_at: p.revoked_at,
+        })),
+    },
     billing: notModelled<Transport["billing"]>("billing"),
     changePassphrase: () => Promise.reject(new Error("the fake transport does not model this")),
     deleteAccount: () => Promise.reject(new Error("the fake transport does not model this")),

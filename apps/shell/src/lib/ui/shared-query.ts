@@ -57,9 +57,17 @@ export interface SharedQuery<T> {
  */
 export function createSharedQuery<T>(
   read: () => Promise<T>,
-  opts: { readonly watch?: (query: SharedQuery<T>) => () => void } = {},
+  opts: {
+    readonly watch?: (query: SharedQuery<T>) => () => void;
+    /** Two reads that say the same: readers are not told of the second. */
+    readonly equals?: (a: T, b: T) => boolean;
+  } = {},
 ): SharedQuery<T> {
-  const [value, setValue] = createSignal<T | undefined>(undefined);
+  const same = opts.equals;
+  const [value, setValue] = createSignal<T | undefined>(
+    undefined,
+    same ? { equals: (a, b) => a === b || (a !== undefined && b !== undefined && same(a, b)) } : {},
+  );
   const [error, setError] = createSignal<unknown>(undefined);
   let held = false;
   // Bumped by a reset: a read sent before it lands nowhere.
