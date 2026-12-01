@@ -78,6 +78,16 @@ describe("LandingStory", () => {
     ).toBeInTheDocument();
   });
 
+  it("the hero says in one line why it was built", () => {
+    renderRouted(LandingStory, "/");
+    const hero = screen.getByRole("region", { name: /A vault for you/ });
+    expect(
+      within(hero).getByText(
+        "Built by a developer who wanted one memory for every AI tool, and a say in what each one sees.",
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("the step buttons move the stage's demo to that step", async () => {
     renderRouted(LandingStory, "/");
     const steps = screen.getByRole("group", { name: "Show a step in the demo" });

@@ -68,6 +68,13 @@ describe("public pages", () => {
     expect(screen.getByRole("group", { name: "Show a step in the demo" })).toBeInTheDocument();
   });
 
+  it("the landing's review step says what reviewing buys you", () => {
+    renderPage(Landing);
+    expect(screen.getByRole("region", { name: "Agents propose, you decide" })).toHaveTextContent(
+      /Accept it, edit it, or throw it away\. So your memory stays small enough to read and trust\.$/,
+    );
+  });
+
   it("the landing says plainly that we cannot read what notes say", () => {
     renderPage(Landing);
     expect(screen.getByText(/it cannot read what is in them/)).toBeInTheDocument();

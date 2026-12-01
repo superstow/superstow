@@ -138,6 +138,10 @@ function Hero() {
         One memory for all your AI tools. Your agents read only what you share, and ask before they
         write, unless you trust them to.
       </p>
+      <p class="font-sans text-ui leading-[1.5] text-fg-tertiary mt-4 mb-0 max-w-[34rem]">
+        Built by a developer who wanted one memory for every AI tool, and a say in what each one
+        sees.
+      </p>
       <div class="flex flex-wrap items-center gap-x-6 gap-y-3 mt-8 md:mt-10">
         <PrivateBetaLine />
         <span class="font-mono text-[11px] text-fg-tertiary">
