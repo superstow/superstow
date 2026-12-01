@@ -278,14 +278,15 @@ describe("HttpTransport", () => {
   it.each([
     ["a note sealed with no outline", null],
     ["a note an earlier version sealed with an outline", OUTLINE],
-  ])("opens %s and saves its text as one write, leaving its metadata as sealed", async (_, outline) => {
-    const note = await transport.notes.createNote({ body: "x", path: "inbox/draft" });
+  ])("opens %s, saves its text as one write, and seals no outline on a rename", async (_, outline) => {
+    const frontmatter = { status: "open" };
+    const note = await transport.notes.createNote({ body: "x", path: "inbox/draft", frontmatter });
     const row = server.notes.get(note.note_id);
     if (!row) throw new Error("the fake server lost the note");
     const key = await contentKeyFromServer();
     const encode = (v: unknown) => new TextEncoder().encode(JSON.stringify(v));
     if (outline) {
-      const record = { v: 1, path: "inbox/draft", frontmatter: {}, structure: outline };
+      const record = { v: 1, path: "inbox/draft", frontmatter, structure: outline };
       row.meta = encryptEnvelope(encode(record), key, adForNoteMeta(note.note_id));
     }
     const listed = (await transport.notes.list()).find((n) => n.note_id === note.note_id);
@@ -304,10 +305,17 @@ describe("HttpTransport", () => {
     expect(writes.map((c) => `${c.method} ${c.path}`)).toEqual([`PATCH /notes/${note.note_id}`]);
     expect(writes[0]?.body).not.toHaveProperty("meta");
     expect(row.meta).toBe(sealed);
-    // The bridge refuses a record without the key, so it is there, null or not.
-    const opened = decryptEnvelope(row.meta ?? "", key, adForNoteMeta(note.note_id));
-    expect(JSON.parse(new TextDecoder().decode(opened))).toHaveProperty("structure", outline);
+    const record = () =>
+      JSON.parse(
+        new TextDecoder().decode(decryptEnvelope(row.meta ?? "", key, adForNoteMeta(note.note_id))),
+      );
+    expect(record()).toHaveProperty("structure", outline);
     expect((await transport.notes.readBody(note.note_id, { fresh: true })).body).toBe("x edited");
+
+    // Its next seal drops an old outline, a copy of text that may since be gone,
+    // and keeps the key, which the bridge refuses a record without.
+    await transport.notes.updateMetadata(note.note_id, { path: "inbox/thought" });
+    expect(record()).toEqual({ v: 1, path: "inbox/thought", frontmatter, structure: null });
   });
 
   it("rejects a server that answers with a different note", async () => {

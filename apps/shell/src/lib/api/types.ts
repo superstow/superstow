@@ -148,9 +148,9 @@ export type FrontmatterChange = {
 
 /**
  * An outline of a note's sections that earlier versions of the app sealed into
- * its metadata on every save. Nothing reads it: the app no longer writes one,
- * and seals `null` for a note that has none. A note sealed with one keeps it,
- * unread, until something replaces its metadata record.
+ * its metadata on every save. Nothing reads it, and every seal of a note's
+ * metadata now writes `null`, so an old outline goes when the note's metadata
+ * is next sealed (a rename, a move, a frontmatter edit, a re-seal).
  */
 export type NoteStructure = Readonly<Record<string, unknown>>;
 

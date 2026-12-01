@@ -2497,6 +2497,7 @@ describe("the seal gate, on the fake server", () => {
                   path: "in/x",
                   frontmatter: {},
                   structure: { sections: [] },
+                  imported: true,
                 }),
               ),
               key,
@@ -2505,7 +2506,8 @@ describe("the seal gate, on the fake server", () => {
             key.fill(0);
           }),
           opts: { path: "moved/x" },
-          listed: { path: "moved/x", structure: { sections: [] } },
+          // Everything but an old outline, which no seal carries forward.
+          listed: { path: "moved/x", imported: true, structure: null },
         },
       ],
     ])("one proposal makes one note: a retry lands on %s", async (_when, c) => {
