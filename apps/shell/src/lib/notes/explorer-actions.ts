@@ -118,12 +118,37 @@ export function createExplorerActions(deps: ExplorerDeps) {
     moveFolderBookmarks,
   } = deps;
 
-  /** Duplicate a note in place: same frontmatter and body, new name. */
-  async function duplicateNote(noteId: string) {
-    setMutationError(null);
-    const note = notesById().get(noteId);
-    if (!note) return;
+  /** Say why a write is refused, and stop it: true when there is a reason. */
+  function refused(reason: string | null): boolean {
+    if (!reason) return false;
+    setMutationError(reason);
+    return true;
+  }
+
+  /**
+   * Run a write, saying what went wrong if it throws (the error's own words,
+   * or `fallback`). `undo` puts back what the explorer showed ahead of it.
+   */
+  async function attempt(fallback: string, write: () => Promise<void>, undo?: () => void) {
     try {
+      await write();
+    } catch (err) {
+      undo?.();
+      setMutationError(errorText(err, fallback));
+    }
+  }
+
+  /** A write that starts afresh: what was said about the last one goes first. */
+  function mutate(fallback: string, write: () => Promise<void>) {
+    setMutationError(null);
+    return attempt(fallback, write);
+  }
+
+  /** Duplicate a note in place: same frontmatter and body, new name. */
+  function duplicateNote(noteId: string) {
+    return mutate("Couldn't make a copy.", async () => {
+      const note = notesById().get(noteId);
+      if (!note) return;
       const snapshot = await transport.notes.readBody(noteId);
       const taken = new TakenPaths(liveNotes().map((n) => n.path));
       const created = await transport.notes.createNote({
@@ -133,24 +158,21 @@ export function createExplorerActions(deps: ExplorerDeps) {
       });
       refetchNotes();
       navigate(noteHref(created.note_id));
-    } catch (err) {
-      setMutationError(errorText(err, "Couldn't make a copy."));
-    }
+    });
   }
 
   /** Duplicate every note under a folder into a sibling copy of it. */
-  async function duplicateFolder(folderPath: string) {
-    setMutationError(null);
-    const under = liveNotes().filter((n) => isUnderPath(n.path, folderPath));
-    // A trashed folder still holds its name: restoring it would land on a copy.
-    const taken = new TakenPaths(
-      withAncestors([
-        ...folderMarkers().map((f) => f.folder_path),
-        ...liveNotes().flatMap((n) => (n.path ? [n.path] : [])),
-      ]),
-    );
-    const suffix = copyPath(folderPath, taken);
-    try {
+  function duplicateFolder(folderPath: string) {
+    return mutate("Couldn't copy the folder.", async () => {
+      const under = liveNotes().filter((n) => isUnderPath(n.path, folderPath));
+      // A trashed folder still holds its name: restoring it would land on a copy.
+      const taken = new TakenPaths(
+        withAncestors([
+          ...folderMarkers().map((f) => f.folder_path),
+          ...liveNotes().flatMap((n) => (n.path ? [n.path] : [])),
+        ]),
+      );
+      const suffix = copyPath(folderPath, taken);
       await transport.folders.dirs.create(suffix);
       for (const note of under) {
         if (note.path === null) continue;
@@ -163,45 +185,29 @@ export function createExplorerActions(deps: ExplorerDeps) {
       }
       refetchNotes();
       void refetchFolders();
-    } catch (err) {
-      setMutationError(errorText(err, "Couldn't copy the folder."));
-    }
+    });
   }
 
   async function createFolder(parentPath: string | null, raw: string) {
     const name = raw.trim();
     if (name.length === 0) return; // empty/cancelled name creates nothing
     const full = parentPath ? `${parentPath}/${name}` : name;
-    setMutationError(null);
-    const invalid = pathError(full);
-    if (invalid) {
-      setMutationError(invalid);
-      return;
-    }
-    try {
+    await mutate("Couldn't create folder.", async () => {
+      if (refused(pathError(full))) return;
       // Made by hand: where no rule covers it, it takes the default level. A
       // copy, or a folder made to move into, holds what is already there.
       await transport.folders.dirs.create(full, { stampDefault: true });
       void refetchFolders();
-    } catch (err) {
-      setMutationError(errorText(err, "Couldn't create folder."));
-    }
+    });
   }
 
   // Unfiled is not a folder, so naming it makes one: its notes are filed there.
   async function nameUnfiled(name: string) {
-    if (name === UNFILED) {
-      setMutationError(UNFILED_IS_TAKEN);
-      return;
-    }
-    const issue = pathError(name);
-    if (issue) {
-      setMutationError(issue);
-      return;
-    }
-    const taken = takenPathRefusal(fileUnfiledPaths(liveNotes(), name));
-    if (taken) {
-      setMutationError(taken);
+    if (
+      refused(name === UNFILED ? UNFILED_IS_TAKEN : null) ||
+      refused(pathError(name)) ||
+      refused(takenPathRefusal(fileUnfiledPaths(liveNotes(), name)))
+    ) {
       return;
     }
     const held = mayRead(resolveAccess(name, accessRules(), "folder"));
@@ -242,39 +248,26 @@ export function createExplorerActions(deps: ExplorerDeps) {
     return takenPathRefusal(folderMovePaths(liveNotes(), target.folderPath, next));
   }
 
-  async function runRename(target: MenuTarget, leaf: string) {
-    setMutationError(null);
-    try {
+  function runRename(target: MenuTarget, leaf: string) {
+    return mutate("Rename failed.", async () => {
       if (leaf.length === 0) return;
-      if (leaf.includes("/")) {
-        setMutationError(NAME_HAS_SEPARATOR);
-        return;
-      }
+      if (refused(leaf.includes("/") ? NAME_HAS_SEPARATOR : null)) return;
       if (target.kind === "folder") {
         if (target.folderPath === UNFILED) {
           await nameUnfiled(leaf);
           return;
         }
         const next = withLeaf(target.folderPath, leaf);
-        if (next === UNFILED) {
-          setMutationError(UNFILED_IS_TAKEN);
-          return;
-        }
+        if (refused(next === UNFILED ? UNFILED_IS_TAKEN : null)) return;
         await relocateFolder(target.folderPath, next, parentFolder(next));
         return;
       }
       const path = withLeaf(target.currentPath, leaf);
       if (path === target.currentPath) return;
-      const invalid = pathError(path);
-      if (invalid) {
-        setMutationError(invalid);
-        return;
-      }
+      if (refused(pathError(path))) return;
       await transport.notes.updateMetadata(target.noteId, { path });
       refetchNotes();
-    } catch (err) {
-      setMutationError(errorText(err, "Rename failed."));
-    }
+    });
   }
 
   /* ─── Drag-and-drop / paste-move (optimistic, flash-free) ─── */
@@ -294,15 +287,11 @@ export function createExplorerActions(deps: ExplorerDeps) {
     const move = planMove((rules) =>
       planNoteMoveRules(rules, store.allNotes(), noteId, note.path, next),
     );
-    if (move === undefined) return;
-    const invalid = pathError(next);
-    if (invalid) {
-      setMutationError(invalid);
-      return;
-    }
-    const taken = takenPathRefusal(new Map([[noteId, next]]));
-    if (taken) {
-      setMutationError(taken);
+    if (
+      move === undefined ||
+      refused(pathError(next)) ||
+      refused(takenPathRefusal(new Map([[noteId, next]])))
+    ) {
       return;
     }
     // The links the move would break are rewritten with it, here as in the write.
@@ -314,17 +303,20 @@ export function createExplorerActions(deps: ExplorerDeps) {
       loadedRules() === null ? null : move.rules,
     );
     revealFolder(targetFolder);
-    try {
-      await transport.notes.updateMetadata(noteId, { path: next });
-      // No refetchNotes on success: the overlay stays until a fresh list of
-      // what was written lands, which keeps the move flash-free.
-      reconcileNotes(overlaid);
-      announceMove(move.effect, next ?? noteDisplayName(note), targetFolder);
-    } catch (err) {
-      clearNoteOverlays(overlaid);
-      refetchNotes();
-      setMutationError(errorText(err, "Move failed."));
-    }
+    await attempt(
+      "Move failed.",
+      async () => {
+        await transport.notes.updateMetadata(noteId, { path: next });
+        // No refetchNotes on success: the overlay stays until a fresh list of
+        // what was written lands, which keeps the move flash-free.
+        reconcileNotes(overlaid);
+        announceMove(move.effect, next ?? noteDisplayName(note), targetFolder);
+      },
+      () => {
+        clearNoteOverlays(overlaid);
+        refetchNotes();
+      },
+    );
   }
 
   // The rules a move would leave, as the write plans them, and what it would do
@@ -366,12 +358,12 @@ export function createExplorerActions(deps: ExplorerDeps) {
   // (trash-delete would soft-cascade to the notes — wrong for a move). Guards
   // against dropping into the folder's own subtree.
   async function moveFolder(srcPath: string, targetFolder: string | null) {
-    if (targetFolder === UNFILED) {
-      setMutationError(`Only notes can go in "${UNFILED}".`);
-      return;
-    }
-    if (isInSubtree(srcPath, targetFolder)) {
-      setMutationError("Can't move a folder into its own subtree.");
+    if (
+      refused(targetFolder === UNFILED ? `Only notes can go in "${UNFILED}".` : null) ||
+      refused(
+        isInSubtree(srcPath, targetFolder) ? "Can't move a folder into its own subtree." : null,
+      )
+    ) {
       return;
     }
     const newFolderPath =
@@ -386,14 +378,10 @@ export function createExplorerActions(deps: ExplorerDeps) {
     targetFolder: string | null,
   ) {
     if (newFolderPath === srcPath) return; // no-op
-    const invalid = pathError(newFolderPath);
-    if (invalid) {
-      setMutationError(invalid);
-      return;
-    }
-    const taken = takenPathRefusal(folderMovePaths(liveNotes(), srcPath, newFolderPath));
-    if (taken) {
-      setMutationError(taken);
+    if (
+      refused(pathError(newFolderPath)) ||
+      refused(takenPathRefusal(folderMovePaths(liveNotes(), srcPath, newFolderPath)))
+    ) {
       return;
     }
     const move = planMove((rules) =>
@@ -420,23 +408,26 @@ export function createExplorerActions(deps: ExplorerDeps) {
     moveOpenFolders(srcPath, newFolderPath);
     revealFolder(targetFolder);
     moveFolderBookmarks(srcPath, newFolderPath);
-    try {
-      // Atomic on the server: one transaction moves the marker AND rewrites
-      // every descendant note path — no partial-move window. The optimistic
-      // overlays above keep the tree current until a fresh list of what was
-      // written replaces them; refetchFolders reflects the moved marker
-      // (flash-free via folderMarkers).
-      await transport.folders.dirs.move(srcPath, newFolderPath);
-      reconcileNotes(overlaid);
-      void refetchFolders();
-      announceMove(move.effect, newFolderPath, targetFolder);
-    } catch (err) {
-      clearNoteOverlays(overlaid);
-      moveOpenFolders(newFolderPath, srcPath);
-      moveFolderBookmarks(newFolderPath, srcPath);
-      void refetchFolders();
-      setMutationError(errorText(err, "Move failed."));
-    }
+    await attempt(
+      "Move failed.",
+      async () => {
+        // Atomic on the server: one transaction moves the marker AND rewrites
+        // every descendant note path — no partial-move window. The optimistic
+        // overlays above keep the tree current until a fresh list of what was
+        // written replaces them; refetchFolders reflects the moved marker
+        // (flash-free via folderMarkers).
+        await transport.folders.dirs.move(srcPath, newFolderPath);
+        reconcileNotes(overlaid);
+        void refetchFolders();
+        announceMove(move.effect, newFolderPath, targetFolder);
+      },
+      () => {
+        clearNoteOverlays(overlaid);
+        moveOpenFolders(newFolderPath, srcPath);
+        moveFolderBookmarks(newFolderPath, srcPath);
+        void refetchFolders();
+      },
+    );
   }
 
   // Resolve a drop event's source payload ("mvnote:<id>" / "mvfolder:<path>")
@@ -450,6 +441,17 @@ export function createExplorerActions(deps: ExplorerDeps) {
     }
   }
 
+  /** The move picker's move, making the folder first when it is a new one. */
+  function moveTo(source: Clipboard, targetFolder: string | null, createFirst?: string) {
+    return attempt("Move failed.", async () => {
+      if (createFirst !== undefined) {
+        await transport.folders.dirs.create(createFirst);
+        void refetchFolders();
+      }
+      await resolveAndMove(source, targetFolder);
+    });
+  }
+
   // Leaving the user on a note that no longer exists is a stale editor over a
   // deleted file: the body is still there to type into, and the next save
   // targets a note in the trash. The workspace home is the honest destination
@@ -459,20 +461,16 @@ export function createExplorerActions(deps: ExplorerDeps) {
     if (active && gone(active)) navigate(WORKSPACE_HOME);
   }
 
-  async function commitDelete(noteId: string) {
-    setMutationError(null);
-    try {
+  function commitDelete(noteId: string) {
+    return mutate("Delete failed.", async () => {
       await transport.notes.delete(noteId);
       refetchNotes();
       leaveIfViewing((active) => active === noteId);
-    } catch (err) {
-      setMutationError(errorText(err, "Delete failed."));
-    }
+    });
   }
 
-  async function commitDeleteFolder(folderPath: string) {
-    setMutationError(null);
-    try {
+  function commitDeleteFolder(folderPath: string) {
+    return mutate("Delete folder failed.", async () => {
       await transport.folders.dirs.delete(folderPath);
       // Read the open note's path BEFORE the refetch drops it from the store,
       // or there is nothing left to compare against the deleted folder.
@@ -484,20 +482,15 @@ export function createExplorerActions(deps: ExplorerDeps) {
       // Deleting a folder trashes the notes under it, so the open note can
       // disappear without ever being the delete's target.
       leaveIfViewing(() => isUnderPath(activePath, folderPath));
-    } catch (err) {
-      setMutationError(errorText(err, "Delete folder failed."));
-    }
+    });
   }
 
   /** Write a level, or clear the row's own rule with `null` so it inherits. */
-  async function writeAccess(key: string, kind: RuleKind, access: Access | null) {
-    setMutationError(null);
-    try {
+  function writeAccess(key: string, kind: RuleKind, access: Access | null) {
+    return mutate("Couldn't change what agents can do here.", async () => {
       await transport.folders.settings.set(key, access, kind);
       refreshFolderSettings();
-    } catch (err) {
-      setMutationError(errorText(err, "Couldn't change what agents can do here."));
-    }
+    });
   }
 
   // True when any ancestor folder of `path` currently has a trashed marker —
@@ -546,9 +539,8 @@ export function createExplorerActions(deps: ExplorerDeps) {
     for (const { path, effect } of narrowed) announceMove(effect, path, parentFolder(path));
   }
 
-  async function restoreTrashNote(noteId: string) {
-    setMutationError(null);
-    try {
+  function restoreTrashNote(noteId: string) {
+    return mutate("Restore failed.", async () => {
       // If the note's folder was trashed too (deleted as part of a folder
       // delete), restoring the note must NOT resurrect that folder — bring it
       // back to Unfiled, keeping its name. A note trashed on its own (folder
@@ -569,23 +561,18 @@ export function createExplorerActions(deps: ExplorerDeps) {
       }
       if (finalPath) await announceRestore(rulesBefore, finalPath);
       announceNarrowed(restored.narrowed);
-    } catch (err) {
-      setMutationError(errorText(err, "Restore failed."));
-    }
+    });
   }
 
-  async function restoreTrashFolder(folderPath: string) {
-    setMutationError(null);
-    try {
+  function restoreTrashFolder(folderPath: string) {
+    return mutate("Restore failed.", async () => {
       const rulesBefore = await transport.folders.settings.list();
       const restored = await transport.folders.dirs.restore(folderPath);
       refetchNotes();
       void refetchFolders();
       await announceRestore(rulesBefore, folderPath);
       announceNarrowed(restored.narrowed);
-    } catch (err) {
-      setMutationError(errorText(err, "Restore failed."));
-    }
+    });
   }
 
   // Delete bin rows for good: a folder takes the rows under it in one write,
@@ -622,6 +609,7 @@ export function createExplorerActions(deps: ExplorerDeps) {
     renameRefusal,
     runRename,
     resolveAndMove,
+    moveTo,
     commitDelete,
     commitDeleteFolder,
     writeAccess,

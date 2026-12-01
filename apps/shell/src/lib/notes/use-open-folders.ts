@@ -69,7 +69,6 @@ export function useOpenFolders(opts: {
 
   return {
     openFolders,
-    setOpenFolders,
     toggleFolder,
     openFolder,
     revealFolder,

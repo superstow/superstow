@@ -33,7 +33,7 @@ import {
   createExplorerActions,
   type MenuTarget,
 } from "@/lib/notes/explorer-actions";
-import { isInSubtree, isUnderPath, parentFolder, withAncestors } from "@/lib/notes/paths";
+import { isInSubtree, isUnderPath, parentFolder } from "@/lib/notes/paths";
 import { createNotesStore, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
 import {
   buildNoteTree,
@@ -47,7 +47,7 @@ import {
 import { useOpenFolders } from "@/lib/notes/use-open-folders";
 import { realtime } from "@/lib/realtime";
 import { noteHref, useActiveNoteId } from "@/lib/routes";
-import { applyExpandedFolders, type Bookmark } from "@/lib/theme";
+import type { Bookmark } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 import { heldLatest, loadedLatest } from "@/lib/ui/held-latest";
 import { BookmarksSection, useBookmarks } from "./BookmarksSection";
@@ -157,8 +157,10 @@ export function Sidebar(props: Props) {
   // Resolve leaves against the full live set; filtered leaves are always a
   // subset of it, so this is a safe superset for lookup.
   const notesById = createMemo(() => new Map(liveNotes().map((n) => [n.note_id, n])));
-  const { openFolders, setOpenFolders, toggleFolder, openFolder, revealFolder, moveOpenFolders } =
-    useOpenFolders({ activeNoteId, notesById });
+  const { openFolders, toggleFolder, openFolder, revealFolder, moveOpenFolders } = useOpenFolders({
+    activeNoteId,
+    notesById,
+  });
 
   /* ─── New note (⌘N) ─── */
 
@@ -199,12 +201,7 @@ export function Sidebar(props: Props) {
     }
     // A folder is a place, not a route: expand it and every ancestor so the
     // row it names is actually on screen.
-    setOpenFolders((prev) => {
-      const next = new Set<string>(prev);
-      for (const folder of withAncestors([bookmark.folderPath])) next.add(folder);
-      applyExpandedFolders(next);
-      return next;
-    });
+    revealFolder(bookmark.folderPath);
   }
 
   /** Every folder the vault has, for the move picker. */
@@ -324,8 +321,9 @@ export function Sidebar(props: Props) {
     renameRefusal,
     runRename,
     resolveAndMove,
+    moveTo,
     commitDelete,
-    commitDeleteFolder: deleteFolder,
+    commitDeleteFolder,
     writeAccess,
     restoreTrashNote,
     restoreTrashFolder,
@@ -392,11 +390,6 @@ export function Sidebar(props: Props) {
     setEditing(null);
     void runRename(target, raw.trim());
     return null;
-  }
-
-  function commitDeleteFolder(folderPath: string) {
-    setDeleteFolderPrompt(null);
-    return deleteFolder(folderPath);
   }
 
   // DnD payload read. jsdom doesn't provide a DataTransfer on synthetic
@@ -925,17 +918,9 @@ export function Sidebar(props: Props) {
             ? new Set<string>()
             : new Set(allFolderPaths().filter((f) => isInSubtree(subject.folderPath, f)));
 
-          const run = async (dest: string | null, createFirst?: string) => {
+          const run = (dest: string | null, createFirst?: string) => {
             setMoveTarget(null);
-            try {
-              if (createFirst !== undefined) {
-                await transport.folders.dirs.create(createFirst);
-                void refetchFolders();
-              }
-              await resolveAndMove(subject, dest);
-            } catch (err) {
-              setMutationError(errorText(err, "Move failed."));
-            }
+            return moveTo(subject, dest, createFirst);
           };
 
           return (
