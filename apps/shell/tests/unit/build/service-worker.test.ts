@@ -90,14 +90,22 @@ describe("stampServiceWorker", () => {
 });
 
 /** The shipped worker, run against a stand-in for its global scope. */
-async function loadWorker(windows: Array<{ url: string }> = []) {
+/** An open window: its address, whether it is the focused one, and whether
+ *  the app in it answers the worker (an older version does not). */
+type Window = { url: string; focused?: boolean; answers?: boolean };
+
+async function loadWorker(windows: Window[] = []) {
   const source = await readFile(join(__dirname, "../../../public/sw.js"), "utf8");
   const handlers = new Map<string, (event: unknown) => void>();
   const showNotification = vi.fn(async () => undefined);
   const opened = windows.map((w) => ({
     url: w.url,
+    focused: w.focused ?? false,
     focus: vi.fn(async () => undefined),
     navigate: vi.fn(async () => undefined),
+    postMessage: vi.fn((_message: unknown, ports: MessagePort[] = []) => {
+      if (w.answers) ports[0]?.postMessage("opened");
+    }),
   }));
   const scope = {
     location: new URL("https://superstow.test/"),
@@ -181,18 +189,64 @@ describe("the worker's notifications", () => {
     expect(worker.clients.openWindow).toHaveBeenCalledWith(`https://superstow.test${path}`);
   });
 
-  it("moves an open Superstow window to the page rather than opening another", async () => {
+  it("asks an open app to show the page, rather than load it and lock the app", async () => {
     const worker = await loadWorker([
-      { url: "https://elsewhere.example/" },
-      { url: "https://superstow.test/notes/n1" },
+      { url: "https://elsewhere.example/", focused: true },
+      { url: "https://superstow.test/notes/n1", answers: true },
     ]);
     await worker.dispatch("notificationclick", {
       notification: { close: vi.fn(), data: { kind: "landed" } },
     });
     const [other, app] = worker.opened;
     expect(app?.focus).toHaveBeenCalled();
-    expect(app?.navigate).toHaveBeenCalledWith("https://superstow.test/reviewing/history");
-    expect(other?.navigate).not.toHaveBeenCalled();
+    expect(app?.postMessage).toHaveBeenCalledWith(
+      { type: "superstow:open", path: "/reviewing/history" },
+      expect.anything(),
+    );
+    expect(app?.navigate).not.toHaveBeenCalled();
+    expect(other?.postMessage).not.toHaveBeenCalled();
     expect(worker.clients.openWindow).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      which: "the focused one",
+      windows: [
+        { url: "https://superstow.test/reviewing/history", answers: true },
+        { url: "https://superstow.test/notes/n1", focused: true, answers: true },
+      ],
+      asked: 1,
+    },
+    {
+      which: "one already on the page, when none is focused",
+      windows: [
+        { url: "https://superstow.test/notes/n1", answers: true },
+        { url: "https://superstow.test/reviewing/history", answers: true },
+      ],
+      asked: 1,
+    },
+  ])("of several open apps, asks $which", async ({ windows, asked }) => {
+    const worker = await loadWorker(windows);
+    await worker.dispatch("notificationclick", {
+      notification: { close: vi.fn(), data: { kind: "landed" } },
+    });
+    const calls = worker.opened.map((w) => w.postMessage.mock.calls.length);
+    expect(calls.findIndex((n) => n > 0)).toBe(asked);
+    expect(calls.filter((n) => n > 0)).toHaveLength(1);
+  });
+
+  it("loads the page in an open app that does not answer, an older version", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const worker = await loadWorker([{ url: "https://superstow.test/notes/n1" }]);
+      const done = worker.dispatch("notificationclick", {
+        notification: { close: vi.fn(), data: { kind: "waiting" } },
+      });
+      await vi.advanceTimersByTimeAsync(5000);
+      await done;
+      expect(worker.opened[0]?.navigate).toHaveBeenCalledWith("https://superstow.test/reviewing");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

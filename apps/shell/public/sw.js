@@ -122,13 +122,39 @@ self.addEventListener("push", (event) => {
   event.waitUntil(self.registration.showNotification(push.title, options));
 });
 
-/** Focus an open Superstow window on `path`, or open one there. */
+/** How long an open app has to answer before the worker loads the page in it. */
+const ANSWER_WAIT_MS = 1500;
+
+/** Ask an open app to show `path` itself: a page load would drop the key,
+ *  which lives only in memory, and lock it. Resolves to whether it answered. */
+function askToOpen(client, path) {
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    const timer = setTimeout(() => resolve(false), ANSWER_WAIT_MS);
+    channel.port1.onmessage = () => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    client.postMessage({ type: "superstow:open", path }, [channel.port2]);
+  });
+}
+
+/** Show `path` in an open Superstow window (the focused one, else one already
+ *  on that page, else any), or open one there. */
 async function openApp(path) {
   const url = new URL(path, self.location.origin).href;
-  const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-  const open = windows.find((client) => new URL(client.url).origin === self.location.origin);
+  const target = new URL(url).pathname;
+  const windows = (
+    await self.clients.matchAll({ type: "window", includeUncontrolled: true })
+  ).filter((client) => new URL(client.url).origin === self.location.origin);
+  const open =
+    windows.find((client) => client.focused) ||
+    windows.find((client) => new URL(client.url).pathname === target) ||
+    windows[0];
   if (open) {
     await open.focus();
+    if (await askToOpen(open, path)) return;
+    // An older version that does not answer: load the page there.
     try {
       await open.navigate(url);
       return;
