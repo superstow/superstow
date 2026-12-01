@@ -1,5 +1,6 @@
 import { createEffect, createSignal, createUniqueId, type JSX, onCleanup, Show } from "solid-js";
 import { isDialogOpen } from "@/lib/keyboard/registry";
+import { iconButton } from "./icon-button";
 
 type InfoTipProps = {
   /** The button's accessible name and the explanation's, e.g. "About frontmatter". */
@@ -73,7 +74,7 @@ export function InfoTip(props: InfoTipProps) {
       <button
         ref={button}
         type="button"
-        class="inline-flex p-[5px] -my-px rounded-sm bg-transparent border-none text-fg-tertiary cursor-pointer transition-colors duration-fast ease-superstow hover:text-fg aria-expanded:text-fg-secondary focus-ring"
+        class={`-my-px ${iconButton({ size: "xs", tone: "quiet" })}`}
         aria-label={props.label}
         aria-expanded={open()}
         aria-controls={panelId}
