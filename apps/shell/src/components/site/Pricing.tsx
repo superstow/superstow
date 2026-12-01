@@ -73,7 +73,7 @@ const ROWS: ReadonlyArray<Row> = [
   },
   {
     label: "Connected agents (bridges)",
-    free: String(PLANS.free.bridges),
+    free: `${PLANS.free.bridges} computer, all its apps`,
     paid: "No limit",
     self: "No limit",
   },
@@ -119,7 +119,7 @@ const FAQ: ReadonlyArray<{ readonly q: string; readonly a: () => JSX.Element }> 
   {
     q: "Do I need to pay to use agents?",
     a: () =>
-      `No. On the free plan an agent reads what you share and proposes changes for you to review, through one connected bridge. Paid time lets you mark folders trusted, so an agent's writes land straight away, and connects every agent you use.${SELF ? " A self-hosted copy does both, free." : ""}`,
+      `No. On the free plan an agent reads what you share and proposes changes for you to review, through one connected bridge, which every app on one computer can use. Paid time lets you mark folders trusted, so an agent's writes land straight away, and connects agents on every computer you use.${SELF ? " A self-hosted copy does both, free." : ""}`,
   },
 ];
 
@@ -146,7 +146,7 @@ export function Pricing() {
       <Section
         eyebrow="Pricing"
         title="Free to use. Pay for room and for trusted agents, never for privacy."
-        lead={`${SELF ? "Self-hosting is free and has every feature, with no limits. On the hosted service, both" : "Both"} plans are the same app with the same encryption; paid time buys more room, every agent you use, and trusted folders.`}
+        lead={`${SELF ? "Self-hosting is free and has every feature, with no limits. On the hosted service, both" : "Both"} plans are the same app with the same encryption; paid time buys more room, agents on every computer you use, and trusted folders.`}
       >
         <div class="overflow-x-auto">
           <table class="w-full border-collapse font-sans text-ui">

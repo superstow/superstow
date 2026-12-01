@@ -192,7 +192,8 @@ impl Engine {
         if let Some(limit) = plan.bridge_limit {
             if billing::active_bridges(&mut **tx, account_id).await? >= limit {
                 return Err(EngineError::quota_exceeded(
-                    "the free plan connects one bridge: disconnect it, or add time for more",
+                    "the free plan connects one bridge, which every app on one computer shares: \
+                     disconnect it, or add time for more",
                 ));
             }
         }

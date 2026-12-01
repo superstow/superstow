@@ -64,6 +64,22 @@ describe("public pages", () => {
     expect(screen.getByText(/no auto-renew/)).toBeInTheDocument();
   });
 
+  it("pricing says the free plan's one bridge serves every app on one computer", () => {
+    renderPage(Pricing);
+    const bridges = screen
+      .getByRole("rowheader", { name: "Connected agents (bridges)" })
+      .closest("tr");
+    const [free, paid] = within(bridges as HTMLElement).getAllByRole("cell");
+    expect(free).toHaveTextContent(/^1 computer, all its apps$/);
+    expect(paid).toHaveTextContent(/^No limit$/);
+    expect(
+      screen.getByText(/through one connected bridge, which every app on one computer can use\./),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/connects agents on every computer you use/)).toBeInTheDocument();
+    renderPage(Terms);
+    expect(screen.getByText(/adds more room and agents on more\s+computers/)).toBeInTheDocument();
+  });
+
   it("pricing states the three access levels, and that trusted needs paid time", () => {
     renderPage(Pricing);
     for (const name of ["Private", "Shared", "Trusted"]) {

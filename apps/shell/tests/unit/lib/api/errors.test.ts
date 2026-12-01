@@ -51,6 +51,8 @@ describe("errorText", () => {
     expect(errorText(full, "Couldn't approve the bridge.", BRIDGE_LIMIT_MESSAGE)).toBe(
       BRIDGE_LIMIT_MESSAGE,
     );
+    // One bridge is one computer, not one app: every app there shares it.
+    expect(BRIDGE_LIMIT_MESSAGE).toMatch(/one bridge, which every app on one computer shares/);
   });
 });
 
