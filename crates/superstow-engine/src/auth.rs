@@ -52,9 +52,13 @@ const MAX_ARGON2_P: u32 = 16;
 const MIN_SALT_B64_LEN: usize = 22;
 const MAX_SALT_B64_LEN: usize = 24;
 
-/// How long a device cookie lasts, and how long an unused device is kept: the
-/// longest a browser keeps a cookie.
+/// How long a device cookie lasts from when it was last set, and how long an
+/// unused device is kept: the longest a browser keeps a cookie.
 pub const DEVICE_LIFETIME_DAYS: i64 = 400;
+/// The least time between two renewals of a device cookie, each a database
+/// write and a `Set-Cookie`, so a browser that signs in often renews it once a
+/// day rather than on every sign-in.
+const DEVICE_RENEW_INTERVAL: time::Duration = time::Duration::days(1);
 /// The most devices an account remembers; the least recently used go first.
 const MAX_DEVICES_PER_ACCOUNT: u32 = 20;
 /// The longest device cookie looked up. Ours are much shorter.
@@ -407,29 +411,32 @@ impl Engine {
 
     /// Remember this browser as one that signed in to `account_id`, after a
     /// right passphrase (or a signup). `presented` is the device cookie the
-    /// request carried. Returns a new cookie to set when it carried none
-    /// usable; the same cookie serves every account signed in from it.
+    /// request carried. Returns the cookie to set: a new one when it carried
+    /// none usable, or the same one again, for its full lifetime, when this
+    /// account last recorded it a day or more ago. The same cookie serves every
+    /// account signed in from it.
     pub async fn remember_device(
         &self,
         account_id: &str,
         presented: Option<&str>,
     ) -> EngineResult<Option<String>> {
-        let (cookie, minted) =
-            match presented.filter(|c| !c.is_empty() && c.len() <= MAX_DEVICE_COOKIE_LEN) {
-                Some(c) => (c.to_string(), false),
-                None => (format!("dev_{}", superstow_core::random_secret()), true),
-            };
+        let cookie = match presented.filter(|c| !c.is_empty() && c.len() <= MAX_DEVICE_COOKIE_LEN) {
+            Some(c) => c.to_string(),
+            None => format!("dev_{}", superstow_core::random_secret()),
+        };
+        let now = OffsetDateTime::now_utc();
         let mut tx = self.begin().await?;
-        devices::remember(
+        let recorded = devices::remember(
             &mut tx,
             &device_hash(account_id, &cookie),
             account_id,
-            &crate::now_iso(),
+            &crate::iso(now),
+            &crate::iso(now - DEVICE_RENEW_INTERVAL),
             MAX_DEVICES_PER_ACCOUNT,
         )
         .await?;
         tx.commit().await.map_err(DbError::from)?;
-        Ok(minted.then_some(cookie))
+        Ok(recorded.then_some(cookie))
     }
 
     /// Maintenance: drop failure rows that have left the lockout window (the
@@ -857,11 +864,13 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        // The browser keeps its cookie: the second account renews it, never
+        // swaps it for a new one.
         assert_eq!(
             e.remember_device(&b.account_id, Some(&device))
                 .await
                 .unwrap(),
-            None
+            Some(device.clone())
         );
         let distinct: i64 =
             sqlx::query_scalar("SELECT COUNT(DISTINCT device_hash) FROM known_devices")
@@ -920,6 +929,49 @@ mod tests {
         )
         .await
         .expect("the account's own budget is untouched");
+    }
+
+    /// A device cookie in use is renewed at most once a day: one recorded a
+    /// day ago is given again, and one recorded in the future (the clock was
+    /// set back) is renewed rather than left until the clock catches up.
+    #[tokio::test]
+    async fn a_device_cookie_in_use_is_renewed_once_a_day() {
+        let e = engine().await;
+        let (acct, _, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        let device = e
+            .remember_device(&acct.account_id, None)
+            .await
+            .unwrap()
+            .unwrap();
+        let recorded_at = |at: OffsetDateTime| {
+            let e = &e;
+            async move {
+                sqlx::query("UPDATE known_devices SET last_used_at = ?")
+                    .bind(crate::iso(at))
+                    .execute(&e.db)
+                    .await
+                    .unwrap();
+            }
+        };
+        let renew = || e.remember_device(&acct.account_id, Some(&device));
+        let now = OffsetDateTime::now_utc();
+
+        recorded_at(now - time::Duration::hours(23)).await;
+        assert_eq!(renew().await.unwrap(), None, "within the day");
+        recorded_at(now - time::Duration::hours(25)).await;
+        assert_eq!(renew().await.unwrap(), Some(device.clone()), "a day ago");
+        assert_eq!(renew().await.unwrap(), None, "just renewed");
+        recorded_at(now + time::Duration::days(3)).await;
+        assert_eq!(
+            renew().await.unwrap(),
+            Some(device.clone()),
+            "in the future"
+        );
+        assert_eq!(
+            renew().await.unwrap(),
+            None,
+            "renewed after the clock went back"
+        );
     }
 
     /// An account remembers its newest devices only, and devices unused for a

@@ -37,8 +37,9 @@ fn cleared_session_cookie() -> String {
     format!("{}; Max-Age=0", session_cookie(""))
 }
 
-/// Build the Set-Cookie value for a new device cookie. `__Host-` keeps a
-/// sibling subdomain from setting it; it lasts as long as a browser keeps one.
+/// Build the Set-Cookie value for a device cookie, new or renewed. `__Host-`
+/// keeps a sibling subdomain from setting it; it lasts as long as a browser
+/// keeps one.
 fn device_cookie(device: &str) -> String {
     let max_age = superstow_engine::DEVICE_LIFETIME_DAYS * 24 * 60 * 60;
     format!(
@@ -48,9 +49,10 @@ fn device_cookie(device: &str) -> String {
 }
 
 /// The cookies a right sign-in sets: the session, and a device cookie when the
-/// request carried none the server could use. Remembering the device is best
-/// effort: the session is already made, and without it the device only shares
-/// the account's guess budget next time.
+/// request carried none the server could use, or carried one last renewed a
+/// day or more ago (so a browser in use is never forgotten). Remembering the
+/// device is best effort: the session is already made, and without it the
+/// device only shares the account's guess budget next time.
 async fn signed_in(
     state: &AppState,
     headers: &HeaderMap,

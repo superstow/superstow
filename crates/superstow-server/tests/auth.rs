@@ -499,6 +499,85 @@ async fn a_right_sign_in_gives_a_new_device_its_cookie() {
     }
 }
 
+/// The full `Set-Cookie` value a response gives the device cookie, if any.
+fn device_set_cookie(response: &axum::response::Response) -> Option<String> {
+    response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|v| v.starts_with("__Host-superstow_device="))
+        .map(String::from)
+}
+
+/// A device that keeps signing in keeps its cookie: once its last renewal is
+/// a day old, a right sign-in sets the same cookie again with the full
+/// lifetime and the same flags, and the next sign-in that day sets nothing.
+#[tokio::test]
+async fn a_right_sign_in_renews_a_device_cookie_set_a_day_ago() {
+    let (app, db) = test_app_and_db().await;
+    let signup = app
+        .clone()
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/auth/signup",
+            Auth::None,
+            Some(signup_body(FAKE_HASH)),
+        ))
+        .await
+        .unwrap();
+    let minted = device_set_cookie(&signup).expect("signup gives the device a cookie");
+    let device = device_cookie(&signup).unwrap();
+    let account_id = read_json(signup.into_body()).await["account"]["account_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let login = |hash: &str| {
+        let body = json!({"account_id": account_id, "passphrase_hash": hash});
+        let req = request(Method::POST, "/api/v1/auth/login", Auth::None, Some(body));
+        with_device_cookie(req, &device)
+    };
+    let age_device = |days: i64| {
+        let at = (OffsetDateTime::now_utc() - Duration::days(days))
+            .format(&Rfc3339)
+            .unwrap();
+        let db = db.clone();
+        async move {
+            sqlx::query("UPDATE known_devices SET last_used_at = ?")
+                .bind(at)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+    };
+
+    // Set within the day: nothing to renew.
+    let r = app.clone().oneshot(login(FAKE_HASH)).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(device_set_cookie(&r), None, "renewed at most once a day");
+
+    // A wrong passphrase renews nothing, however old the cookie.
+    age_device(2).await;
+    let r = app.clone().oneshot(login(FAKE_HASH_ALT)).await.unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(device_set_cookie(&r), None);
+
+    // A day old: the same cookie, the full lifetime and the same flags.
+    let r = app.clone().oneshot(login(FAKE_HASH)).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let renewed = device_set_cookie(&r).expect("a day-old cookie is renewed");
+    assert_eq!(renewed, minted);
+    assert!(
+        renewed.ends_with(&format!("; Max-Age={}", 400 * 24 * 60 * 60)),
+        "{renewed}"
+    );
+
+    // Renewed: the next sign-in that day sets nothing again.
+    let r = app.clone().oneshot(login(FAKE_HASH)).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(device_set_cookie(&r), None);
+}
+
 /// Behind the proxy every connection is from loopback, so the per-IP limits
 /// must key on the address the proxy forwards, or one person's flood would
 /// lock out everyone.
