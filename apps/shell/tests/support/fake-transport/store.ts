@@ -28,6 +28,17 @@ export type FakeNote = {
   body: string;
   snapshot_id: string;
   op_count: number;
+  /** The bodies the head replaced, oldest first: what History lists below it.
+   *  Every write adds one; a test may seed them with its own times. */
+  versions?: FakeVersion[];
+};
+
+/** An earlier version of a note's body. */
+export type FakeVersion = {
+  snapshot_id: string;
+  body: string;
+  created_at: string;
+  author?: import("@/lib/api/types").AgentProvenance;
 };
 
 export type FakeProposal = {
@@ -115,6 +126,9 @@ export type Store = {
       updatedAt: number;
     }
   >;
+  /** Whose plan rule keeps notes' history, as History says; null where
+   *  nothing is removed (a server without plans). */
+  historyKept: import("@/lib/transport/types").NoteHistoryPage["kept"];
   /** Monotonic id source, reset on seed so fixtures are stable within a file. */
   nextId: number;
 };
@@ -136,6 +150,7 @@ function freshStore(): Store {
     pairings: new Map(),
     sessions: new Map(),
     drafts: new Map(),
+    historyKept: null,
     nextId: 1,
   };
 }
