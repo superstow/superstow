@@ -250,8 +250,9 @@ impl Engine {
         Ok(true)
     }
 
-    /// A full refund takes the order's months back off the paid time (never
-    /// before now). Once per order. Returns whether this call applied it.
+    /// A full refund takes the order's months back off the paid time, which
+    /// may leave it ended in the past. Once per order. Returns whether this
+    /// call applied it.
     ///
     /// A refund can arrive before its payment (deliveries are not ordered).
     /// Then it is recorded as a refunded order, so the payment that follows
@@ -293,13 +294,12 @@ impl Engine {
             .as_deref()
             .and_then(parse)
         {
+            // Kept even when it falls in the past: the account reads as unpaid
+            // from it, and the history grace period runs from it. Clearing it
+            // would read as never paid, and lose the grace.
             let back = add_months(current, -payment.months);
-            let until = if back > now_dt {
-                Some(crate::iso(back))
-            } else {
-                None
-            };
-            billing::set_paid_through(&mut *tx, &payment.account_id, until.as_deref()).await?;
+            billing::set_paid_through(&mut *tx, &payment.account_id, Some(&crate::iso(back)))
+                .await?;
         }
         tx.commit().await.map_err(DbError::from)?;
         Ok(true)
@@ -733,6 +733,42 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(engine.prune_free_history(30, 90).await.unwrap(), 1);
+    }
+
+    /// A refund that takes the paid time back into the past leaves that past
+    /// date, not "never paid": the grace period runs from it, and the history
+    /// stays.
+    #[tokio::test]
+    async fn a_refund_into_the_past_keeps_the_grace_period() {
+        let engine = usage_fixture().await;
+        create(&engine, "n1", Some(10), 0).await.unwrap();
+        ancient_version(&engine, "n1-ancient").await;
+        assert!(engine
+            .record_paid_order(PaidOrder {
+                provider: "dodo",
+                order_id: "ord_grace".into(),
+                account_id: USAGE_ACCOUNT.into(),
+                months: 1,
+                amount_cents: 500,
+                currency: "USD".into(),
+            })
+            .await
+            .unwrap());
+        assert!(engine
+            .record_refund(RefundedOrder {
+                provider: "dodo",
+                order_id: "ord_grace".into(),
+                account_id: None,
+                months: None,
+            })
+            .await
+            .unwrap());
+
+        let plan = engine.plan(USAGE_ACCOUNT).await.unwrap();
+        assert!(!plan.paid);
+        let until = plan.paid_through.as_deref().and_then(parse).unwrap();
+        assert!(until <= OffsetDateTime::now_utc());
+        assert_eq!(engine.prune_free_history(30, 90).await.unwrap(), 0);
     }
 
     #[tokio::test]
