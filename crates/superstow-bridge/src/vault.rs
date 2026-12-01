@@ -1870,6 +1870,14 @@ pub(crate) mod tests {
                 json!({ "v": 1, "path": null, "frontmatter": { "t": 1 },
                                    "structure": { "headings": [] } })
             ),
+            // An outline of the note's sections, as earlier browser versions
+            // sealed on every save: read past, never required to be null.
+            row(
+                "n_outline",
+                json!({ "v": 1, "path": "h", "frontmatter": {},
+                        "structure": { "sections": [{ "id": "s1", "heading": "Plan",
+                            "paragraphs": [{ "id": "p1", "content_hash": "text" }] }] } })
+            ),
             // The browser marks an imported note inside its sealed metadata; an
             // extra field is read past, not refused.
             row(
@@ -1917,7 +1925,7 @@ pub(crate) mod tests {
             .map(|n| n.note_id.clone())
             .collect();
         listed.sort();
-        assert_eq!(listed, ["n_imported", "n_ok", "n_shape"]);
+        assert_eq!(listed, ["n_imported", "n_ok", "n_outline", "n_shape"]);
     }
 
     /// A name with link syntax could never be linked to: refused before
