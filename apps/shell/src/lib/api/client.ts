@@ -33,6 +33,8 @@ import type {
   ProposalAcceptRequest,
   ProposalRejectRequest,
   ProposalUndoRequest,
+  PushStatus,
+  PushSubscriptionRequest,
   Session,
   VaultDoc,
 } from "./types";
@@ -178,9 +180,11 @@ export function createApiClient() {
         throw new ApiErrorResponse(res.status, payload);
       }
 
+      // A success with no body (204, or a 202 that only says it was taken)
+      // resolves with nothing rather than failing to parse.
       if (res.status === 204) return undefined as T;
-      if (whileArriving && res.body) return JSON.parse(await readText(res.body, arm)) as T;
-      return (await res.json()) as T;
+      const text = whileArriving && res.body ? await readText(res.body, arm) : await res.text();
+      return (text.trim() === "" ? undefined : JSON.parse(text)) as T;
     } catch (err) {
       // The caller's own abort is not a timeout: it says so as itself.
       if (signal?.aborted && !(err instanceof ApiErrorResponse)) throw abortError(signal);
@@ -269,6 +273,14 @@ export function createApiClient() {
       /** Note changes and document writes, all or nothing (409 if any is stale). */
       batch: (body: BatchRequest) =>
         request<BatchResponse>("POST", "/notes/batch", body, LOCKED_WRITE_TIMEOUT_MS),
+    },
+
+    push: {
+      status: () => request<PushStatus>("GET", "/push"),
+      save: (body: PushSubscriptionRequest) =>
+        request<PushStatus>("PUT", "/push/subscription", body),
+      remove: () => request<void>("DELETE", "/push/subscription"),
+      test: () => request<void>("POST", "/push/test"),
     },
 
     billing: {

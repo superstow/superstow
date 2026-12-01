@@ -61,6 +61,17 @@ export function Privacy() {
             attempts. Lawful basis: the contract, and our legitimate interest in a secure service.
           </li>
           <li>
+            <strong>Notifications</strong>, if you turn them on for a device: the address your
+            browser's push service gave for that device, the keys a notification is encrypted to,
+            and your two choices of what to be told about. Each is tied to that device's signed-in
+            session and deleted with it: when the device signs out, is signed out from elsewhere or
+            its session expires, and when you delete your account. It is also deleted when you turn
+            notifications off, when the same browser turns them on under another session or account,
+            when the push service says the address is gone, and after five attempts in a row to send
+            to it fail. While the app is open, whether it is in front of you is held in memory only,
+            so that device is not sent what it already shows. Lawful basis: the contract.
+          </li>
+          <li>
             <strong>Server logs</strong> with IP addresses, kept for at most 30 days to keep the
             service running and stop abuse. Lawful basis: our legitimate interest in a secure
             service.
@@ -94,6 +105,16 @@ export function Privacy() {
             name, email, phone number if given, and billing address, and the name on the card and
             the card's brand, type, last four digits, expiry and issuing country; we do not store
             any of it. We never receive full card details.
+          </li>
+          <li>
+            <strong>Your browser's push service</strong> (Google, Mozilla, Apple or Microsoft,
+            depending on your browser), if you turn on notifications. It carries each notification
+            to your device under its own privacy policy. It sees when each one is sent and how
+            often, how urgent the server marks it and how long it may hold it for your device, and
+            an opaque tag, made from the agent's bridge but not showing its name, that lets a newer
+            notification replace an older one. Every notification is padded to the same size and
+            encrypted for your device, so the push service cannot read it: not the bridge's name,
+            and never anything from a note.
           </li>
         </ul>
         <p>We do not sell or share your data with anyone else.</p>

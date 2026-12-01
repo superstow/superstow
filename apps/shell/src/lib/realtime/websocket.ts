@@ -22,6 +22,11 @@
  * committed in between comes twice, replayed and then live. The second copy
  * is dropped: a subscriber that counts events would otherwise count it twice.
  *
+ * After the hello, and whenever the page is shown or hidden, the connection
+ * says whether the page is visible, naming the device by its push endpoint if
+ * notifications are on here. The server sends no push notification to a
+ * device whose app is open in front of the person: the notices say it.
+ *
  * Authenticates with the session cookie
  * the server sets at login: a browser WebSocket cannot carry an Authorization
  * header.
@@ -29,6 +34,7 @@
 
 import type { WsEvent } from "@/lib/api/types";
 import { clientIdStore } from "@/lib/client-id";
+import { pushEndpoint } from "@/lib/push/endpoint";
 import type { Delivery, RealtimeBackend, WsEventHandler } from "./types";
 
 const KNOWN_TYPES = new Set<string>([
@@ -110,6 +116,23 @@ export function vaultChangesHeard(): number | null {
   return live && helloClientId === clientIdStore.get() ? changes : null;
 }
 
+/** Tell the server whether this page is in front of the person, and which
+ *  device it is by its push endpoint, if notifications are on here. Sent only
+ *  while `socket` is still the connection. */
+function sendPresence(socket: WebSocket): void {
+  void pushEndpoint().then((endpoint) => {
+    if (ws !== socket || !live) return;
+    // Read now, not when asked: lookups can finish out of order, and the
+    // last frame must say how the page is.
+    const visible = typeof document === "undefined" || document.visibilityState === "visible";
+    socket.send(JSON.stringify({ type: "presence", visible, ...(endpoint ? { endpoint } : {}) }));
+  });
+}
+
+function onVisibilityChange(): void {
+  if (ws && live) sendPresence(ws);
+}
+
 function scheduleReconnect(): void {
   const base = Math.min(BASE_DELAY * 2 ** retryCount, MAX_DELAY);
   const jitter = base * 0.2 * (Math.random() * 2 - 1);
@@ -135,6 +158,7 @@ function connect(): void {
     socket.send(
       JSON.stringify({ type: "hello", since_event_id: lastEventId, client_id: helloClientId }),
     );
+    sendPresence(socket);
     changes++;
     live = true;
   });
@@ -200,12 +224,18 @@ export const wsBackend: RealtimeBackend = (handler) => {
   // Guard: `location` is unavailable in non-browser environments.
   if (typeof location === "undefined") return () => {};
 
+  if (handlers.size === 0 && typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onVisibilityChange);
+  }
   handlers.add(handler);
   if (ws === null && retryTimer === null) connect();
 
   return () => {
     handlers.delete(handler);
     if (handlers.size > 0) return;
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    }
     if (retryTimer !== null) {
       clearTimeout(retryTimer);
       retryTimer = null;

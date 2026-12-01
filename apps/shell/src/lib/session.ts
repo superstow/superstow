@@ -19,6 +19,7 @@ import { discardImport, stopImportForLock } from "./notes/import-run";
 import { resetNotesStore } from "./notes/store";
 import { claimUnsavedEdits, forgetUnsavedEdits } from "./notes/unsaved-edits";
 import { pendingProposals } from "./proposals/store";
+import { turnOffPush } from "./push/push";
 import { holdSignedIn, releaseSignedIn } from "./session/signed-in-tabs";
 import * as sessionStore from "./session/store";
 import { forgetVaultPrefs } from "./theme";
@@ -80,6 +81,9 @@ export function beginSession(bearer: string, accountId: string): void {
  * expires on its own schedule.
  */
 export async function signOutOfServer(): Promise<void> {
+  // First, while the session can still remove its subscription: the next
+  // person to sign in on this browser starts with notifications off.
+  await turnOffPush();
   try {
     await transport.auth.signOut();
   } catch {

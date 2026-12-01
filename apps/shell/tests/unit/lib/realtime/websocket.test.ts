@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WsEvent } from "@/lib/api/types";
 import { clientIdStore } from "@/lib/client-id";
 import { vaultChangesHeard, wsBackend } from "@/lib/realtime/websocket";
+import { installPushBrowser, removePushBrowser, SERVER_KEY } from "../../../support/push-browser";
 
 class FakeSocket {
   static all: FakeSocket[] = [];
@@ -252,5 +253,83 @@ describe("vault changes heard", () => {
     subscribe();
     clientIdStore.reset();
     expect(vaultChangesHeard()).toBeNull();
+  });
+});
+
+describe("presence", () => {
+  /** The presence frames this connection has sent. */
+  const presence = () =>
+    latest()
+      .sent.map((s) => JSON.parse(s) as { type: string; visible?: boolean; endpoint?: string })
+      .filter((f) => f.type === "presence");
+
+  function setVisibility(state: "visible" | "hidden") {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: state });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }
+
+  /** Let the frames waiting on the push subscription go. */
+  const settle = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  };
+
+  afterEach(() => {
+    Reflect.deleteProperty(document, "visibilityState");
+    removePushBrowser();
+  });
+
+  it("says whether the page is visible after the hello and on every change, until it closes", async () => {
+    setVisibility("visible");
+    subscribe();
+    await settle();
+    expect(presence().map((f) => f.visible)).toEqual([true]);
+
+    setVisibility("hidden");
+    await settle();
+    setVisibility("visible");
+    await settle();
+    expect(presence().map((f) => f.visible)).toEqual([true, false, true]);
+
+    const socket = latest();
+    unsubscribe?.();
+    unsubscribe = null;
+    setVisibility("hidden");
+    await settle();
+    expect(socket.sent.filter((s) => s.includes("presence"))).toHaveLength(3);
+  });
+
+  it("reports the page as it is when a frame goes, whatever order lookups finish in", async () => {
+    // Each lookup of the push subscription is answered when the test says.
+    const lookups: Array<() => void> = [];
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: {
+        getRegistration: () => new Promise((resolve) => lookups.push(() => resolve(undefined))),
+      },
+    });
+    setVisibility("visible");
+    subscribe();
+    lookups.shift()?.();
+    await settle();
+
+    setVisibility("hidden");
+    setVisibility("visible");
+    setVisibility("hidden");
+    const [hidden, visible, hiddenAgain] = lookups.splice(0);
+    hidden?.();
+    hiddenAgain?.();
+    await settle();
+    visible?.();
+    await settle();
+    expect(presence().at(-1)?.visible).toBe(false);
+  });
+
+  it("names this device by its push endpoint when notifications are on here", async () => {
+    const browser = installPushBrowser({ permission: "granted" });
+    const held = browser.hold(SERVER_KEY);
+    setVisibility("visible");
+    subscribe();
+    await settle();
+    expect(presence()).toEqual([{ type: "presence", visible: true, endpoint: held.endpoint }]);
   });
 });

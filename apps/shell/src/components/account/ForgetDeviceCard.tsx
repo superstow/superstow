@@ -1,6 +1,7 @@
 import { createSignal, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { flushOpenEditors } from "@/lib/notes/unsaved-edits";
+import { turnOffPush } from "@/lib/push/push";
 import { useSessionNav } from "@/lib/session-nav";
 import { transport } from "@/lib/transport";
 import { SettingMessage, SettingsCard } from "./SettingsCard";
@@ -23,6 +24,8 @@ export function ForgetDeviceCard() {
       // against: after this the page has neither. Capped, as Lock vault's wait is.
       await flushOpenEditors();
       await transport.forgetDevice();
+      // Forgetting the device stops its notifications too.
+      await turnOffPush();
       lockVault();
     } catch {
       setError(

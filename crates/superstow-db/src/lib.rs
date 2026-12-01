@@ -53,6 +53,7 @@ pub mod ops;
 pub mod pairings;
 pub mod pool;
 pub mod proposals;
+pub mod push_subscriptions;
 pub mod sealed;
 pub mod server_secrets;
 pub mod sessions;

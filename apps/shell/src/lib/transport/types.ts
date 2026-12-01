@@ -29,6 +29,8 @@ import type {
   KdfParams,
   NoteMetadata,
   Proposal,
+  PushStatus,
+  PushSubscriptionRequest,
   RootProposals,
   RuleKind,
   Session,
@@ -490,6 +492,16 @@ export interface BillingGateway {
   checkout(months: number): Promise<string>;
 }
 
+/** Web Push for this device's session: whether the server can send, and
+ *  this device's subscription and switches. */
+export interface PushGateway {
+  status(): Promise<PushStatus>;
+  save(body: PushSubscriptionRequest): Promise<PushStatus>;
+  remove(): Promise<void>;
+  /** Ask the server to send this device the test notification. */
+  test(): Promise<void>;
+}
+
 /** Account sign-up and sign-in. */
 export interface AuthGateway {
   signup(body: AuthSignupRequest): Promise<AuthSignupResponse>;
@@ -509,6 +521,7 @@ export interface Transport {
   readonly sessions: SessionsGateway;
   readonly bridges: BridgesGateway;
   readonly billing: BillingGateway;
+  readonly push: PushGateway;
   readonly account: AccountGateway;
   readonly auth: AuthGateway;
 

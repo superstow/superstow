@@ -146,6 +146,7 @@ export function createHttpTransport({
       checkout: async (months: number) => (await api.billing.checkout(months)).url,
     },
     folders,
+    push: api.push,
     sessions: api.sessions,
     account: api.account,
     auth: api.auth,

@@ -25,6 +25,7 @@ mod maintenance;
 mod notes;
 mod ops;
 mod proposals;
+pub mod push;
 pub mod sealed;
 pub mod validation;
 
@@ -36,6 +37,7 @@ pub use input::{
     ProposalAcceptInput, ProposalUndoInput, SignupInput,
 };
 pub use proposals::{ProposalStatusFilter, ProposalWithTarget};
+pub use push::PushSubscriptionInput;
 
 /// How many events per account the durable ring buffer retains for WS replay.
 pub const EVENT_RING_CAPACITY: i64 = 1000;

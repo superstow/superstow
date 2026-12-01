@@ -516,6 +516,10 @@ mod migration_immutability {
                 "044_history_sweep_indexes.sql",
                 "09045c1dd12c086b5d42d598af96fce5bd1bf615534e12bc7be6f39834b92e61",
             ),
+            (
+                "045_push_subscriptions.sql",
+                "e6be67578d34a596f9eaf03a7f7b711ffa224c7092d5dd5a2259655983de491f",
+            ),
         ])
     }
 
