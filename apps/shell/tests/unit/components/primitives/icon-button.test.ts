@@ -27,6 +27,14 @@ describe("iconButton", () => {
     );
   });
 
+  it("keeps an open quiet button's secondary text under the pointer", () => {
+    // Plain hover:text-fg would otherwise win over the open state, by order in
+    // the sheet; the stacked variant outranks it on specificity instead.
+    expect(classes(iconButton({ tone: "quiet" }))).toContain(
+      "aria-expanded:hover:text-fg-secondary",
+    );
+  });
+
   it("gives the quiet tone tertiary text that lifts on hover", () => {
     const c = classes(iconButton({ tone: "quiet" }));
     expect(c).toEqual(

@@ -34,7 +34,7 @@ const TONES: Readonly<Record<IconButtonTone, { readonly rest: string; readonly a
       active: "text-fg bg-surface-2",
     },
     quiet: {
-      rest: "text-fg-tertiary hover:text-fg hover:bg-ink-06 aria-expanded:text-fg-secondary",
+      rest: "text-fg-tertiary hover:text-fg hover:bg-ink-06 aria-expanded:text-fg-secondary aria-expanded:hover:text-fg-secondary",
       active: "text-accent-ink bg-accent-soft hover:text-fg hover:bg-ink-06",
     },
   };
