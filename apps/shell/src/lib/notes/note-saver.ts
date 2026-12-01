@@ -1,6 +1,5 @@
 import type { Node } from "prosemirror-model";
 import { createEffect, createSignal, on, onCleanup } from "solid-js";
-import type { SaveState } from "@/components/primitives/SaveStatus";
 import { apiDetail, isConflict } from "@/lib/api/errors";
 import type { NoteStructure } from "@/lib/api/types";
 import { loadMarkdown, type SourceMap, spliceMarkdown } from "@/lib/editor/splice";
@@ -33,6 +32,16 @@ export type NoteSaverProps = {
   readonly onEncryptError?: (code: EnvelopeErrorCode) => void;
   readonly onConflictReload?: () => void;
 };
+
+export type SaveState =
+  | "idle"
+  | "dirty"
+  | "saving"
+  | "saved"
+  | "conflict"
+  | "full"
+  | "gone"
+  | "error";
 
 /** Why Keep mine has not saved, for a line under the conflict card. */
 export type CardNote = "unread" | "reloaded" | "sharing";
