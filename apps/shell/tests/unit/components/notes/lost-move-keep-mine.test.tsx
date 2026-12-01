@@ -24,13 +24,13 @@ import { adForNoteMeta, adForSnapshot, encryptEnvelope, sharedKeyFor } from "@/l
 import { encodeMeta } from "@/lib/notes/sealed-meta";
 import { forgetUnsavedEdits } from "@/lib/notes/unsaved-edits";
 import { transport } from "@/lib/transport";
+import { createMemoryKv } from "@/lib/transport/idb-kv";
 import type { Transport } from "@/lib/transport/types";
 import { type FakeServer, installFakeServer } from "../../lib/transport/fake-server";
 import {
   contentKey,
   json,
   TEST_KDF as KDF,
-  memoryDeviceBackend,
   unlockedHttpTransport,
 } from "../../lib/transport/harness";
 
@@ -53,7 +53,7 @@ describe("Keep mine after a move that landed with no answer", () => {
 
   function device(index: number): Promise<Transport> {
     const data = records[index] as Map<string, string>;
-    return unlockedHttpTransport({ deviceBackend: memoryDeviceBackend(data) });
+    return unlockedHttpTransport({ deviceBackend: createMemoryKv(data) });
   }
 
   beforeEach(async () => {

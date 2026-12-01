@@ -241,6 +241,13 @@ export interface NotesGateway {
    * and the notes are not listed again for it.
    */
   textsForLinks(noteIds: ReadonlyArray<string>): Promise<NoteTexts>;
+  /**
+   * The text of these notes as it is now, for an export: the notes are listed
+   * again first, then every body not already read at its current head is
+   * fetched, a hundred to a request. A note that is a placeholder or will not
+   * open is left out of `bodies`.
+   */
+  readBodies(noteIds: ReadonlyArray<string>): Promise<NoteTexts>;
   createNote(input: CreateNoteInput): Promise<NoteMetadata>;
   /** Write `body` as the new head. Refuses, as a conflict, a base that is no
    *  longer the head. */

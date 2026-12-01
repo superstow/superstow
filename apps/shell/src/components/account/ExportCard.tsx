@@ -41,20 +41,25 @@ export function ExportCard() {
       const metas = [...store.liveNotes()].sort(
         (a, b) => a.created_at.localeCompare(b.created_at) || a.note_id.localeCompare(b.note_id),
       );
+      // Read together, a hundred to a request: one at a time took minutes for a
+      // large vault. A note whose body did not come back counts as not read.
+      const { bodies } = await transport.notes
+        .readBodies(metas.map((meta) => meta.note_id))
+        .catch(() => ({ bodies: new Map<string, string>() }));
       const notes: ExportNote[] = [];
       let failed = 0;
       for (const meta of metas) {
-        try {
-          const { body } = await transport.notes.readBody(meta.note_id, { fresh: true });
-          notes.push({
-            id: meta.note_id,
-            path: meta.path ?? `untitled/${meta.note_id}`,
-            frontmatter: meta.frontmatter,
-            body,
-          });
-        } catch {
+        const body = bodies.get(meta.note_id);
+        if (body === undefined) {
           failed++;
+          continue;
         }
+        notes.push({
+          id: meta.note_id,
+          path: meta.path ?? `untitled/${meta.note_id}`,
+          frontmatter: meta.frontmatter,
+          body,
+        });
       }
       const { zip, renamed } = zipExport(notes);
       downloadZip(zip);
