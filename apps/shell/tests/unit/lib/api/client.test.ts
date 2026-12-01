@@ -148,3 +148,26 @@ describe("api client - no answer", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
+
+describe("api client - success with no body", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    {
+      what: "202 Accepted with nothing in it",
+      response: () => new Response(null, { status: 202 }),
+    },
+    { what: "204 No Content", response: () => new Response(null, { status: 204 }) },
+    { what: "200 with an empty body", response: () => new Response("", { status: 200 }) },
+  ])("resolves with nothing for $what", async ({ response }) => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(response());
+    await expect(api.push.test()).resolves.toBeUndefined();
+  });
+
+  it("still reads a body that is there", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ available: true }), { status: 202 }),
+    );
+    await expect(api.push.status()).resolves.toEqual({ available: true });
+  });
+});

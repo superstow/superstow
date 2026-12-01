@@ -180,9 +180,11 @@ export function createApiClient() {
         throw new ApiErrorResponse(res.status, payload);
       }
 
+      // A success with no body (204, or a 202 that only says it was taken)
+      // resolves with nothing rather than failing to parse.
       if (res.status === 204) return undefined as T;
-      if (whileArriving && res.body) return JSON.parse(await readText(res.body, arm)) as T;
-      return (await res.json()) as T;
+      const text = whileArriving && res.body ? await readText(res.body, arm) : await res.text();
+      return (text.trim() === "" ? undefined : JSON.parse(text)) as T;
     } catch (err) {
       // The caller's own abort is not a timeout: it says so as itself.
       if (signal?.aborted && !(err instanceof ApiErrorResponse)) throw abortError(signal);
