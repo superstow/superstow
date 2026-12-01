@@ -120,6 +120,24 @@ describe("public pages", () => {
     ).toBeInTheDocument();
   });
 
+  it("pricing, terms and privacy keep history 90 days after paid time ends, as the server does", () => {
+    renderPage(Pricing);
+    expect(
+      screen.getByText(/Your notes stay, and so do all their earlier versions for 90 days\./),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Every earlier version of a note is kept for 90 days\s+after your time runs out/,
+      ),
+    ).toBeInTheDocument();
+    renderPage(Terms);
+    expect(
+      screen.getByText(/their earlier versions are kept for 90 days; after that, as on the free/),
+    ).toBeInTheDocument();
+    renderPage(Privacy);
+    expect(screen.getByText(/they stay for 90 days after paid time ends/)).toBeInTheDocument();
+  });
+
   it("about says it is one person and their agents, and what that means", () => {
     renderPage(About);
     expect(
