@@ -95,13 +95,21 @@ export function NoteProposals(props: Props) {
   const [error, setError] = createSignal<{ id: string; message: string } | null>(null);
   const [outcome, setOutcome] = createSignal<Outcome | null>(null);
 
+  // Proposals accepted or discarded here, by the list that still held them. That
+  // list can be opened again (when a bridge's name changes) and must not bring
+  // one back; a list read since says for itself.
+  const actedOn = new Map<string, ReadonlyArray<Proposal> | undefined>();
+
   // This note's proposals, from the shared pending list: opened again as
   // proposals arrive and resolve. The page's head and text are read as of each
   // list, not followed: the verdicts are as of the list.
   const { opened } = useOpenedPending(async (pending, bridges) => {
     const shown = props.snapshotId;
     const body = props.body;
-    const mine = pending.filter((p) => p.target_note_id === props.noteId);
+    for (const [id, list] of actedOn) if (list !== pending) actedOn.delete(id);
+    const mine = pending.filter(
+      (p) => p.target_note_id === props.noteId && !actedOn.has(p.proposal_id),
+    );
     const [next, behind] = await Promise.all([
       mine.length === 0 ? [] : projectProposals(mine, bridges),
       mine.some((p) => turnsOnThePage(p, shown))
@@ -148,6 +156,7 @@ export function NoteProposals(props: Props) {
       if (kind === "accepted") await transport.proposals.accept(item);
       else await transport.proposals.dismiss(id);
       setOutcome({ id, kind });
+      actedOn.set(id, pendingProposals.value());
       setItems((list) => list.filter((p) => p.proposal.proposal_id !== id));
       if (kind === "accepted") {
         props.onNoteChanged();
@@ -169,6 +178,7 @@ export function NoteProposals(props: Props) {
     setBusy(o.id);
     try {
       await transport.proposals.undo(o.id);
+      actedOn.delete(o.id);
       setOutcome(null);
       if (o.kind === "accepted") {
         props.onNoteChanged();
