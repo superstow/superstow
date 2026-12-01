@@ -8,6 +8,7 @@ import { Fragment, Mark, type Node as PMNode } from "prosemirror-model";
 import { TableMap } from "prosemirror-tables";
 import { wikilinkEnd } from "./link-syntax";
 import { oneLine, schema } from "./schema";
+import { type Token, tokenizer } from "./tokenizer";
 
 /// A formula or comment can span a soft break in a paragraph, and keeps it when
 /// the paragraph becomes a heading. A heading is one line, so there the break
@@ -51,16 +52,11 @@ function escapeLineStart(line: string): string {
     : escaped;
 }
 
-type TopToken = { block: boolean; level: number; nesting: number; type: string; markup: string };
-
 /**
  * Whether `line`, written after a paragraph's first line, starts a block of its
  * own or makes the paragraph a setext heading.
  */
 function startsBlock(line: string): boolean {
-  const tokenizer = defaultMarkdownParser.tokenizer as unknown as {
-    parse(src: string, env: object): TopToken[];
-  };
   const top = tokenizer
     .parse(`x\n${line}`, {})
     .filter((t) => t.block && t.level === 0 && t.nesting !== -1);
@@ -74,9 +70,6 @@ function startsBlock(line: string): boolean {
  */
 function startsHtmlBlock(line: string): boolean {
   if (!/^\s*</.test(line)) return false;
-  const tokenizer = defaultMarkdownParser.tokenizer as unknown as {
-    parse(src: string, env: object): TopToken[];
-  };
   const top = tokenizer.parse(line, {}).find((t) => t.block && t.level === 0);
   return top?.type === "raw_block" && top.markup === "html";
 }
@@ -245,105 +238,13 @@ export function writeMarkdown(doc: PMNode): string {
  * being flattened on save (import -> edit -> export must survive).
  */
 
-// markdown-it internals aren't typed by prosemirror-markdown's export. These
-// minimal shapes cover only what the delimiter rules touch.
-interface InlineToken {
-  content: string;
-  type: string;
-  tag: string;
-  nesting: number;
-  markup: string;
-}
-interface Delimiter {
-  marker: number;
-  length: number;
-  token: number;
-  end: number;
-  open: boolean;
-  close: boolean;
-}
-interface InlineState {
-  pos: number;
-  src: string;
-  pending: string;
-  tokens: InlineToken[];
-  tokens_meta: Array<{ delimiters?: Delimiter[] } | null>;
-  delimiters: Delimiter[];
-  push(type: string, tag: string, nesting: number): InlineToken;
-  scanDelims(
-    start: number,
-    canSplitWord: boolean,
-  ): { length: number; can_open: boolean; can_close: boolean };
-}
-type InlineRule = (state: InlineState, silent: boolean) => boolean;
-type PostRule = (state: InlineState) => void;
-interface Ruler {
-  after(afterName: string, ruleName: string, fn: InlineRule): void;
-  before(beforeName: string, ruleName: string, fn: InlineRule): void;
-}
-interface Ruler2 {
-  after(afterName: string, ruleName: string, fn: PostRule): void;
-}
-/** A markdown-it block/inline token (the shape the core rule + getAttrs touch). */
-interface MdToken {
-  type: string;
-  tag: string;
-  content: string;
-  hidden: boolean;
-  markup: string;
-  info: string;
-  children: MdToken[] | null;
-  meta: unknown;
-  attrSet(name: string, value: string): void;
-  attrGet(name: string): string | null;
-}
-interface CoreState {
-  tokens: MdToken[];
-}
-type CoreRule = (state: CoreState) => void;
-interface CoreRuler {
-  after(afterName: string, ruleName: string, fn: CoreRule): void;
-  before(beforeName: string, ruleName: string, fn: CoreRule): void;
-}
-interface BlockToken {
-  type: string;
-  content: string;
-  markup: string;
-  block: boolean;
-  map: [number, number] | null;
-  meta: unknown;
-  attrGet(name: string): string | null;
-}
-interface BlockState {
-  src: string;
-  bMarks: number[];
-  eMarks: number[];
-  tShift: number[];
-  sCount: number[];
-  blkIndent: number;
-  line: number;
-  tokens: BlockToken[];
-  md: { options: { html: boolean } };
-  push(type: string, tag: string, nesting: number): BlockToken;
-  getLines(begin: number, end: number, indent: number, keepLastLF: boolean): string;
-}
-type BlockRule = (
-  state: BlockState,
-  startLine: number,
-  endLine: number,
-  silent: boolean,
-) => boolean;
-interface BlockRuler {
-  after(afterName: string, ruleName: string, fn: BlockRule, options?: { alt: string[] }): void;
-  before(beforeName: string, ruleName: string, fn: BlockRule, options?: { alt: string[] }): void;
-  __rules__: Array<{ name: string; fn: BlockRule }>;
-  getRules(chain: string): BlockRule[];
-}
-interface MarkdownItLike {
-  inline: { ruler: Ruler; ruler2: Ruler2 };
-  core: { ruler: CoreRuler };
-  block: { ruler: BlockRuler };
-}
+// The rule and state shapes markdown-it's own types give the shared instance.
+type InlineRule = Parameters<typeof tokenizer.inline.ruler.push>[1];
+type InlineState = Parameters<InlineRule>[0];
+type Delimiter = InlineState["delimiters"][number];
+type PostRule = Parameters<typeof tokenizer.inline.ruler2.push>[1];
+type BlockRule = Parameters<typeof tokenizer.block.ruler.push>[1];
+type BlockState = Parameters<BlockRule>[0];
 
 const DOLLAR = 0x24;
 const PERCENT = 0x25;
@@ -377,7 +278,7 @@ function makeDelimiterRule(
     let len = scanned.length;
     if (len < 2) return false;
 
-    let token: InlineToken;
+    let token: Token;
     if (len % 2) {
       token = state.push("text", "", 0);
       token.content = ch;
@@ -435,18 +336,20 @@ function makeDelimiterRule(
       while (j < state.tokens.length && state.tokens[j]?.type === closeType) j++;
       j--;
       if (i !== j) {
-        const t = state.tokens[j] as InlineToken;
-        state.tokens[j] = state.tokens[i] as InlineToken;
+        const t = state.tokens[j] as Token;
+        state.tokens[j] = state.tokens[i] as Token;
         state.tokens[i] = t;
       }
     }
   };
 
+  // markdown-it ignores what a post-processing rule returns; its types ask for one.
   const postProcess: PostRule = (state) => {
     processDelimiters(state, state.delimiters);
     for (const meta of state.tokens_meta) {
       if (meta?.delimiters) processDelimiters(state, meta.delimiters);
     }
+    return true;
   };
 
   return { tokenize, postProcess };
@@ -455,9 +358,7 @@ function makeDelimiterRule(
 // Extend the shared markdown-it instance once, at module load. A sentinel guards
 // against double-registration (markdown-it's ruler throws on a duplicate name),
 // which would otherwise bite on HMR / test module re-import.
-const md = defaultMarkdownParser.tokenizer as unknown as MarkdownItLike & {
-  __mvExtended?: boolean;
-};
+const md = tokenizer;
 
 if (!md.__mvExtended) {
   const strike = makeDelimiterRule(0x7e /* ~ */, "s", "~~");
@@ -729,7 +630,7 @@ if (!md.__mvExtended) {
   // stays ordinary markdown. Unknown types still match (rendered neutral).
   md.core.ruler.after("inline", "mv_callouts", (state) => {
     const tokens = state.tokens;
-    const out: MdToken[] = [];
+    const out: Token[] = [];
     const isCallout: boolean[] = [];
     for (let i = 0; i < tokens.length; i++) {
       const tok = tokens[i];
@@ -793,8 +694,12 @@ if (!md.__mvExtended) {
   // exact source on the opening token so an untouched table saves unchanged.
   // An HTML block is not modelled: run markdown-it's rule to find where it
   // ends, throw its tokens away, and keep its exact source as one atom.
+  // markdown-it keeps each rule by name on a field its types leave out.
+  const blockRuler = md.block.ruler as unknown as {
+    __rules__: Array<{ name: string; fn: BlockRule }>;
+  };
   const builtin = (name: string): BlockRule => {
-    const rule = md.block.ruler.__rules__.find((r) => r.name === name);
+    const rule = blockRuler.__rules__.find((r) => r.name === name);
     if (!rule) throw new Error(`markdown-it has no "${name}" block rule`);
     return rule.fn;
   };
@@ -950,7 +855,7 @@ function parseFootnoteDef(raw: string): { id: string; raw: string } {
 }
 
 /** Inline tokens as the plain text they read as (markdown-it's alt rendering). */
-function inlineText(tokens: MdToken[]): string {
+function inlineText(tokens: Token[]): string {
   return tokens
     .map((t) =>
       t.type === "image" ? inlineText(t.children ?? []) : t.type === "softbreak" ? "\n" : t.content,
@@ -959,7 +864,7 @@ function inlineText(tokens: MdToken[]): string {
 }
 
 /** A th/td token's alignment, from the style markdown-it gives it. */
-function cellAlign(tok: MdToken): string | null {
+function cellAlign(tok: Token): string | null {
   return /text-align:\s*(left|center|right)/.exec(tok.attrGet("style") ?? "")?.[1] ?? null;
 }
 
@@ -1055,7 +960,7 @@ function tableMarkdown(table: PMNode): string {
 }
 
 /** markdown-it's own tight-list test (not exported); needed for list getAttrs. */
-function listIsTight(tokens: MdToken[], i: number): boolean {
+function listIsTight(tokens: Token[], i: number): boolean {
   while (++i < tokens.length) {
     if (tokens[i]?.type !== "list_item_open") return tokens[i]?.hidden ?? false;
   }
@@ -1077,59 +982,55 @@ export const markdownTokens: { [token: string]: ParseSpec } = {
   // written, and read `alt` from every child.
   image: {
     node: "image",
-    getAttrs: (tok) => {
-      const t = tok as MdToken;
-      return {
-        src: t.attrGet("src"),
-        title: t.attrGet("title") || null,
-        alt: inlineText(t.children ?? []) || null,
-        source: t.content,
-      };
-    },
+    getAttrs: (tok) => ({
+      src: tok.attrGet("src"),
+      title: tok.attrGet("title") || null,
+      alt: inlineText(tok.children ?? []) || null,
+      source: tok.content,
+    }),
   },
   s: { mark: "strikethrough" },
   mark: { mark: "highlight" },
-  math_inline: { node: "math_inline", getAttrs: (tok) => ({ tex: (tok as MdToken).content }) },
-  math_block: { node: "math_block", getAttrs: (tok) => ({ tex: (tok as MdToken).content }) },
-  footnote_ref: { node: "footnote_ref", getAttrs: (tok) => ({ id: (tok as MdToken).content }) },
+  math_inline: { node: "math_inline", getAttrs: (tok) => ({ tex: tok.content }) },
+  math_block: { node: "math_block", getAttrs: (tok) => ({ tex: tok.content }) },
+  footnote_ref: { node: "footnote_ref", getAttrs: (tok) => ({ id: tok.content }) },
   footnote_def: {
     node: "footnote_def",
-    getAttrs: (tok) => parseFootnoteDef((tok as MdToken).content),
+    getAttrs: (tok) => parseFootnoteDef(tok.content),
   },
-  wikilink: { node: "wikilink", getAttrs: (tok) => ({ inner: (tok as MdToken).content }) },
-  embed: { node: "embed", getAttrs: (tok) => ({ inner: (tok as MdToken).content }) },
+  wikilink: { node: "wikilink", getAttrs: (tok) => ({ inner: tok.content }) },
+  embed: { node: "embed", getAttrs: (tok) => ({ inner: tok.content }) },
   entity: {
     node: "entity",
-    getAttrs: (tok) => ({ raw: (tok as MdToken).markup, char: (tok as MdToken).content }),
+    getAttrs: (tok) => ({ raw: tok.markup, char: tok.content }),
   },
   table: {
     block: "table",
     getAttrs: (tok) => {
-      const meta = (tok as MdToken).meta as { raw?: unknown } | null;
+      const meta = tok.meta as { raw?: unknown } | null;
       return { raw: typeof meta?.raw === "string" ? meta.raw : "" };
     },
   },
   thead: { ignore: true },
   tbody: { ignore: true },
   tr: { block: "table_row" },
-  th: { block: "table_header", getAttrs: (tok) => ({ align: cellAlign(tok as MdToken) }) },
-  td: { block: "table_cell", getAttrs: (tok) => ({ align: cellAlign(tok as MdToken) }) },
+  th: { block: "table_header", getAttrs: (tok) => ({ align: cellAlign(tok) }) },
+  td: { block: "table_cell", getAttrs: (tok) => ({ align: cellAlign(tok) }) },
   raw_block: {
     node: "raw_block",
-    getAttrs: (tok) => ({ raw: (tok as MdToken).content, kind: (tok as MdToken).markup }),
+    getAttrs: (tok) => ({ raw: tok.content, kind: tok.markup }),
   },
   comment_inline: {
     node: "comment_inline",
-    getAttrs: (tok) => ({ raw: (tok as MdToken).content }),
+    getAttrs: (tok) => ({ raw: tok.content }),
   },
   callout: {
     block: "callout",
     getAttrs: (tok) => {
-      const t = tok as MdToken;
-      const fold = t.attrGet("data-fold");
-      const title = t.attrGet("data-title");
+      const fold = tok.attrGet("data-fold");
+      const title = tok.attrGet("data-title");
       return {
-        kind: t.attrGet("data-type") || "note",
+        kind: tok.attrGet("data-type") || "note",
         fold: fold === "+" || fold === "-" ? fold : null,
         title: title && title.length > 0 ? title : null,
       };
@@ -1137,13 +1038,13 @@ export const markdownTokens: { [token: string]: ParseSpec } = {
   },
   list_item: {
     block: "list_item",
-    getAttrs: (tok) => ({ checked: parseChecked((tok as MdToken).attrGet("data-checked")) }),
+    getAttrs: (tok) => ({ checked: parseChecked(tok.attrGet("data-checked")) }),
   },
   bullet_list: {
     block: "bullet_list",
     getAttrs: (tok, tokens, i) => ({
-      tight: listIsTight(tokens as unknown as MdToken[], i),
-      bullet: (tok as MdToken).markup || null,
+      tight: listIsTight(tokens, i),
+      bullet: tok.markup || null,
     }),
   },
 };

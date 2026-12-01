@@ -1,8 +1,9 @@
-import { schema as baseSchema, defaultMarkdownParser } from "prosemirror-markdown";
+import { schema as baseSchema } from "prosemirror-markdown";
 import { type MarkSpec, type NodeSpec, Schema } from "prosemirror-model";
 import { tableNodes } from "prosemirror-tables";
 import { calloutGroup, calloutTitle } from "./callout-types";
 import { safeUrl } from "./safe-url";
+import { tokenizer } from "./tokenizer";
 
 /**
  * prosemirror-markdown's default schema, extended so the GFM/portable-markdown
@@ -53,7 +54,7 @@ const ENTITY = /^&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31}
 /// trusted if loading the note would have produced it.
 function entityChar(raw: string): string | null {
   if (!ENTITY.test(raw)) return null;
-  const children = defaultMarkdownParser.tokenizer.parseInline(raw, {})[0]?.children ?? [];
+  const children = tokenizer.parseInline(raw, {})[0]?.children ?? [];
   const only = children.length === 1 ? children[0] : undefined;
   return only && only.content !== raw ? only.content : null;
 }
@@ -63,7 +64,7 @@ function entityChar(raw: string): string | null {
 /// data attribute, so an atom keeps its pasted source only if a save would load
 /// back as that atom; otherwise it is read as the text it shows.
 function loadsAsAtom(source: string, type: string, content: string): boolean {
-  const tokens = defaultMarkdownParser.tokenizer.parse(`x ${source}`, {});
+  const tokens = tokenizer.parse(`x ${source}`, {});
   const children = tokens.length === 3 ? (tokens[1]?.children ?? []) : [];
   return children.length === 2 && children[1]?.type === type && children[1].content === content;
 }

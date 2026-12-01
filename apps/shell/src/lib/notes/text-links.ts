@@ -1,9 +1,9 @@
-import { defaultMarkdownParser } from "prosemirror-markdown";
 // Extends the shared tokenizer in place: links are read here exactly as the
 // editor reads them, by the same rule.
 import "@/lib/editor/markdown-extensions";
 import { lineStarts } from "@/lib/editor/line-starts";
 import { wikilinkEnd } from "@/lib/editor/link-syntax";
+import { tokenizer } from "@/lib/editor/tokenizer";
 
 /**
  * Links in a note's text, as the editor reads them: a `wikilink` token from
@@ -25,17 +25,6 @@ export type TextLink = {
   /** Where `[[` starts and `]]` ends in the text, and whether it is in a
    *  table cell; null when it could not be pinned down. */
   readonly at: { readonly start: number; readonly end: number; readonly cell: boolean } | null;
-};
-
-type MdToken = {
-  type: string;
-  content: string;
-  map: [number, number] | null;
-  children: MdToken[] | null;
-};
-
-const tokenizer = defaultMarkdownParser.tokenizer as unknown as {
-  parse(src: string, env: object): MdToken[];
 };
 
 /** Every link in `body`, in order. */
