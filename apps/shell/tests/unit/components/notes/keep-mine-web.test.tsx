@@ -79,9 +79,7 @@ describe("Keep mine on the web", () => {
 
   async function openAndConflict() {
     const opened = await mine.notes.readBody(noteId, { opened: true });
-    render(() => (
-      <NoteEditor initialSnapshot={opened} structure={null} onConflictReload={vi.fn()} />
-    ));
+    render(() => <NoteEditor initialSnapshot={opened} onConflictReload={vi.fn()} />);
     await theyWrite(theirs, noteId, "Their version");
     typeInEditor(" mine");
     await screen.findByText(/still here, unsaved/i, undefined, SAVE_WAIT);
@@ -108,9 +106,7 @@ describe("Keep mine on the web", () => {
       if (opts?.overwriting) await slow;
       return mine.notes.readBody(id, opts);
     });
-    render(() => (
-      <NoteEditor initialSnapshot={snap()} structure={null} onConflictReload={vi.fn()} />
-    ));
+    render(() => <NoteEditor initialSnapshot={snap()} onConflictReload={vi.fn()} />);
     await theyWrite(theirs, noteId, "Their version");
     typeInEditor(" mine");
     await screen.findByText(/still here, unsaved/i, undefined, SAVE_WAIT);
@@ -132,9 +128,7 @@ describe("Keep mine on the web", () => {
   it("209: a newer version reaching the page while the card is up keeps my typing", async () => {
     const opened = await mine.notes.readBody(noteId, { opened: true });
     const [snap, setSnap] = createSignal<DecryptedSnapshot>(opened);
-    render(() => (
-      <NoteEditor initialSnapshot={snap()} structure={null} onConflictReload={vi.fn()} />
-    ));
+    render(() => <NoteEditor initialSnapshot={snap()} onConflictReload={vi.fn()} />);
     await theyWrite(theirs, noteId, "Their version");
     typeInEditor(" mine");
     await screen.findByText(/still here, unsaved/i, undefined, SAVE_WAIT);
@@ -220,9 +214,7 @@ describe("Keep mine on a note the server says was shared behind its back", () =>
     const note = await tab.notes.createNote({ body: "secret", path: "own/a" });
     await tab.notes.list();
     const opened = await tab.notes.readBody(note.note_id, { fresh: true, opened: true });
-    render(() => (
-      <NoteEditor initialSnapshot={opened} structure={null} onConflictReload={vi.fn()} />
-    ));
+    render(() => <NoteEditor initialSnapshot={opened} onConflictReload={vi.fn()} />);
     const content = await contentKey(server);
     const key = sharedKeyFor(content, 1);
     const row = server.notes.get(note.note_id);
@@ -298,9 +290,7 @@ describe("Keep mine on a note re-sealed under the shared key since it was opened
   });
 
   function edit(opened: Awaited<ReturnType<Transport["notes"]["readBody"]>>) {
-    render(() => (
-      <NoteEditor initialSnapshot={opened} structure={null} onConflictReload={vi.fn()} />
-    ));
+    render(() => <NoteEditor initialSnapshot={opened} onConflictReload={vi.fn()} />);
   }
 
   const sharedSeals = () =>

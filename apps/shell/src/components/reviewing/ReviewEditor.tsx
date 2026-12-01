@@ -28,7 +28,7 @@ type Props = {
  * (in the panel) materialises the edited body into the vault.
  *
  * This deliberately does not reuse `NoteEditor`, whose save pipeline is bound
- * to the notes PATCH endpoint and snapshot/structure machinery.
+ * to the notes PATCH endpoint and its snapshots.
  */
 export function ReviewEditor(props: Props) {
   let containerRef: HTMLDivElement | undefined;

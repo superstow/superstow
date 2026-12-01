@@ -1,6 +1,4 @@
-import type { NoteMetadata, NoteStructure } from "@/lib/api/types";
 import { maxPlainBytes, sealedLength } from "@/lib/crypto/envelope-size";
-import { serialiseMeta } from "./sealed-meta";
 
 /**
  * The most one note can store, as the server counts it: the length of the
@@ -10,8 +8,7 @@ import { serialiseMeta } from "./sealed-meta";
  * so a body holds a little over 6 MB of text.
  *
  * Nothing here is sent anywhere. It lets the import say up front what the
- * server would refuse, rather than failing note by note at the end, and keeps
- * the editor from sending a write the server would refuse.
+ * server would refuse, rather than failing note by note at the end.
  */
 export const BODY_SEALED_MAX = 8 * 1024 * 1024;
 export const META_SEALED_MAX = 512 * 1024;
@@ -38,27 +35,6 @@ export function bodyOverLimit(body: string): OverLimit | null {
 /** Metadata (as `serialiseMeta` writes it) the server would refuse, or `null`. */
 export function metaOverLimit(serialised: Uint8Array): OverLimit | null {
   return over(serialised.length, META_SEALED_MAX);
-}
-
-/**
- * The record a structure write to `note` would seal, if the server would
- * refuse it as too large, or `null`. A note's structure grows with its text
- * (each paragraph keeps its normalised text and an id), so a long note's can
- * pass the metadata limit while its body is well within its own.
- *
- * Built from the note as listed, which is the record the transport seals for a
- * note that is not in the trash, so this measures the bytes it would send.
- */
-export function structureOverLimit(note: NoteMetadata, structure: NoteStructure): OverLimit | null {
-  return metaOverLimit(
-    serialiseMeta({
-      path: note.path,
-      frontmatter: note.frontmatter,
-      structure,
-      ...(note.unfiled_name ? { unfiled_name: note.unfiled_name } : {}),
-      ...(note.imported ? { imported: true } : {}),
-    }),
-  );
 }
 
 /** "7.0 MB" or "420 KB", for telling a person how big something is. */

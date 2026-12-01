@@ -1,9 +1,7 @@
 import type { Node } from "prosemirror-model";
 import { createEffect, createSignal, on, onCleanup } from "solid-js";
 import { apiDetail, isConflict } from "@/lib/api/errors";
-import type { NoteStructure } from "@/lib/api/types";
 import { loadMarkdown, type SourceMap, spliceMarkdown } from "@/lib/editor/splice";
-import { mergeStructure } from "@/lib/notes/sections";
 import { type KeptEdit, registerEditorFlush, unsavedEditKeeper } from "@/lib/notes/unsaved-edits";
 import { ApiErrorResponse, type DecryptedSnapshot, transport } from "@/lib/transport";
 import { EnvelopeError, type EnvelopeErrorCode } from "@/lib/transport/errors";
@@ -24,10 +22,6 @@ class SaveAbandonedError extends Error {}
 export type NoteSaverProps = {
   /** Plaintext head snapshot: coordinates (`noteId`/`snapshotId`/`opCount`) + `body`. */
   readonly initialSnapshot: DecryptedSnapshot;
-  /** Previous structure to merge against — preserves ids across edits. */
-  readonly structure: NoteStructure | null;
-  /** Persist a recomputed structure (after-save). The caller refetches afterward. */
-  readonly onStructureChange?: (next: NoteStructure) => Promise<void> | void;
   readonly onSaved?: (snapshot: DecryptedSnapshot) => void;
   readonly onEncryptError?: (code: EnvelopeErrorCode) => void;
   readonly onConflictReload?: () => void;
@@ -183,7 +177,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
         head = readTheirs();
         const theirs = await head.catch(() => null);
         if (theirs?.body === lost) {
-          if (theirs.body === markdown) return landed(theirs, markdown);
+          if (theirs.body === markdown) return landed(theirs);
           // Typed during the stall: the rest goes out on top of it.
           currentSnapshotId = theirs.snapshotId;
           currentOpCount = theirs.opCount;
@@ -245,11 +239,11 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
       setState("error");
       return false;
     }
-    return landed(updated, markdown);
+    return landed(updated);
   }
 
-  /// `updated` holds `markdown`, written by this editor.
-  function landed(updated: DecryptedSnapshot, markdown: string): true {
+  /// `updated` holds the text this editor saved.
+  function landed(updated: DecryptedSnapshot): true {
     // The base moves even after unmount: a save queued behind this one
     // still has to build on it.
     currentSnapshotId = updated.snapshotId;
@@ -264,11 +258,6 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
       setState("saved");
     }
     props.onSaved?.(updated);
-    // Recompute section/paragraph structure against the saved markdown
-    // and persist via the metadata channel. Stable ids survive heading
-    // renames and paragraph reorders (see lib/notes/sections).
-    const nextStructure = mergeStructure(props.structure, markdown);
-    void props.onStructureChange?.(nextStructure);
     return true;
   }
 

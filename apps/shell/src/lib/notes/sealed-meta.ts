@@ -1,6 +1,8 @@
 /**
- * A note's metadata as the web app seals it: path, frontmatter and structure
- * in one record, under the content key, bound to the note's id.
+ * A note's metadata as the web app seals it: path and frontmatter in one
+ * record, under the content key, bound to the note's id. The record also keeps
+ * a `structure` key, `null` unless an earlier version of the app wrote an
+ * outline there: the bridge refuses a record without it.
  *
  * The server stores the sealed bytes and cannot read them, so it cannot check
  * them either. Everything the server used to refuse is refused here, before
@@ -15,6 +17,7 @@ import { hasC1, pathError } from "./validate";
 export type NoteMeta = {
   readonly path: string | null;
   readonly frontmatter: Frontmatter;
+  /** Unread, and carried as it was: see `NoteStructure`. */
   readonly structure: NoteStructure | null;
   /** While trashed: the note's own level, put back on restore. Its rule leaves
    *  the rules meanwhile, so nothing new at this path can pick it up. */

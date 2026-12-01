@@ -46,7 +46,6 @@ function renderNote(body: string) {
   render(() => (
     <NoteEditor
       initialSnapshot={makeSnapshot(body)}
-      structure={null}
       title={() => <input aria-label="Title" value="A note" />}
       meta={<span data-testid="meta">Notes / A note</span>}
     />
@@ -165,7 +164,6 @@ describe("NoteEditor link clicks", () => {
     render(() => (
       <NoteEditor
         initialSnapshot={makeSnapshot("See [[Launch plan|the plan]] here")}
-        structure={null}
         links={{ resolves: () => () => true, open: () => {}, embeds: noEmbeds }}
       />
     ));

@@ -31,7 +31,7 @@ const [refetchTrigger, setRefetchTrigger] = createSignal(0);
 
 /**
  * Optimistic metadata overlay: `note_id → partial metadata` applied on top
- * of the fetched list. Lets a metadata edit (frontmatter, structure, path)
+ * of the fetched list. Lets a metadata edit (frontmatter, path)
  * reflect instantly with NO network round-trip and NO global re-render —
  * `allNotes` preserves object identity for every unpatched note, so only the
  * edited note's row recomputes. A full `refetchNotes()` clears the overlay
@@ -289,7 +289,7 @@ export function enableNotesOnClient(): void {
 
 /**
  * Apply an optimistic metadata patch to a single note — instant, local, no
- * network. Use for metadata edits (frontmatter, structure, path) that should
+ * network. Use for metadata edits (frontmatter, path) that should
  * persist in the background without re-fetching the whole list or re-rendering
  * the tree. The caller still persists via `transport.notes.updateMetadata` and can
  * `refetchNotes()` to reconcile on failure.
