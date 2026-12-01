@@ -14,7 +14,8 @@ export function NoticesCard() {
         <>
           A badge and a short list in the top bar when an agent sends a proposal or saves to a
           trusted note, or a bridge connects or disconnects. They name the bridge and a count, never
-          anything from a note. The switch is for this browser only.
+          anything from a note. The switch is for this browser only. For when the app is closed, see
+          Notifications.
         </>
       }
     >

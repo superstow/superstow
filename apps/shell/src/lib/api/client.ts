@@ -32,6 +32,8 @@ import type {
   ProposalAcceptRequest,
   ProposalRejectRequest,
   ProposalUndoRequest,
+  PushStatus,
+  PushSubscriptionRequest,
   Session,
   VaultDoc,
 } from "./types";
@@ -258,6 +260,14 @@ export function createApiClient() {
       /** Note changes and document writes, all or nothing (409 if any is stale). */
       batch: (body: BatchRequest) =>
         request<BatchResponse>("POST", "/notes/batch", body, LOCKED_WRITE_TIMEOUT_MS),
+    },
+
+    push: {
+      status: () => request<PushStatus>("GET", "/push"),
+      save: (body: PushSubscriptionRequest) =>
+        request<PushStatus>("PUT", "/push/subscription", body),
+      remove: () => request<void>("DELETE", "/push/subscription"),
+      test: () => request<void>("POST", "/push/test"),
     },
 
     billing: {

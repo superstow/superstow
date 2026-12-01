@@ -114,6 +114,12 @@ export type UiPrefs = {
    * list in the top bar). Absent means on. Per-device, like the rest.
    */
   notices?: boolean;
+  /**
+   * The account this browser's push subscription was turned on for, so an
+   * unlock of that account can send it to the server again. One browser has
+   * one subscription, so at most one account. Gone at sign-out.
+   */
+  pushAccount?: string;
 };
 
 /** A bookmarked note (by id, so it survives renames) or folder (by path). */
@@ -277,6 +283,20 @@ export function getNoticesEnabled(): boolean {
 /** Persist whether notices are on. */
 export function applyNoticesEnabled(on: boolean): void {
   setPref("notices", on);
+}
+
+/** The account notifications were turned on for in this browser, if any. */
+export function getPushAccount(): string | null {
+  const stored = readPrefs().pushAccount;
+  return typeof stored === "string" ? stored : null;
+}
+
+/** Remember the account notifications are on for here, or `null` for none. */
+export function applyPushAccount(accountId: string | null): void {
+  const prefs = readPrefs();
+  if (accountId === null) delete prefs.pushAccount;
+  else prefs.pushAccount = accountId;
+  writePrefs(prefs);
 }
 
 export function applyReduceMotion(r: "system" | "always"): void {

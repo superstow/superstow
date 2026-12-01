@@ -356,6 +356,30 @@ export type BatchRequest = {
   };
 };
 
+/* ─────────────────────── Notifications ─────────────────────── */
+
+/** Web Push for this session's device (`GET /push`). */
+export type PushStatus = {
+  /** Whether this server sends notifications at all. */
+  readonly available: boolean;
+  /** The key a browser subscribes with (base64url), when available. */
+  readonly public_key: string | null;
+  /** Whether this device has a subscription on the server. */
+  readonly subscribed: boolean;
+  /** Notify when an agent's proposal waits for review. */
+  readonly waiting: boolean;
+  /** Notify when an agent's write lands without review. */
+  readonly landed: boolean;
+};
+
+/** This device's subscription and switches (`PUT /push/subscription`). */
+export type PushSubscriptionRequest = {
+  readonly endpoint: string;
+  readonly keys: { readonly p256dh: string; readonly auth: string };
+  readonly waiting: boolean;
+  readonly landed: boolean;
+};
+
 /* ─────────────────────── Billing ─────────────────────── */
 
 /** The account's plan and what it uses against it (`GET /billing`). */

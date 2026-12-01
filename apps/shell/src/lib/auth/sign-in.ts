@@ -7,13 +7,15 @@
  *   3. sign in with the hash;
  *   4. start the session (then `onSession`, for what the caller does once a
  *      session exists);
- *   5. open the content key, which the transport holds; no key bytes here.
+ *   5. open the content key, which the transport holds; no key bytes here;
+ *   6. send this device's push subscription again, if it had one.
  *
  * Whatever a step throws is thrown on, for the form to turn into a message.
  */
 
 import type { KdfParams } from "@/lib/api/types";
 import { computePassphraseHash, defaultKdfParams } from "@/lib/crypto";
+import { resyncPush } from "@/lib/push/push";
 import { beginSession } from "@/lib/session";
 import { transport } from "@/lib/transport";
 
@@ -47,4 +49,7 @@ export async function signInWithPassphrase(input: PassphraseSignIn): Promise<voi
   beginSession(response.bearer_token, accountId);
   input.onSession?.();
   await transport.unlock({ passphrase, accountId, kdfParams });
+  // Notifications turned on here come back after a lapsed session or a new
+  // server key, without asking again. Not waited for.
+  void resyncPush(accountId);
 }

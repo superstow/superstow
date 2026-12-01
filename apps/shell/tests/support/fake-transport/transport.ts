@@ -9,7 +9,7 @@
  * with the server's error code and status, or `TransportLockedError`, so
  * callers branch on them exactly as they do in the app.
  *
- * Sign-in, billing and bridges are not modelled, except listing the bridges:
+ * Sign-in, billing, push and bridges are not modelled, except listing the bridges:
  * a suite that needs one mocks it. Every access throws, so a surface that
  * reaches for one unmocked fails visibly instead of rendering empty.
  *
@@ -794,6 +794,7 @@ export function createFakeTransport(): Transport {
         })),
     },
     billing: notModelled<Transport["billing"]>("billing"),
+    push: notModelled<Transport["push"]>("push"),
     changePassphrase: () => Promise.reject(new Error("the fake transport does not model this")),
     deleteAccount: () => Promise.reject(new Error("the fake transport does not model this")),
     forgetDevice: () => Promise.reject(new Error("the fake transport does not model this")),
