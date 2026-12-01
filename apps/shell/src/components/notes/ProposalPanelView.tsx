@@ -1,4 +1,5 @@
 import { createMemo, For, type JSX, Show } from "solid-js";
+import { Button } from "@/components/primitives/Button";
 import { changeCount, compactDiff } from "@/lib/diff/compact";
 import { diffInline } from "@/lib/diff/inline";
 
@@ -104,24 +105,24 @@ export function ProposalPanelView(props: {
       </Show>
 
       <footer class="note-proposal__foot">
-        <button
-          type="button"
-          class="note-proposal__accept focus-ring"
+        <Button
+          variant="primary"
+          size="sm"
           disabled={props.busy || !props.canAccept || !!props.refused || props.after === null}
           title={props.refused ?? (props.canAccept ? undefined : "Wait for your changes to save")}
           onClick={() => props.onAccept()}
         >
           <span class="i-iconoir-check icon-sm" aria-hidden="true" />
           Accept
-        </button>
-        <button
-          type="button"
-          class="note-proposal__discard focus-ring"
+        </Button>
+        <Button
+          variant="secondary"
+          size="sm"
           disabled={props.busy}
           onClick={() => props.onDiscard()}
         >
           Discard
-        </button>
+        </Button>
         {props.footerEnd}
       </footer>
     </section>

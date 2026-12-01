@@ -54,45 +54,6 @@
   gap: 8px;
   padding: 0 14px 12px 20px;
 }
-.note-proposal__accept,
-.note-proposal__discard {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 10px;
-  border: none;
-  border-radius: var(--radius-md);
-  font-family: var(--font-sans);
-  font-size: 12px;
-  cursor: pointer;
-  transition:
-    background-color var(--motion-fast) linear,
-    color var(--motion-fast) linear,
-    box-shadow var(--motion-fast) linear;
-}
-.note-proposal__accept {
-  background: var(--accent);
-  color: var(--on-accent);
-  font-weight: 500;
-}
-.note-proposal__accept:hover:not(:disabled) {
-  background: var(--accent-hi);
-}
-.note-proposal__discard {
-  background: none;
-  color: var(--color-text-secondary);
-  box-shadow: inset 0 0 0 1px var(--hairline-1);
-}
-.note-proposal__discard:hover:not(:disabled) {
-  color: var(--color-text);
-  box-shadow: inset 0 0 0 1px var(--ink-20);
-}
-.note-proposal__accept:disabled,
-.note-proposal__discard:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
 .note-proposal__open {
   margin-left: auto;
   font-family: var(--font-mono);
