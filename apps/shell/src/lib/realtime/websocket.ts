@@ -23,8 +23,9 @@
  * is dropped: a subscriber that counts events would otherwise count it twice.
  *
  * After the hello, and whenever the page is shown or hidden, the connection
- * says whether the page is visible. The server sends no push notification to
- * a device whose app is open in front of the person: the notices say it.
+ * says whether the page is visible, naming the device by its push endpoint if
+ * notifications are on here. The server sends no push notification to a
+ * device whose app is open in front of the person: the notices say it.
  *
  * Authenticates with the session cookie
  * the server sets at login: a browser WebSocket cannot carry an Authorization
@@ -33,6 +34,7 @@
 
 import type { WsEvent } from "@/lib/api/types";
 import { clientIdStore } from "@/lib/client-id";
+import { pushEndpoint } from "@/lib/push/endpoint";
 import type { Delivery, RealtimeBackend, WsEventHandler } from "./types";
 
 const KNOWN_TYPES = new Set<string>([
@@ -114,10 +116,15 @@ export function vaultChangesHeard(): number | null {
   return live && helloClientId === clientIdStore.get() ? changes : null;
 }
 
-/** Tell the server whether this page is in front of the person. */
+/** Tell the server whether this page is in front of the person, and which
+ *  device it is by its push endpoint, if notifications are on here. Sent only
+ *  while `socket` is still the connection. */
 function sendPresence(socket: WebSocket): void {
   const visible = typeof document === "undefined" || document.visibilityState === "visible";
-  socket.send(JSON.stringify({ type: "presence", visible }));
+  void pushEndpoint().then((endpoint) => {
+    if (ws !== socket || !live) return;
+    socket.send(JSON.stringify({ type: "presence", visible, ...(endpoint ? { endpoint } : {}) }));
+  });
 }
 
 function onVisibilityChange(): void {

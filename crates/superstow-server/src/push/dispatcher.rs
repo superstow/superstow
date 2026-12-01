@@ -643,7 +643,7 @@ impl Dispatcher {
                 Kind::Waiting => s.notify_waiting,
                 Kind::Landed => s.notify_landed,
             })
-            .filter(|s| !self.presence.is_visible(&s.session_id))
+            .filter(|s| !self.presence.is_looking(s))
             .collect())
     }
 

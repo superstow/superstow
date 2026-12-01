@@ -366,50 +366,88 @@ async fn ws_own_write_sends_only_its_event_id() {
     assert!(v.get("note_id").is_none() && v.get("origin").is_none());
 }
 
-/// A server on a loopback port plus a signed-up account on it.
-/// A connection that says its page is visible marks its session as present,
-/// which keeps push notifications from that device; hidden or closed, it no
-/// longer does.
+/// A connection that says its page is visible marks its session as looking
+/// at the app, and the push endpoint it names as a device of its account
+/// looking at the app, which keeps push notifications from that device;
+/// hidden or closed, it no longer does.
 #[tokio::test]
-async fn ws_presence_frames_say_whether_the_session_is_looking() {
+async fn ws_presence_frames_say_whether_the_device_is_looking() {
     use futures_util::SinkExt;
     use tokio_tungstenite::tungstenite::Message as WsMsg;
 
-    let (state, _pool, addr, Signup { session: token, .. }) = ws_test_server().await;
+    let (
+        state,
+        _pool,
+        addr,
+        Signup {
+            session: token,
+            account,
+        },
+    ) = ws_test_server().await;
     let session = superstow_core::session_id_for(&token);
+    // A subscription saved by another session of the account (another tab's,
+    // or one an unlock replaced): the same device, by its endpoint.
+    let device = superstow_db::push_subscriptions::PushSubscriptionRow {
+        session_id: "another-session".into(),
+        account_id: account.clone(),
+        endpoint: "https://fcm.googleapis.com/fcm/send/this-device".into(),
+        p256dh: String::new(),
+        auth: String::new(),
+        notify_waiting: true,
+        notify_landed: true,
+        created_at: String::new(),
+        last_sent_at: None,
+        failures: 0,
+    };
+    let stranger = superstow_db::push_subscriptions::PushSubscriptionRow {
+        account_id: "another-account".into(),
+        ..device.clone()
+    };
     let looking = || state.presence.is_visible(&session);
-    let settle = || tokio::time::sleep(std::time::Duration::from_millis(100));
 
     let mut ws = ws_connect(addr, &token).await;
-    let send = |text: &str| WsMsg::Text(text.to_string());
-    ws.send(send(r#"{"type":"hello","since_event_id":0}"#))
+    let frame = |text: &str| WsMsg::Text(text.to_string());
+    ws.send(frame(r#"{"type":"hello","since_event_id":0}"#))
         .await
         .unwrap();
-    settle().await;
-    assert!(!looking(), "not until it says so");
+    ws.send(frame(r#"{"type":"presence","visible":true}"#))
+        .await
+        .unwrap();
+    until(looking).await;
 
-    ws.send(send(r#"{"type":"presence","visible":true}"#))
+    ws.send(frame(r#"{"type":"presence","visible":false}"#))
         .await
         .unwrap();
-    settle().await;
+    until(|| !looking()).await;
+
+    ws.send(frame(
+        r#"{"type":"presence","visible":true,"endpoint":"https://FCM.googleapis.com:443/fcm/send/this-device"}"#,
+    ))
+    .await
+    .unwrap();
+    until(|| state.presence.is_looking(&device)).await;
     assert!(looking());
+    assert!(
+        !state.presence.is_looking(&stranger),
+        "only for this account"
+    );
 
-    ws.send(send(r#"{"type":"presence","visible":false}"#))
-        .await
-        .unwrap();
-    settle().await;
-    assert!(!looking());
-
-    ws.send(send(r#"{"type":"presence","visible":true}"#))
-        .await
-        .unwrap();
-    settle().await;
-    assert!(looking());
     ws.close(None).await.unwrap();
-    settle().await;
-    assert!(!looking(), "a closed connection is not looking");
+    until(|| !looking() && !state.presence.is_looking(&device)).await;
 }
 
+/// Wait, up to two seconds, for `condition` to hold.
+async fn until(condition: impl Fn() -> bool) {
+    for _ in 0..200 {
+        if condition() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the condition never held");
+}
+
+/// A server on a loopback port plus a signed-up account on it.
 async fn ws_test_server() -> (AppState, superstow_db::DbPool, SocketAddr, Signup) {
     let pool = test_pool().await;
     let state = AppState::for_tests(pool.clone());

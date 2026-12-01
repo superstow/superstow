@@ -673,15 +673,17 @@ async fn nothing_is_sent_once_the_queue_is_empty() {
 }
 
 #[tokio::test]
-async fn a_device_looking_at_the_app_expired_or_with_the_switch_off_is_not_sent_to() {
+async fn a_device_looking_at_the_app_from_any_session_expired_or_switched_off_is_not_sent_to() {
     let mut h = Harness::new().await;
     let looking = h.session.clone();
     let away = sign_in_token(&h.app, &h.account).await;
     let landed_off = sign_in_token(&h.app, &h.account).await;
     let expired = sign_in_token(&h.app, &h.account).await;
+    let looking_elsewhere = sign_in_token(&h.app, &h.account).await;
     h.subscribe(&looking).await;
     h.subscribe(&away).await;
     h.subscribe(&expired).await;
+    h.subscribe(&looking_elsewhere).await;
     // Its session ran out; the sweep has not removed it yet.
     sqlx::query("UPDATE sessions SET expires_at = '2000-01-01T00:00:00Z' WHERE session_id = ?")
         .bind(session_id(&expired))
@@ -699,8 +701,20 @@ async fn a_device_looking_at_the_app_expired_or_with_the_switch_off_is_not_sent_
     )
     .await;
 
-    let mut tab = h.state.presence.connection(&session_id(&looking));
-    tab.set(true);
+    let mut tab = h
+        .state
+        .presence
+        .connection(&session_id(&looking), &h.account);
+    tab.set(true, None);
+    // The app is in front on the device behind `looking_elsewhere`, but its
+    // realtime connection signed in as another session (another tab's, say):
+    // it names the device by its push endpoint.
+    let mut other_tab = h.state.presence.connection("another-session", &h.account);
+    let endpoint = subscription(&looking_elsewhere)["endpoint"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    other_tab.set(true, Some(endpoint));
     let bridge = h.bridge("pair_devvps", "dev-vps").await;
     h.propose(&bridge, "prop_wait", false).await;
     h.propose(&bridge, "prop_land", true).await;
@@ -727,6 +741,7 @@ async fn a_device_looking_at_the_app_expired_or_with_the_switch_off_is_not_sent_
 
     // Hidden again (or closed), it is sent to as before.
     drop(tab);
+    drop(other_tab);
     h.shown.clear();
     h.propose(&bridge, "prop_wait2", false).await;
     h.settle().await;

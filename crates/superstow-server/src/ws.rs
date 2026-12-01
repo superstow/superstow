@@ -15,10 +15,11 @@
 //!    is disconnected, so it reconnects and replays what it missed.
 //! 5. Closes if 2 consecutive pings go unanswered (2× the ping interval).
 //!
-//! After the hello, the client may send `{"type":"presence","visible":bool}`
-//! whenever its page is shown or hidden. A session with a visible connection
-//! gets no push notifications (see `push::presence`); nothing else is read
-//! from the client.
+//! After the hello, the client may send
+//! `{"type":"presence","visible":bool,"endpoint":"..."}` whenever its page is
+//! shown or hidden. A device with a visible connection, known by this session
+//! or by the push endpoint named, gets no push notifications (see
+//! `push::presence`); nothing else is read from the client.
 //!
 //! Events whose `origin` equals this connection's `client_id` are skipped —
 //! a client never receives the echo of its own write (origin exclusion), so
@@ -59,7 +60,9 @@ async fn handle_socket(mut socket: WebSocket, auth: AuthContext, state: AppState
 
     // Subscribe before draining so we can't miss events that land in the gap.
     let rx = state.event_bus.subscribe(&auth.account_id);
-    let presence = state.presence.connection(&auth.session_id);
+    let presence = state
+        .presence
+        .connection(&auth.session_id, &auth.account_id);
 
     if since_event_id > 0 {
         match state
@@ -127,8 +130,8 @@ async fn stream_live(
                 match msg {
                     Some(Ok(Message::Pong(_))) => { missed_pongs = 0; }
                     Some(Ok(Message::Text(text))) => {
-                        if let Some(visible) = presence_of(&text) {
-                            presence.set(visible);
+                        if let Some((visible, endpoint)) = presence_of(&text) {
+                            presence.set(visible, endpoint);
                         }
                     }
                     Some(Ok(Message::Close(_))) | None => return,
@@ -187,14 +190,22 @@ async fn recv_hello(socket: &mut WebSocket) -> Option<(i64, Option<String>)> {
     Some((since, client_id))
 }
 
-/// What a `{"type":"presence","visible":bool}` frame says, or `None` for any
-/// other frame.
-fn presence_of(text: &str) -> Option<bool> {
+/// What a `{"type":"presence","visible":bool,"endpoint":"..."}` frame says:
+/// whether the page is visible, and the device's push endpoint in the form
+/// subscriptions are stored in, if it named one the server would send to.
+/// `None` for any other frame.
+fn presence_of(text: &str) -> Option<(bool, Option<String>)> {
     let v: Value = serde_json::from_str(text).ok()?;
     if v.get("type")?.as_str()? != "presence" {
         return None;
     }
-    v.get("visible")?.as_bool()
+    let visible = v.get("visible")?.as_bool()?;
+    let endpoint = v
+        .get("endpoint")
+        .and_then(Value::as_str)
+        .and_then(|e| superstow_core::webpush::check_endpoint(e).ok())
+        .map(|url| url.to_string());
+    Some((visible, endpoint))
 }
 
 /// Decide how to deliver `payload` to this connection:
