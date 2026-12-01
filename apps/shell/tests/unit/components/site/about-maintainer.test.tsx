@@ -1,12 +1,14 @@
 /**
  * The about page names the maintainer only when the build says who they are,
- * so no personal detail lives in the repository.
+ * so no personal detail lives in the repository; and its write-in line points
+ * at our address only on our own build.
  */
 
 import { render, screen } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 afterEach(() => {
+  vi.doUnmock("@/lib/site/source");
   vi.unstubAllEnvs();
   vi.resetModules();
 });
@@ -63,5 +65,33 @@ describe("About, why and what's next", () => {
     expect(screen.getByText("More file types,").tagName).toBe("STRONG");
     expect(screen.getByText(/export the whole vault as Markdown at any time/)).toBeInTheDocument();
     expect(screen.queryByText(/Next up is a one-click/)).toBeNull();
+  });
+});
+
+describe("About, the write-in line", () => {
+  it("goes to the hello address on the hosted build, not the privacy contact", async () => {
+    vi.stubEnv("VITE_CONTACT", "mailto:privacy@example.com");
+    await renderAbout();
+    expect(screen.getByRole("link", { name: "write in" })).toHaveAttribute(
+      "href",
+      "mailto:hello@superstow.com",
+    );
+  });
+
+  it("follows the build setting when one is given", async () => {
+    vi.stubEnv("VITE_HELLO_URL", "mailto:hi@example.com");
+    await renderAbout();
+    expect(screen.getByRole("link", { name: "write in" })).toHaveAttribute(
+      "href",
+      "mailto:hi@example.com",
+    );
+  });
+
+  it("is left out of a self-hosted copy that sets no address", async () => {
+    vi.doMock("@/lib/site/source", () => ({ SOURCE_PUBLIC: true }));
+    vi.stubEnv("VITE_CONTACT", "mailto:privacy@example.com");
+    await renderAbout();
+    expect(screen.queryByRole("link", { name: "write in" })).toBeNull();
+    expect(screen.queryByText(/hello@superstow\.com/)).toBeNull();
   });
 });

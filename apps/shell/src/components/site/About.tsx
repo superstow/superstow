@@ -70,7 +70,7 @@ export function About() {
             Things move at one person's pace. Fixes and features take longer than they would at a
             bigger company, and I'd rather say so than promise dates I can't keep.
           </li>
-          <Show when={SITE.contactUrl}>
+          <Show when={SITE.helloUrl}>
             {(url) => (
               <li>
                 When you <a href={url()}>write in</a>, the person who wrote the code reads it.
