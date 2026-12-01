@@ -188,11 +188,14 @@ export function Security() {
         <h2>Notifications</h2>
         <p>
           If you turn on notifications for a device, the server sends them through that browser's
-          push service (Google, Mozilla, Apple or Microsoft). Each one is encrypted for that device,
-          so the push service cannot read it; it sees when one was sent and how large it is. A
-          notification holds the name of the agent's bridge and a count, never anything from a note:
-          with Superstow closed, nothing on your device holds the key that opens your notes. Once
-          shown, it appears like any other notification, on the lock screen and in the notification
+          push service (Google, Mozilla, Apple or Microsoft). The push service sees when each one is
+          sent and how often, how urgent the server marks it and how long it may hold it for the
+          device, and an opaque tag, made from the agent's bridge but not showing its name, that
+          lets a newer notification replace an older one. Every notification is padded to the same
+          size and encrypted for that device, so the push service cannot read it. A notification
+          holds the name of the agent's bridge and a count, never anything from a note: with
+          Superstow closed, nothing on your device holds the key that opens your notes. Once shown,
+          it appears like any other notification, on the lock screen and in the notification
           history, unless your device's settings hide it.
         </p>
 
