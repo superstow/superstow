@@ -781,7 +781,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use superstow_core::{new_note_id, new_proposal_id};
+    use superstow_crypto::{new_note_id, new_proposal_id};
     use superstow_db::{
         accounts::{self, AccountRow},
         pairings,

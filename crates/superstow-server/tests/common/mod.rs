@@ -18,7 +18,7 @@ use axum::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
-use superstow_core::{
+use superstow_crypto::{
     ad::ad_for_bridge_wrap,
     bridge_wrap::{fingerprint, seal_to, BridgeKeyPair},
 };

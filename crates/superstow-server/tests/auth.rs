@@ -8,7 +8,7 @@ mod common;
 use axum::http::{header, Method, StatusCode};
 use common::*;
 use serde_json::{json, Value};
-use superstow_core::session_id_for;
+use superstow_crypto::session_id_for;
 use superstow_db::{pool::DbPool, sessions, AccountStatus};
 use superstow_server::build_router;
 use time::{format_description::well_known::Rfc3339, Duration, OffsetDateTime};

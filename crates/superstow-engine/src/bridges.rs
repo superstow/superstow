@@ -15,7 +15,9 @@
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use sha2::{Digest, Sha256};
-use superstow_core::{bridge_wrap, generate_pairing_bearer, random_secret, verify_pairing_bearer};
+use superstow_crypto::{
+    bridge_wrap, generate_pairing_bearer, random_secret, verify_pairing_bearer,
+};
 use superstow_db::{
     bridges::{self, BridgeRequestRow, BridgeRow, SharedHeadRow},
     sealed::{self, SealedNoteRow},
