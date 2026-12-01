@@ -674,16 +674,12 @@ mod tests {
         );
     }
 
-    /// Paid time that has ended keeps the history for the grace period: a day
-    /// short of it nothing goes, a day past it the free rule applies.
-    #[tokio::test]
-    async fn history_outlives_paid_time_by_the_grace_period() {
-        let engine = usage_fixture().await;
-        create(&engine, "n1", Some(10), 0).await.unwrap();
+    /// An earlier version of `n1`, long before any history window.
+    async fn ancient_version(engine: &Engine, snapshot_id: &str) {
         superstow_db::snapshots::insert(
             &engine.db,
             &superstow_db::snapshots::SnapshotRow {
-                snapshot_id: "n1-ancient".into(),
+                snapshot_id: snapshot_id.into(),
                 note_id: "n1".into(),
                 payload: "b".repeat(10),
                 nonce: String::new(),
@@ -694,6 +690,15 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    /// Paid time that has ended keeps the history for the grace period: a day
+    /// short of it nothing goes, a day past it the free rule applies.
+    #[tokio::test]
+    async fn history_outlives_paid_time_by_the_grace_period() {
+        let engine = usage_fixture().await;
+        create(&engine, "n1", Some(10), 0).await.unwrap();
+        ancient_version(&engine, "n1-ancient").await;
         let paid_through = |days_ago: i64| {
             let engine = engine.clone();
             async move {
@@ -709,6 +714,24 @@ mod tests {
         paid_through(89).await;
         assert_eq!(engine.prune_free_history(30, 90).await.unwrap(), 0);
         paid_through(91).await;
+        assert_eq!(engine.prune_free_history(30, 90).await.unwrap(), 1);
+    }
+
+    /// Paid time that ended the grace period ago has had all of it: the free
+    /// rule applies from that instant on. The sweep runs a moment after the
+    /// date is set, so this cannot tell `<` from `<=`; the database test pins
+    /// the instant itself.
+    #[tokio::test]
+    async fn the_grace_period_ends_at_exactly_its_length() {
+        let engine = usage_fixture().await;
+        create(&engine, "n1", Some(10), 0).await.unwrap();
+        ancient_version(&engine, "n1-ancient").await;
+        sqlx::query("UPDATE accounts SET paid_through_at = ? WHERE account_id = ?")
+            .bind(crate::iso_in(-time::Duration::days(90)))
+            .bind(USAGE_ACCOUNT)
+            .execute(&engine.db)
+            .await
+            .unwrap();
         assert_eq!(engine.prune_free_history(30, 90).await.unwrap(), 1);
     }
 

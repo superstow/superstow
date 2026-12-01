@@ -336,8 +336,8 @@ mod tests {
     }
 
     /// The free rule reaches an account that never paid, or whose paid time
-    /// ended before `lapsed_before`. Paid time that ended later than that is
-    /// still in its grace period, a day either side: the history stays.
+    /// ended by `lapsed_before` (at that instant included). Paid time that
+    /// ended later than that is still in its grace period: the history stays.
     #[tokio::test]
     async fn pruning_waits_out_the_grace_period_after_paid_time_ends() {
         use crate::accounts::{self, tests::sample as account_sample, AccountRow};
@@ -349,6 +349,7 @@ mod tests {
             ("ACRN-NEVER-PAID", None, true),
             ("ACRN-PAID-NOW", Some("2099-01-01T00:00:00Z"), false),
             ("ACRN-IN-GRACE", Some("2026-07-13T00:00:00Z"), false),
+            ("ACRN-AT-CUTOFF", Some("2026-07-12T00:00:00Z"), true),
             ("ACRN-PAST-GRACE", Some("2026-07-11T00:00:00Z"), true),
         ];
         for (account, paid_through, _) in cases {
@@ -384,7 +385,7 @@ mod tests {
         let gone = prune_free_history(&pool, "2026-08-01T00:00:00Z", "2026-07-12T00:00:00Z")
             .await
             .unwrap();
-        assert_eq!(gone, 2);
+        assert_eq!(gone, 3);
         for (account, _, pruned) in cases {
             let (left,): (i64,) = sqlx::query_as(
                 "SELECT count(*) FROM snapshots s JOIN notes n ON n.note_id = s.note_id \
