@@ -23,9 +23,11 @@
 //!   a conflict;
 //! - the snapshot a pending proposal was written against (`base_snapshot_id`),
 //!   which an accept and the review list read to tell whether the note moved;
-//! - for an accepted proposal that can still be undone (nothing written to the
-//!   note after it), its base, and the snapshot just before the one the accept
-//!   wrote, which is the head an undo puts back.
+//! - whatever undoing accepts could make the head again, and those accepts'
+//!   bases. Accepts are undone newest first, each only while nothing was
+//!   written after it, so they can reach down through a run of accept-written
+//!   snapshots at the top of the note (two auto-accepts in a row, undone in
+//!   turn from History), as far as the first snapshot written another way.
 //!
 //! A version whose snapshot is protected counts as kept, so its newest
 //! snapshot stays too. Snapshots younger than the keep-everything window are
@@ -155,10 +157,10 @@ struct SnapshotTime {
     body: String,
 }
 
-/// An accepted proposal that can still be undone: nothing was written to its
-/// note after it.
+/// An accepted proposal on one of the account's notes. Whether it can still
+/// be undone depends on what was written to the note since (see `to_remove`).
 #[derive(Debug, FromRow)]
-struct Undoable {
+struct Accepted {
     target_note_id: String,
     resolved_at: String,
     base_snapshot_id: Option<String>,
@@ -177,24 +179,21 @@ async fn prune_account(
     .bind(account_id)
     .fetch_all(pool)
     .await?;
-    let undoable: Vec<Undoable> = sqlx::query_as(
-        "SELECT p.target_note_id, p.resolved_at, p.base_snapshot_id FROM proposals p \
-         WHERE p.account_id = ? AND p.status = 'accepted' \
-           AND p.target_note_id IS NOT NULL AND p.resolved_at IS NOT NULL \
-           AND NOT EXISTS (SELECT 1 FROM snapshots s WHERE s.note_id = p.target_note_id \
-                             AND s.created_at > p.resolved_at)",
+    let accepted: Vec<Accepted> = sqlx::query_as(
+        "SELECT target_note_id, resolved_at, base_snapshot_id FROM proposals \
+         WHERE account_id = ? AND status = 'accepted' \
+           AND target_note_id IS NOT NULL AND resolved_at IS NOT NULL",
     )
     .bind(account_id)
     .fetch_all(pool)
     .await?;
-    let mut protected: HashSet<String> = pending_bases.into_iter().map(|(id,)| id).collect();
-    protected.extend(undoable.iter().filter_map(|u| u.base_snapshot_id.clone()));
-    let mut undo_points: HashMap<&str, Vec<&str>> = HashMap::new();
-    for u in &undoable {
-        undo_points
-            .entry(u.target_note_id.as_str())
+    let protected: HashSet<String> = pending_bases.into_iter().map(|(id,)| id).collect();
+    let mut accepted_on: HashMap<&str, Vec<&Accepted>> = HashMap::new();
+    for a in &accepted {
+        accepted_on
+            .entry(a.target_note_id.as_str())
             .or_default()
-            .push(u.resolved_at.as_str());
+            .push(a);
     }
 
     let mut removed = 0;
@@ -223,10 +222,10 @@ async fn prune_account(
 
         let mut doomed: Vec<&str> = Vec::new();
         for one_note in rows.chunk_by(|a, b| a.note_id == b.note_id) {
-            let undo = undo_points
+            let accepts = accepted_on
                 .get(one_note[0].note_id.as_str())
                 .map_or(&[][..], Vec::as_slice);
-            doomed.extend(to_remove(one_note, &protected, undo, rule));
+            doomed.extend(to_remove(one_note, &protected, accepts, rule));
         }
         for batch in doomed.chunks(DELETE_BATCH) {
             removed += delete_batch(pool, account_id, batch, keep_all_since).await?;
@@ -252,10 +251,17 @@ fn snapshot_times_sql(n: usize) -> String {
 /// after the sweep read the note:
 /// - anything written since `keep_all_since`;
 /// - every copy of the text the note holds now (its head among them);
-/// - the base of a pending proposal, or of an accept that can still be undone
-///   (nothing written to its note after it, as the undo itself checks);
-/// - the snapshot just before the head, when the head is what an accept wrote:
-///   undoing the accept deletes the head and makes that one the head again.
+/// - the base of a pending proposal, or of an accept that can still be undone;
+/// - anything an undo could make the head again.
+///
+/// An undo is refused once anything was written to the note after the accept,
+/// and it deletes what the accept wrote. So the accepts that can be undone are
+/// the ones in the run of accept-written snapshots at the top of the note,
+/// undone newest first, and each undo makes the snapshot below it the head.
+/// A snapshot is safe to delete only when something newer than it was not
+/// written by an accept (a save, a re-seal, a restore), since no undo reaches
+/// past that; and an accept's base stays while nothing at or after it was
+/// written another way.
 async fn delete_batch(
     pool: &DbPool,
     account_id: &str,
@@ -274,6 +280,22 @@ async fn delete_batch(
         .execute(pool)
         .await?
         .rows_affected())
+}
+
+/// Whether an accepted proposal wrote snapshot `$alias`: one on its note
+/// resolved at the instant the snapshot was written, which is how an accept
+/// stamps both. A literal, so a statement can `concat!` it in; found through
+/// `idx_proposals_target`.
+macro_rules! accept_wrote {
+    ($alias:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM proposals q WHERE q.target_note_id = ",
+            $alias,
+            ".note_id AND q.status = 'accepted' AND q.resolved_at = ",
+            $alias,
+            ".created_at)"
+        )
+    };
 }
 
 /// The guarded delete of `n` snapshots: see `delete_batch`.
@@ -295,17 +317,18 @@ fn delete_sql(n: usize) -> String {
                            OR (p.status = 'accepted' AND p.target_note_id IS NOT NULL \
                                AND NOT EXISTS (SELECT 1 FROM snapshots s3 \
                                                WHERE s3.note_id = p.target_note_id \
-                                                 AND s3.created_at > p.resolved_at)))) \
-               AND NOT (rowid IS (SELECT s4.rowid FROM snapshots s4 \
-                                  WHERE s4.note_id = snapshots.note_id \
-                                  ORDER BY s4.created_at DESC, s4.rowid DESC LIMIT 1 OFFSET 1) \
-                        AND EXISTS (SELECT 1 FROM proposals p2 \
-                                    WHERE p2.target_note_id = snapshots.note_id \
-                                      AND p2.status = 'accepted' \
-                                      AND p2.resolved_at = (SELECT s5.created_at FROM snapshots s5 \
-                                                            WHERE s5.note_id = snapshots.note_id ",
-            head_first!("s5"),
-            ")))"
+                                                 AND s3.created_at >= p.resolved_at \
+                                                 AND NOT ",
+            accept_wrote!("s3"),
+            ")))) \
+               AND EXISTS (SELECT 1 FROM snapshots s4 \
+                           WHERE s4.note_id = snapshots.note_id \
+                             AND (s4.created_at > snapshots.created_at \
+                                  OR (s4.created_at = snapshots.created_at \
+                                      AND s4.rowid > snapshots.rowid)) \
+                             AND NOT ",
+            accept_wrote!("s4"),
+            ")"
         ),
         placeholders(n)
     )
@@ -324,12 +347,11 @@ struct Version {
 
 /// Which of one note's snapshots go. `rows` are that note's snapshots, oldest
 /// first in the order `head_first!` reads backwards, so the last is the head.
-/// `undo_points` are the `resolved_at` of accepted proposals on this note that
-/// can still be undone.
+/// `accepts` are the accepted proposals on this note.
 fn to_remove<'a>(
     rows: &'a [SnapshotTime],
     protected: &HashSet<String>,
-    undo_points: &[&str],
+    accepts: &[&Accepted],
     rule: &Rule<'_>,
 ) -> Vec<&'a str> {
     let Some(head) = rows.len().checked_sub(1) else {
@@ -338,20 +360,32 @@ fn to_remove<'a>(
     let times: Vec<Option<OffsetDateTime>> = rows.iter().map(|r| parse(&r.created_at)).collect();
 
     // Pinned: every copy of the text the note holds now (the head among them),
-    // a referenced snapshot, and the snapshot an undo would make the head
-    // again (the newest written before the accept's own).
+    // a referenced snapshot, and whatever an undo could make the head again.
     let mut pinned: Vec<bool> = rows.iter().map(|r| r.body == rows[head].body).collect();
-    for resolved_at in undo_points {
-        // Text order, as `head_first!` and the undo's own check read times.
-        if let Some(i) = rows
-            .iter()
-            .rposition(|r| r.created_at.as_str() < *resolved_at)
-        {
-            pinned[i] = true;
-        }
+    // Accepts are undone newest first, each only while nothing was written
+    // after it, and each undo deletes what its accept wrote. So walk down from
+    // the head while each snapshot is one an accept wrote (stamped with its
+    // `resolved_at`): the snapshot below each is what its undo restores. The
+    // first snapshot written another way ends what undo can reach.
+    let accepted_at: HashSet<&str> = accepts.iter().map(|a| a.resolved_at.as_str()).collect();
+    let mut top = head;
+    while top > 0 && accepted_at.contains(rows[top].created_at.as_str()) {
+        top -= 1;
+        pinned[top] = true;
     }
+    let reach = (!accepted_at.contains(rows[top].created_at.as_str()))
+        .then(|| rows[top].created_at.as_str());
+    // An accept that can still be undone reopens its proposal, which needs its
+    // base: one with nothing at or after it written another way. Times compare
+    // as text, as the undo's own check does.
+    let undoable_bases: HashSet<&str> = accepts
+        .iter()
+        .filter(|a| reach.is_none_or(|reach| a.resolved_at.as_str() > reach))
+        .filter_map(|a| a.base_snapshot_id.as_deref())
+        .collect();
     for (i, row) in rows.iter().enumerate() {
-        pinned[i] |= protected.contains(&row.snapshot_id);
+        pinned[i] |= protected.contains(&row.snapshot_id)
+            || undoable_bases.contains(row.snapshot_id.as_str());
     }
     let keep_all_since = rule.now - rule.keep_all;
     let mut keep_row: Vec<bool> = pinned
@@ -1097,6 +1131,42 @@ pub(crate) mod tests {
             "what its undo restores"
         );
 
+        // A chain of accepts: undoing the head's, then the one before it, puts
+        // back the oldest text, and reopens the first proposal on its base.
+        let chain_at = |days: i64| ago(Duration::days(days));
+        for (name, days) in [("chain_old", 10), ("chain_a1", 9), ("chain_a2", 8)] {
+            save_in(&pool, FREE, "chain", name, &chain_at(days)).await;
+        }
+        proposal_on(
+            &pool,
+            "p_chain1",
+            "accepted",
+            "chain",
+            "chain_base",
+            &chain_at(9),
+        )
+        .await;
+        proposal_on(
+            &pool,
+            "p_chain2",
+            "accepted",
+            "chain",
+            "chain_a1",
+            &chain_at(8),
+        )
+        .await;
+        save_in(&pool, FREE, "chain", "chain_base", &chain_at(11)).await;
+        assert_eq!(
+            delete(FREE, vec![id("chain_old")]).await,
+            0,
+            "what a chained undo restores"
+        );
+        assert_eq!(
+            delete(FREE, vec![id("chain_base")]).await,
+            0,
+            "the base of an accept further down the chain"
+        );
+
         // Unprotected snapshots of the same shape do go: the one before a head
         // no accept wrote, and an old version nothing names.
         assert_eq!(
@@ -1120,7 +1190,7 @@ pub(crate) mod tests {
         let pool = pool_with(&[(FREE, None)]).await;
         save(&pool, FREE, "old_head", &ago(Duration::days(10))).await;
         // The sweep read the accepts it must respect: none yet.
-        let undoable: Vec<&str> = Vec::new();
+        let undoable: Vec<&Accepted> = Vec::new();
         // The accept lands.
         let accepted_at = iso(OffsetDateTime::now_utc());
         save(&pool, FREE, "accepted", &accepted_at).await;
@@ -1188,7 +1258,87 @@ pub(crate) mod tests {
     async fn the_delete_finds_accepts_by_note() {
         let pool = test_pool().await;
         let plan = query_plan(&pool, &delete_sql(2), 2 + 3).await;
-        assert!(plan.contains("idx_proposals_target"), "{plan}");
-        assert!(!plan.contains("SCAN p2"), "{plan}");
+        assert!(
+            plan.contains("SEARCH q USING COVERING INDEX idx_proposals_target"),
+            "{plan}"
+        );
+        assert!(!plan.contains("SCAN q"), "{plan}");
+        assert!(!plan.contains("SCAN proposals"), "{plan}");
+    }
+
+    /// Undo `at`'s accept on the free note, as the undo does: only when
+    /// nothing was written after it, then by deleting what it wrote.
+    async fn undo(pool: &DbPool, at: &str) {
+        let note = note_of(FREE);
+        assert!(
+            !crate::snapshots::written_after(pool, FREE, &note, at)
+                .await
+                .unwrap(),
+            "the undo is allowed"
+        );
+        crate::snapshots::delete_for_note_at(pool, &note, FREE, at)
+            .await
+            .unwrap();
+    }
+
+    /// Accepts on the free note, each written against the one before:
+    /// `(snapshot, days ago, base)`. Returns when each landed.
+    async fn accepts(pool: &DbPool, chain: &[(&str, i64, &str)]) -> Vec<String> {
+        let mut times = Vec::new();
+        for (name, days, base) in chain {
+            let at = ago(Duration::days(*days));
+            save(pool, FREE, name, &at).await;
+            proposal(pool, &format!("p_{name}"), "accepted", base, &at).await;
+            times.push(at);
+        }
+        times
+    }
+
+    /// Two accepts that can be undone in turn, the first written against text
+    /// ten days old: the sweep keeps that text, and undoing both, newest
+    /// first, leaves it as the note's head.
+    #[tokio::test]
+    async fn undoing_two_accepts_in_turn_gets_the_old_text_back() {
+        let pool = pool_with(&[(FREE, None)]).await;
+        save(&pool, FREE, "old_text", &ago(Duration::days(10))).await;
+        let at = accepts(&pool, &[("a1", 3, "old_text"), ("a2", 2, "a1")]).await;
+        assert_eq!(run(&pool).await, 0);
+        undo(&pool, &at[1]).await;
+        undo(&pool, &at[0]).await;
+        assert_eq!(left(&pool, FREE).await, ["old_text"]);
+    }
+
+    /// Three in turn: every step back stays, and anything older goes.
+    #[tokio::test]
+    async fn undoing_three_accepts_in_turn_gets_the_old_text_back() {
+        let pool = pool_with(&[(FREE, None)]).await;
+        save(&pool, FREE, "older", &ago(Duration::days(12))).await;
+        save(&pool, FREE, "old_text", &ago(Duration::days(10))).await;
+        let at = accepts(
+            &pool,
+            &[("a1", 9, "old_text"), ("a2", 8, "a1"), ("a3", 7, "a2")],
+        )
+        .await;
+        assert_eq!(run(&pool).await, 1);
+        assert_eq!(left(&pool, FREE).await, ["old_text", "a1", "a2", "a3"]);
+        for at in at.iter().rev() {
+            undo(&pool, at).await;
+        }
+        assert_eq!(left(&pool, FREE).await, ["old_text"]);
+    }
+
+    /// A save of the person's own between two accepts: undo cannot reach past
+    /// it, so only what the later accept's undo restores is kept.
+    #[tokio::test]
+    async fn a_save_between_accepts_ends_what_undo_can_reach() {
+        let pool = pool_with(&[(FREE, None)]).await;
+        save(&pool, FREE, "old_text", &ago(Duration::days(20))).await;
+        accepts(&pool, &[("a1", 12, "old_text")]).await;
+        save(&pool, FREE, "own_save", &ago(Duration::days(11))).await;
+        let at = accepts(&pool, &[("a2", 10, "own_save")]).await;
+        assert_eq!(run(&pool).await, 2);
+        assert_eq!(left(&pool, FREE).await, ["own_save", "a2"]);
+        undo(&pool, &at[0]).await;
+        assert_eq!(left(&pool, FREE).await, ["own_save"]);
     }
 }
