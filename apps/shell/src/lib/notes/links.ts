@@ -1,5 +1,6 @@
 import type { Frontmatter, FrontmatterValue, NoteMetadata } from "@/lib/api/types";
 import { pushInto } from "@/lib/collections";
+import { LINK_BRACKETS } from "@/lib/editor/link-syntax";
 import { type AccessRule, mayRead, resolveAccess } from "@/lib/folders/sharing";
 import { displayNameFromPath } from "@/lib/notes/display-name";
 import { IMPORT_RAW_KEY } from "@/lib/notes/frontmatter-yaml";
@@ -46,7 +47,7 @@ export type LinkNote = Pick<NoteMetadata, "note_id" | "path" | "deleted_at"> & {
 export type LinkSource = LinkNote & { readonly frontmatter: Frontmatter };
 
 /** The whole value is one link, nothing around it. */
-const LINK = /^\[\[([^[\]]*)\]\]$/;
+const LINK = new RegExp(String.raw`^\[\[([^${LINK_BRACKETS}]*)\]\]$`);
 
 /** `value` as a link, or null when it is not exactly one. */
 export function parseLink(value: unknown): Link | null {
