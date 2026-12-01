@@ -17,6 +17,7 @@ import { type OpenLink, suggestHeadings, suggestNotes } from "@/lib/notes/link-s
 import { linkIndex, resolveLink } from "@/lib/notes/links";
 import { transport } from "@/lib/transport";
 import type { Anchor } from "@/lib/ui/caret-rect";
+import { createListNav } from "@/lib/ui/list-nav";
 import { placeList, visibleArea } from "@/lib/ui/place-list";
 
 /** The notes a link can be made to, and where the note it is written in
@@ -83,7 +84,6 @@ export function createLinkSuggest(source: LinkSuggestSource) {
   const optionId = (i: number) => `${listId}-${i}`;
   const [target, setTarget] = createSignal<SuggestTarget | null>(null, { equals: sameTarget });
   const [dismissed, setDismissed] = createSignal<number | null>(null);
-  const [picked, setPicked] = createSignal(0);
   const [headings, setHeadings] = createSignal<Headings | null>(null);
 
   /** The note the heading stage names, when it names one. */
@@ -144,13 +144,13 @@ export function createLinkSuggest(source: LinkSuggestSource) {
     return t !== null && dismissed() !== t.key && options().length > 0;
   });
 
-  /** The highlighted row: the one picked, or the last when the list has
-   *  since got shorter (a sync, or a fresh heading list), so the field never
-   *  points at a row that is gone. */
-  const active = createMemo(() => Math.max(0, Math.min(picked(), options().length - 1)));
+  /** The highlighted row, kept on one that is there when the list gets
+   *  shorter (a sync, or a fresh heading list). */
+  const nav = createListNav(() => options().length);
+  const active = nav.active;
 
   // A new link, or more typed: back to the best match.
-  createEffect(on(target, () => setPicked(0)));
+  createEffect(on(target, () => nav.reset()));
 
   /** Report the link being typed, or null when there is none. */
   function show(next: SuggestTarget | null) {
@@ -167,14 +167,8 @@ export function createLinkSuggest(source: LinkSuggestSource) {
   /** A key in the field: true when the list took it. */
   function keydown(e: KeyboardEvent): boolean {
     if (!open() || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return false;
-    const n = options().length;
+    if (nav.key(e)) return true;
     switch (e.key) {
-      case "ArrowDown":
-        setPicked((active() + 1) % n);
-        break;
-      case "ArrowUp":
-        setPicked((active() - 1 + n) % n);
-        break;
       case "Enter":
         if (e.shiftKey) return false;
         choose(options()[active()]);
@@ -277,7 +271,7 @@ export function createLinkSuggest(source: LinkSuggestSource) {
                   class="palette-option"
                   onPointerDown={(e) => e.preventDefault()}
                   onMouseDown={(e) => e.preventDefault()}
-                  onMouseMove={() => setPicked(i())}
+                  onMouseMove={() => nav.pick(i())}
                   onClick={() => choose(option)}
                 >
                   <span class={`${option.icon} icon-md`} aria-hidden="true" />
