@@ -2,7 +2,6 @@ import { A } from "@solidjs/router";
 import { createEffect, type JSX, on, onCleanup, onMount, Show } from "solid-js";
 import { Portal } from "solid-js/web";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
-import { DocumentScroll } from "@/components/notes/DocumentScroll";
 import { Button } from "@/components/primitives/Button";
 import { SaveStatus } from "@/components/primitives/SaveStatus";
 import type { NoteStructure } from "@/lib/api/types";
@@ -12,14 +11,11 @@ import { registerOpenEditor } from "@/lib/notes/open-editors";
 import { clearUnsavedEdit, unsavedEdit } from "@/lib/notes/unsaved-edits";
 import type { DecryptedSnapshot } from "@/lib/transport";
 import type { EnvelopeErrorCode } from "@/lib/transport/errors";
-import { DocumentSurface } from "./DocumentSurface";
-import { EditorHeader } from "./EditorHeader";
 import { EditorNotice } from "./EditorNotice";
+import { createLinkedEditorOptions, EditorPaper } from "./EditorPaper";
 import { createToolbarBinding } from "./EditorToolbar";
-import { createLinkSuggest, editorSuggest } from "./LinkSuggest";
-import { editorEmbeds, editorLinks, type NoteLinks } from "./note-links";
+import type { NoteLinks } from "./note-links";
 import { NOTE_META_LINE } from "./note-typography";
-import { PaperSheet } from "./PaperSheet";
 
 export { SAVE_STALL_MS } from "@/lib/notes/note-saver";
 
@@ -113,25 +109,21 @@ export function NoteEditor(props: Props) {
     return true;
   }
 
-  // Notes to link to, listed under the caret as a link is typed.
-  const suggestSource = props.links?.suggest;
-  const suggest = suggestSource ? createLinkSuggest(suggestSource) : undefined;
+  const linked = createLinkedEditorOptions(
+    () => props.links,
+    () => editor,
+  );
 
   onMount(() => {
     if (!containerRef) return;
     const initialDoc = saver.open();
-    const links = editorLinks(() => props.links);
-    const suggestHandlers = suggest ? editorSuggest(suggest) : undefined;
-    const embeds = editorEmbeds(() => props.links);
     editor = createEditor({
       container: containerRef,
       initialDoc,
       onChange: saver.change,
       onStateChange: toolbar.onStateChange,
       onSaveShortcut: handleSaveShortcut,
-      ...(links ? { links } : {}),
-      ...(suggestHandlers ? { suggest: suggestHandlers } : {}),
-      ...(embeds ? { embeds } : {}),
+      ...linked.options(),
     });
     toolbar.attach(editor);
     // A rename elsewhere in this tab rewrites links here, in the doc, where
@@ -167,163 +159,137 @@ export function NoteEditor(props: Props) {
 
   createEffect(on(saver.state, (s) => props.onSavedStateChange?.(s === "idle" || s === "saved")));
 
-  // The notes changed, so what each link names may have: mark them again.
-  createEffect(
-    on(
-      () => props.links?.resolves(),
-      () => editor?.refreshLinks(),
-      { defer: true },
-    ),
-  );
-
-  // The notes changed, or text an embed waits for landed: draw again the
-  // embeds that show something else now.
-  createEffect(
-    on(
-      () => props.links?.embeds.changed(),
-      () => editor?.refreshEmbeds(),
-      { defer: true },
-    ),
-  );
-
   return (
-    <div class="flex flex-col h-full min-h-0">
-      <EditorHeader toolbar={toolbar.toolbar()} />
-      {suggest && <suggest.List />}
-      {/* The save status sits in the shell's top bar; outside a shell (tests,
-          embeds) it stays with the editor. */}
-      <Show
-        when={ui?.statusMount()}
-        fallback={
-          <SaveStatus state={saver.state()} stalled={saver.stalled()} savedAt={savedAt()} />
-        }
-      >
-        {(mount) => (
-          <Portal mount={mount()}>
+    <EditorPaper
+      toolbar={toolbar.toolbar()}
+      linked={linked}
+      status={
+        // The save status sits in the shell's top bar; outside a shell (tests,
+        // embeds) it stays with the editor.
+        <Show
+          when={ui?.statusMount()}
+          fallback={
             <SaveStatus state={saver.state()} stalled={saver.stalled()} savedAt={savedAt()} />
-          </Portal>
+          }
+        >
+          {(mount) => (
+            <Portal mount={mount()}>
+              <SaveStatus state={saver.state()} stalled={saver.stalled()} savedAt={savedAt()} />
+            </Portal>
+          )}
+        </Show>
+      }
+      onClick={clickBlankPage}
+      surfaceRef={(el) => {
+        containerRef = el;
+      }}
+      surfaceTestId="note-editor-surface"
+      after={props.afterBody}
+    >
+      <Show when={saver.state() === "conflict"}>
+        {/* Both options are destructive in opposite directions, so both
+            say which work they cost. Offering only "Reload" quietly threw
+            away whatever the user had just typed. */}
+        <EditorNotice
+          tone="danger"
+          icon
+          detail={cardNoteText()}
+          actions={
+            <>
+              <Button variant="secondary" size="sm" onClick={saver.discardMine}>
+                Discard mine, load theirs
+              </Button>
+              <Show when={saver.cardNote() !== "sharing"}>
+                <Button variant="secondary" size="sm" onClick={() => void saver.keepMine()}>
+                  Keep mine, overwrite theirs
+                </Button>
+              </Show>
+            </>
+          }
+        >
+          This note changed somewhere else, in the same place you were editing. Your version is
+          still here, unsaved.
+        </EditorNotice>
+      </Show>
+
+      <Show when={saver.stalled()}>
+        <EditorNotice
+          tone="warning"
+          testId="editor-stalled"
+          actions={
+            <Button variant="secondary" size="sm" onClick={() => void saver.retryStalledSave()}>
+              Try again
+            </Button>
+          }
+        >
+          Saving is taking a long time. Your changes stay here while this note is open. Check your
+          connection, then try again.
+        </EditorNotice>
+      </Show>
+
+      <Show when={saver.state() === "error" && saver.refusal()}>
+        {(why) => (
+          <EditorNotice tone="danger" testId="editor-refused">
+            Your last changes are not saved. {why()} They stay here while this note is open.
+          </EditorNotice>
         )}
       </Show>
 
-      {/* ── Scroll region: the document sits on the shared paper sheet. ── */}
-      <DocumentScroll onClick={clickBlankPage}>
-        <PaperSheet>
-          <Show when={saver.state() === "conflict"}>
-            {/* Both options are destructive in opposite directions, so both
-                say which work they cost. Offering only "Reload" quietly threw
-                away whatever the user had just typed. */}
-            <EditorNotice
-              tone="danger"
-              icon
-              detail={cardNoteText()}
-              actions={
-                <>
-                  <Button variant="secondary" size="sm" onClick={saver.discardMine}>
-                    Discard mine, load theirs
-                  </Button>
-                  <Show when={saver.cardNote() !== "sharing"}>
-                    <Button variant="secondary" size="sm" onClick={() => void saver.keepMine()}>
-                      Keep mine, overwrite theirs
-                    </Button>
-                  </Show>
-                </>
-              }
-            >
-              This note changed somewhere else, in the same place you were editing. Your version is
-              still here, unsaved.
-            </EditorNotice>
+      <Show when={saver.state() === "full"}>
+        <EditorNotice tone="warning" testId="editor-full">
+          Your last changes are not saved: {saver.fullMessage()}. They stay here while this note is
+          open.{" "}
+          <A href="/settings#plan" class="text-fg">
+            See your plan
+          </A>
+        </EditorNotice>
+      </Show>
+
+      <Show when={saver.state() === "gone"}>
+        <EditorNotice tone="danger" testId="editor-gone">
+          This note was deleted or moved to the trash, so your last changes can't be saved. They
+          stay here while this note is open: copy anything you want to keep.
+        </EditorNotice>
+      </Show>
+
+      <Show when={keptEdit() !== undefined}>
+        <EditorNotice
+          tone="warning"
+          testId="editor-unsaved-on-leave"
+          actions={
+            <>
+              <Button variant="secondary" size="sm" onClick={putKeptEditBack}>
+                Put it back
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => clearUnsavedEdit(props.initialSnapshot.noteId)}
+              >
+                Discard it
+              </Button>
+            </>
+          }
+        >
+          Your last edit to this note was not saved before you left it.
+          <Show when={keptEditIsBehind()}>
+            {" "}
+            The note has been saved since, so putting yours back replaces the newer version.
           </Show>
+        </EditorNotice>
+      </Show>
 
-          <Show when={saver.stalled()}>
-            <EditorNotice
-              tone="warning"
-              testId="editor-stalled"
-              actions={
-                <Button variant="secondary" size="sm" onClick={() => void saver.retryStalledSave()}>
-                  Try again
-                </Button>
-              }
-            >
-              Saving is taking a long time. Your changes stay here while this note is open. Check
-              your connection, then try again.
-            </EditorNotice>
-          </Show>
+      <Show when={props.meta}>
+        <div class={NOTE_META_LINE}>{props.meta}</div>
+      </Show>
 
-          <Show when={saver.state() === "error" && saver.refusal()}>
-            {(why) => (
-              <EditorNotice tone="danger" testId="editor-refused">
-                Your last changes are not saved. {why()} They stay here while this note is open.
-              </EditorNotice>
-            )}
-          </Show>
+      <Show when={props.title}>
+        {(title) => <div class="mb-6">{title()(() => editor?.focus())}</div>}
+      </Show>
 
-          <Show when={saver.state() === "full"}>
-            <EditorNotice tone="warning" testId="editor-full">
-              Your last changes are not saved: {saver.fullMessage()}. They stay here while this note
-              is open.{" "}
-              <A href="/settings#plan" class="text-fg">
-                See your plan
-              </A>
-            </EditorNotice>
-          </Show>
-
-          <Show when={saver.state() === "gone"}>
-            <EditorNotice tone="danger" testId="editor-gone">
-              This note was deleted or moved to the trash, so your last changes can't be saved. They
-              stay here while this note is open: copy anything you want to keep.
-            </EditorNotice>
-          </Show>
-
-          <Show when={keptEdit() !== undefined}>
-            <EditorNotice
-              tone="warning"
-              testId="editor-unsaved-on-leave"
-              actions={
-                <>
-                  <Button variant="secondary" size="sm" onClick={putKeptEditBack}>
-                    Put it back
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => clearUnsavedEdit(props.initialSnapshot.noteId)}
-                  >
-                    Discard it
-                  </Button>
-                </>
-              }
-            >
-              Your last edit to this note was not saved before you left it.
-              <Show when={keptEditIsBehind()}>
-                {" "}
-                The note has been saved since, so putting yours back replaces the newer version.
-              </Show>
-            </EditorNotice>
-          </Show>
-
-          <Show when={props.meta}>
-            <div class={NOTE_META_LINE}>{props.meta}</div>
-          </Show>
-
-          <Show when={props.title}>
-            {(title) => <div class="mb-6">{title()(() => editor?.focus())}</div>}
-          </Show>
-
-          <Show when={props.beforeBody}>
-            <div class="mb-8">{props.beforeBody}</div>
-          </Show>
-
-          <DocumentSurface>
-            <div
-              ref={containerRef}
-              class="superstow-editor min-h-[16rem]"
-              data-testid="note-editor-surface"
-            />
-          </DocumentSurface>
-
-          {props.afterBody}
-        </PaperSheet>
-      </DocumentScroll>
-    </div>
+      <Show when={props.beforeBody}>
+        <div class="mb-8">{props.beforeBody}</div>
+      </Show>
+    </EditorPaper>
   );
 }
