@@ -15,6 +15,11 @@
 //!    is disconnected, so it reconnects and replays what it missed.
 //! 5. Closes if 2 consecutive pings go unanswered (2× the ping interval).
 //!
+//! After the hello, the client may send `{"type":"presence","visible":bool}`
+//! whenever its page is shown or hidden. A session with a visible connection
+//! gets no push notifications (see `push::presence`); nothing else is read
+//! from the client.
+//!
 //! Events whose `origin` equals this connection's `client_id` are skipped —
 //! a client never receives the echo of its own write (origin exclusion), so
 //! the client's optimistic state isn't churned by its own broadcasts.
@@ -35,6 +40,7 @@ use tokio::{
 };
 
 use crate::auth::AuthContext;
+use crate::push::presence::PresenceGuard;
 use crate::state::AppState;
 
 pub async fn handler(
@@ -53,6 +59,7 @@ async fn handle_socket(mut socket: WebSocket, auth: AuthContext, state: AppState
 
     // Subscribe before draining so we can't miss events that land in the gap.
     let rx = state.event_bus.subscribe(&auth.account_id);
+    let presence = state.presence.connection(&auth.session_id);
 
     if since_event_id > 0 {
         match state
@@ -73,7 +80,7 @@ async fn handle_socket(mut socket: WebSocket, auth: AuthContext, state: AppState
                 {
                     return;
                 }
-                return stream_live(socket, rx, client_id, state.ws_ping_interval).await;
+                return stream_live(socket, rx, client_id, state.ws_ping_interval, presence).await;
             }
             Err(_) => return,
         }
@@ -98,7 +105,7 @@ async fn handle_socket(mut socket: WebSocket, auth: AuthContext, state: AppState
         }
     }
 
-    stream_live(socket, rx, client_id, state.ws_ping_interval).await;
+    stream_live(socket, rx, client_id, state.ws_ping_interval, presence).await;
 }
 
 async fn stream_live(
@@ -106,6 +113,7 @@ async fn stream_live(
     mut rx: broadcast::Receiver<std::sync::Arc<String>>,
     client_id: Option<String>,
     ping_interval: Duration,
+    mut presence: PresenceGuard,
 ) {
     // missed_pongs: consecutive pings sent without a Pong reply.
     // Two consecutive ≈ 60 s of silence → close.
@@ -118,6 +126,11 @@ async fn stream_live(
             msg = socket.recv() => {
                 match msg {
                     Some(Ok(Message::Pong(_))) => { missed_pongs = 0; }
+                    Some(Ok(Message::Text(text))) => {
+                        if let Some(visible) = presence_of(&text) {
+                            presence.set(visible);
+                        }
+                    }
                     Some(Ok(Message::Close(_))) | None => return,
                     _ => {}
                 }
@@ -172,6 +185,16 @@ async fn recv_hello(socket: &mut WebSocket) -> Option<(i64, Option<String>)> {
         .filter(|s| !s.is_empty() && s.len() <= 64)
         .map(str::to_owned);
     Some((since, client_id))
+}
+
+/// What a `{"type":"presence","visible":bool}` frame says, or `None` for any
+/// other frame.
+fn presence_of(text: &str) -> Option<bool> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    if v.get("type")?.as_str()? != "presence" {
+        return None;
+    }
+    v.get("visible")?.as_bool()
 }
 
 /// Decide how to deliver `payload` to this connection:

@@ -1,0 +1,212 @@
+//! What a notification says, and the headers it travels with.
+//!
+//! A notification names the bridge (as the person approved or renamed it,
+//! which the server already holds in clear) and a count. Nothing from a note
+//! can reach one: the builders here take no note, path or proposal, only a
+//! kind, a count, a bridge name and a tag.
+//!
+//! The payload is in the declarative Web Push shape, so a browser that shows
+//! it without the app's service worker (Safari 18.4 and later) still can.
+
+use std::time::Duration;
+
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+/// What a burst of agent work was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    /// Proposals that wait in the review queue.
+    Waiting,
+    /// Writes to trusted notes that landed without review.
+    Landed,
+}
+
+impl Kind {
+    /// The name the service worker reads to pick where a tap goes.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Waiting => "waiting",
+            Kind::Landed => "landed",
+        }
+    }
+}
+
+/// One notification, encrypted per device by the sender.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushMessage {
+    /// The JSON the browser decrypts.
+    pub payload: String,
+    /// How long a push service keeps it for a device that is offline.
+    pub ttl: Duration,
+    /// `Urgency`: `normal` or `low`.
+    pub urgency: &'static str,
+    /// `Topic`: a push service keeps only the newest push of one topic for a
+    /// device that is offline. Derived from the tag, and opaque.
+    pub topic: String,
+    /// The notification's tag: one notification per tag on a device.
+    pub tag: String,
+}
+
+/// The bridge's name when the server cannot find it, as the app says it.
+pub const UNKNOWN_BRIDGE: &str = "a bridge";
+
+const WAITING_TTL: Duration = Duration::from_secs(12 * 3600);
+const LANDED_TTL: Duration = Duration::from_secs(6 * 3600);
+/// A test notification that arrives much later only confuses.
+const TEST_TTL: Duration = Duration::from_secs(10 * 60);
+
+fn plural(n: i64, one: &'static str, many: &'static str) -> &'static str {
+    if n == 1 {
+        one
+    } else {
+        many
+    }
+}
+
+/// The title and body for a burst, as the app words its notices.
+pub fn burst_text(kind: Kind, count: i64, bridge: &str) -> (String, &'static str) {
+    match kind {
+        Kind::Waiting => (
+            format!(
+                "{count} {} from {bridge}",
+                plural(count, "proposal", "proposals")
+            ),
+            "Waiting for your review.",
+        ),
+        Kind::Landed => (
+            format!(
+                "{count} {} from {bridge} saved",
+                plural(count, "change", "changes")
+            ),
+            plural(
+                count,
+                "Saved to a trusted note without review. You can undo it in History.",
+                "Saved to trusted notes without review. You can undo them in History.",
+            ),
+        ),
+    }
+}
+
+/// Where tapping a notification of this kind goes, in the app.
+pub fn path_for(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Waiting => "/reviewing",
+        Kind::Landed => "/reviewing/history",
+    }
+}
+
+/// The notification for a burst. `alert` is true for the first send of a
+/// burst: later ones replace it on the device without a sound.
+pub fn burst_message(
+    public_url: &str,
+    kind: Kind,
+    count: i64,
+    bridge: &str,
+    tag: &str,
+    alert: bool,
+) -> PushMessage {
+    let (title, body) = burst_text(kind, count, bridge);
+    let (ttl, urgency) = match kind {
+        Kind::Waiting => (WAITING_TTL, "normal"),
+        Kind::Landed => (LANDED_TTL, "low"),
+    };
+    build(
+        public_url,
+        Shown {
+            title: &title,
+            body,
+            path: path_for(kind),
+            tag,
+            kind: kind.as_str(),
+            alert,
+        },
+        ttl,
+        urgency,
+    )
+}
+
+/// The notification the Settings button sends, to show push works here.
+pub fn test_message(public_url: &str) -> PushMessage {
+    build(
+        public_url,
+        Shown {
+            title: "Notifications are on",
+            body: "This is a test from Superstow.",
+            path: "/settings#preferences",
+            tag: "test",
+            kind: "test",
+            alert: true,
+        },
+        TEST_TTL,
+        "low",
+    )
+}
+
+struct Shown<'a> {
+    title: &'a str,
+    body: &'a str,
+    path: &'static str,
+    tag: &'a str,
+    kind: &'static str,
+    alert: bool,
+}
+
+fn build(public_url: &str, shown: Shown<'_>, ttl: Duration, urgency: &'static str) -> PushMessage {
+    let payload = json!({
+        "web_push": 8030,
+        "notification": {
+            "title": shown.title,
+            "body": shown.body,
+            "navigate": format!("{public_url}{}", shown.path),
+            "tag": shown.tag,
+            "silent": !shown.alert,
+        },
+        "superstow": { "kind": shown.kind, "renotify": shown.alert },
+    });
+    PushMessage {
+        payload: payload.to_string(),
+        ttl,
+        urgency,
+        topic: topic_for(shown.tag),
+        tag: shown.tag.to_string(),
+    }
+}
+
+/// A `Topic` header for a tag: 32 characters of the URL-safe alphabet, as
+/// RFC 8030 allows, that say nothing of the tag.
+fn topic_for(tag: &str) -> String {
+    let digest = Sha256::digest(tag.as_bytes());
+    URL_SAFE_NO_PAD.encode(digest)[..32].to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_title_names_the_bridge_and_counts_in_plain_words() {
+        let cases = [
+            (Kind::Waiting, 1, "1 proposal from dev-vps"),
+            (Kind::Waiting, 5, "5 proposals from dev-vps"),
+            (Kind::Landed, 1, "1 change from dev-vps saved"),
+            (Kind::Landed, 3, "3 changes from dev-vps saved"),
+        ];
+        for (kind, count, title) in cases {
+            assert_eq!(burst_text(kind, count, "dev-vps").0, title);
+        }
+    }
+
+    #[test]
+    fn the_topic_is_short_url_safe_and_follows_the_tag() {
+        let topic = topic_for("waiting-pair_abc");
+        assert_eq!(topic.len(), 32);
+        assert!(topic
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+        assert!(!topic.contains("pair"));
+        assert_eq!(topic, topic_for("waiting-pair_abc"));
+        assert_ne!(topic, topic_for("waiting-pair_abd"));
+    }
+}

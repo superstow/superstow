@@ -367,6 +367,49 @@ async fn ws_own_write_sends_only_its_event_id() {
 }
 
 /// A server on a loopback port plus a signed-up account on it.
+/// A connection that says its page is visible marks its session as present,
+/// which keeps push notifications from that device; hidden or closed, it no
+/// longer does.
+#[tokio::test]
+async fn ws_presence_frames_say_whether_the_session_is_looking() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+    let (state, _pool, addr, Signup { session: token, .. }) = ws_test_server().await;
+    let session = superstow_core::session_id_for(&token);
+    let looking = || state.presence.is_visible(&session);
+    let settle = || tokio::time::sleep(std::time::Duration::from_millis(100));
+
+    let mut ws = ws_connect(addr, &token).await;
+    let send = |text: &str| WsMsg::Text(text.to_string());
+    ws.send(send(r#"{"type":"hello","since_event_id":0}"#))
+        .await
+        .unwrap();
+    settle().await;
+    assert!(!looking(), "not until it says so");
+
+    ws.send(send(r#"{"type":"presence","visible":true}"#))
+        .await
+        .unwrap();
+    settle().await;
+    assert!(looking());
+
+    ws.send(send(r#"{"type":"presence","visible":false}"#))
+        .await
+        .unwrap();
+    settle().await;
+    assert!(!looking());
+
+    ws.send(send(r#"{"type":"presence","visible":true}"#))
+        .await
+        .unwrap();
+    settle().await;
+    assert!(looking());
+    ws.close(None).await.unwrap();
+    settle().await;
+    assert!(!looking(), "a closed connection is not looking");
+}
+
 async fn ws_test_server() -> (AppState, superstow_db::DbPool, SocketAddr, Signup) {
     let pool = test_pool().await;
     let state = AppState::for_tests(pool.clone());

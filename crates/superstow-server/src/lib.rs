@@ -12,6 +12,7 @@ pub mod billing;
 pub mod client_ip;
 pub mod error;
 pub mod event_bus;
+pub mod push;
 pub mod rate_limit;
 pub mod routes;
 pub mod state;
@@ -96,6 +97,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/proposals/:id", delete(routes::proposals::dismiss))
         .route("/api/v1/proposals/:id/undo", post(routes::proposals::undo))
         .route("/api/v1/ws", get(ws::handler))
+        .route("/api/v1/push", get(routes::push::get))
+        .route(
+            "/api/v1/push/subscription",
+            put(routes::push::save).delete(routes::push::delete),
+        )
+        .route("/api/v1/push/test", post(routes::push::test))
         .route("/api/v1/bridges", get(routes::bridge::list))
         .route(
             "/api/v1/bridges/:id",
