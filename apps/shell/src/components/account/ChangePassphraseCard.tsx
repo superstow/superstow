@@ -2,12 +2,8 @@ import { createSignal, Show } from "solid-js";
 import { PassphraseStrengthMeter } from "@/components/auth/PassphraseStrengthMeter";
 import { Button } from "@/components/primitives/Button";
 import { Input } from "@/components/primitives/Input";
-import {
-  clearsNewPassphraseBar,
-  ratePassphrase,
-  STRENGTH_CHECK_FAILED,
-  type StrengthLevel,
-} from "@/lib/auth/passphrase-strength";
+import { createPassphraseRating } from "@/lib/auth/passphrase-rating";
+import { clearsNewPassphraseBar, type StrengthLevel } from "@/lib/auth/passphrase-strength";
 import { unlockErrorCode } from "@/lib/auth/unlock-error";
 import { transport } from "@/lib/transport";
 import { SettingField, SettingMessage, SettingsCard } from "./SettingsCard";
@@ -58,18 +54,16 @@ export function ChangePassphraseCard(props: Props) {
   const [error, setError] = createSignal<string | null>(null);
   const [done, setDone] = createSignal<string | null>(null);
 
-  async function onNextInput(value: string) {
+  const rate = createPassphraseRating({
+    current: next,
+    onRated: (value, level) => setRated({ value, level }),
+    error,
+    setError,
+  });
+
+  function onNextInput(value: string) {
     setNext(value);
-    let level: StrengthLevel;
-    try {
-      level = await ratePassphrase(value);
-    } catch {
-      setError(STRENGTH_CHECK_FAILED);
-      return;
-    }
-    if (error() === STRENGTH_CHECK_FAILED) setError(null);
-    // A slower verdict for an older value must not overwrite a newer one.
-    if (next() === value) setRated({ value, level });
+    void rate(value);
   }
 
   const mismatch = () => confirm().length > 0 && confirm() !== next();
@@ -133,7 +127,7 @@ export function ChangePassphraseCard(props: Props) {
             id="pp-new"
             type="password"
             value={next()}
-            onInput={(e) => void onNextInput(e.currentTarget.value)}
+            onInput={(e) => onNextInput(e.currentTarget.value)}
             aria-describedby={sameAsCurrent() ? "pp-new-meter pp-new-same" : "pp-new-meter"}
             aria-invalid={sameAsCurrent()}
             autocomplete="new-password"
