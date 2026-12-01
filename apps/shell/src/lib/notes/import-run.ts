@@ -24,7 +24,7 @@ import {
   type ImportResult,
 } from "@/lib/notes/markdown-import-apply";
 import { refetchNotes } from "@/lib/notes/store";
-import { sessionStore } from "@/lib/session/store";
+import * as sessionStore from "@/lib/session/store";
 import { transport } from "@/lib/transport";
 import { holdScreenAwake } from "@/lib/wake-lock";
 

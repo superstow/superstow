@@ -3,13 +3,10 @@
  *
  * Only the web transport uses it: components go through `lib/transport` and
  * never construct URLs or hand-roll request shapes.
- *
- * The client now receives session and client-id stores via dependency injection
- * for better testability.
  */
 
-import { type ClientIdStore, clientIdStore } from "@/lib/client-id/store";
-import { type SessionStore, sessionStore } from "@/lib/session/store";
+import { clientIdStore } from "@/lib/client-id";
+import { getBearer } from "@/lib/session/store";
 import { type ApiError, ApiErrorResponse } from "./errors";
 import type {
   Account,
@@ -120,19 +117,8 @@ async function readText(body: ReadableStream<Uint8Array>, onChunk: () => void): 
   }
 }
 
-/**
- * Configuration for creating an API client with dependency injection.
- */
-export interface ApiClientConfig {
-  sessionStore: SessionStore;
-  clientIdStore: ClientIdStore;
-}
-
-/**
- * Create an API client with injected dependencies.
- * This enables proper testing with isolated session and client-id stores.
- */
-export function createApiClient(config: ApiClientConfig) {
+/** An API client that signs each request with the tab's session and client id. */
+export function createApiClient() {
   async function request<T>(
     method: string,
     path: string,
@@ -145,10 +131,10 @@ export function createApiClient(config: ApiClientConfig) {
   ): Promise<T> {
     // Stamps the originating tab so the server can skip echoing this client
     // its own `note.updated` events (see lib/client-id.ts).
-    const headers: Record<string, string> = { "x-client-id": config.clientIdStore.get() };
+    const headers: Record<string, string> = { "x-client-id": clientIdStore.get() };
     if (body !== undefined) headers["content-type"] = "application/json";
 
-    const bearer = config.sessionStore.getBearer();
+    const bearer = getBearer();
     if (bearer) headers.authorization = `Bearer ${bearer}`;
 
     // Outside the try below: a body or URL that will not build is a bug, and
@@ -341,5 +327,5 @@ export function createApiClient(config: ApiClientConfig) {
   } as const;
 }
 
-// Production singleton, wired to the production session and client-id stores.
-export const api = createApiClient({ sessionStore, clientIdStore });
+// Production singleton.
+export const api = createApiClient();
