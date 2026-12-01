@@ -39,7 +39,7 @@ export const LANDING_STEPS: ReadonlyArray<LandingStep> = [
     num: "03",
     short: "Proposed",
     label: "Agents propose, you decide",
-    copy: "When an agent edits a shared note, the change waits for you, marked line by line, with which agent and model wrote it. Accept it, edit it, or throw it away.",
+    copy: "When an agent edits a shared note, the change waits for you, marked line by line, with which agent and model wrote it. Accept it, edit it, or throw it away. So your memory stays small enough to read and trust.",
   },
   {
     scene: "trusted",

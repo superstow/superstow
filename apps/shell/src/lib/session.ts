@@ -12,11 +12,13 @@
  */
 
 import { resetBillingSummary } from "./billing/use-billing-summary";
+import { resetBridgeDirectory } from "./bridges/directory";
 import { clientIdStore } from "./client-id";
 import { resetFolderSettingsStore } from "./folders/settings-store";
 import { discardImport, stopImportForLock } from "./notes/import-run";
 import { resetNotesStore } from "./notes/store";
 import { claimUnsavedEdits, forgetUnsavedEdits } from "./notes/unsaved-edits";
+import { pendingProposals } from "./proposals/store";
 import { holdSignedIn, releaseSignedIn } from "./session/signed-in-tabs";
 import * as sessionStore from "./session/store";
 import { forgetVaultPrefs } from "./theme";
@@ -46,6 +48,10 @@ export function endSession(opts: { readonly keepImport?: boolean } = {}): void {
   resetNotesStore();
   resetFolderSettingsStore();
   resetBillingSummary();
+  // Proposals carry paths, frontmatter and summaries; neither they nor the
+  // bridges' names outlive the session, even before the workspace unmounts.
+  pendingProposals.reset();
+  resetBridgeDirectory();
   forgetUnsavedEdits();
   clientIdStore.reset();
 }

@@ -5,10 +5,10 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Proposal } from "@/lib/api/types";
 import { adForProposal, encryptEnvelope } from "@/lib/crypto";
+import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import type { Transport } from "@/lib/transport/types";
 import { type FakeServer, installFakeServer } from "./fake-server";
 import { contentKey, TEST_KDF as KDF, unlockedHttpTransport } from "./harness";

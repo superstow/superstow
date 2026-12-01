@@ -8,6 +8,7 @@ import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoteProposals } from "@/components/notes/NoteProposals";
+import { publish } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { seed, store } from "../../../support/fake-transport";
@@ -76,6 +77,32 @@ describe("NoteProposals", () => {
     expect(screen.getByText("Proposal accepted.")).toBeTruthy();
     const pending = await transport.proposals.list("pending");
     expect(pending.some((p) => p.proposal_id === "prop-001")).toBe(false);
+  });
+
+  // The pending list is shared, and opened again when a bridge's name changes.
+  // A list read before the accept must not bring the proposal back.
+  it("keeps an accepted proposal gone while the list is read again", async () => {
+    renderFor("note-002");
+    const accept = await screen.findByRole("button", { name: "Accept" });
+    // The list read after the accept is slow to come back.
+    vi.spyOn(transport.proposals, "list").mockReturnValue(new Promise(() => {}));
+    fireEvent.click(accept);
+    await screen.findByText("Proposal accepted.");
+    const pairing = store.pairings.get("pair-001");
+    if (!pairing) throw new Error("seeded pairing missing");
+    pairing.label = "renamed";
+    publish({ type: "bridge.connected", bridge_id: "pair-002" });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.queryByTestId("note-proposal")).toBeNull();
+  });
+
+  it("opens its head with a capital for a bridge the list does not hold", async () => {
+    const row = store.proposals.get("prop-001");
+    if (row) row.pairing_id = "pair-unlisted";
+    renderFor("note-002");
+    const block = await screen.findByTestId("note-proposal");
+    expect(block.getAttribute("aria-label")).toBe("Proposal from a bridge");
+    expect(block.querySelector("header")?.textContent).toContain("PROPOSALA bridge");
   });
 
   it("waits for unsaved typing before an accept", async () => {

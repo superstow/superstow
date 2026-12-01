@@ -1,5 +1,5 @@
 import { createMemo, For, Show } from "solid-js";
-import type { ProposalBadge } from "./proposal-data";
+import type { ProposalBadge } from "@/lib/proposals/proposal-data";
 
 export type SortOrder = "newest" | "oldest" | "by_source";
 
@@ -18,7 +18,7 @@ export const DEFAULT_FILTER_STATE: FilterState = {
 type Props = {
   /** Whether the bar is rendered. Toggled by the surface via `/`. */
   open: boolean;
-  /** Available source pairings to filter by (label + id). */
+  /** The bridges the listed proposals came from, to filter by (label + id). */
   sources: ReadonlyArray<{ id: string; label: string }>;
   state: FilterState;
   onChange: (next: FilterState) => void;
@@ -36,7 +36,7 @@ const SORT_OPTIONS: ReadonlyArray<{ value: SortOrder; label: string }> = [
 ];
 
 /**
- * Triple filter: source (multi-select against paired clients), type
+ * Triple filter: source (multi-select against the bridges proposals came from), type
  * (new/edit multi-select), sort order (single-select). State
  * lives in the parent so the queue can re-derive its visible items
  * reactively; this component is presentation-only.

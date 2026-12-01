@@ -24,7 +24,6 @@
  */
 
 import { createSignal } from "solid-js";
-import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
 import type { createApiClient } from "@/lib/api/client";
 import {
   ApiErrorResponse,
@@ -123,6 +122,7 @@ import {
   parseFrontmatterChanges,
   revertFrontmatterChanges,
 } from "@/lib/proposals/frontmatter-changes";
+import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import type { DeviceBackend } from "./device-record";
 import { createDraftsGateway } from "./drafts";
 import { type DraftBackend, eraseAllDrafts } from "./drafts-store";
@@ -150,7 +150,6 @@ import type {
   FoldersGateway,
   LeftNote,
   NoteTexts,
-  PairingsGateway,
   PatchBodyInput,
   ProposalBodyResult,
   Restored,
@@ -1309,8 +1308,6 @@ export function createHttpTransport({
       await vault.mutate(purgePlan(noteId), { reduces: true });
     },
 
-    opsSince: api.notes.opsSince,
-
     // Strict reader for a *sealed* snapshot. It deliberately does NOT treat an
     // empty ciphertext as an empty body: an empty ciphertext is unauthenticated,
     // and trusting a server-sent "" would let the server blank a note and bait
@@ -1889,25 +1886,6 @@ export function createHttpTransport({
   // kept in IndexedDB. The key thunk never leaves `lib/transport`.
   const drafts = createDraftsGateway({ getKey: () => key, backend: draftBackend });
 
-  // The server mints no pairings: one would mean handing it a key it can
-  // unwrap, which is exactly what the web app promises not to do. Agents
-  // connect through bridges instead; listing them labels a proposal's origin.
-  const pairings: PairingsGateway = {
-    // A bridge is the web app's agent: listing them names who proposed what.
-    list: async () =>
-      (await api.bridges.list()).map((b) => ({
-        pairing_id: b.bridge_id,
-        label: b.label,
-        fingerprint: b.fingerprint,
-        created_at: b.created_at,
-        last_used_at: b.last_used_at,
-        revoked_at: b.revoked_at,
-        expires_at: null,
-        rate_limit_per_minute: 240,
-        auto_accept_hourly_cap: 240,
-      })),
-  };
-
   const nowIso = () => new Date().toISOString();
 
   /** Forget the key and everything opened with it. */
@@ -2306,12 +2284,6 @@ export function createHttpTransport({
         );
         return access === null ? null : { folder_path: key, access, kind };
       },
-      async delete(key: string): Promise<void> {
-        await vault.mutate((s) => ({ rules: s.rules.filter((r) => r.folder_path !== key) }), {
-          fresh: true,
-          reduces: true,
-        });
-      },
       rootProposals: async () => (await vault.readRuleSettings()).rootProposals,
       setRootProposals: (value: RootProposals) =>
         writeSetting({ rootProposals: value }, value === "block"),
@@ -2334,7 +2306,6 @@ export function createHttpTransport({
     proposals,
     drafts,
     localPrefs: createLocalSealer(() => key),
-    pairings,
     bridges,
     billing: {
       summary: () => api.billing.summary(),

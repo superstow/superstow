@@ -3539,7 +3539,7 @@ describe("the seal gate, on the fake server", () => {
 
     it.each<[string, (t: Transport) => Promise<unknown>]>([
       ["set to private", (t) => t.folders.settings.set("work", "private")],
-      ["deleted", (t) => t.folders.settings.delete("work")],
+      ["taken off", (t) => t.folders.settings.set("work", null)],
     ])("a junk folders document does not stop a rule being %s", async (_name, unshare) => {
       await transport.folders.dirs.create("kept");
       await transport.folders.settings.set("work", "shared");
