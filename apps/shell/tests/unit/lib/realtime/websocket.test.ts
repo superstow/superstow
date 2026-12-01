@@ -298,6 +298,32 @@ describe("presence", () => {
     expect(socket.sent.filter((s) => s.includes("presence"))).toHaveLength(3);
   });
 
+  it("reports the page as it is when a frame goes, whatever order lookups finish in", async () => {
+    // Each lookup of the push subscription is answered when the test says.
+    const lookups: Array<() => void> = [];
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: {
+        getRegistration: () => new Promise((resolve) => lookups.push(() => resolve(undefined))),
+      },
+    });
+    setVisibility("visible");
+    subscribe();
+    lookups.shift()?.();
+    await settle();
+
+    setVisibility("hidden");
+    setVisibility("visible");
+    setVisibility("hidden");
+    const [hidden, visible, hiddenAgain] = lookups.splice(0);
+    hidden?.();
+    hiddenAgain?.();
+    await settle();
+    visible?.();
+    await settle();
+    expect(presence().at(-1)?.visible).toBe(false);
+  });
+
   it("names this device by its push endpoint when notifications are on here", async () => {
     const browser = installPushBrowser({ permission: "granted" });
     const held = browser.hold(SERVER_KEY);

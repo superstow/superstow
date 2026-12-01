@@ -120,9 +120,11 @@ export function vaultChangesHeard(): number | null {
  *  device it is by its push endpoint, if notifications are on here. Sent only
  *  while `socket` is still the connection. */
 function sendPresence(socket: WebSocket): void {
-  const visible = typeof document === "undefined" || document.visibilityState === "visible";
   void pushEndpoint().then((endpoint) => {
     if (ws !== socket || !live) return;
+    // Read now, not when asked: lookups can finish out of order, and the
+    // last frame must say how the page is.
+    const visible = typeof document === "undefined" || document.visibilityState === "visible";
     socket.send(JSON.stringify({ type: "presence", visible, ...(endpoint ? { endpoint } : {}) }));
   });
 }
