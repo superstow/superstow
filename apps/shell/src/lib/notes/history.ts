@@ -26,6 +26,28 @@ export function editingSessions(
   return sessions;
 }
 
+/**
+ * A fresh first page of a note's history (`fresh`, with its `freshNext`) on
+ * top of the versions read so far (`had`, with `hadNext`), so the pages
+ * already read below it are kept rather than read again. When the fresh page
+ * holds every version, it stands alone: what is missing from it is gone.
+ * Times compare as text, the order the server lists them in.
+ */
+export function withNewest(
+  fresh: ReadonlyArray<NoteVersion>,
+  freshNext: string | null,
+  had: ReadonlyArray<NoteVersion>,
+  hadNext: string | null,
+): { readonly versions: ReadonlyArray<NoteVersion>; readonly next: string | null } {
+  const oldest = fresh.at(-1);
+  if (!oldest || freshNext === null) return { versions: fresh, next: freshNext };
+  const listed = new Set(fresh.map((v) => v.snapshotId));
+  const below = had.filter((v) => v.createdAt < oldest.createdAt && !listed.has(v.snapshotId));
+  return below.length > 0
+    ? { versions: [...fresh, ...below], next: hadNext }
+    : { versions: fresh, next: freshNext };
+}
+
 /** When a version was stored, in words: "Today, 14:05", "Yesterday, 09:12",
  *  "28 Nov, 14:05", and the year once it is not this one. Local time. */
 export function versionTime(iso: string, now: Date = new Date()): string {

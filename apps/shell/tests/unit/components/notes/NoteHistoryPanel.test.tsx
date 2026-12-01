@@ -4,7 +4,7 @@
  */
 
 import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
-import { createSignal } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoteHistoryPanel } from "@/components/notes/NoteHistoryPanel";
 import { sessionStore } from "@/lib/session";
@@ -38,19 +38,19 @@ function renderPanel(opts: { canRestore?: boolean } = {}) {
   const onRestored = vi.fn(async () => setCurrent(await transport.notes.readBody(NOTE)));
   void transport.notes.readBody(NOTE).then(setCurrent);
   renderRouted(() => (
-    <>
-      {current() && (
+    <Show when={current()}>
+      {(head) => (
         <NoteHistoryPanel
           noteId={NOTE}
-          current={current() as DecryptedSnapshot}
+          current={head()}
           canRestore={opts.canRestore ?? true}
           onRestored={onRestored}
           onClose={() => {}}
         />
       )}
-    </>
+    </Show>
   ));
-  return { onRestored };
+  return { onRestored, setCurrent };
 }
 
 const entries = async () =>
@@ -112,6 +112,25 @@ describe("NoteHistoryPanel", () => {
     fireEvent.click(await within(now as HTMLElement).findByRole("button", { name: "2 saves" }));
     const saves = within(now as HTMLElement).getByRole("list", { name: "Saves" });
     expect(within(saves).getAllByRole("listitem")).toHaveLength(2);
+  });
+
+  it("reads the list again once a run of saves settles, not on every save", async () => {
+    const { setCurrent } = renderPanel();
+    await entries();
+    const lists = vi.spyOn(transport.notes, "history");
+    for (const more of [" One.", " Two.", " Three."]) {
+      const head = await transport.notes.readBody(NOTE);
+      setCurrent(
+        await transport.notes.patchBody(NOTE, {
+          body: head.body + more,
+          previousSnapshotId: head.snapshotId,
+          opCount: head.opCount + 1,
+        }),
+      );
+    }
+    const [now] = await entries();
+    await waitFor(() => expect(now).toHaveTextContent("4 saves"), { timeout: 5000 });
+    expect(lists).toHaveBeenCalledTimes(1);
   });
 
   it("waits for unsaved typing before it restores", async () => {

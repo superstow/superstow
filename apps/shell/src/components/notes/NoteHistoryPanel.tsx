@@ -9,6 +9,7 @@ import {
   For,
   type JSX,
   on,
+  onCleanup,
   Show,
 } from "solid-js";
 import { Button } from "@/components/primitives/Button";
@@ -19,7 +20,7 @@ import type { AgentProvenance } from "@/lib/api/types";
 import { useBridgeDirectory } from "@/lib/bridges/directory";
 import { changeCount, compactDiff } from "@/lib/diff/compact";
 import { diffInline } from "@/lib/diff/inline";
-import { editingSessions, limitConcurrency, versionTime } from "@/lib/notes/history";
+import { editingSessions, limitConcurrency, versionTime, withNewest } from "@/lib/notes/history";
 import { bridgeName } from "@/lib/notes/origin";
 import {
   ApiErrorResponse,
@@ -48,6 +49,8 @@ type Props = {
 const SESSIONS_SHOWN = 25;
 /** How many versions are opened at once to count what changed. */
 const OPENS_AT_ONCE = 3;
+/** How long the note's head stays put before the list is read again. */
+const HEAD_SETTLE_MS = 2000;
 /** Unchanged text kept either side of a change in a version's diff. */
 const DIFF_CONTEXT = 120;
 
@@ -84,19 +87,27 @@ export function NoteHistoryPanel(props: Props) {
   const [selected, setSelected] = createSignal<NoteVersion | null>(null);
   const [notice, setNotice] = createSignal("");
 
-  // The list as of the head shown: read again whenever the head moves (a save
-  // here, a restore). Only the newest read counts.
+  // The list as of the head shown. When the head moves (a save here, a
+  // restore) the first page is read again once it settles, since autosaves
+  // come every few seconds while typing, and laid over the pages already
+  // read. Only the newest read counts.
   let reads = 0;
-  async function load(older = false) {
+  async function load(how: "first" | "older" | "newer" = "first") {
     const read = ++reads;
     setLoading(true);
     setLoadError(null);
     try {
-      const before = older ? (next() ?? undefined) : undefined;
+      const before = how === "older" ? (next() ?? undefined) : undefined;
       const page = await transport.notes.history(props.noteId, before ? { before } : undefined);
       if (read !== reads) return;
-      setVersions((had) => (older ? [...had, ...page.versions] : page.versions));
-      setNext(page.next);
+      const listed =
+        how === "older"
+          ? { versions: [...versions(), ...page.versions], next: page.next }
+          : how === "newer"
+            ? withNewest(page.versions, page.next, versions(), next())
+            : page;
+      setVersions(listed.versions);
+      setNext(listed.next);
       setGapMs(page.sessionGapMs);
       setKept(page.kept);
     } catch (err) {
@@ -105,12 +116,18 @@ export function NoteHistoryPanel(props: Props) {
       if (read === reads) setLoading(false);
     }
   }
+  let settling: ReturnType<typeof setTimeout> | undefined;
   createEffect(
     on(
       () => props.current.snapshotId,
-      () => void load(),
+      (_, was) => {
+        clearTimeout(settling);
+        if (was === undefined) void load();
+        else settling = setTimeout(() => void load("newer"), HEAD_SETTLE_MS);
+      },
     ),
   );
+  onCleanup(() => clearTimeout(settling));
 
   const sessions = createMemo(() => editingSessions(versions(), gapMs()));
   const position = createMemo(() => new Map(versions().map((v, i) => [v.snapshotId, i])));
@@ -121,12 +138,12 @@ export function NoteHistoryPanel(props: Props) {
     return below ?? (next() === null ? null : undefined);
   };
 
-  // Each version's text, opened once while the panel is open. The text now is
-  // the editor's: it may be newer than the list's head.
+  // Each version's text, opened once while the panel is open. The head's is
+  // the editor's.
   const texts = new Map<string, Promise<string>>();
   const opening = limitConcurrency(OPENS_AT_ONCE);
   function textOf(v: NoteVersion): Promise<string> {
-    if (v.current) return Promise.resolve(props.current.body);
+    if (v.snapshotId === props.current.snapshotId) return Promise.resolve(props.current.body);
     let text = texts.get(v.snapshotId);
     if (!text) {
       text = opening(() => transport.notes.readVersion(props.noteId, v.snapshotId));
@@ -135,6 +152,21 @@ export function NoteHistoryPanel(props: Props) {
       texts.set(v.snapshotId, text);
     }
     return text;
+  }
+  // How much changed from one version to another, by their ids: worked out
+  // once, however often the list is read again.
+  const counts = new Map<string, Promise<number>>();
+  function changesBetween(below: NoteVersion, version: NoteVersion): Promise<number> {
+    const key = `${below.snapshotId}>${version.snapshotId}`;
+    let count = counts.get(key);
+    if (!count) {
+      count = Promise.all([textOf(below), textOf(version)]).then(([before, now]) =>
+        changeCount(diffInline(before, now)),
+      );
+      count.catch(() => counts.delete(key));
+      counts.set(key, count);
+    }
+    return count;
   }
 
   // Who wrote a version, by the bridge's name now, read only for an agent's.
@@ -158,10 +190,7 @@ export function NoteHistoryPanel(props: Props) {
   }) {
     const [changes] = createResource(
       () => (p.older ? { version: p.version, below: p.older } : null),
-      async ({ version, below }) => {
-        const [now, before] = await Promise.all([textOf(version), textOf(below)]);
-        return changeCount(diffInline(before, now));
-      },
+      ({ version, below }) => changesBetween(below, version),
     );
     return (
       <span class="note-history__facts">
@@ -242,7 +271,7 @@ export function NoteHistoryPanel(props: Props) {
                   size="sm"
                   onClick={() => {
                     setShown((n) => n + SESSIONS_SHOWN);
-                    if (sessions().length <= shown() && next() !== null) void load(true);
+                    if (sessions().length <= shown() && next() !== null) void load("older");
                   }}
                 >
                   Show older versions
@@ -279,7 +308,7 @@ export function NoteHistoryPanel(props: Props) {
               setSelected(null);
               setNotice("Version restored. The text it replaced is still in the list.");
               props.onRestored();
-              void load();
+              void load("newer");
             }}
           />
         )}
