@@ -6,12 +6,16 @@
   border: 1px solid var(--hairline-2);
   border-radius: var(--radius-md);
   overflow: hidden;
+  /* The header's narrow layout follows the panel's width, not the screen's:
+   * the landing page's demo draws the panel narrower than the screen. */
+  container-type: inline-size;
 }
 .note-proposal__head {
   display: flex;
   align-items: center;
   gap: 10px;
-  /* One line however narrow: the labels truncate, nothing wraps. */
+  /* One line in a wide panel, where only the model gives way. A narrow
+   * panel wraps whole labels instead (below). */
   white-space: nowrap;
   padding: 9px 14px;
   border-bottom: 1px solid var(--hairline-2);
@@ -19,6 +23,19 @@
   font-size: 10.5px;
   letter-spacing: 0.06em;
   color: var(--color-text-secondary);
+}
+/* A narrow panel (a phone, the landing page's demo) has no room for every
+ * label on one line: the header wraps whole labels onto further lines, so
+ * the change count and the time stay in view, and the separator, which could
+ * end or start a line, goes. */
+@container (max-width: 32rem) {
+  .note-proposal__head {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .note-proposal__sep {
+    display: none;
+  }
 }
 .note-proposal__summary {
   margin: 12px 20px 0;

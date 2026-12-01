@@ -55,8 +55,10 @@ export function ProposalPanelView(props: {
         <Show when={props.model}>
           <span class="min-w-0 text-fg-tertiary truncate">{props.model}</span>
         </Show>
-        <span aria-hidden="true">·</span>
-        <span>
+        <span class="note-proposal__sep" aria-hidden="true">
+          ·
+        </span>
+        <span class="note-proposal__count shrink-0">
           {changes() === 0 ? "no changes" : changes() === 1 ? "1 change" : `${changes()} changes`}
         </span>
         <span class="ml-auto text-fg-tertiary">{props.when}</span>
