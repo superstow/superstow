@@ -147,26 +147,12 @@ export type FrontmatterChange = {
 };
 
 /**
- * Stable structural identity for the op-log. Captures section + paragraph
- * IDs so renames/reorders don't lose track of what's what. Heading text
- * lives on the wire (routing-visible, same posture as path/frontmatter);
- * paragraph bodies are hashed-only here — the ciphertext on the snapshot
- * is the source of truth for their contents.
+ * An outline of a note's sections that earlier versions of the app sealed into
+ * its metadata on every save. Nothing reads it, and every seal of a note's
+ * metadata now writes `null`, so an old outline goes when the note's metadata
+ * is next sealed (a rename, a move, a frontmatter edit, a re-seal).
  */
-export type NoteParagraphStructure = {
-  readonly id: string;
-  readonly content_hash: string;
-};
-
-export type NoteSectionStructure = {
-  readonly id: string;
-  readonly heading: string;
-  readonly paragraphs: ReadonlyArray<NoteParagraphStructure>;
-};
-
-export type NoteStructure = {
-  readonly sections: ReadonlyArray<NoteSectionStructure>;
-};
+export type NoteStructure = Readonly<Record<string, unknown>>;
 
 /**
  * Agent provenance — the pairing that authored a note's origin or an op, plus
@@ -186,7 +172,7 @@ export type NoteMetadata = {
   readonly note_id: string;
   readonly path: string | null;
   readonly frontmatter: Frontmatter;
-  /** Stable section + paragraph identity for the op-log (Slice E). */
+  /** Unread: see `NoteStructure`. */
   readonly structure: NoteStructure | null;
   readonly created_at: string;
   readonly updated_at: string;
@@ -673,7 +659,7 @@ export type WsEvent =
   | { readonly type: "bridge.connected"; readonly bridge_id: string }
   | { readonly type: "bridge.disconnected"; readonly bridge_id: string }
   // `snapshot_id` is present for body/snapshot writes; absent for
-  // metadata-only writes (frontmatter / structure / path / type), which now
+  // metadata-only writes (frontmatter / path / type), which now
   // also emit `note.updated`. No consumer reads it.
   | { readonly type: "note.updated"; readonly note_id: string; readonly snapshot_id?: string }
   // A batch or a sealed document changed: folders, rules, or many notes at

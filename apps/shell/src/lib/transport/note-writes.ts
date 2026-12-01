@@ -11,7 +11,6 @@ import type {
   Frontmatter,
   NoteCreateRequest,
   NoteMetadata,
-  NoteStructure,
   RulesSettings,
 } from "@/lib/api/types";
 import { mayMarkTrusted } from "@/lib/billing/plans";
@@ -200,8 +199,8 @@ export function restored<T extends object>(
 }
 
 /**
- * Apply a metadata patch from the interface to a note's metadata. Only the
- * three sealed fields are accepted, each with the type it must have; anything
+ * Apply a metadata patch from the interface to a note's metadata. Only its
+ * path and frontmatter are accepted, each with the type it must have; anything
  * else is a caller bug, refused rather than sealed into the note.
  */
 export function patchMeta(current: NoteMeta, patch: Record<string, unknown>): NoteMeta {
@@ -214,8 +213,6 @@ export function patchMeta(current: NoteMeta, patch: Record<string, unknown>): No
       next = { ...rest, path: value, ...(name ? { unfiled_name: name } : {}) };
     } else if (key === "frontmatter" && typeof value === "object" && value !== null) {
       next = { ...next, frontmatter: value as Frontmatter };
-    } else if (key === "structure" && (value === null || typeof value === "object")) {
-      next = { ...next, structure: value as NoteStructure | null };
     } else {
       throw new PlanError("invalid", `"${key}" is not note metadata`);
     }

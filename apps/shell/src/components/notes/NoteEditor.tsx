@@ -4,7 +4,6 @@ import { Portal } from "solid-js/web";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { Button } from "@/components/primitives/Button";
 import { SaveStatus } from "@/components/primitives/SaveStatus";
-import type { NoteStructure } from "@/lib/api/types";
 import { createEditor, type EditorHandle } from "@/lib/editor/view";
 import { createNoteSaver } from "@/lib/notes/note-saver";
 import { registerOpenEditor } from "@/lib/notes/open-editors";
@@ -29,8 +28,6 @@ const TAKES_ITS_OWN_CLICK =
 type Props = {
   /** Plaintext head snapshot: coordinates (`noteId`/`snapshotId`/`opCount`) + `body`. */
   initialSnapshot: DecryptedSnapshot;
-  /** Previous structure to merge against — preserves ids across edits. */
-  structure: NoteStructure | null;
   /**
    * The note title, rendered as the first line of the document. Given a
    * callback that moves the caret into the text, for Enter in the title.
@@ -40,14 +37,10 @@ type Props = {
   meta?: JSX.Element;
   /** Shown between the meta line and the text (e.g. an agent's proposals). */
   beforeBody?: JSX.Element;
-  /** Shown below the text, where its arrival cannot move what is being typed. */
-  afterBody?: JSX.Element;
   /** When the note was last written, until this editor saves it. */
   lastSavedAt?: Date | null;
   /** Told whether everything typed has been saved, as that changes. */
   onSavedStateChange?: (allSaved: boolean) => void;
-  /** Persist a recomputed structure (after-save). The caller refetches afterward. */
-  onStructureChange?: (next: NoteStructure) => Promise<void> | void;
   onSaved?: (snapshot: DecryptedSnapshot) => void;
   onEncryptError?: (code: EnvelopeErrorCode) => void;
   onConflictReload?: () => void;
@@ -184,7 +177,6 @@ export function NoteEditor(props: Props) {
         containerRef = el;
       }}
       surfaceTestId="note-editor-surface"
-      after={props.afterBody}
     >
       <Show when={saver.state() === "conflict"}>
         {/* Both options are destructive in opposite directions, so both

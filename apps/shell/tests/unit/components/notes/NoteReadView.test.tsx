@@ -217,20 +217,15 @@ describe("NoteReadView", () => {
     release();
   });
 
-  it("does not rewrite a note's structure from nothing while the list has failed", async () => {
+  it("saves an edit as its text alone, with no metadata write beside it", async () => {
     await unlockForTest();
-    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
-    onTestFinished(() => quiet.mockRestore());
-    const list = vi
-      .spyOn(transport.notes, "list")
-      .mockRejectedValue(new ApiErrorResponse(502, { code: "server_error", message: "deploying" }));
-    onTestFinished(() => list.mockRestore());
     const update = vi.spyOn(transport.notes, "updateMetadata");
     onTestFinished(() => update.mockRestore());
     const saved = vi.spyOn(transport.notes, "patchBody");
     onTestFinished(() => saved.mockRestore());
     renderRouted(() => <NoteReadView noteId="note-001" />);
     await waitFor(() => expect(screen.getByText(/First capture body/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("note-breadcrumb").textContent).not.toBe(""));
 
     const editable = screen
       .getByTestId("note-editor-surface")
@@ -241,97 +236,8 @@ describe("NoteReadView", () => {
     await saved.mock.results[0]?.value;
     await new Promise((resolve) => setTimeout(resolve, 20));
 
-    // The body still saves. Its section ids wait for the structure they build on.
+    expect((await transport.notes.readBody("note-001")).body).toMatch(/edited$/);
     expect(update).not.toHaveBeenCalled();
-  });
-
-  /** Type at the end of the open note and wait for its body save to land. */
-  async function editAndSave(saved: { mock: { results: Array<{ value: unknown }> } }) {
-    const editable = screen
-      .getByTestId("note-editor-surface")
-      .querySelector<HTMLElement>("[contenteditable]") as HTMLElement;
-    const before = saved.mock.results.length;
-    editable.textContent = `${editable.textContent} edited`;
-    fireEvent.input(editable, { bubbles: true });
-    await waitFor(() => expect(saved.mock.results.length).toBeGreaterThan(before));
-    await saved.mock.results.at(-1)?.value;
-  }
-
-  it("does not send a structure too large to store, and says so calmly", async () => {
-    // One long paragraph: its structure is about its own size again, past
-    // what a note's metadata may hold, while the body is well within its own.
-    const note = store.notes.get("note-001");
-    if (note) note.body = "word ".repeat(120_000);
-    await unlockForTest();
-    const update = vi.spyOn(transport.notes, "updateMetadata");
-    onTestFinished(() => update.mockRestore());
-    const saved = vi.spyOn(transport.notes, "patchBody");
-    onTestFinished(() => saved.mockRestore());
-    renderRouted(() => <NoteReadView noteId="note-001" />);
-    await waitFor(() => expect(screen.getByTestId("note-editor-surface")).toBeInTheDocument());
-    await waitFor(() => expect(screen.getByTestId("note-breadcrumb").textContent).not.toBe(""));
-
-    await editAndSave(saved);
-
-    // The decision not to send is taken when the notice appears.
-    const notice = await waitFor(() => screen.getByTestId("note-structure-unsaved"));
-    // Never sent: the server would refuse it, and nothing would say so.
-    expect(update).not.toHaveBeenCalled();
-    expect(notice).toHaveTextContent(/too large/);
-    expect(notice).toHaveTextContent(/text is saved/);
-
-    // Said once, not once a save.
-    await editAndSave(saved);
-    expect(screen.getAllByTestId("note-structure-unsaved")).toHaveLength(1);
-  });
-
-  it("says it where it cannot push the text being typed, in a live region already there", async () => {
-    await unlockForTest();
-    const update = vi
-      .spyOn(transport.notes, "updateMetadata")
-      .mockRejectedValue(new ApiErrorResponse(502, { code: "server_error", message: "deploying" }));
-    onTestFinished(() => update.mockRestore());
-    const saved = vi.spyOn(transport.notes, "patchBody");
-    onTestFinished(() => saved.mockRestore());
-    renderRouted(() => <NoteReadView noteId="note-001" />);
-    await waitFor(() => expect(screen.getByText(/First capture body/)).toBeInTheDocument());
-    await waitFor(() => expect(screen.getByTestId("note-breadcrumb").textContent).not.toBe(""));
-
-    // Mounted empty before there is anything to say, so a screen reader
-    // announces the line when it arrives.
-    const region = screen.getByTestId("note-structure-status");
-    expect(region).toHaveAttribute("role", "status");
-    expect(region).toBeEmptyDOMElement();
-
-    await editAndSave(saved);
-    const notice = await waitFor(() => screen.getByTestId("note-structure-unsaved"));
-    expect(region).toContainElement(notice);
-    // Below the text, so its arrival does not move what is being typed.
-    const surface = screen.getByTestId("note-editor-surface");
-    expect(surface.compareDocumentPosition(region) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  });
-
-  it("says when a note's structure failed to save, until one saves", async () => {
-    await unlockForTest();
-    const update = vi
-      .spyOn(transport.notes, "updateMetadata")
-      .mockRejectedValue(new ApiErrorResponse(502, { code: "server_error", message: "deploying" }));
-    onTestFinished(() => update.mockRestore());
-    const saved = vi.spyOn(transport.notes, "patchBody");
-    onTestFinished(() => saved.mockRestore());
-    renderRouted(() => <NoteReadView noteId="note-001" />);
-    await waitFor(() => expect(screen.getByText(/First capture body/)).toBeInTheDocument());
-    await waitFor(() => expect(screen.getByTestId("note-breadcrumb").textContent).not.toBe(""));
-
-    await editAndSave(saved);
-    await waitFor(() => expect(update).toHaveBeenCalled());
-    await waitFor(() =>
-      expect(screen.getByTestId("note-structure-unsaved")).toHaveTextContent(/next change/),
-    );
-
-    update.mockRestore();
-    await editAndSave(saved);
-    await waitFor(() => expect(screen.queryByTestId("note-structure-unsaved")).toBeNull());
   });
 
   it("offers no frontmatter to edit until the list that holds it has loaded", async () => {

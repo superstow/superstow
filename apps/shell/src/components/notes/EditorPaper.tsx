@@ -77,8 +77,6 @@ type EditorPaperProps = {
   readonly surfaceTestId: string;
   /** On the paper above the text. */
   readonly children?: JSX.Element;
-  /** On the paper below the text. */
-  readonly after?: JSX.Element;
 };
 
 /** The page an editor of a note's text sits on: its toolbar, the link
@@ -100,7 +98,6 @@ export function EditorPaper(props: EditorPaperProps) {
               data-testid={props.surfaceTestId}
             />
           </DocumentSurface>
-          {props.after}
         </PaperSheet>
       </DocumentScroll>
     </div>

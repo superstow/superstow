@@ -467,7 +467,6 @@ export function createFakeTransport(): Transport {
         const input = patch as {
           path?: string | null;
           frontmatter?: Record<string, unknown>;
-          structure?: unknown;
         };
         // As the web transport: a path another live note has is refused.
         if (typeof input.path === "string" && input.path !== note.path) {
@@ -492,7 +491,6 @@ export function createFakeTransport(): Transport {
             writeRules(rules);
           });
         }
-        if (input.structure !== undefined) note.structure = input.structure;
         note.updated_at = nowIso();
         publish({ type: "note.updated", note_id: note.note_id });
         return noteWire(note);
