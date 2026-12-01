@@ -8,7 +8,7 @@ import { unlockUrlReturningTo } from "@/lib/auth/return-to";
 import { isDialogOpen, matchesCombo } from "@/lib/keyboard/registry";
 import { applyInfoPanelOpen, applySidebarCollapsed, getUiPrefs } from "@/lib/theme";
 import { transport } from "@/lib/transport";
-import { NARROW_QUERY } from "@/lib/ui/workspace-layout";
+import { createNarrowLayout } from "@/lib/ui/workspace-layout";
 
 type Props = {
   /** Note-explorer slot. Kept mounted in the left column, never unmounted. */
@@ -78,23 +78,11 @@ export function WorkspaceShell(props: Props) {
   // On a narrow screen a drawer is a passing overlay: it starts closed, closes
   // when you go somewhere, and its state is not remembered, so it never
   // overwrites the wide-screen preference.
-  const [narrow, setNarrow] = createSignal(false);
+  // Becoming narrow with drawers open would leave them covering the page:
+  // close them, as a phone starts.
+  const narrow = createNarrowLayout(() => closeDrawers());
 
   onMount(() => {
-    // Absent in some embedded and test environments: treat as wide.
-    const media = typeof window.matchMedia === "function" ? window.matchMedia(NARROW_QUERY) : null;
-    if (media) {
-      const sync = () => {
-        // Becoming narrow with drawers open would leave them covering the
-        // page: close them, as a phone starts.
-        if (media.matches && !narrow()) closeDrawers();
-        setNarrow(media.matches);
-      };
-      sync();
-      media.addEventListener("change", sync);
-      onCleanup(() => media.removeEventListener("change", sync));
-    }
-
     if (!narrow()) {
       const prefs = getUiPrefs();
       // Remember-last-state: only un-tuck if the pref was explicitly opened.
