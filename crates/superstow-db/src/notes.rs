@@ -14,11 +14,6 @@ use crate::sql::{bind_in, placeholders};
 pub struct NoteRow {
     pub note_id: String,
     pub account_id: String,
-    pub path: Option<String>,
-    /// JSON `Frontmatter` map.
-    pub frontmatter: String,
-    /// JSON `NoteStructure` or NULL.
-    pub structure: Option<String>,
     pub created_at: String,
     pub updated_at: String,
     pub deleted_at: Option<String>,
@@ -41,16 +36,12 @@ pub async fn insert(
 ) -> Result<(), DbError> {
     sqlx::query(
         "INSERT INTO notes \
-         (note_id, account_id, path, frontmatter, structure, \
-          created_at, updated_at, deleted_at, \
+         (note_id, account_id, created_at, updated_at, deleted_at, \
           origin_pairing_id, origin_model, origin_prompt_hint, origin_session_id) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&row.note_id)
     .bind(&row.account_id)
-    .bind(&row.path)
-    .bind(&row.frontmatter)
-    .bind(&row.structure)
     .bind(&row.created_at)
     .bind(&row.updated_at)
     .bind(&row.deleted_at)
@@ -106,67 +97,6 @@ pub async fn purge_expired(
         .execute(executor)
         .await?;
     Ok(result.rows_affected())
-}
-
-/// Apply a metadata patch with optimistic concurrency. Each `Some`
-/// field in `patch` becomes a SET clause; absent fields are left alone.
-/// `expected_updated_at` must match the note's current `updated_at` —
-/// concurrent writers collide and one of them gets `false`, signalling
-/// the server to return 409.
-#[derive(Debug, Default, Clone)]
-pub struct MetadataPatch<'a> {
-    /// Outer `Some` = "change this field"; inner `Option` = the new
-    /// value (which may be `None` to set the column NULL).
-    pub path: Option<Option<&'a str>>,
-    pub frontmatter: Option<&'a str>,
-    pub structure: Option<Option<&'a str>>,
-}
-
-pub async fn update_metadata(
-    pool: &DbPool,
-    note_id: &str,
-    account_id: &str,
-    expected_updated_at: &str,
-    new_updated_at: &str,
-    patch: &MetadataPatch<'_>,
-) -> Result<bool, DbError> {
-    // Build the SET clause dynamically. We still use bound parameters, so
-    // there's no injection vector — only the column-name fragment varies.
-    let mut sets: Vec<&'static str> = Vec::with_capacity(5);
-    if patch.path.is_some() {
-        sets.push("path = ?");
-    }
-    if patch.frontmatter.is_some() {
-        sets.push("frontmatter = ?");
-    }
-    if patch.structure.is_some() {
-        sets.push("structure = ?");
-    }
-    sets.push("updated_at = ?");
-
-    let sql = format!(
-        "UPDATE notes SET {} WHERE note_id = ? AND account_id = ? AND updated_at = ?",
-        sets.join(", ")
-    );
-
-    let mut query = sqlx::query(&sql);
-    if let Some(p) = patch.path {
-        query = query.bind(p);
-    }
-    if let Some(f) = patch.frontmatter {
-        query = query.bind(f);
-    }
-    if let Some(s) = patch.structure {
-        query = query.bind(s);
-    }
-    query = query
-        .bind(new_updated_at)
-        .bind(note_id)
-        .bind(account_id)
-        .bind(expected_updated_at);
-
-    let result = query.execute(pool).await?;
-    Ok(result.rows_affected() > 0)
 }
 
 /// Who made a note, as the `origin_*` columns hold it: an agent's pairing and
@@ -275,9 +205,6 @@ pub(crate) mod tests {
         NoteRow {
             note_id: note_id.into(),
             account_id: account_id.into(),
-            path: Some("captures/2026-05-23".into()),
-            frontmatter: r#"{"captured_at":"2026-05-23"}"#.into(),
-            structure: None,
             created_at: "2026-05-23T00:00:00Z".into(),
             updated_at: "2026-05-23T00:00:00Z".into(),
             deleted_at: None,
@@ -368,91 +295,5 @@ pub(crate) mod tests {
         let remaining = list_for_account(&pool, "ACRN-NPE", true).await.unwrap();
         assert_eq!(remaining.len(), 2);
         assert!(remaining.iter().all(|n| n.note_id != "old"));
-    }
-
-    #[tokio::test]
-    async fn update_metadata_with_matching_token() {
-        let pool = pool_with_account("ACRN-META").await;
-        insert(&pool, &note_sample("note_m", "ACRN-META"))
-            .await
-            .unwrap();
-
-        let applied = update_metadata(
-            &pool,
-            "note_m",
-            "ACRN-META",
-            "2026-05-23T00:00:00Z",
-            "2026-05-23T05:00:00Z",
-            &MetadataPatch {
-                path: Some(Some("decisions/foo")),
-                frontmatter: Some(r#"{"status":"accepted"}"#),
-                structure: None,
-            },
-        )
-        .await
-        .unwrap();
-        assert!(applied);
-
-        let got = get_by_id(&pool, "note_m", "ACRN-META")
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(got.path.as_deref(), Some("decisions/foo"));
-        assert_eq!(got.frontmatter, r#"{"status":"accepted"}"#);
-    }
-
-    #[tokio::test]
-    async fn update_metadata_rejects_stale_token() {
-        let pool = pool_with_account("ACRN-STAL").await;
-        insert(&pool, &note_sample("note_s", "ACRN-STAL"))
-            .await
-            .unwrap();
-
-        let applied = update_metadata(
-            &pool,
-            "note_s",
-            "ACRN-STAL",
-            "2099-01-01T00:00:00Z", // wrong expected timestamp
-            "2026-05-23T05:00:00Z",
-            &MetadataPatch {
-                frontmatter: Some(r#"{"status":"stale"}"#),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert!(!applied);
-        // Note still has its original frontmatter.
-        let got = get_by_id(&pool, "note_s", "ACRN-STAL")
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(got.frontmatter, r#"{"captured_at":"2026-05-23"}"#);
-    }
-
-    #[tokio::test]
-    async fn update_metadata_path_to_null() {
-        let pool = pool_with_account("ACRN-NULP").await;
-        insert(&pool, &note_sample("note_n", "ACRN-NULP"))
-            .await
-            .unwrap();
-        update_metadata(
-            &pool,
-            "note_n",
-            "ACRN-NULP",
-            "2026-05-23T00:00:00Z",
-            "2026-05-23T05:00:00Z",
-            &MetadataPatch {
-                path: Some(None),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        let got = get_by_id(&pool, "note_n", "ACRN-NULP")
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(got.path.is_none());
     }
 }

@@ -14,9 +14,9 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Executor, FromRow, Sqlite, SqliteConnection};
 
 use crate::error::DbError;
-use crate::folder_settings::Access;
 use crate::pool::DbPool;
 use crate::sql::{bind_in, placeholders, MAX_IN_LIST};
+use crate::types::Access;
 
 /// A note as the web app sees it: ids, times and sealed bytes, never a path.
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
@@ -197,9 +197,6 @@ pub struct NoteChange<'a> {
 /// Returns the new version, or `None` when the note does not exist under this
 /// account or its version has moved on (the caller cannot tell those apart
 /// from here and does not need to: both mean "re-read").
-///
-/// Writing `meta` clears the plaintext columns, so a note that has been
-/// sealed once never carries a readable path again.
 pub async fn update_note(
     executor: impl Executor<'_, Database = Sqlite>,
     account_id: &str,
@@ -255,9 +252,6 @@ async fn write_note(
     let row: Option<(i64,)> = sqlx::query_as(
         "UPDATE notes SET \
            meta = COALESCE(?1, meta), \
-           path = CASE WHEN ?1 IS NULL THEN path ELSE NULL END, \
-           frontmatter = CASE WHEN ?1 IS NULL THEN frontmatter ELSE '{}' END, \
-           structure = CASE WHEN ?1 IS NULL THEN structure ELSE NULL END, \
            access = COALESCE(?2, access), \
            deleted_at = CASE ?3 WHEN 1 THEN COALESCE(deleted_at, ?4) WHEN 0 THEN NULL \
                         ELSE deleted_at END, \
@@ -430,31 +424,10 @@ mod tests {
 
     async fn setup() -> DbPool {
         let pool = pool_with_account("acct").await;
-        let mut note = note_sample("n1", "acct");
-        note.path = Some("work/plan".into());
-        note.structure = Some("{}".into());
-        notes::insert(&pool, &note).await.unwrap();
-        pool
-    }
-
-    #[tokio::test]
-    async fn writing_meta_clears_the_plaintext_and_bumps_the_version() {
-        let pool = setup().await;
-        let change = NoteChange {
-            meta: Some("sealed"),
-            ..Default::default()
-        };
-        let v = update_note(&pool, "acct", "n1", 0, &change, "t1")
+        notes::insert(&pool, &note_sample("n1", "acct"))
             .await
             .unwrap();
-        assert_eq!(v, Some(1));
-
-        let legacy: (Option<String>, String, Option<String>) =
-            sqlx::query_as("SELECT path, frontmatter, structure FROM notes WHERE note_id = 'n1'")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(legacy, (None, "{}".to_string(), None));
+        pool
     }
 
     #[tokio::test]

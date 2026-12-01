@@ -502,7 +502,6 @@ mod tests {
                 proposal_id: id.into(),
                 account_id: USAGE_ACCOUNT.into(),
                 target_note_id: Some(target.into()),
-                path: None,
                 pairing_id: PAIRING.into(),
                 body_ciphertext: "p".repeat(body),
                 nonce: String::new(),
@@ -511,15 +510,11 @@ mod tests {
                 resolution_reason_ciphertext: None,
                 created_at: FAR_FUTURE.into(),
                 resolved_at: None,
-                hints_json: None,
                 auto_accepted: false,
-                frontmatter_json: None,
                 model: None,
                 prompt_hint: None,
-                summary: None,
                 session_id: None,
                 base_snapshot_id: None,
-                sealed_under: superstow_db::proposals::SEALED_UNDER_CONTENT.into(),
             },
         )
         .await

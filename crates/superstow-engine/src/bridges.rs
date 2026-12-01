@@ -504,11 +504,11 @@ impl Engine {
         input: BridgeProposalInput,
     ) -> EngineResult<BridgeProposalOutcome> {
         use superstow_db::{
-            folder_settings::Access,
             notes::{self, NoteRow},
             proposals::{self, ProposalRow},
             sealed::NoteChange,
             snapshots::{self, SnapshotRow},
+            types::Access,
             ProposalStatus,
         };
         let account_id = bridge.account_id.as_str();
@@ -664,9 +664,6 @@ impl Engine {
                         &NoteRow {
                             note_id: note_id.clone(),
                             account_id: account_id.to_string(),
-                            path: None,
-                            frontmatter: "{}".into(),
-                            structure: None,
                             created_at: now.clone(),
                             updated_at: now.clone(),
                             deleted_at: None,
@@ -728,18 +725,11 @@ impl Engine {
             resolution_reason_ciphertext: None,
             created_at: now.clone(),
             resolved_at: applied.then(|| now.clone()),
-            hints_json: None,
             auto_accepted: applied,
-            frontmatter_json: None,
-            path: None,
             model: input.model.clone(),
             prompt_hint: None,
-            summary: None,
             session_id: input.session_id.clone(),
             base_snapshot_id: input.base_snapshot_id.clone(),
-            sealed_under: superstow_db::proposals::SealedUnder::Shared
-                .as_str()
-                .to_string(),
         };
         proposals::insert(&mut *tx, &row).await.map_err(|_| {
             EngineError::conflict("proposal_id already in use", serde_json::Value::Null)

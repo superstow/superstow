@@ -42,10 +42,7 @@ async fn sweep_task(engine: superstow_engine::Engine, retention_days: u64) {
         }
         match engine.sweep_trash(&cutoff).await {
             Ok(result) => {
-                println!(
-                    "trash sweep complete: {} notes purged, {} folders purged",
-                    result.notes_purged, result.folders_purged
-                );
+                println!("trash sweep complete: {} notes purged", result.notes_purged);
             }
             Err(err) => {
                 eprintln!("trash sweep failed: {err}");
@@ -101,8 +98,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let immediate_cutoff = trash_cutoff(retention_days);
     match state.engine.sweep_trash(&immediate_cutoff).await {
         Ok(result) => println!(
-            "initial trash sweep complete: {} notes purged, {} folders purged",
-            result.notes_purged, result.folders_purged
+            "initial trash sweep complete: {} notes purged",
+            result.notes_purged
         ),
         Err(err) => eprintln!("initial trash sweep failed: {err}"),
     }
