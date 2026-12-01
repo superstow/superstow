@@ -4,10 +4,9 @@
  * folder search narrows to that folder.
  */
 
-import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { cleanup, fireEvent, screen, waitFor } from "@solidjs/testing-library";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Sidebar } from "@/components/chrome/Sidebar";
-import { _resetNoteNotCreatedForTests } from "@/components/chrome/use-create-note";
 import { WorkspaceShell } from "@/components/chrome/WorkspaceShell";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { _resetPendingCountForTests } from "@/lib/proposals/pending-count";
@@ -129,15 +128,32 @@ describe("CommandPalette", () => {
     await waitFor(() => expect(history.get()).toBe("/notes/note-notes"));
   });
 
-  it("says so when a new note cannot be made, as the top bar does", async () => {
-    onTestFinished(_resetNoteNotCreatedForTests);
-    vi.spyOn(transport.notes, "createNote").mockRejectedValue(new Error("offline"));
+  it.each([
+    ["says so while the workspace is open, as the top bar does", false],
+    ["says nothing once the workspace has gone (a lock, a sign-out)", true],
+  ])("when a new note cannot be made, %s", async (_, leave) => {
+    let fail: (err: Error) => void = () => {};
+    vi.spyOn(transport.notes, "createNote").mockReturnValue(
+      new Promise((_, reject) => {
+        fail = reject;
+      }),
+    );
     const history = renderShell();
     openWithKeys();
     fireEvent.click(screen.getByRole("option", { name: /New note/ }));
+    // The palette has closed; the note is still being made.
+    expect(screen.queryByRole("dialog", { name: "Command palette" })).toBeNull();
+    if (leave) cleanup();
 
-    expect(await screen.findByText("Couldn't create note.")).toBeInTheDocument();
-    expect(history.get()).toBe("/welcome");
+    fail(new Error("offline"));
+    await new Promise((settled) => setTimeout(settled, 0));
+
+    if (leave) {
+      expect(screen.queryByText("Couldn't create note.")).toBeNull();
+    } else {
+      expect(await screen.findByText("Couldn't create note.")).toBeInTheDocument();
+      expect(history.get()).toBe("/welcome");
+    }
   });
 
   it("keeps Tab in the field: it is the dialog's only stop", () => {

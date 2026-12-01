@@ -10,7 +10,6 @@ import {
   onMount,
   Show,
 } from "solid-js";
-import { sayNoteNotCreated, useCreateNote } from "@/components/chrome/use-create-note";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import type { NoteMetadata } from "@/lib/api/types";
 import { displayCombo } from "@/lib/keyboard/registry";
@@ -79,12 +78,17 @@ export function CommandPalette(props: {
   onClose: () => void;
   /** Absent where the vault cannot be locked. */
   onLockVault?: () => void;
+  /**
+   * Make a note and open it. Held by the palette's host, which outlives the
+   * palette: the palette closes before its command runs, and a failure is
+   * still said while the workspace is open, and not once it has gone.
+   */
+  createNote: (folderPath: string | null, liveNotes: ReadonlyArray<NoteMetadata>) => unknown;
 }) {
   const ui = useWorkspaceUi();
   const navigate = useNavigate();
   const activeNoteId = useActiveNoteId();
   const store = createNotesStore();
-  const { createNote } = useCreateNote({ onError: sayNoteNotCreated });
   onMount(() => enableNotesOnClient());
 
   const [query, setQuery] = createSignal("");
@@ -124,7 +128,7 @@ export function CommandPalette(props: {
         icon: "i-iconoir-page-plus",
         chip: chipFor(folder),
         keys: "Mod+n",
-        run: () => void createNote(folder, store.liveNotes()),
+        run: () => void props.createNote(folder, store.liveNotes()),
       },
     ];
     if (explorer) {

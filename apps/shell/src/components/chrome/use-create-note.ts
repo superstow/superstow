@@ -1,6 +1,6 @@
 import { useNavigate } from "@solidjs/router";
-import { createRoot, createSignal } from "solid-js";
-import { createToastStack, type ToastStackController } from "@/components/primitives/Toast";
+import { createSignal } from "solid-js";
+import { createToastStack } from "@/components/primitives/Toast";
 import type { NoteMetadata } from "@/lib/api/types";
 import { createEmptyNote } from "@/lib/notes/create-note";
 import { noteHref } from "@/lib/routes";
@@ -40,22 +40,4 @@ export function useCreateNote(
   }
 
   return { creating, createNote };
-}
-
-/**
- * The palette closes before its command runs, so a toast from its own surface
- * would go with it. Its failures are said from a surface of their own instead.
- */
-let lingering: { readonly toasts: ToastStackController; readonly dispose: () => void } | undefined;
-
-/** Say a note could not be made, for a caller that has already gone. */
-export function sayNoteNotCreated(): void {
-  lingering ??= createRoot((dispose) => ({ toasts: createToastStack(), dispose }));
-  lingering.toasts.push(NOT_CREATED);
-}
-
-/** Take down what `sayNoteNotCreated` showed, as a test's cleanup does a component's. */
-export function _resetNoteNotCreatedForTests(): void {
-  lingering?.dispose();
-  lingering = undefined;
 }
