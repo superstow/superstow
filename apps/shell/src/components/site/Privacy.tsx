@@ -106,9 +106,9 @@ export function Privacy() {
             it goes when you sign out or your browser ends the session.
           </li>
           <li>
-            <code>__Host-superstow_device</code>, kept for up to 400 days, so the server can tell a
-            browser you have signed in from before and give it its own allowance of sign-in
-            attempts.
+            <code>__Host-superstow_device</code>, kept for up to 400 days after that browser last
+            signed in, so the server can tell a browser you have signed in from before and give it
+            its own allowance of sign-in attempts.
           </li>
         </ul>
         <p>
