@@ -5,6 +5,7 @@ import { KeptBehindNotice } from "@/components/reviewing/KeptBehindNotice";
 import { errorText, isConflict } from "@/lib/api/errors";
 import type { Proposal } from "@/lib/api/types";
 import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
+import { UNKNOWN_BRIDGE_OPENING } from "@/lib/bridges/label";
 import { relativeTime } from "@/lib/format/datetime";
 import { type DecryptedProposal, projectProposals } from "@/lib/proposals/proposal-data";
 import { pendingProposals, useOpenedPending } from "@/lib/proposals/store";
@@ -251,6 +252,7 @@ function ProposalBlock(props: {
       </Show>
       <ProposalPanelView
         agent={props.item.pairingLabel}
+        agentOpening={props.item.bridgeUnknown ? UNKNOWN_BRIDGE_OPENING : undefined}
         model={p().model}
         when={relativeTime(p().created_at)}
         summary={p().summary}

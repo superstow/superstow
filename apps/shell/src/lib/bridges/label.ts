@@ -34,6 +34,7 @@ export function bridgeLabelProblem(typed: string): string | null {
  *  surface uses. */
 export const UNKNOWN_BRIDGE = "a bridge";
 
-/** A bridge's name to open a sentence with: the stand-in takes a capital, a
- *  name the person gave stays as they typed it. */
-export const openingName = (name: string): string => (name === UNKNOWN_BRIDGE ? "A bridge" : name);
+/** `UNKNOWN_BRIDGE` where it opens a sentence or a line. Only the stand-in is
+ *  ever re-cased: a name the person gave stays as they typed it, whatever it
+ *  reads like. */
+export const UNKNOWN_BRIDGE_OPENING = "A bridge";

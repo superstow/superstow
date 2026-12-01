@@ -591,9 +591,8 @@ export function ReviewingPanel(props: Props) {
   // on this list: failing to read it must not take the queue down with it.
   // Only once this page has the bridges: a note is named by the one that filed it.
   const landedItems = () => (landed.error || !pending?.named() ? [] : (landed.latest ?? []));
-  /** The bridge that filed a landed note, by its name now. */
-  const filedBy = (note: NoteMetadata) =>
-    bridges.nameOf(note.origin?.pairing_id ?? "") ?? UNKNOWN_BRIDGE;
+  /** The name of the bridge that filed a landed note, as it is now. */
+  const filedBy = (note: NoteMetadata) => bridges.nameOf(note.origin?.pairing_id ?? "");
 
   const loadError = createMemo<LoadError | null>(() => {
     if (pending) {
@@ -631,7 +630,8 @@ export function ReviewingPanel(props: Props) {
               <li class="list-none">
                 <LandedOutsideCard
                   note={note}
-                  pairingLabel={filedBy(note)}
+                  pairingLabel={filedBy(note) ?? UNKNOWN_BRIDGE}
+                  bridgeUnknown={filedBy(note) === null}
                   busy={busy[note.note_id]}
                   onKeep={onKeepLanded}
                   onRemove={() => onRemoveLanded(note)}

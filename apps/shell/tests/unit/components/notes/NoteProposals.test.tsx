@@ -96,6 +96,15 @@ describe("NoteProposals", () => {
     expect(screen.queryByTestId("note-proposal")).toBeNull();
   });
 
+  it("opens its head with a capital for a bridge the list does not hold", async () => {
+    const row = store.proposals.get("prop-001");
+    if (row) row.pairing_id = "pair-unlisted";
+    renderFor("note-002");
+    const block = await screen.findByTestId("note-proposal");
+    expect(block.getAttribute("aria-label")).toBe("Proposal from a bridge");
+    expect(block.querySelector("header")?.textContent).toContain("PROPOSALA bridge");
+  });
+
   it("waits for unsaved typing before an accept", async () => {
     renderFor("note-002", { canAccept: false });
     const accept = await screen.findByRole("button", { name: "Accept" });

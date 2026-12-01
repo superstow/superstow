@@ -1,7 +1,6 @@
 import { createSignal, Show } from "solid-js";
 import { ArmedButton } from "@/components/primitives/ArmedButton";
-import { openingName } from "@/lib/bridges/label";
-import { bridgeName, type DecryptedProposal } from "@/lib/proposals/proposal-data";
+import { bridgeName, bridgeNaming, type DecryptedProposal } from "@/lib/proposals/proposal-data";
 import { transport } from "@/lib/transport";
 import { keptBehindMessage } from "@/lib/transport/errors";
 import { createArmedAction } from "@/lib/ui/armed-action";
@@ -23,7 +22,7 @@ export function KeptBehindNotice(props: { readonly item: DecryptedProposal }) {
   return (
     <div class="flex flex-col gap-2" role="alert" data-testid="kept-behind">
       <p class="m-0 font-sans text-caption text-danger">
-        {keptBehindMessage(openingName(label()))}
+        {keptBehindMessage(bridgeNaming(props.item))}
       </p>
       <Show
         when={!disconnected() && !props.item.bridgeGone}

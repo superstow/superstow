@@ -7,9 +7,9 @@
  */
 
 import type { Bridge, Proposal } from "@/lib/api/types";
-import { UNKNOWN_BRIDGE } from "@/lib/bridges/label";
+import { UNKNOWN_BRIDGE, UNKNOWN_BRIDGE_OPENING } from "@/lib/bridges/label";
 import { transport } from "@/lib/transport";
-import type { EnvelopeErrorCode } from "@/lib/transport/errors";
+import type { BridgeNaming, EnvelopeErrorCode } from "@/lib/transport/errors";
 
 export type ProposalBadge = "new" | "edit" | "auto-accepted";
 
@@ -20,6 +20,8 @@ export type DecryptedProposal = {
   /** The bridge's short code, as Settings shows it: two bridges on one machine
    *  share a name. */
   readonly pairingCode?: string;
+  /** The list of bridges does not hold it: `pairingLabel` is the stand-in. */
+  readonly bridgeUnknown?: true;
   /** Of a proposal kept behind: its bridge is no longer connected. */
   readonly bridgeGone?: true;
   readonly body: string | null;
@@ -58,6 +60,7 @@ export async function projectProposals(
         proposal,
         badge: badgeFor(proposal),
         pairingLabel: bridge?.label ?? UNKNOWN_BRIDGE,
+        ...(bridge ? {} : { bridgeUnknown: true as const }),
         ...(bridge?.fingerprint ? { pairingCode: bridge.fingerprint } : {}),
         ...(proposal.kept_behind && (!bridge || bridge.revoked_at)
           ? { bridgeGone: true as const }
@@ -72,6 +75,14 @@ export async function projectProposals(
 /** Who proposed it: the bridge's name, and its short code when known. */
 export const bridgeName = (item: Pick<DecryptedProposal, "pairingLabel" | "pairingCode">) =>
   item.pairingCode ? `${item.pairingLabel} (${item.pairingCode})` : item.pairingLabel;
+
+/** `bridgeName`, in both the forms a sentence needs. */
+export const bridgeNaming = (
+  item: Pick<DecryptedProposal, "pairingLabel" | "pairingCode" | "bridgeUnknown">,
+): BridgeNaming => {
+  const inline = bridgeName(item);
+  return { inline, opening: item.bridgeUnknown ? UNKNOWN_BRIDGE_OPENING : inline };
+};
 
 /**
  * Filter + sort the projected list per the reviewing-surface controls.

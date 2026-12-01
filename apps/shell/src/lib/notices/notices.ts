@@ -9,7 +9,7 @@
  */
 
 import type { WsEvent } from "@/lib/api/types";
-import { openingName, UNKNOWN_BRIDGE } from "@/lib/bridges/label";
+import { UNKNOWN_BRIDGE, UNKNOWN_BRIDGE_OPENING } from "@/lib/bridges/label";
 
 /** What a notice says happened. */
 export type NoticeKind =
@@ -107,9 +107,9 @@ export function noticeText(notice: Notice, bridge: string | null): string {
     case "landed":
       return `${n} ${plural(n, "change", "changes")} from ${from} saved to ${plural(n, "a trusted note", "trusted notes")}`;
     case "connected":
-      return `${openingName(from)} connected`;
+      return `${bridge ?? UNKNOWN_BRIDGE_OPENING} connected`;
     case "disconnected":
-      return `${openingName(from)} disconnected`;
+      return `${bridge ?? UNKNOWN_BRIDGE_OPENING} disconnected`;
   }
 }
 

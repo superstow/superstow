@@ -63,6 +63,23 @@ describe("the review card of a bridge kept on an old key", () => {
     expect(screen.queryByRole("button", { name: /Disconnect/ })).toBeNull();
   });
 
+  it("opens with a capital only for a bridge it cannot name, and names it plainly after", async () => {
+    const [unknown] = await projectProposals([item({ kept_behind: true }).proposal], []);
+    if (!unknown) throw new Error("not projected");
+    render(() => <ProposalCard item={{ ...unknown, bridgeGone: undefined }} />);
+    const text = screen.getByTestId("kept-behind").textContent ?? "";
+    expect(text).toMatch(/^A bridge is behind: /);
+    expect(text).toContain("hiding a key change from a bridge.");
+    expect(screen.getByRole("button", { name: "Disconnect a bridge" })).toBeTruthy();
+  });
+
+  it("keeps a bridge's own name as typed, even one that reads like the stand-in", () => {
+    render(() => (
+      <ProposalCard item={{ ...item({ kept_behind: true }), pairingLabel: "a bridge" }} />
+    ));
+    expect(screen.getByTestId("kept-behind").textContent).toMatch(/^a bridge is behind: /);
+  });
+
   it("knows a bridge is gone from the list of bridges, whether revoked or absent", async () => {
     const row = item({ kept_behind: true }).proposal;
     const pairing = (revoked_at: string | null) => ({
