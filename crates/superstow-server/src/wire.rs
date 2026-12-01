@@ -292,7 +292,7 @@ impl From<superstow_db::history::ListedVersion> for NoteVersion {
 
 /* ─────────────────────── Proposals ───────────────────────── */
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProposalHint {
     StaleRead {
@@ -304,9 +304,6 @@ pub enum ProposalHint {
         /// finer-grained hint it once carried.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         changed_paragraph_id: Option<String>,
-    },
-    RefsDeleted {
-        deleted_note_paths: Vec<String>,
     },
 }
 
@@ -330,18 +327,12 @@ pub struct Proposal {
     /// accept. Drives the History "auto-accepted" badge. Defaults to `false`.
     #[serde(default)]
     pub auto_accepted: bool,
-    /// The agent's proposed frontmatter (a JSON object). `None` = none supplied.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub frontmatter: Option<serde_json::Value>,
     /// Agent provenance (optional): the model that produced it, a one-line hint
-    /// of why, the opaque id of the agent run, and a short queue-card summary.
-    /// Surfaced in History.
+    /// of why, and the opaque id of the agent run. Surfaced in History.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_hint: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     /// Snapshot the agent had read. Absent on a new-note proposal.
@@ -644,13 +635,8 @@ impl From<&ProposalRow> for Proposal {
             resolution_reason_ciphertext: row.resolution_reason_ciphertext.clone(),
             hints: None,
             auto_accepted: row.auto_accepted,
-            frontmatter: row
-                .frontmatter_json
-                .as_deref()
-                .and_then(|s| serde_json::from_str(s).ok()),
             model: row.model.clone(),
             prompt_hint: row.prompt_hint.clone(),
-            summary: row.summary.clone(),
             session_id: row.session_id.clone(),
             base_snapshot_id: row.base_snapshot_id.clone(),
             seal_key: 0,

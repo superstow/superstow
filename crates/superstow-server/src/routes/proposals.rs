@@ -42,29 +42,17 @@ fn proposal_with_hints(item: &ProposalWithTarget) -> Proposal {
         return Proposal::from(row);
     }
 
-    let mut hints: Vec<ProposalHint> = vec![];
-
-    // Merge stored hints, if any were written. Unparseable or retired kinds
-    // are dropped silently.
-    if let Some(ref hj) = row.hints_json {
-        if let Ok(stored) = serde_json::from_str::<Vec<serde_json::Value>>(hj) {
-            for v in stored {
-                if let Ok(hint) = serde_json::from_value::<ProposalHint>(v) {
-                    hints.push(hint);
-                }
-            }
-        }
-    }
-
-    // stale_read: appended AFTER the stored hints. The engine derives both
-    // the verdict and the payload; this is only the wire projection.
-    if let Some(hint) = item.stale_read_hint() {
-        hints.push(ProposalHint::StaleRead {
+    // The engine derives both the verdict and the payload; this is only the
+    // wire projection. The path is sealed, so the server sends it empty.
+    let hints = item
+        .stale_read_hint()
+        .map(|hint| ProposalHint::StaleRead {
             note_id: hint.note_id,
-            note_path: hint.note_path,
+            note_path: String::new(),
             changed_paragraph_id: None,
-        });
-    }
+        })
+        .into_iter()
+        .collect();
 
     Proposal {
         hints: Some(hints),
@@ -81,8 +69,7 @@ pub async fn list(
 ) -> ApiResult<Json<Vec<Proposal>>> {
     // The engine owns the pending-vs-resolved predicate, the deduplicated batch
     // fetch of target notes, and the staleness rule. What stays here is the wire
-    // projection: the stored-hint merge, the hint order, and the
-    // Some(vec)/None shape.
+    // projection: the hints and their Some(vec)/None shape.
     let filter = ProposalStatusFilter::from_query(query.status.as_deref())
         .ok_or_else(|| ApiError::invalid_input("status must be pending or resolved"))?;
     let items = state

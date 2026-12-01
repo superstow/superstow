@@ -55,7 +55,6 @@ impl TestApp {
                 proposal_id: proposal_id.to_string(),
                 account_id: account_id.to_string(),
                 target_note_id: target_note_id.map(String::from),
-                path: None,
                 pairing_id: pairing_id.to_string(),
                 body_ciphertext: "body_enc".to_string(),
                 nonce: String::new(),
@@ -64,15 +63,11 @@ impl TestApp {
                 resolution_reason_ciphertext: None,
                 created_at: "2026-05-23T00:00:00Z".to_string(),
                 resolved_at: resolved_at.map(String::from),
-                hints_json: None,
                 auto_accepted: false,
-                frontmatter_json: None,
                 model: None,
                 prompt_hint: None,
-                summary: None,
                 session_id: None,
                 base_snapshot_id: None,
-                sealed_under: superstow_db::proposals::SEALED_UNDER_CONTENT.into(),
             },
         )
         .await
@@ -94,7 +89,6 @@ impl TestApp {
                 proposal_id: proposal_id.to_string(),
                 account_id: account_id.to_string(),
                 target_note_id: Some(note["note_id"].as_str().unwrap().to_string()),
-                path: None,
                 pairing_id: pairing_id.to_string(),
                 body_ciphertext: "body".to_string(),
                 nonce: String::new(),
@@ -103,15 +97,11 @@ impl TestApp {
                 resolution_reason_ciphertext: None,
                 created_at: note["updated_at"].as_str().unwrap().to_string(),
                 resolved_at: None,
-                hints_json: None,
                 auto_accepted: false,
-                frontmatter_json: None,
                 model: None,
                 prompt_hint: None,
-                summary: None,
                 session_id: None,
                 base_snapshot_id: None,
-                sealed_under: superstow_db::proposals::SEALED_UNDER_CONTENT.into(),
             },
         )
         .await
@@ -326,7 +316,6 @@ async fn accept_proposal_conflict_409() {
             proposal_id: "prop_c".to_string(),
             account_id: account_id.clone(),
             target_note_id: Some(note_id.to_string()),
-            path: None,
             pairing_id: "pair_c".to_string(),
             body_ciphertext: "body".to_string(),
             nonce: String::new(),
@@ -336,15 +325,11 @@ async fn accept_proposal_conflict_409() {
             // Older than the note's created_at.
             created_at: "2020-01-01T00:00:00Z".to_string(),
             resolved_at: None,
-            hints_json: None,
             auto_accepted: false,
-            frontmatter_json: None,
             model: None,
             prompt_hint: None,
-            summary: None,
             session_id: None,
             base_snapshot_id: None,
-            sealed_under: superstow_db::proposals::SEALED_UNDER_CONTENT.into(),
         },
     )
     .await
@@ -383,7 +368,6 @@ async fn accept_with_edited_ops_inserts_ops() {
             proposal_id: "prop_eo".to_string(),
             account_id: account_id.clone(),
             target_note_id: Some(note_id.to_string()),
-            path: None,
             pairing_id: "pair_eo".to_string(),
             body_ciphertext: "body".to_string(),
             nonce: String::new(),
@@ -392,15 +376,11 @@ async fn accept_with_edited_ops_inserts_ops() {
             resolution_reason_ciphertext: None,
             created_at: note_updated_at.clone(),
             resolved_at: None,
-            hints_json: None,
             auto_accepted: false,
-            frontmatter_json: None,
             model: Some("claude-opus-4.8".to_string()),
             prompt_hint: Some("tighten the intro".to_string()),
-            summary: None,
             session_id: Some("run-7f3a".to_string()),
             base_snapshot_id: None,
-            sealed_under: superstow_db::proposals::SEALED_UNDER_CONTENT.into(),
         },
     )
     .await
@@ -594,7 +574,6 @@ async fn accept_rejects_an_unencoded_materialized_snapshot() {
             proposal_id: "prop_enc".to_string(),
             account_id: account_id.clone(),
             target_note_id: Some(note_id.to_string()),
-            path: None,
             pairing_id: "pair_enc".to_string(),
             body_ciphertext: "body".to_string(),
             nonce: String::new(),
@@ -603,15 +582,11 @@ async fn accept_rejects_an_unencoded_materialized_snapshot() {
             resolution_reason_ciphertext: None,
             created_at: note["updated_at"].as_str().unwrap().to_string(),
             resolved_at: None,
-            hints_json: None,
             auto_accepted: false,
-            frontmatter_json: None,
             model: None,
             prompt_hint: None,
-            summary: None,
             session_id: None,
             base_snapshot_id: None,
-            sealed_under: superstow_db::proposals::SEALED_UNDER_CONTENT.into(),
         },
     )
     .await
@@ -1008,7 +983,6 @@ async fn stale_read_hint_when_note_updated() {
             proposal_id: "prop_sr".to_string(),
             account_id: account_id.clone(),
             target_note_id: Some(note_id.to_string()),
-            path: None,
             pairing_id: "pair_sr".to_string(),
             body_ciphertext: "body".to_string(),
             nonce: String::new(),
@@ -1018,15 +992,11 @@ async fn stale_read_hint_when_note_updated() {
             // Older than the note's created_at.
             created_at: "2020-01-01T00:00:00Z".to_string(),
             resolved_at: None,
-            hints_json: None,
             auto_accepted: false,
-            frontmatter_json: None,
             model: None,
             prompt_hint: None,
-            summary: None,
             session_id: None,
             base_snapshot_id: None,
-            sealed_under: superstow_db::proposals::SEALED_UNDER_CONTENT.into(),
         },
     )
     .await
@@ -1048,6 +1018,8 @@ async fn stale_read_hint_when_note_updated() {
         hints.iter().any(|h| h["kind"] == "stale_read"),
         "expected a stale_read hint, got: {hints:?}"
     );
+    assert_eq!(hints[0]["note_id"], json!(note_id), "it names the target");
+    assert!(hints[0]["note_path"].is_string(), "{hints:?}");
 }
 
 /// The `hints` field is tri-state on the wire and the distinction is easy to
@@ -1159,93 +1131,6 @@ async fn resolved_proposals_omit_the_hints_field() {
         proposals[0]["hints"],
         Value::Null,
         "a resolved proposal omits hints entirely, rather than sending an empty list"
-    );
-}
-
-/// Stored hints (written by MCP at propose time) are merged, and the derived
-/// stale-read hint is appended AFTER them. Order is part of the contract and
-/// nothing else pins it; nor did anything cover the merge loop, since every
-/// other fixture leaves `hints_json` null.
-#[tokio::test]
-async fn stored_hints_are_merged_and_the_stale_hint_appended_last() {
-    let app = TestApp::new().await;
-    let Signup {
-        account: account_id,
-        session: token,
-    } = app.signup().await;
-    let note_meta = create_note(&app.router, &token).await;
-    let note_id = note_meta["note_id"].as_str().unwrap();
-    app.insert_pairing("pair_m", &account_id).await;
-
-    let stored = json!([{
-        "kind": "refs_deleted",
-        "deleted_note_paths": ["captures/other"]
-    }])
-    .to_string();
-
-    proposals::insert(
-        &app.pool,
-        &ProposalRow {
-            proposal_id: "prop_m".to_string(),
-            account_id: account_id.clone(),
-            target_note_id: Some(note_id.to_string()),
-            path: None,
-            pairing_id: "pair_m".to_string(),
-            body_ciphertext: "body".to_string(),
-            nonce: String::new(),
-            associated_data: "ad".to_string(),
-            status: ProposalStatus::Pending,
-            resolution_reason_ciphertext: None,
-            // Older than the note, so the target also reads as stale.
-            created_at: "2020-01-01T00:00:00Z".to_string(),
-            resolved_at: None,
-            // NB set below: `proposals::insert` does not persist hints_json.
-            hints_json: None,
-            auto_accepted: false,
-            frontmatter_json: None,
-            model: None,
-            prompt_hint: None,
-            summary: None,
-            session_id: None,
-            base_snapshot_id: None,
-            sealed_under: superstow_db::proposals::SEALED_UNDER_CONTENT.into(),
-        },
-    )
-    .await
-    .unwrap();
-    // `proposals::insert` omits hints_json from its column list, so the stored
-    // hints are written the way MCP writes them: a follow-up update.
-    proposals::set_hints(&app.pool, "prop_m", &account_id, &stored)
-        .await
-        .unwrap();
-
-    let body = app.list_proposals(&token, "?status=pending").await;
-    let proposals = body.as_array().unwrap();
-    let hints = proposals[0]["hints"].as_array().unwrap();
-    assert_eq!(
-        hints.len(),
-        2,
-        "stored hint plus the derived one: {hints:?}"
-    );
-    assert_eq!(
-        hints[0]["kind"],
-        json!("refs_deleted"),
-        "stored hints come first"
-    );
-    assert_eq!(
-        hints[1]["kind"],
-        json!("stale_read"),
-        "the derived stale hint is appended last"
-    );
-    // The one field the handler still needs the target row for.
-    assert_eq!(
-        hints[1]["note_id"],
-        json!(note_id),
-        "the stale hint names the target note"
-    );
-    assert!(
-        hints[1]["note_path"].is_string(),
-        "and carries its path, projected from the target row"
     );
 }
 
