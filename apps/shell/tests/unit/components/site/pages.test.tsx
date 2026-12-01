@@ -4,6 +4,9 @@
  * self-hosting, the bridge's setup) is covered in `private-beta.test.tsx`.
  */
 
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { screen, within } from "@solidjs/testing-library";
 import type { Component } from "solid-js";
 import { describe, expect, it } from "vitest";
@@ -15,7 +18,11 @@ import { Security } from "@/components/site/Security";
 import { SiteLayout } from "@/components/site/SiteLayout";
 import { Terms } from "@/components/site/Terms";
 import { DURATIONS } from "@/lib/billing/plans";
+import Home from "@/routes/(site)/index";
 import { renderRouted } from "../../../support/router";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const MANIFEST = resolve(HERE, "..", "..", "..", "..", "public", "manifest.webmanifest");
 
 function renderPage(Page: Component) {
   return renderRouted(
@@ -36,6 +43,15 @@ describe("public pages", () => {
     expect(h1).toHaveTextContent(/A vault for you\s*and your agents\./);
   });
 
+  it("the home page's description and the app manifest keep the hero's promise", () => {
+    const promise = /ask before they write, unless you trust them to\.$/;
+    renderRouted(Home, "/");
+    const description = document.head.querySelector('meta[name="description"]');
+    expect(description?.getAttribute("content")).toMatch(promise);
+    const manifest = JSON.parse(readFileSync(MANIFEST, "utf8")) as { description: string };
+    expect(manifest.description).toMatch(promise);
+  });
+
   it("the landing walks through the four steps, each with a working demo", async () => {
     renderPage(Landing);
     for (const label of [
@@ -50,6 +66,13 @@ describe("public pages", () => {
     // every slot counts as near and mounts.
     expect((await screen.findAllByTestId("app-demo")).length).toBe(5);
     expect(screen.getByRole("group", { name: "Show a step in the demo" })).toBeInTheDocument();
+  });
+
+  it("the landing's review step says what reviewing buys you", () => {
+    renderPage(Landing);
+    expect(screen.getByRole("region", { name: "Agents propose, you decide" })).toHaveTextContent(
+      /Accept it, edit it, or throw it away\. So your memory stays small enough to read and trust\.$/,
+    );
   });
 
   it("the landing says plainly that we cannot read what notes say", () => {
