@@ -192,30 +192,51 @@ impl VapidKey {
 
 /// The record size every push declares: one record, as browsers expect.
 const RECORD_SIZE: u32 = 4096;
-/// The AES-GCM tag, and the one byte that marks the last record.
-const RECORD_OVERHEAD: usize = 16 + 1;
+/// The AES-GCM tag.
+const TAG_LEN: usize = 16;
+
+/// What every push's one record holds before it is sealed: the plaintext, the
+/// byte that ends the record, and zeros to this size. Every body is then the
+/// same size, so a push service learns nothing from it; the plaintext can be
+/// up to one byte less.
+pub const PADDED_RECORD: usize = 2048;
+
+/// RFC 8291 section 4: at most 3993 bytes of plaintext fit a push (4096 less
+/// the 86 byte header, the tag and the end byte).
+const MAX_PLAINTEXT: usize = 3993;
+const _: () = assert!(PADDED_RECORD - 1 <= MAX_PLAINTEXT);
 
 /// `plaintext` encrypted for the browser whose subscription has key `p256dh`
-/// and secret `auth` (both base64url): the `aes128gcm` body of a push. `None`
-/// if the keys do not decode or the plaintext is too long for one record.
+/// and secret `auth` (both base64url), padded to [`PADDED_RECORD`]: the
+/// `aes128gcm` body of a push. `None` if the keys do not decode or the
+/// plaintext does not fit.
 pub fn encrypt(plaintext: &[u8], p256dh: &str, auth: &str) -> Option<Vec<u8>> {
     let browser = PublicKey::from_sec1_bytes(&decode(p256dh)?).ok()?;
     let auth: [u8; 16] = decode(auth)?.try_into().ok()?;
     let mut salt = [0u8; 16];
     getrandom::getrandom(&mut salt).ok()?;
-    encrypt_with(salt, &SecretKey::generate(), &browser, &auth, plaintext)
+    encrypt_with(
+        salt,
+        &SecretKey::generate(),
+        &browser,
+        &auth,
+        plaintext,
+        PADDED_RECORD,
+    )
 }
 
 /// [`encrypt`] with a given salt and server key, which must each be fresh
-/// for every message (RFC 8291, section 3).
+/// for every message (RFC 8291, section 3), the plaintext padded to make a
+/// record of `record_len` bytes before its tag.
 fn encrypt_with(
     salt: [u8; 16],
     server: &SecretKey,
     browser: &PublicKey,
     auth: &[u8; 16],
     plaintext: &[u8],
+    record_len: usize,
 ) -> Option<Vec<u8>> {
-    if plaintext.len() + RECORD_OVERHEAD > RECORD_SIZE as usize {
+    if plaintext.len() >= record_len || record_len + TAG_LEN > RECORD_SIZE as usize {
         return None;
     }
     let server_public = server.public_key().to_sec1_point(false);
@@ -244,7 +265,8 @@ fn encrypt_with(
         .ok()?;
 
     let mut record = plaintext.to_vec();
-    record.push(2); // the last record, unpadded
+    record.push(2); // the last record
+    record.resize(record_len, 0); // padding, which the browser drops
     let sealed = Aes128Gcm::new_from_slice(&key)
         .ok()?
         .encrypt(Nonce::from_slice(&nonce), record.as_slice())
@@ -433,6 +455,7 @@ mod tests {
             &browser,
             &auth,
             b"When I grow up, I want to be a watermelon",
+            42,
         )
         .unwrap();
         assert_eq!(
@@ -454,6 +477,25 @@ mod tests {
             encrypt(&[0u8; 4096], &browser, &auth),
             None,
             "too long for one record"
+        );
+    }
+
+    /// The push service sees a body's size; every one is the same, so it
+    /// says nothing of the bridge's name or the count inside.
+    #[test]
+    fn every_push_is_padded_to_one_size() {
+        let browser = VapidKey::generate().public_key();
+        let auth = URL_SAFE_NO_PAD.encode([3u8; 16]);
+        let size = |n: usize| encrypt(&vec![b'x'; n], &browser, &auth).map(|b| b.len());
+        let header = 16 + 4 + 1 + 65;
+        let one = Some(header + PADDED_RECORD + 16);
+        assert_eq!(size(1), one);
+        assert_eq!(size(700), one);
+        assert_eq!(size(PADDED_RECORD - 1), one);
+        assert_eq!(
+            size(PADDED_RECORD),
+            None,
+            "no room left for the record's end"
         );
     }
 }

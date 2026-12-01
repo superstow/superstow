@@ -198,6 +198,22 @@ mod tests {
         }
     }
 
+    /// Every push is padded to one size, so the largest notification must
+    /// fit it: the longest bridge name, in four-byte characters that JSON
+    /// leaves as they are, a large count and a long app address.
+    #[test]
+    fn the_largest_notification_fits_the_padded_size() {
+        let name = "\u{1F600}".repeat(64);
+        let url = format!("https://{}.example", "a".repeat(200));
+        let tag = format!("landed-pair_{}-{}", "x".repeat(64), u64::MAX);
+        let message = burst_message(&url, Kind::Landed, i64::MAX, &name, &tag, true);
+        assert!(
+            message.payload.len() < superstow_core::webpush::PADDED_RECORD,
+            "{} bytes",
+            message.payload.len()
+        );
+    }
+
     #[test]
     fn the_topic_is_short_url_safe_and_follows_the_tag() {
         let topic = topic_for("waiting-pair_abc");

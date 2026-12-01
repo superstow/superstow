@@ -1014,7 +1014,11 @@ mod http_sender {
         assert_eq!(&body[16..20], &4096u32.to_be_bytes());
         assert_eq!(body[20], 65);
         assert!(is_subscription_key(&URL_SAFE_NO_PAD.encode(&body[21..86])));
-        assert_eq!(body.len(), 86 + message.payload.len() + 17);
+        assert_eq!(
+            body.len(),
+            86 + superstow_core::webpush::PADDED_RECORD + 16,
+            "padded"
+        );
         assert!(
             !String::from_utf8_lossy(&body).contains("dev-vps"),
             "sent sealed"
