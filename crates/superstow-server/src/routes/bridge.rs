@@ -30,6 +30,7 @@ use axum::{
 use serde::Deserialize;
 use superstow_db::bridges::BridgeRow;
 use superstow_engine::bridges::{BridgeProposalInput, PollOutcome};
+use superstow_engine::HeadReader;
 
 use super::notes::{client_origin, take_heads, HeadsInput};
 use crate::auth::AuthContext;
@@ -222,22 +223,17 @@ pub async fn heads(
     Extension(ctx): Extension<BridgeContext>,
     Json(input): Json<HeadsInput>,
 ) -> ApiResult<Json<SharedHeads>> {
-    let (state, account_id) = (&state, ctx.bridge.account_id.as_str());
-    let taken = take_heads(&input.note_ids, |note_id| async move {
-        let head = state
-            .engine
-            .bridge_find_shared_head(account_id, note_id)
-            .await?;
-        Ok(head.map(|head| {
-            let size = head.payload.len();
-            (SharedSnapshot::from(head), size)
-        }))
-    })
+    let taken = take_heads(
+        &state,
+        &ctx.bridge.account_id,
+        &input.note_ids,
+        HeadReader::Bridge,
+    )
     .await?;
     // Only ids the bridge sent and this response never looked at: nothing
     // here says whether any of them exists.
     Ok(Json(SharedHeads {
-        heads: taken.heads,
+        heads: taken.heads.into_iter().map(SharedSnapshot::from).collect(),
         remaining: taken.remaining,
     }))
 }

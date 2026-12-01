@@ -18,7 +18,7 @@ use axum::{
 };
 use serde::Deserialize;
 use superstow_db::history::KeptBy;
-use superstow_engine::{NoteCreateInput, NotePatchInput};
+use superstow_engine::{HeadReader, NoteCreateInput, NotePatchInput, TakenHeads};
 
 use crate::auth::AuthContext;
 use crate::error::{ApiError, ApiResult};
@@ -96,53 +96,29 @@ pub struct HeadsInput {
     pub note_ids: Vec<String>,
 }
 
-/// What a heads route read: the heads found, in the order asked, and the ids
-/// it did not get to because the response reached its size budget first.
-pub(crate) struct TakenHeads<T> {
-    pub heads: Vec<T>,
-    pub remaining: Vec<String>,
-}
-
 /// The rules both heads routes read by, the browser's and the bridge's: at
 /// most [`MAX_HEADS_PER_REQUEST`] ids, each read once however often it is
 /// asked for, and a response that stops once it holds
-/// [`HEADS_RESPONSE_BUDGET`] of ciphertext. `fetch` reads one note's head as
-/// the route answers it, with the size it counts against the budget, or `None`
-/// for a note it leaves out (missing, or not the caller's to read). A note
-/// left out costs nothing and says nothing: `remaining` holds only ids never
-/// looked at.
-pub(crate) async fn take_heads<'a, T, F, Fut>(
-    note_ids: &'a [String],
-    mut fetch: F,
-) -> ApiResult<TakenHeads<T>>
-where
-    F: FnMut(&'a str) -> Fut,
-    Fut: std::future::Future<Output = ApiResult<Option<(T, usize)>>>,
-{
+/// [`HEADS_RESPONSE_BUDGET`] of ciphertext. `reader` says which notes may be
+/// read; one that may not is left out, costs nothing and says nothing:
+/// `remaining` holds only ids never looked at. However many notes are asked
+/// for, the reads are a fixed few statements (see
+/// [`superstow_engine::Engine::read_heads`]).
+pub(crate) async fn take_heads(
+    state: &AppState,
+    account_id: &str,
+    note_ids: &[String],
+    reader: HeadReader,
+) -> ApiResult<TakenHeads> {
     if note_ids.len() > MAX_HEADS_PER_REQUEST {
         return Err(ApiError::invalid_input(format!(
             "at most {MAX_HEADS_PER_REQUEST} notes per request"
         )));
     }
-    let mut seen = std::collections::HashSet::new();
-    let mut heads = Vec::with_capacity(note_ids.len());
-    let mut bytes = 0;
-    let mut ids = note_ids.iter();
-    for note_id in ids.by_ref() {
-        if !seen.insert(note_id.as_str()) {
-            continue;
-        }
-        let Some((head, size)) = fetch(note_id).await? else {
-            continue;
-        };
-        bytes += size;
-        heads.push(head);
-        if bytes >= HEADS_RESPONSE_BUDGET {
-            break;
-        }
-    }
-    let remaining = ids.filter(|id| seen.insert(id.as_str())).cloned().collect();
-    Ok(TakenHeads { heads, remaining })
+    Ok(state
+        .engine
+        .read_heads(account_id, note_ids, reader, HEADS_RESPONSE_BUDGET)
+        .await?)
 }
 
 /// `POST /api/v1/notes/heads`: the head snapshot of several notes in one round
@@ -159,17 +135,14 @@ pub async fn get_snapshots(
     Extension(ctx): Extension<AuthContext>,
     Json(input): Json<HeadsInput>,
 ) -> ApiResult<Json<Vec<NoteSnapshot>>> {
-    let (state, account_id) = (&state, ctx.account_id.as_str());
-    let taken = take_heads(&input.note_ids, |note_id| async move {
-        let Some(snap) = state.engine.get_head_snapshot(account_id, note_id).await? else {
-            return Ok(None);
-        };
-        let mut wire = NoteSnapshot::from(&snap);
-        wire.seal_key = state.engine.snapshot_seal_key(&snap.snapshot_id).await?;
-        Ok(Some((wire, snap.payload.len())))
-    })
+    let taken = take_heads(
+        &state,
+        &ctx.account_id,
+        &input.note_ids,
+        HeadReader::Account,
+    )
     .await?;
-    Ok(Json(taken.heads))
+    Ok(Json(taken.heads.iter().map(NoteSnapshot::from).collect()))
 }
 
 pub async fn patch(
@@ -274,7 +247,5 @@ pub async fn get_version(
         .get_note_version(&ctx.account_id, &note_id, &snapshot_id)
         .await?
         .ok_or_else(|| ApiError::not_found("version not found"))?;
-    let mut out = NoteSnapshot::from(&snap.row);
-    out.seal_key = snap.seal_key;
-    Ok(Json(out))
+    Ok(Json(NoteSnapshot::from(&snap)))
 }

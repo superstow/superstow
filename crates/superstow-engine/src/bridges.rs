@@ -381,19 +381,9 @@ impl Engine {
         account_id: &str,
         note_id: &str,
     ) -> EngineResult<SharedHeadRow> {
-        self.bridge_find_shared_head(account_id, note_id)
+        bridges::shared_head(&self.db, account_id, note_id)
             .await?
             .ok_or_else(|| EngineError::not_found("note not found"))
-    }
-
-    /// As `bridge_shared_head`, with a note the bridge may not read as `None`,
-    /// for a caller reading several that leaves such notes out.
-    pub async fn bridge_find_shared_head(
-        &self,
-        account_id: &str,
-        note_id: &str,
-    ) -> EngineResult<Option<SharedHeadRow>> {
-        Ok(bridges::shared_head(&self.db, account_id, note_id).await?)
     }
 
     /// The key version and sealed metadata of those of `proposal_ids` that are

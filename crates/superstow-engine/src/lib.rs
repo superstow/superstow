@@ -36,6 +36,7 @@ pub use input::{
     ChangePassphraseInput, KdfParams, KeyWrapInput, LoginInput, NoteCreateInput, NotePatchInput,
     ProposalAcceptInput, ProposalUndoInput, SignupInput,
 };
+pub use notes::{HeadReader, TakenHeads};
 pub use proposals::{ProposalStatusFilter, ProposalWithTarget};
 pub use push::PushSubscriptionInput;
 

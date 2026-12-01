@@ -10,7 +10,7 @@ use superstow_db::{
     proposals::ProposalRow,
     sealed::{DocName, SealedNoteRow},
     sessions::SessionRow,
-    snapshots::SnapshotRow,
+    snapshots::{SealedSnapshot, SnapshotRow},
     types::Access,
     AccountStatus, ProposalStatus,
 };
@@ -598,6 +598,15 @@ impl From<&SnapshotRow> for NoteSnapshot {
     }
 }
 
+impl From<&SealedSnapshot> for NoteSnapshot {
+    fn from(snap: &SealedSnapshot) -> Self {
+        Self {
+            seal_key: snap.seal_key,
+            ..Self::from(&snap.row)
+        }
+    }
+}
+
 impl From<&OpRow> for Op {
     fn from(row: &OpRow) -> Self {
         Self {
@@ -673,6 +682,19 @@ impl From<SealedNoteRow> for SharedNote {
             seal_key: row.seal_key,
             updated_at: row.updated_at,
             head_snapshot_id: row.head_snapshot_id,
+        }
+    }
+}
+
+/// A head a bridge read among several: the same four fields its single read
+/// answers.
+impl From<SealedSnapshot> for SharedSnapshot {
+    fn from(snap: SealedSnapshot) -> Self {
+        Self {
+            note_id: snap.row.note_id,
+            snapshot_id: snap.row.snapshot_id,
+            ciphertext: snap.row.payload,
+            seal_key: snap.seal_key,
         }
     }
 }
