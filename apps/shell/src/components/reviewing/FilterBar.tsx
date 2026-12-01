@@ -18,7 +18,7 @@ export const DEFAULT_FILTER_STATE: FilterState = {
 type Props = {
   /** Whether the bar is rendered. Toggled by the surface via `/`. */
   open: boolean;
-  /** Available source pairings to filter by (label + id). */
+  /** The bridges the listed proposals came from, to filter by (label + id). */
   sources: ReadonlyArray<{ id: string; label: string }>;
   state: FilterState;
   onChange: (next: FilterState) => void;
