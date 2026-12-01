@@ -27,6 +27,13 @@ describe("iconButton", () => {
     );
   });
 
+  it("keeps its own corners while focused", () => {
+    // The global :focus-visible rule sets the small radius and loads after
+    // the utilities; a stacked variant outranks it on specificity instead.
+    expect(classes(iconButton({ size: "sm" }))).toContain("focus-visible:rounded-md");
+    expect(classes(iconButton({ size: "md" }))).toContain("focus-visible:rounded-md");
+  });
+
   it("keeps an open quiet button's secondary text under the pointer", () => {
     // Plain hover:text-fg would otherwise win over the open state, by order in
     // the sheet; the stacked variant outranks it on specificity instead.

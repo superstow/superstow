@@ -19,10 +19,13 @@ type IconButtonOptions = {
 const BASE =
   "inline-flex items-center justify-center shrink-0 no-underline cursor-pointer focus-ring transition-colors duration-fast ease-superstow disabled:opacity-40 disabled:cursor-default";
 
+// The global :focus-visible rule sets the small radius and loads after the
+// utilities, so plain rounded-md would lose to it on focus; the stacked
+// variant outranks it on specificity. xs is already the small radius.
 const SIZES: Readonly<Record<IconButtonSize, string>> = {
   xs: "w-6 h-6 rounded-sm",
-  sm: "w-7 h-7 rounded-md",
-  md: "w-9 h-9 rounded-md",
+  sm: "w-7 h-7 rounded-md focus-visible:rounded-md",
+  md: "w-9 h-9 rounded-md focus-visible:rounded-md",
 };
 
 // The resting and active colours of a tone never share a class list, so one
