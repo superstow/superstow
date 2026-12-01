@@ -32,8 +32,6 @@ import type { LeftNote, ProposalBodyResult, Transport } from "./types";
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
-/** A random client-minted note id. The client mints it so the snapshot's AD
- *  can bind it before the create is sent; the server validates the format. */
 /** A row's version when it is created: a higher one has been written to since. */
 const META_VERSION_AT_CREATE = 1;
 

@@ -116,11 +116,6 @@ export function linkSources(s: VaultState): ReadonlyArray<LinkSource> {
 }
 
 /**
- * Apply a metadata patch from the interface to a note's metadata. Only the
- * three sealed fields are accepted, each with the type it must have; anything
- * else is a caller bug, refused rather than sealed into the note.
- */
-/**
  * Bring notes back from the trash. A note in the trash keeps the level it went
  * in with, and a note under the content key was private then whatever level
  * the server lists: its metadata would not open otherwise.
@@ -190,6 +185,11 @@ export function restored<T extends object>(
   return { ...value, ...(narrowed.length > 0 ? { narrowed } : {}) };
 }
 
+/**
+ * Apply a metadata patch from the interface to a note's metadata. Only the
+ * three sealed fields are accepted, each with the type it must have; anything
+ * else is a caller bug, refused rather than sealed into the note.
+ */
 export function patchMeta(current: NoteMeta, patch: Record<string, unknown>): NoteMeta {
   let next = current;
   for (const [key, value] of Object.entries(patch)) {

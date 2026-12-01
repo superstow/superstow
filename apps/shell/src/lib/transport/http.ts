@@ -14,13 +14,16 @@
  *
  * Note metadata (path, frontmatter, structure), the declared folders and the
  * access rules are sealed too, through `sealed-vault.ts`; folder moves and
- * search run here, because the server can no longer read what they need.
+ * search run in the browser, because the server cannot read what they need.
  *
- * What the web does not do, it refuses loudly rather than faking: there is no
- * notes directory in a browser, and minting a server-side pairing is refused
- * because it would hand the server a key it can unwrap. Agents are meant to
- * reach a web vault through a bridge the user runs; that bridge is not built
- * yet, so for now the web app has no agent path.
+ * This file keeps the key and the session's state, and composes the gateways:
+ * `notes.ts`, `proposals.ts`, `bridges.ts`, `folders.ts` and `account.ts`,
+ * with the body cache in `note-bodies.ts` and the note writes they share in
+ * `note-writes.ts`.
+ *
+ * Agents reach a web vault through a bridge the person runs and approves
+ * here: the shared key is sealed to the bridge in this tab, never by the
+ * server.
  */
 
 import { createSignal } from "solid-js";
