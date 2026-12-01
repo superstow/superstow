@@ -121,6 +121,13 @@ describe("public pages", () => {
     ).toBeInTheDocument();
   });
 
+  it("privacy says the device cookie lasts 400 days from the browser's last sign-in", () => {
+    renderPage(Privacy);
+    expect(
+      screen.getByText(/kept for up to 400 days after that browser last\s+signed in/),
+    ).toBeInTheDocument();
+  });
+
   it("about says it is one person and their agents, and what that means", () => {
     renderPage(About);
     expect(
