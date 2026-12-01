@@ -1,8 +1,9 @@
-import { defaultMarkdownParser } from "prosemirror-markdown";
 // Extends the shared tokenizer in place: links are read here exactly as the
 // editor reads them, by the same rule.
 import "@/lib/editor/markdown-extensions";
 import { lineStarts } from "@/lib/editor/line-starts";
+import { wikilinkEnd } from "@/lib/editor/link-syntax";
+import { tokenizer } from "@/lib/editor/tokenizer";
 
 /**
  * Links in a note's text, as the editor reads them: a `wikilink` token from
@@ -24,17 +25,6 @@ export type TextLink = {
   /** Where `[[` starts and `]]` ends in the text, and whether it is in a
    *  table cell; null when it could not be pinned down. */
   readonly at: { readonly start: number; readonly end: number; readonly cell: boolean } | null;
-};
-
-type MdToken = {
-  type: string;
-  content: string;
-  map: [number, number] | null;
-  children: MdToken[] | null;
-};
-
-const tokenizer = defaultMarkdownParser.tokenizer as unknown as {
-  parse(src: string, env: object): MdToken[];
 };
 
 /** Every link in `body`, in order. */
@@ -152,7 +142,7 @@ function scan(
       i = close === -1 ? run : close + ticks.length;
     } else if (body.startsWith("[[", i) || body.startsWith("![[", i)) {
       const open = body.charCodeAt(i) === 0x21 ? i + 1 : i;
-      const end = linkEnd(body, open + 2, to);
+      const end = wikilinkEnd(body, open + 2, to);
       if (end === -1) {
         i = open + 1;
         continue;
@@ -173,17 +163,6 @@ function closingRun(body: string, ticks: string, from: number, to: number): numb
     while (run < to && body.charCodeAt(run) === 0x60) run++;
     if (run - at === ticks.length) return at;
     at = run;
-  }
-  return -1;
-}
-
-/** Where the `]]` closing a link whose text starts at `start` is, or -1 when
- *  it is empty or the line ends first. */
-function linkEnd(body: string, start: number, to: number): number {
-  for (let i = start; i < to - 1; i++) {
-    const c = body.charCodeAt(i);
-    if (c === 0x0a || c === 0x0d) return -1;
-    if (c === 0x5d && body.charCodeAt(i + 1) === 0x5d) return i === start ? -1 : i;
   }
   return -1;
 }
