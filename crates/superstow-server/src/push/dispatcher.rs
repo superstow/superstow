@@ -28,7 +28,7 @@ use serde_json::Value;
 use superstow_core::webpush;
 use superstow_db::push_subscriptions::PushSubscriptionRow;
 use superstow_engine::Engine;
-use tokio::sync::{mpsc, Semaphore};
+use tokio::sync::mpsc;
 
 use super::message::{self, Kind, PushMessage};
 use super::presence::Presence;
@@ -45,8 +45,6 @@ pub const UPDATE_EVERY: Duration = Duration::from_secs(2 * 60);
 /// The most notifications one device gets in an hour.
 pub const DEVICE_HOURLY_CAP: usize = 20;
 const HOUR: Duration = Duration::from_secs(3600);
-/// Sends in flight across the server.
-const MAX_IN_FLIGHT: usize = 8;
 /// Events waiting for the dispatcher; past this the newest are dropped, which
 /// at worst leaves a notification's count short.
 pub const QUEUE: usize = 1024;
@@ -507,10 +505,11 @@ impl Dispatcher {
             .collect())
     }
 
-    /// Run until the event channel closes: hear events as they come, and make
-    /// each send as it falls due, at most [`MAX_IN_FLIGHT`] at once.
+    /// Run until the event channel closes: hear events as they come, and start
+    /// each send as it falls due. Sends run on their own tasks, so taking in
+    /// events never waits for one; the sender shares out places for requests
+    /// in flight (see `SendPolicy`).
     pub async fn run(mut self) {
-        let in_flight = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
         loop {
             let wait = self
                 .next_due()
@@ -528,12 +527,8 @@ impl Dispatcher {
             for delivery in self.due().await {
                 let engine = self.engine.clone();
                 let sender = self.sender.clone();
-                let Ok(permit) = in_flight.clone().acquire_owned().await else {
-                    return;
-                };
                 tokio::spawn(async move {
                     delivery.send(&engine, sender.as_ref()).await;
-                    drop(permit);
                 });
             }
         }

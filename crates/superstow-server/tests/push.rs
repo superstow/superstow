@@ -809,9 +809,11 @@ mod http_sender {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use axum::{body::Bytes, http::HeaderMap, routing::post, Router};
+    use std::time::Instant;
     use superstow_core::webpush::is_subscription_key;
     use superstow_server::push::message::{burst_message, Kind};
-    use superstow_server::push::sender::{client_builder, HttpSender, RetryPolicy};
+
+    use superstow_server::push::sender::{client_builder, HttpSender, SendPolicy};
 
     use super::*;
 
@@ -825,9 +827,14 @@ mod http_sender {
 
     /// A browser's subscription at `endpoint`.
     fn browser(endpoint: String) -> PushSubscriptionRow {
+        browser_of("acct", endpoint)
+    }
+
+    /// A browser of `account`'s, subscribed at `endpoint`.
+    fn browser_of(account: &str, endpoint: String) -> PushSubscriptionRow {
         PushSubscriptionRow {
             session_id: "sess".into(),
-            account_id: "acct".into(),
+            account_id: account.into(),
             endpoint,
             p256dh: VapidKey::generate().public_key(),
             auth: URL_SAFE_NO_PAD.encode([5u8; 16]),
@@ -842,15 +849,19 @@ mod http_sender {
     /// The sender as the server builds it, less `https` only (the local push
     /// service is plain HTTP), with short waits between tries.
     fn sender(config: &PushConfig) -> HttpSender {
-        HttpSender::with_client(
-            config,
-            client_builder().build().unwrap(),
-            RetryPolicy {
-                retries: 3,
-                first_backoff: Duration::from_millis(5),
-                budget: Duration::from_secs(5),
-            },
-        )
+        sender_with(config, SEND_POLICY)
+    }
+
+    const SEND_POLICY: SendPolicy = SendPolicy {
+        retries: 3,
+        first_backoff: Duration::from_millis(5),
+        budget: Duration::from_secs(5),
+        in_flight: 8,
+        per_account: 2,
+    };
+
+    fn sender_with(config: &PushConfig, policy: SendPolicy) -> HttpSender {
+        HttpSender::with_client(config, client_builder().build().unwrap(), policy)
     }
 
     fn message() -> PushMessage {
@@ -935,24 +946,29 @@ mod http_sender {
 
     #[tokio::test]
     async fn busy_or_failing_push_services_are_tried_again_then_given_up_on() {
-        let cases: &[(&[u16], SendOutcome, usize)] = &[
-            (&[503, 503, 503, 503, 503], SendOutcome::Failed, 4),
-            (&[429, 500, 201], SendOutcome::Delivered, 3),
-            (&[410], SendOutcome::Gone, 1),
-            (&[404], SendOutcome::Gone, 1),
-            (&[400, 201], SendOutcome::Refused(400), 1),
-            (&[413, 201], SendOutcome::Refused(413), 1),
+        /// Seconds past anything a clock can add.
+        const HUGE: &str = "18446744073709551615";
+        let cases: &[(&[u16], Option<&str>, SendOutcome, usize)] = &[
+            (&[503, 503, 503, 503, 503], None, SendOutcome::Failed, 4),
+            (&[429, 500, 201], None, SendOutcome::Delivered, 3),
+            (&[410], None, SendOutcome::Gone, 1),
+            (&[404], None, SendOutcome::Gone, 1),
+            (&[400, 201], None, SendOutcome::Refused(400), 1),
+            (&[413, 201], None, SendOutcome::Refused(413), 1),
+            // A wait past the budget is not waited out.
+            (&[429, 201], Some("3600"), SendOutcome::Failed, 1),
+            (&[503, 201], Some(HUGE), SendOutcome::Failed, 1),
         ];
-        for (answers, expected, tries) in cases {
+        for (answers, wait, expected, tries) in cases {
             let script = Arc::new(Mutex::new(answers.iter().copied().collect::<VecDeque<_>>()));
             let asked = Arc::new(AtomicUsize::new(0));
-            let (script2, asked2) = (script.clone(), asked.clone());
+            let (script2, asked2, wait) = (script.clone(), asked.clone(), wait.unwrap_or("0"));
             let base = serve(Router::new().route(
                 "/push",
                 post(move || async move {
                     asked2.fetch_add(1, Ordering::SeqCst);
                     let code = script2.lock().unwrap().pop_front().unwrap_or(201);
-                    StatusCode::from_u16(code).unwrap()
+                    (StatusCode::from_u16(code).unwrap(), [("retry-after", wait)])
                 }),
             ))
             .await;
@@ -962,6 +978,72 @@ mod http_sender {
                 (outcome, asked.load(Ordering::SeqCst)),
                 (*expected, *tries),
                 "{answers:?}"
+            );
+        }
+    }
+
+    /// One account's push services, slow to answer or asking to wait, take at
+    /// most their share of the sends in flight, and none while waiting: another
+    /// account's notification still goes at once.
+    #[tokio::test]
+    async fn one_accounts_slow_or_busy_push_services_do_not_hold_up_another_account() {
+        let base = serve(
+            Router::new()
+                .route(
+                    "/slow",
+                    post(|| async {
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                        StatusCode::CREATED
+                    }),
+                )
+                .route(
+                    "/busy",
+                    post(|| async { (StatusCode::SERVICE_UNAVAILABLE, [("retry-after", "3")]) }),
+                )
+                .route("/fast", post(|| async { StatusCode::CREATED })),
+        )
+        .await;
+        let cases = [
+            (
+                "slow",
+                6,
+                SendPolicy {
+                    in_flight: 2,
+                    per_account: 1,
+                    ..SEND_POLICY
+                },
+            ),
+            (
+                "busy",
+                1,
+                SendPolicy {
+                    in_flight: 1,
+                    per_account: 1,
+                    ..SEND_POLICY
+                },
+            ),
+        ];
+        for (path, sends, policy) in cases {
+            let sender = Arc::new(sender_with(&config(), policy));
+            for _ in 0..sends {
+                let (sender, row) = (
+                    sender.clone(),
+                    browser_of("noisy", format!("{base}/{path}")),
+                );
+                tokio::spawn(async move { sender.send(&row, &message()).await });
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+
+            let started = Instant::now();
+            let quiet = browser_of("quiet", format!("{base}/fast"));
+            assert_eq!(
+                sender.send(&quiet, &message()).await,
+                SendOutcome::Delivered
+            );
+            assert!(
+                started.elapsed() < Duration::from_secs(1),
+                "{path}: waited {:?}",
+                started.elapsed()
             );
         }
     }

@@ -9,8 +9,10 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use reqwest::{redirect, StatusCode};
 use superstow_core::webpush::{self, VapidKey};
@@ -47,22 +49,82 @@ pub trait PushSender: Send + Sync {
     ) -> BoxFuture<'a, SendOutcome>;
 }
 
-/// How a failed send is tried again: on a network error, 429 or 5xx, up to
+/// How sends are tried and shared out.
+///
+/// A failed send is tried again on a network error, 429 or 5xx, up to
 /// `retries` more times, waiting `first_backoff` and doubling (or what the
-/// push service's `Retry-After` asks, if longer), all within `budget`.
+/// push service's `Retry-After` asks, if longer), all within `budget`; a wait
+/// that would pass the budget is not waited out.
+///
+/// At most `in_flight` requests are out at once across the server, and at
+/// most `per_account` of them for one account, so one account's slow or
+/// failing push services cannot hold up everyone else's. A send holds its
+/// place only while its request is out, never while it waits to try again.
 #[derive(Debug, Clone, Copy)]
-pub struct RetryPolicy {
+pub struct SendPolicy {
     pub retries: u32,
     pub first_backoff: Duration,
     pub budget: Duration,
+    pub in_flight: usize,
+    pub per_account: usize,
 }
 
-impl Default for RetryPolicy {
+impl Default for SendPolicy {
     fn default() -> Self {
         Self {
             retries: 3,
             first_backoff: Duration::from_secs(2),
             budget: Duration::from_secs(5 * 60),
+            in_flight: 8,
+            per_account: 2,
+        }
+    }
+}
+
+/// Places for requests in flight: across the server, and per account.
+struct Slots {
+    all: Arc<Semaphore>,
+    per_account: usize,
+    accounts: Mutex<HashMap<String, Arc<Semaphore>>>,
+}
+
+/// A request's place, given back when it is dropped.
+struct Slot {
+    _account: OwnedSemaphorePermit,
+    _all: OwnedSemaphorePermit,
+}
+
+impl Slots {
+    fn new(policy: &SendPolicy) -> Self {
+        Self {
+            all: Arc::new(Semaphore::new(policy.in_flight.max(1))),
+            per_account: policy.per_account.max(1),
+            accounts: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Wait for a place for one of `account`'s requests: the account's own
+    /// first, so an account at its limit does not sit on a place it cannot use.
+    async fn take(&self, account: &str) -> Slot {
+        let mine = {
+            let mut accounts = self.accounts.lock().expect("slots");
+            // An account with nothing out needs no entry.
+            accounts.retain(|_, s| Arc::strong_count(s) > 1);
+            accounts
+                .entry(account.to_string())
+                .or_insert_with(|| Arc::new(Semaphore::new(self.per_account)))
+                .clone()
+        };
+        let account = mine.acquire_owned().await.expect("never closed");
+        let all = self
+            .all
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("never closed");
+        Slot {
+            _account: account,
+            _all: all,
         }
     }
 }
@@ -96,22 +158,24 @@ pub struct HttpSender {
     client: reqwest::Client,
     key: VapidKey,
     subject: String,
-    retry: RetryPolicy,
+    policy: SendPolicy,
+    slots: Slots,
     /// A signed `Authorization` per push service origin, and when it was made.
     tokens: Mutex<HashMap<String, (String, Instant)>>,
 }
 
 impl HttpSender {
     pub fn new(config: &PushConfig) -> Self {
-        Self::with_client(config, push_client(), RetryPolicy::default())
+        Self::with_client(config, push_client(), SendPolicy::default())
     }
 
-    pub fn with_client(config: &PushConfig, client: reqwest::Client, retry: RetryPolicy) -> Self {
+    pub fn with_client(config: &PushConfig, client: reqwest::Client, policy: SendPolicy) -> Self {
         Self {
             client,
             key: config.key.clone(),
             subject: config.subject.clone(),
-            retry,
+            slots: Slots::new(&policy),
+            policy,
             tokens: Mutex::new(HashMap::new()),
         }
     }
@@ -145,9 +209,10 @@ impl HttpSender {
         };
         let authorization = self.authorization(&url.origin().ascii_serialization());
         let started = Instant::now();
-        let mut backoff = self.retry.first_backoff;
+        let mut backoff = self.policy.first_backoff;
         let mut attempt = 0;
         loop {
+            let slot = self.slots.take(&to.account_id).await;
             let answer = self
                 .client
                 .post(url.clone())
@@ -160,6 +225,7 @@ impl HttpSender {
                 .body(body.clone())
                 .send()
                 .await;
+            drop(slot);
             let wait = match answer {
                 Ok(response) => {
                     let status = response.status();
@@ -184,12 +250,16 @@ impl HttpSender {
                     backoff
                 }
             };
-            if attempt >= self.retry.retries || started.elapsed() + wait > self.retry.budget {
+            let over_budget = started
+                .elapsed()
+                .checked_add(wait)
+                .is_none_or(|at| at > self.policy.budget);
+            if attempt >= self.policy.retries || over_budget {
                 return SendOutcome::Failed;
             }
             tokio::time::sleep(wait).await;
             attempt += 1;
-            backoff *= 2;
+            backoff = backoff.saturating_mul(2);
         }
     }
 }
@@ -204,7 +274,7 @@ impl PushSender for HttpSender {
     }
 }
 
-/// `Retry-After` in seconds, if the push service sent one.
+/// `Retry-After` in seconds, if the push service sent one, capped.
 fn retry_after(response: &reqwest::Response) -> Option<Duration> {
     response
         .headers()
@@ -212,7 +282,11 @@ fn retry_after(response: &reqwest::Response) -> Option<Duration> {
         .to_str()
         .ok()?
         .trim()
-        .parse()
+        .parse::<u64>()
         .ok()
-        .map(Duration::from_secs)
+        .map(|secs| Duration::from_secs(secs.min(MAX_RETRY_AFTER_SECS)))
 }
+
+/// The longest `Retry-After` taken at its word; anything past the budget is
+/// given up on anyway.
+const MAX_RETRY_AFTER_SECS: u64 = 3600;
