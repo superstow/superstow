@@ -16,7 +16,7 @@ import { displayCombo } from "@/lib/keyboard/registry";
 import { noteDisplayName } from "@/lib/notes/display-name";
 import { isUnderPath, parentFolder } from "@/lib/notes/paths";
 import { createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
-import { noteHref, useActiveNoteId } from "@/lib/routes";
+import { noteHistoryHref, noteHref, useActiveNoteId } from "@/lib/routes";
 import { applyTheme, getOpenTabs } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 import { createListNav } from "@/lib/ui/list-nav";
@@ -150,6 +150,14 @@ export function CommandPalette(props: {
           run: () => explorer.moveNote(note.note_id),
         });
       }
+    }
+    if (note) {
+      list.push({
+        id: "history",
+        label: "Show history",
+        icon: "i-iconoir-clock-rotate-right",
+        run: () => navigate(noteHistoryHref(note.note_id)),
+      });
     }
     list.push(
       {

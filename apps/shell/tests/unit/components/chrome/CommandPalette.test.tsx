@@ -79,6 +79,14 @@ describe("CommandPalette", () => {
     expect(screen.queryByRole("dialog", { name: "Command palette" })).toBeNull();
   });
 
+  it("shows the open note's history", async () => {
+    const history = renderShell("/notes/note-002");
+    openWithKeys();
+    fireEvent.input(field(), { target: { value: "history" } });
+    fireEvent.click(await screen.findByRole("option", { name: /Show history/ }));
+    await waitFor(() => expect(history.get()).toBe("/notes/note-002?history=1"));
+  });
+
   it("points the field at the highlighted option as it moves", () => {
     renderShell();
     openWithKeys();

@@ -1,0 +1,168 @@
+/* ── Note history ────────────────────────────────────────────────────────────
+ * The panel beside a note that lists its earlier versions and shows one. On a
+ * narrow screen there is no room beside the note, so it covers the note, with
+ * a back button in place of the close button. Keep the width in step with
+ * NARROW_QUERY in lib/ui/workspace-layout.ts. */
+.note-history {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  width: 22rem;
+  min-height: 0;
+  overflow-y: auto;
+  border-left: 1px solid var(--hairline-2);
+  background: var(--color-sidebar-bg);
+  color: var(--color-text-secondary);
+  font-family: var(--font-sans);
+  font-size: var(--type-caption);
+}
+.note-history__head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 10px 6px 16px;
+  background: var(--color-sidebar-bg);
+}
+.note-history__close {
+  margin-left: auto;
+}
+.note-history__back {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 4px 0;
+  border: none;
+  background: none;
+  color: var(--color-text);
+  font: inherit;
+  cursor: pointer;
+}
+.note-history__line {
+  margin: 0;
+  padding: 0 16px 8px;
+}
+.note-history__line:empty {
+  display: none;
+}
+.note-history__list,
+.note-history__saves {
+  margin: 0;
+  padding: 0 8px 8px;
+  list-style: none;
+}
+.note-history__saves {
+  padding: 0 0 4px 12px;
+  border-left: 1px solid var(--hairline-2);
+  margin-left: 16px;
+}
+.note-history__entry + .note-history__entry {
+  border-top: 1px solid var(--hairline-1);
+}
+/* One line for when and how much changed, with who wrote it below. */
+.note-history__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  width: 100%;
+  padding: 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.note-history__row:hover {
+  background: var(--ink-06);
+}
+.note-history__when {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-text);
+}
+.note-history__now {
+  font-family: var(--font-mono);
+  font-size: var(--type-eyebrow);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--accent-ink);
+}
+.note-history__facts {
+  display: contents;
+  color: var(--color-text-tertiary);
+}
+.note-history__count {
+  order: 1;
+  margin-left: auto;
+  flex-shrink: 0;
+  color: var(--color-text-tertiary);
+}
+.note-history__author {
+  order: 2;
+  flex-basis: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-tertiary);
+}
+.note-history__saves-toggle {
+  margin: 0 0 6px 8px;
+  padding: 2px 6px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-text-tertiary);
+  font: inherit;
+  cursor: pointer;
+}
+.note-history__saves-toggle:hover,
+.note-history__saves-toggle[aria-expanded="true"] {
+  color: var(--color-text);
+}
+.note-history__text {
+  margin: 0 16px 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--hairline-2);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  font-family: var(--body-font);
+  font-size: var(--type-prose);
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--color-text-secondary);
+}
+.note-history__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 0 16px 12px;
+}
+
+@media (max-width: 767px) {
+  .note-history {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    width: auto;
+    border-left: none;
+  }
+  .note-history__back {
+    display: inline-flex;
+  }
+  .note-history__close {
+    display: none;
+  }
+  .note-history__head h2 {
+    margin-left: auto;
+  }
+}

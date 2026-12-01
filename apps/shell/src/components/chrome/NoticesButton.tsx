@@ -1,13 +1,10 @@
 import { A } from "@solidjs/router";
 import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js";
-import { iconButton } from "@/components/primitives/icon-button";
+import { BAR_BUTTON } from "@/components/chrome/TopBarView";
 import { relativeTime } from "@/lib/format/datetime";
 import { type Notice, noticeHref, noticeText } from "@/lib/notices/notices";
 import { noticesEnabled, useNotices } from "@/lib/notices/store";
 import { dismissOnEscape, dismissOnPressOutside } from "@/lib/ui/dismiss";
-
-/** A quiet square icon button in the bar. */
-const BAR_BUTTON = iconButton({ size: "sm", tone: "quiet" });
 
 /** Above this, the badge says "9+": it is a nudge, not a tally. */
 const BADGE_MAX = 9;

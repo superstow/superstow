@@ -1,7 +1,8 @@
-import { createMemo, For, type JSX, Show } from "solid-js";
+import { createMemo, type JSX, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { changeCount, compactDiff } from "@/lib/diff/compact";
 import { diffInline } from "@/lib/diff/inline";
+import { DiffParts } from "./DiffParts";
 
 /**
  * An agent's proposal for the open note, as it looks above the text: who
@@ -83,22 +84,7 @@ export function ProposalPanelView(props: {
         </Show>
         <Show when={changes() > 0}>
           <div class="note-proposal__body" data-testid="note-proposal-diff">
-            <For each={parts()}>
-              {(part) =>
-                part.kind === "gap" ? (
-                  <span class="text-fg-tertiary">
-                    <span aria-hidden="true">{" … "}</span>
-                    <span class="sr-only">(unchanged text left out)</span>
-                  </span>
-                ) : part.kind === "added" ? (
-                  <ins class="note-proposal__added">{part.text}</ins>
-                ) : part.kind === "removed" ? (
-                  <del class="note-proposal__removed">{part.text}</del>
-                ) : (
-                  <span>{part.text}</span>
-                )
-              }
-            </For>
+            <DiffParts parts={parts()} />
           </div>
         </Show>
       </Show>

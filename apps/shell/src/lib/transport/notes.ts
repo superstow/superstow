@@ -1,6 +1,7 @@
 /**
  * The notes gateway: list, search, and every change to a note's metadata or
- * place. Its body calls live with the body cache (`note-bodies.ts`).
+ * place. Its body calls live with the body cache (`note-bodies.ts`), and its
+ * history calls in `note-history.ts`.
  */
 
 import { isApiStatus } from "@/lib/api/errors";
@@ -19,6 +20,7 @@ import type { NoteMeta } from "@/lib/notes/sealed-meta";
 import { rankNotes, searchTerms } from "@/lib/notes/search";
 import type { KeySession, SealedVault, SessionState } from "./context";
 import type { NoteBodies } from "./note-bodies";
+import type { NoteHistory } from "./note-history";
 import {
   linkSources,
   type NoteWrites,
@@ -36,6 +38,7 @@ interface NotesContext {
   readonly state: Pick<SessionState, "warming">;
   readonly bodies: NoteBodies;
   readonly writes: NoteWrites;
+  readonly history: NoteHistory;
 }
 
 export function createNotesGateway({
@@ -44,6 +47,7 @@ export function createNotesGateway({
   state,
   bodies,
   writes,
+  history,
 }: NotesContext): Transport["notes"] {
   const { requireKey } = session;
   const { generation, cached, loadBodies, warm, readBody, patchBody } = bodies;
@@ -289,6 +293,7 @@ export function createNotesGateway({
     },
 
     patchBody,
+    ...history,
   } satisfies Transport["notes"];
 
   return notes;

@@ -20,6 +20,14 @@ export function noteHref(noteId: string): string {
   return `/notes/${noteId}`;
 }
 
+/** The search parameter that opens a note's history beside it. */
+export const HISTORY_PARAM = "history";
+
+/** The address that opens the note `noteId` with its history beside it. */
+export function noteHistoryHref(noteId: string): string {
+  return `${noteHref(noteId)}?${HISTORY_PARAM}=1`;
+}
+
 const NOTE_ROUTE = /^\/notes\/([^/?#]+)/;
 
 /** The id of the note an address opens, or null when it opens none. */
