@@ -18,13 +18,7 @@ import {
   setRule,
 } from "@/lib/folders/plan";
 import type { SealedVault } from "./context";
-import {
-  type MoveTrack,
-  type NoteWrites,
-  planNotes,
-  restored,
-  restoreNoteEdits,
-} from "./note-writes";
+import { type NoteWrites, planNotes, restored, restoreNoteEdits } from "./note-writes";
 import type { VaultState } from "./sealed-vault";
 import type { FoldersGateway, Restored, StampDefault } from "./types";
 
@@ -34,18 +28,12 @@ interface FoldersContext {
   readonly vault: SealedVault;
   readonly writes: Pick<
     NoteWrites,
-    | "canCarryMeta"
-    | "withLinkRewrites"
-    | "relinkTexts"
-    | "defaultLevelOf"
-    | "stampContext"
-    | "stampPlan"
+    "canCarryMeta" | "mutateMoving" | "defaultLevelOf" | "stampContext" | "stampPlan"
   >;
 }
 
 export function createFoldersGateway({ vault, writes }: FoldersContext): FoldersGateway {
-  const { canCarryMeta, withLinkRewrites, relinkTexts, defaultLevelOf, stampContext, stampPlan } =
-    writes;
+  const { canCarryMeta, mutateMoving, defaultLevelOf, stampContext, stampPlan } = writes;
 
   /** Change settings beside the rules, written with the rules as they are: both
    *  copies carry them, the bridges' too. */
@@ -112,10 +100,9 @@ export function createFoldersGateway({ vault, writes }: FoldersContext): Folders
         );
       },
       async restore(folderPath: string): Promise<Restored<Folder>> {
-        const track: MoveTrack = { move: null };
         // Set by the planning that was written: a mutate can plan more than once.
         let narrowed: ReadonlyArray<SamePathNarrowing> = [];
-        await vault.mutate(
+        await mutateMoving(
           (s) => {
             const plan = planFolderRestore(planNotes(s), s.folders, s.rules, folderPath);
             const edits = restoreNoteEdits(s, plan.restoreNotes, plan.rules);
@@ -123,68 +110,46 @@ export function createFoldersGateway({ vault, writes }: FoldersContext): Folders
             // One message per path: the folder's rules and the notes coming
             // back with it can both meet the same note.
             narrowed = mergeNarrowings(plan.narrowed, edits.narrowed);
-            return {
-              notes: withLinkRewrites(s, notes, rules, track),
-              folders: plan.folders,
-              ...(rules !== s.rules ? { rules } : {}),
-            };
+            return { notes, rules, rest: { folders: plan.folders } };
           },
           { fresh: true },
         );
-        await relinkTexts(track);
         return restored({ folder_path: folderPath, deleted_at: null }, narrowed);
       },
       async move(from: string, to: string): Promise<Folder> {
-        const track: MoveTrack = { move: null };
-        await vault.mutate(
+        await mutateMoving(
           (s) => {
             const plan = planFolderMove(planNotes(s), s.folders, s.rules, from, to);
             return {
-              notes: withLinkRewrites(
-                s,
-                [...plan.notePaths].map(([noteId, path]) => {
-                  const current = s.notes.get(noteId) as NonNullable<
-                    ReturnType<typeof s.notes.get>
-                  >;
-                  return { noteId, meta: { ...current.meta, path } };
-                }),
-                plan.rules,
-                track,
-              ),
-              folders: plan.folders,
+              notes: [...plan.notePaths].map(([noteId, path]) => {
+                const current = s.notes.get(noteId) as NonNullable<ReturnType<typeof s.notes.get>>;
+                return { noteId, meta: { ...current.meta, path } };
+              }),
               rules: plan.rules,
+              // Written even when the move leaves them as they were.
+              rest: { folders: plan.folders, rules: plan.rules },
             };
           },
           { fresh: true },
         );
-        await relinkTexts(track);
         return { folder_path: to, deleted_at: null };
       },
       async fileUnfiled(folderPath: string): Promise<Folder> {
-        const track: MoveTrack = { move: null };
-        await vault.mutate(
+        await mutateMoving(
           (s) => {
             const plan = planFileUnfiled(planNotes(s), s.folders, s.rules, folderPath);
             return {
-              notes: withLinkRewrites(
-                s,
-                [...plan.notePaths].map(([noteId, path]) => {
-                  const current = s.notes.get(noteId) as NonNullable<
-                    ReturnType<typeof s.notes.get>
-                  >;
-                  const { unfiled_name: _name, ...meta } = current.meta;
-                  return { noteId, meta: { ...meta, path } };
-                }),
-                plan.rules,
-                track,
-              ),
-              folders: plan.folders,
-              ...(plan.rules !== s.rules ? { rules: plan.rules } : {}),
+              notes: [...plan.notePaths].map(([noteId, path]) => {
+                const current = s.notes.get(noteId) as NonNullable<ReturnType<typeof s.notes.get>>;
+                const { unfiled_name: _name, ...meta } = current.meta;
+                return { noteId, meta: { ...meta, path } };
+              }),
+              rules: plan.rules,
+              rest: { folders: plan.folders },
             };
           },
           { fresh: true },
         );
-        await relinkTexts(track);
         return { folder_path: folderPath, deleted_at: null };
       },
       async purge(folderPath, opts): Promise<void> {

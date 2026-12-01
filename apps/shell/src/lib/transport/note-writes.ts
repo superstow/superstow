@@ -62,7 +62,31 @@ const RELINK_TRIES = 3;
 
 /** The notes either side of a change a plan made, for `relinkTexts`. The
  *  last plan run is the one that landed. */
-export type MoveTrack = { move: LinkMove | null };
+type MoveTrack = { move: LinkMove | null };
+
+type Mutation = ReturnType<Parameters<SealedVault["mutate"]>[0]>;
+type MutateOptions = Parameters<SealedVault["mutate"]>[1];
+
+/**
+ * What a write that moves notes plans: its note edits, the access rules the
+ * write leaves, which decide which notes agents can read, and the rest of the
+ * write. The rules are written only when they changed, unless `rest` names
+ * them itself.
+ */
+export type MovingPlan = {
+  readonly notes: ReadonlyArray<NoteEdit>;
+  readonly rules: ReadonlyArray<FolderSetting>;
+  readonly rest?: Omit<Mutation, "notes">;
+};
+
+/** The live note `noteId` in `s`. Gone or in the trash: refused as not found. */
+export function liveNoteIn(s: VaultState, noteId: string): OpenNote {
+  const current = s.notes.get(noteId);
+  if (!current || current.record.deleted_at !== null) {
+    throw new PlanError("not_found", "note not found");
+  }
+  return current;
+}
 
 /** Whether the server refused a create because the rules moved since it read
  *  them: the level is worked out again. */
@@ -453,14 +477,34 @@ export function createNoteWrites({ api, vault, state, bodies, notes }: NoteWrite
     }
   }
 
-  /** Change one note's metadata: its own rule follows a path change. */
-  async function updateMeta(noteId: string, patch: Record<string, unknown>): Promise<NoteMetadata> {
+  /**
+   * A write that changes paths, names or trash state. Each try's note edits
+   * take the frontmatter link rewrites they call for, in the same batch (see
+   * `withLinkRewrites`), and once the write has landed the links in notes'
+   * text follow (`relinkTexts`). A plan that returns null writes nothing.
+   */
+  async function mutateMoving(
+    plan: (s: VaultState) => MovingPlan | null,
+    opts?: MutateOptions,
+  ): Promise<void> {
     const track: MoveTrack = { move: null };
     await vault.mutate((s) => {
-      const current = s.notes.get(noteId);
-      if (!current || current.record.deleted_at !== null) {
-        throw new PlanError("not_found", "note not found");
-      }
+      const planned = plan(s);
+      if (planned === null) return {};
+      const { notes, rules, rest } = planned;
+      return {
+        notes: withLinkRewrites(s, notes, rules, track),
+        ...(rules !== s.rules ? { rules } : {}),
+        ...rest,
+      };
+    }, opts);
+    await relinkTexts(track);
+  }
+
+  /** Change one note's metadata: its own rule follows a path change. */
+  async function updateMeta(noteId: string, patch: Record<string, unknown>): Promise<NoteMetadata> {
+    await mutateMoving((s) => {
+      const current = liveNoteIn(s, noteId);
       const meta = patchMeta(current.meta, patch);
       // Every single-note save that changes a path comes through here, so this
       // is where two live notes are kept from sharing one, compared ignoring
@@ -476,12 +520,8 @@ export function createNoteWrites({ api, vault, state, bodies, notes }: NoteWrite
         current.meta.path,
         meta.path,
       );
-      return {
-        notes: withLinkRewrites(s, [{ noteId, meta }], rules, track),
-        ...(rules !== s.rules ? { rules } : {}),
-      };
+      return { notes: [{ noteId, meta }], rules };
     });
-    await relinkTexts(track);
     return written(noteId);
   }
 
@@ -546,8 +586,7 @@ export function createNoteWrites({ api, vault, state, bodies, notes }: NoteWrite
   return {
     canCarryMeta,
     frontmatterEdits,
-    withLinkRewrites,
-    relinkTexts,
+    mutateMoving,
     written,
     defaultLevelOf,
     stampContext,

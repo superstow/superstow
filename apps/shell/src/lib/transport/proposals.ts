@@ -25,7 +25,7 @@ import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import type { ApiClient, KeySession, NoteChanges, SealedVault, SessionState } from "./context";
 import { keptBehindMessage } from "./errors";
 import { type NoteBodies, sealedHead, wasResealed } from "./note-bodies";
-import type { NoteWrites } from "./note-writes";
+import { liveNoteIn, type NoteWrites } from "./note-writes";
 import { OLDER_KEY_MESSAGE, type Writer } from "./sealed-vault";
 import type { LeftNote, ProposalBodyResult, Transport } from "./types";
 
@@ -313,10 +313,7 @@ export function createProposalsGateway({
     change: (current: Frontmatter) => Frontmatter,
   ): Promise<void> {
     await vault.mutate((s) => {
-      const current = s.notes.get(noteId);
-      if (!current || current.record.deleted_at !== null) {
-        throw new PlanError("not_found", "note not found");
-      }
+      const current = liveNoteIn(s, noteId);
       const frontmatter = change(current.meta.frontmatter);
       if (JSON.stringify(frontmatter) === JSON.stringify(current.meta.frontmatter)) return {};
       return { notes: [{ noteId, meta: { ...current.meta, frontmatter } }] };

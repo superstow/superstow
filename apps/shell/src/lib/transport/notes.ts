@@ -21,7 +21,6 @@ import type { KeySession, SealedVault, SessionState } from "./context";
 import type { NoteBodies } from "./note-bodies";
 import {
   linkSources,
-  type MoveTrack,
   type NoteWrites,
   patchMeta,
   planNotes,
@@ -51,8 +50,7 @@ export function createNotesGateway({
   const {
     canCarryMeta,
     frontmatterEdits,
-    withLinkRewrites,
-    relinkTexts,
+    mutateMoving,
     written,
     stampMade,
     topLevelPlace,
@@ -121,9 +119,8 @@ export function createNotesGateway({
     },
 
     async repairDuplicatePaths(): Promise<boolean> {
-      const track: MoveTrack = { move: null };
       let wrote = false;
-      await vault.mutate(
+      await mutateMoving(
         (s) => {
           const renames = sharedPathRenames(
             [...s.notes.values()].map(({ record, meta }) => ({
@@ -145,7 +142,7 @@ export function createNotesGateway({
             edits.push({ noteId, meta: patchMeta(current.meta, { path }) });
           }
           wrote = edits.length > 0;
-          if (!wrote) return {};
+          if (!wrote) return null;
           // The path's own note rule stays with the oldest and is copied to
           // each renamed note, so none opens wider than it was; then a renamed
           // note that was private by its folder is held private where it goes.
@@ -156,14 +153,10 @@ export function createNotesGateway({
             notes.filter((n) => applied.has(n.note_id)),
             (n) => applied.get(n.note_id) ?? n.path,
           );
-          return {
-            notes: withLinkRewrites(s, edits, rules, track),
-            ...(rules !== s.rules ? { rules } : {}),
-          };
+          return { notes: edits, rules };
         },
         { fresh: true },
       );
-      await relinkTexts(track);
       return wrote;
     },
 
@@ -171,10 +164,9 @@ export function createNotesGateway({
       noteId: string,
       opts?: { readonly unfile?: boolean },
     ): Promise<Restored<NoteMetadata>> {
-      const track: MoveTrack = { move: null };
       // Set by the planning that was written: a mutate can plan more than once.
       let narrowed: ReadonlyArray<SamePathNarrowing> = [];
-      await vault.mutate((s) => {
+      await mutateMoving((s) => {
         const current = s.notes.get(noteId);
         if (!current?.record.deleted_at) {
           throw new PlanError("not_found", "note not found");
@@ -184,12 +176,8 @@ export function createNotesGateway({
         const plan = restoreNoteEdits(s, [noteId], s.rules, at);
         const { notes, rules } = plan;
         narrowed = plan.narrowed;
-        return {
-          notes: withLinkRewrites(s, notes, rules, track),
-          ...(rules !== s.rules ? { rules } : {}),
-        };
+        return { notes, rules };
       });
-      await relinkTexts(track);
       return restored(written(noteId), narrowed);
     },
 
