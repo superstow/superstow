@@ -1,0 +1,666 @@
+/**
+ * The proposals gateway: the review queue's rows opened, and accepting,
+ * rejecting, dismissing and undoing them.
+ */
+
+import { ApiErrorResponse, isApiStatus, personRefusal } from "@/lib/api/errors";
+import type { Frontmatter, FrontmatterChange, Proposal } from "@/lib/api/types";
+import {
+  adForOpUnderProposal,
+  adForProposal,
+  adForProposalMeta,
+  decryptEnvelope,
+  EnvelopeError,
+  encryptEnvelope,
+  noteIdForProposal,
+} from "@/lib/crypto";
+import { PlanError } from "@/lib/folders/plan";
+import { pathRefusal } from "@/lib/notes/links";
+import {
+  applyFrontmatterChanges,
+  parseFrontmatterChanges,
+  revertFrontmatterChanges,
+} from "@/lib/proposals/frontmatter-changes";
+import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
+import type { ApiClient, KeySession, NoteChanges, SealedVault, SessionState } from "./context";
+import { keptBehindMessage } from "./errors";
+import { type NoteBodies, sealedHead, wasResealed } from "./note-bodies";
+import { liveNoteIn, type NoteWrites } from "./note-writes";
+import { OLDER_KEY_MESSAGE, type Writer } from "./sealed-vault";
+import type { LeftNote, ProposalBodyResult, Transport } from "./types";
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+/** A row's version when it is created: a higher one has been written to since. */
+const META_VERSION_AT_CREATE = 1;
+
+/** An accept of a proposal another try or device has settled already. */
+const ALREADY_SETTLED =
+  "This proposal was already settled, so any changes made here were not applied. Open the note to make them.";
+
+/** Not code "conflict": the review queue answers that with its changed-text
+ *  dialog, and the person has to read this. */
+const acceptRefused = (message: string) => personRefusal(message);
+
+/** A gateway's answer, which says nothing of what the server behind it did: the
+ *  request may have landed, or land yet. The note and proposal routes never
+ *  answer so. */
+const GATEWAY_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
+
+/** Whether a failed write was refused by the server, so it did not land: an
+ *  answer, and not a gateway's. */
+function wasRefused(err: unknown): err is ApiErrorResponse {
+  return err instanceof ApiErrorResponse && !GATEWAY_STATUSES.has(err.status);
+}
+
+interface ProposalsContext {
+  readonly api: ApiClient;
+  readonly vault: SealedVault;
+  readonly session: Pick<KeySession, "getKey" | "requireKey">;
+  readonly state: Pick<
+    SessionState,
+    "bodies" | "acceptedTargets" | "openedChanges" | "acceptedChanges" | "firstHeads" | "openedMade"
+  >;
+  readonly bodies: Pick<NoteBodies, "bodyRefusal" | "sealSnapshot">;
+  readonly writes: Pick<NoteWrites, "updateMeta" | "createHeld" | "stampMade" | "purgePlan">;
+}
+
+export function createProposalsGateway({
+  api,
+  vault,
+  session,
+  state,
+  bodies: noteBodies,
+  writes,
+}: ProposalsContext): Transport["proposals"] {
+  const { requireKey } = session;
+  const { bodies, acceptedTargets, openedChanges, acceptedChanges, firstHeads, openedMade } = state;
+  const { bodyRefusal, sealSnapshot } = noteBodies;
+  const { updateMeta, createHeld, stampMade, purgePlan } = writes;
+
+  /** Never landed, whichever surface asks. Its text goes no further than the screen. */
+  async function refuseKeptBehind(proposal: Proposal): Promise<void> {
+    const verdict = vault.keptBehind(proposal);
+    if (verdict === "no") return;
+    // An old row of one settled elsewhere says nothing about a bridge.
+    const waiting = await api.proposals.list("pending").catch(() => null);
+    if (waiting && !waiting.some((p) => p.proposal_id === proposal.proposal_id)) {
+      throw acceptRefused("This proposal was already settled, so nothing was accepted.");
+    }
+    if (verdict === "unsure") throw acceptRefused(OLDER_KEY_MESSAGE);
+    const listed = await api.bridges.list().catch(() => []);
+    const label = listed.find((b) => b.bridge_id === proposal.pairing_id)?.label;
+    throw acceptRefused(
+      `${keptBehindMessage(label ?? "The bridge that filed it")} Nothing was accepted.`,
+    );
+  }
+
+  /**
+   * A note an earlier try at an accept made, now that the accept has landed. In
+   * the trash, it comes back. Its text and place become what this try asked only
+   * if nothing has touched it since it was made: a proposal still pending says
+   * nothing about the note, which the person may have moved or typed in, or
+   * accepted an edit on. So its head has to be the very one that try made, here in
+   * this page. Says what became of it: "as asked", "as it was" if it stays as it is
+   * and differs from what was asked, or "moved only" if its text changed once the
+   * move had landed.
+   */
+  async function settleKept(
+    w: Writer,
+    noteId: string,
+    wanted: { path: string | null; frontmatter: Frontmatter },
+    body: string,
+  ): Promise<"as asked" | "as it was" | "moved only"> {
+    const kept = vault.peek(noteId);
+    if (!kept) throw new PlanError("not_found", "note not found");
+    const metaUntouched = vault.metaVersionOf(noteId) === META_VERSION_AT_CREATE;
+    if (kept.deleted_at !== null) {
+      await w.mutate(() => ({ notes: [{ noteId, trashed: false }] }));
+    }
+    const readHead = async () => {
+      const snap = await api.notes.get(noteId);
+      try {
+        const under = snap.seal_key ?? 0;
+        const text = textDecoder.decode(
+          vault.openBody(noteId, snap.snapshot_id, snap.ciphertext, under),
+        );
+        vault.gate.observeBody(noteId, under);
+        return { snap, text };
+      } catch {
+        return { snap, text: null };
+      }
+    };
+    const moved =
+      kept.path !== wanted.path ||
+      JSON.stringify(kept.frontmatter) !== JSON.stringify(wanted.frontmatter);
+    const before = await readHead();
+    if (!moved && before.text === body) return "as asked";
+    if (before.text === null || !metaUntouched) return "as it was";
+    if (!firstHeads.get(noteId)?.has(before.snap.snapshot_id)) return "as it was";
+    if (moved) {
+      // A save landing after that read is not this text: the move re-seals only the
+      // head it was checked against.
+      const head = before.snap.snapshot_id;
+      const landed = await w
+        .mutate((s) => {
+          const note = s.notes.get(noteId);
+          if (!note) throw new PlanError("not_found", "note not found");
+          const { path, frontmatter } = wanted;
+          return { notes: [{ noteId, head, meta: { ...note.meta, path, frontmatter } }] };
+        })
+        .then(
+          () => true,
+          (err: unknown) => {
+            if (err instanceof PlanError && err.code === "conflict") return false;
+            throw err;
+          },
+        );
+      if (!landed) return "as it was";
+    }
+    if (before.text === body) return "as asked";
+    return w.retry(async () => {
+      // An edit can land with no lock, so what this replaces is checked against
+      // this read, and the server refuses a write on any head but this one. A
+      // re-seal in between moves the head and not the text.
+      const { snap, text } = await readHead();
+      if (text !== before.text) return moved ? "moved only" : "as it was";
+      const under = vault.gate.body(noteId, "accept");
+      const { snapshotId, ciphertext, sealKey } = sealSnapshot(noteId, body, under, "accept");
+      const saved = await api.notes.patchLocked(noteId, {
+        snapshot: sealedHead(snapshotId, ciphertext, snap.op_count + 1, sealKey),
+        ops: [],
+        previous_snapshot_id: snap.snapshot_id,
+      });
+      vault.setHead(noteId, saved.snapshot_id);
+      vault.gate.wrote(noteId, sealKey);
+      bodies.delete(noteId);
+      return "as asked" as const;
+    }, wasResealed);
+  }
+
+  /** How History lists a settled proposal, or undefined when it is not listed
+   *  or the list did not load. */
+  async function settledAs(proposalId: string): Promise<Proposal["status"] | undefined> {
+    const resolved = await api.proposals.list("resolved").catch(() => null);
+    return resolved?.find((p) => p.proposal_id === proposalId)?.status;
+  }
+
+  /** Whether a proposal the server says is settled ended with nobody asking for
+   *  its note. Unknown counts as no: a stray note is better than a lost one. */
+  async function settledWithoutNote(proposalId: string): Promise<boolean> {
+    const status = await settledAs(proposalId);
+    return status === "rejected" || status === "dismissed";
+  }
+
+  /**
+   * After a reject or discard has landed: a note a try at accepting the proposal
+   * made, and that got no answer, goes too, or agents could read text the person
+   * turned down. Only one this page made and nothing has touched since: a note
+   * the person has opened, typed in or moved may hold their own work, so it
+   * stays. One that stays is returned, so the person is told it is there; this
+   * page cannot tell an untouched one from theirs after a lock or from another tab.
+   */
+  async function dropUnansweredTry(proposalId: string): Promise<LeftNote | null> {
+    const key = session.getKey();
+    if (!key) return null;
+    const noteId = await noteIdForProposal(key, proposalId);
+    const made = firstHeads.get(noteId);
+    const left = (): LeftNote | null => {
+      const kept = vault.peek(noteId);
+      return kept && !kept.origin && kept.deleted_at === null ? { noteId, path: kept.path } : null;
+    };
+    if (!made || openedMade.has(noteId)) {
+      // Listed only when this page has not seen the note and the server has it:
+      // an edit's id is never a note's, so most discards stop at one small read.
+      if (!vault.peek(noteId)) {
+        const there = await api.notes.get(noteId).then(
+          () => true,
+          () => false,
+        );
+        if (!there) return null;
+        await vault.listNotes().catch(() => undefined);
+      }
+      return left();
+    }
+    return (
+      vault
+        .writing(async (w) => {
+          await w.refreshNotes();
+          const kept = vault.peek(noteId);
+          if (!kept || kept.origin) return null;
+          if (vault.metaVersionOf(noteId) !== META_VERSION_AT_CREATE) return left();
+          if (!made.has((await api.notes.get(noteId)).snapshot_id)) return left();
+          await w.mutate(purgePlan(noteId));
+          firstHeads.delete(noteId);
+          return null;
+        })
+        // The reject landed: a note left behind is better than a reject that reads as failed.
+        .catch(left)
+    );
+  }
+
+  /**
+   * A bridge's proposal carries its path, frontmatter and summary sealed in
+   * `meta`; open them into the fields the review queue reads. One that will
+   * not open keeps its sealed fields and shows as unreadable.
+   */
+  type ProposalMeta = {
+    path?: string | null;
+    frontmatter?: Frontmatter;
+    summary?: string | null;
+    target?: string | null;
+    base?: string | null;
+    frontmatter_changes?: unknown;
+  };
+
+  /** A bridge proposal's sealed metadata, or null when it will not open or
+   *  names a different target than the server says. The target and base
+   *  travel in the clear for the server's checks; the sealed copy is what
+   *  proves the agent meant this note, so a server cannot point a proposal's
+   *  body at another note, a private one included. */
+  function proposalMeta(
+    p: Proposal,
+  ): (ProposalMeta & { changes: ReadonlyArray<FrontmatterChange> }) | null {
+    if (!p.seal_key || !p.meta) return null;
+    try {
+      const plain = vault.openShared(p.meta, adForProposalMeta(p.proposal_id), p.seal_key);
+      const m = JSON.parse(textDecoder.decode(plain)) as ProposalMeta;
+      if ((m.target ?? null) !== p.target_note_id) return null;
+      if ((m.base ?? null) !== (p.base_snapshot_id ?? null)) return null;
+      // An edit's frontmatter changes, key by key. A list that will not read is
+      // a proposal that will not read: accepting the body alone would drop
+      // what the agent asked without saying so.
+      const changes = parseFrontmatterChanges(m.frontmatter_changes);
+      if (changes === null || (changes.length > 0 && p.target_note_id === null)) return null;
+      return { ...m, changes };
+    } catch {
+      return null;
+    }
+  }
+
+  /** An edit's frontmatter changes, as its sealed metadata carries them. */
+  const changesOf = (p: Proposal) => (p.seal_key ? (proposalMeta(p)?.changes ?? []) : []);
+
+  function openProposal(p: Proposal): Proposal {
+    const m = proposalMeta(p);
+    openedChanges.set(
+      p.proposal_id,
+      m && p.target_note_id !== null && m.changes.length > 0
+        ? { noteId: p.target_note_id, changes: m.changes }
+        : null,
+    );
+    if (m === null) return p;
+    return {
+      ...p,
+      ...(typeof m.path === "string" ? { path: m.path } : {}),
+      ...(m.frontmatter && typeof m.frontmatter === "object" ? { frontmatter: m.frontmatter } : {}),
+      ...(typeof m.summary === "string" ? { summary: m.summary } : {}),
+      ...(m.changes.length > 0 ? { frontmatter_changes: m.changes } : {}),
+    };
+  }
+
+  /**
+   * Rewrite one note's frontmatter with `change`, planned against the note as
+   * the server holds it: a write planned on an older copy is refused for its
+   * version and planned again, so a key another device changed meanwhile is
+   * seen. Nothing is written when nothing changes.
+   */
+  async function rewriteFrontmatter(
+    noteId: string,
+    change: (current: Frontmatter) => Frontmatter,
+  ): Promise<void> {
+    await vault.mutate((s) => {
+      const current = liveNoteIn(s, noteId);
+      const frontmatter = change(current.meta.frontmatter);
+      if (JSON.stringify(frontmatter) === JSON.stringify(current.meta.frontmatter)) return {};
+      return { notes: [{ noteId, meta: { ...current.meta, frontmatter } }] };
+    });
+  }
+
+  /** The frontmatter changes an undo of `proposalId` puts back, and its note:
+   *  this tab's accept's, else the proposal's own, read from History when this
+   *  page has not opened it. */
+  async function changesToUndo(proposalId: string): Promise<NoteChanges | null> {
+    const target = acceptedTargets.get(proposalId);
+    let found: NoteChanges | null | undefined;
+    if (target) {
+      found = { noteId: target, changes: acceptedChanges.get(proposalId) ?? [] };
+    } else if (openedChanges.has(proposalId)) {
+      found = openedChanges.get(proposalId);
+    } else {
+      const row = (await api.proposals.list("resolved")).find((p) => p.proposal_id === proposalId);
+      found = row?.target_note_id ? { noteId: row.target_note_id, changes: changesOf(row) } : null;
+    }
+    return found && found.changes.length > 0 ? found : null;
+  }
+
+  // Declines this page has sent and not yet heard back from, so lists that run
+  // together send one.
+  const declining = new Map<string, Promise<void>>();
+
+  /**
+   * A new note an agent proposed where a private rule decides: declined, and
+   * left out of the queue. A bridge sees no private folder outside the shared
+   * ones, so a proposal into one queues, and this is where it is turned away.
+   * Only a new note: an edit is to a note the agent could read.
+   */
+  const refusedPlace = (p: Proposal, isPrivate: (path: string) => boolean) =>
+    p.target_note_id === null && !!p.seal_key && typeof p.path === "string" && isPrivate(p.path);
+
+  /**
+   * Decline it. No reason goes with it, since nothing yet reads one, and the
+   * bridge learns nothing at the time. Another tab may decline it first, and its
+   * refusal of this one is fine; one with no answer is tried on the next list.
+   */
+  function decline(proposalId: string): Promise<void> {
+    let sent = declining.get(proposalId);
+    if (!sent) {
+      sent = proposals
+        .reject(proposalId)
+        .then(
+          () => undefined,
+          () => undefined,
+        )
+        .finally(() => declining.delete(proposalId));
+      declining.set(proposalId, sent);
+    }
+    return sent;
+  }
+
+  const proposals = {
+    async list(status: "pending" | "resolved") {
+      // Documents first: a list of them newer than the rows could call a row behind
+      // that was settled and rotated past since. They are current as of the last
+      // change the event stream announced, so for a moment after another device's
+      // rotation a row kept behind can show as not. An accept asks again inside the
+      // lock, on a fresh read.
+      if (status === "pending") await vault.sharingBlocked();
+      // From the same documents, read before the rows like the check below.
+      const isPrivate = vault.privateRuleDecides();
+      // Whether a proposal is behind is this page's word, and never the server's.
+      const rows = (await api.proposals.list(status)).map(({ kept_behind: _, ...row }) =>
+        openProposal(row),
+      );
+      if (status !== "pending") return rows;
+      const shown: Proposal[] = [];
+      const refused: string[] = [];
+      for (const p of rows) {
+        if (refusedPlace(p, isPrivate)) refused.push(p.proposal_id);
+        else shown.push(vault.keptBehind(p) === "yes" ? { ...p, kept_behind: true as const } : p);
+      }
+      // After the check above: a decline can read the vault again.
+      await Promise.all(refused.map(decline));
+      return shown;
+    },
+    // The reason stays client-side: sending it would mean sealing a field no
+    // surface reads yet.
+    reject: async (proposalId: string) => {
+      const row = await api.proposals.reject(proposalId, {});
+      await dropUnansweredTry(proposalId);
+      return row;
+    },
+    dismiss: async (proposalId: string) => {
+      await api.proposals.dismiss(proposalId);
+      return dropUnansweredTry(proposalId);
+    },
+    undo: async (proposalId: string) => {
+      // Read while it is still settled: the undo puts it back in the queue.
+      const fm = await changesToUndo(proposalId);
+      const target = acceptedTargets.get(proposalId);
+      // Not an edit this tab accepted: it may be a new note's, whose accept
+      // recorded the agent as the note's origin. Naming the note takes that off
+      // again, so a later accept can use the note. The server ignores it for an
+      // edit (one accepted before a reload or in another tab).
+      const key = session.getKey();
+      const made = target === undefined && key ? await noteIdForProposal(key, proposalId) : null;
+      await api.proposals.undo(proposalId, made ? { note_id: made } : undefined);
+      // The head went back to an earlier snapshot this tab has no id for.
+      acceptedTargets.delete(proposalId);
+      acceptedChanges.delete(proposalId);
+      if (target) vault.setHead(target, null);
+      else bodies.clear();
+      // The keys the edit changed go back too, each only while it still holds
+      // the agent's value: one the person changed since is theirs.
+      if (fm) {
+        try {
+          await rewriteFrontmatter(fm.noteId, (current) =>
+            revertFrontmatterChanges(current, fm.changes),
+          );
+        } catch {
+          throw new Error(
+            "Undone, but the frontmatter could not be put back. Open the note to set it again.",
+          );
+        }
+      }
+    },
+
+    async readBody(proposal: Proposal): Promise<ProposalBodyResult> {
+      const ad = adForProposal(proposal.proposal_id, proposal.pairing_id);
+      // A bridge's proposal whose sealed target disagrees with the server's is
+      // shown as unreadable, so it can never be accepted onto the wrong note.
+      if (proposal.seal_key && proposalMeta(proposal) === null) {
+        return { decryptError: "ad_mismatch" };
+      }
+      try {
+        // A bridge seals under the shared key version it held.
+        const plain = proposal.seal_key
+          ? vault.openShared(proposal.body_ciphertext, ad, proposal.seal_key)
+          : decryptEnvelope(proposal.body_ciphertext, requireKey(), ad);
+        return { body: textDecoder.decode(plain) };
+      } catch (err) {
+        if (err instanceof EnvelopeError) return { decryptError: err.code };
+        return { decryptError: "decrypt_failed" };
+      }
+    },
+
+    async accept(
+      item: DecryptedProposal,
+      opts?: { frontmatter?: Record<string, unknown>; path?: string; body?: string },
+    ): Promise<string> {
+      if (item.body === null) {
+        throw new Error("Proposal body could not be decrypted — cannot accept.");
+      }
+      const { proposal } = item;
+      const body = opts?.body ?? item.body;
+      const contentKey = requireKey();
+
+      if (proposal.target_note_id !== null) {
+        // Edit: seal both a `replace_body` op (audit/undo, under the op AD) and
+        // a materialised head snapshot (so the next read reflects the edit) —
+        // the server cannot re-key op ciphertext under end-to-end encryption.
+        const targetId = proposal.target_note_id;
+        const opCiphertext = encryptEnvelope(
+          textEncoder.encode(body),
+          contentKey,
+          adForOpUnderProposal(proposal.proposal_id),
+        );
+        await vault.writing(async (w) => {
+          // Sealed with no read of the note first. If it was re-sealed since,
+          // the server refuses. Its key is not used: the retry reads the notes
+          // and documents again, and this sends once more only if the gate's
+          // answer moved.
+          let sent: number | null = null;
+          const head = await w.retry(async () => {
+            await refuseKeptBehind(proposal);
+            const under =
+              sent === null
+                ? vault.gate.body(targetId, "accept")
+                : vault.gate.bodyAgain(targetId, "accept", sent);
+            const { snapshotId, ciphertext, sealKey } = sealSnapshot(
+              targetId,
+              body,
+              under,
+              "accept",
+            );
+            sent = sealKey;
+            await api.proposals.accept(proposal.proposal_id, {
+              edited_ops: [
+                {
+                  kind: "replace_body",
+                  payload_ciphertext: opCiphertext,
+                  nonce: "",
+                  associated_data: "",
+                },
+              ],
+              materialized_snapshot: {
+                snapshot_id: snapshotId,
+                payload: ciphertext,
+                seal_key: sealKey,
+              },
+            });
+            return { snapshotId, sealKey };
+          }, wasResealed);
+          // This tab wrote the new head. Its body is read fresh next time (the
+          // editor needs the server's op count with it); naming the head here
+          // keeps a read that started before the accept from passing as current.
+          vault.setHead(targetId, head.snapshotId);
+          vault.gate.wrote(targetId, head.sealKey);
+          bodies.delete(targetId);
+          acceptedTargets.set(proposal.proposal_id, targetId);
+        });
+        // The reviewer's frontmatter, when the rail was shown, lands on the
+        // target note; the path of an edit belongs to the note.
+        // The accept has committed by now, so a failure here must not read as
+        // a failed accept: retrying would hit a proposal that is no longer
+        // pending. Say what actually happened instead.
+        // The agent's own changes land key by key on the note as it is now,
+        // never over a key the person changed after the agent read it. An edit
+        // that carries none writes no frontmatter at all.
+        const changes = opts?.frontmatter ? [] : changesOf(proposal);
+        try {
+          if (opts?.frontmatter) {
+            await updateMeta(targetId, { frontmatter: opts.frontmatter });
+          } else if (changes.length > 0) {
+            let written: ReadonlyArray<FrontmatterChange> = [];
+            await rewriteFrontmatter(targetId, (current) => {
+              const result = applyFrontmatterChanges(current, changes);
+              written = result.written;
+              return result.frontmatter;
+            });
+            acceptedChanges.set(proposal.proposal_id, written);
+          }
+        } catch {
+          throw new Error(
+            "Accepted, but the frontmatter changes could not be saved. Open the note to set them again.",
+          );
+        }
+        return targetId;
+      }
+
+      // New note: mint ids so the AD can be formed before create, then seal
+      // the body and metadata, create, and accept, rolling the note back if
+      // the accept fails.
+      // The review rail's form values are the same shape the note stores;
+      // the gateway types them loosely because the rail is type-agnostic.
+      const frontmatter = (opts?.frontmatter as Frontmatter | undefined) ?? proposal.frontmatter;
+      const path = opts?.path ?? proposal.path ?? null;
+      const meta = { path, frontmatter: frontmatter ?? {}, structure: null };
+      const noteId = await noteIdForProposal(contentKey, proposal.proposal_id);
+      return vault.writing(async (w) => {
+        await refuseKeptBehind(proposal);
+        // One note for one proposal, whichever tab or try gets here, so an accept
+        // that got no answer is tried again on the note it made.
+        await w.refreshNotes();
+        let made = false;
+        // The agent named it, so its name is checked as a person's is, and the
+        // path against the notes as they are now: the server cannot read paths.
+        if (path !== null) {
+          const refused = pathRefusal(vault.peekAll(), noteId, path);
+          if (refused) throw acceptRefused(refused);
+        }
+        if (!vault.peek(noteId)) {
+          // The row went missing. Making it again would seal past G3.
+          if (vault.gate.isQuarantined(noteId)) {
+            throw acceptRefused(
+              "This proposal's note could not be opened on this device earlier, so it is not made again from here. Nothing was accepted.",
+            );
+          }
+          try {
+            await createHeld(w, noteId, body, meta, (head) => {
+              firstHeads.set(noteId, (firstHeads.get(noteId) ?? new Set()).add(head));
+            });
+            made = true;
+          } catch (err) {
+            if (!isApiStatus(err, 409)) throw err;
+            // Refused for its id: an earlier create landed after all.
+            await w.refreshNotes();
+            if (!vault.peek(noteId)) {
+              if (err.details) throw err;
+              throw acceptRefused(
+                "A note for this proposal exists, but it could not be read. Nothing was accepted. Try again.",
+              );
+            }
+          }
+        }
+        const kept = made ? null : vault.peek(noteId);
+        // The id can be seen once the first try's note is shared, and freed by a
+        // purge: a bridge can then file its own note under it. Refused before the
+        // accept, which could not be taken back. An earlier try's accept that
+        // landed with no answer has given the note an origin too, its agent's:
+        // that proposal is settled, and is said to be.
+        if (kept?.origin) {
+          if ((await settledAs(proposal.proposal_id)) === "accepted") {
+            throw acceptRefused(ALREADY_SETTLED);
+          }
+          throw acceptRefused(
+            "A note under this proposal's id was not made here, so nothing was accepted.",
+          );
+        }
+        if (kept?.unreadable) throw bodyRefusal({ code: "quarantined" }, "accept");
+        try {
+          // Names the note, so the server records the proposal's agent as its origin.
+          await api.proposals.accept(proposal.proposal_id, { note_id: noteId });
+        } catch (err) {
+          // With no answer, or a gateway's, the accept may still land, and a stray
+          // note is better than an accepted proposal with none. A refusal takes back
+          // a note made for this try, unless the proposal is settled: another device
+          // may have accepted it onto this very note.
+          if (!wasRefused(err)) throw err;
+          // The real server answers 400 here, and 409 only when two accepts race.
+          const settled = err.status === 409 || /not pending/.test(err.message);
+          if (made && (!settled || (await settledWithoutNote(proposal.proposal_id)))) {
+            await w.mutate(purgePlan(noteId)).catch(() => undefined);
+          }
+          if (!settled) throw err;
+          throw acceptRefused(ALREADY_SETTLED);
+        }
+        // Made where no rule covers it, it takes the default level, as any new note.
+        // Only the note: a folder rule here would let the agent that proposed it
+        // land later writes in a folder it named, at a level it never asked for.
+        const stampWhereItIs = async () => {
+          const at = vault.peek(noteId)?.path ?? null;
+          if (at !== null) {
+            await stampMade(w, { path: at, kind: "file" }, noteId, { noteOnly: true });
+          }
+        };
+        if (made) {
+          await stampWhereItIs();
+          return noteId;
+        }
+        let settledKept: Awaited<ReturnType<typeof settleKept>>;
+        try {
+          settledKept = await settleKept(w, noteId, meta, body);
+        } catch {
+          throw new Error(
+            "Accepted, but your changes could not be saved. Open the note to set them again.",
+          );
+        }
+        await stampWhereItIs();
+        if (settledKept === "moved only") {
+          throw new Error(
+            "Accepted. The note moved where you asked, but its text was changed in the meantime, so the text here was not applied. Open the note to make that change.",
+          );
+        }
+        if (settledKept === "as it was") {
+          throw new Error(
+            "Accepted. This note was changed since an earlier try or could not be read, so it stays as it is and the changes here were not applied. Open the note to make them.",
+          );
+        }
+        return noteId;
+      });
+    },
+  } satisfies Transport["proposals"];
+
+  return proposals;
+}
