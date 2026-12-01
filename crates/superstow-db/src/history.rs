@@ -10,12 +10,17 @@
 //! (`COALESCE(body_of, snapshot_id)`) is the same is one version, dated by the
 //! oldest of them, the time that text was first stored. A version that is kept
 //! keeps its newest snapshot: the same text under the latest key it was sealed
-//! with. Its older snapshots go once they are past the keep-everything window.
-//! `body_of` is only ever compared as an id, never followed to read the row it
-//! names, so removing the snapshot a re-seal names loses nothing.
+//! with. Its older snapshots go once they are past the keep-everything window,
+//! except for the text the note holds now (below). `body_of` is only ever
+//! compared as an id, never followed to read the row it names, so removing
+//! the snapshot a re-seal names loses no text.
 //!
 //! Never removed, whatever their age:
-//! - each note's head (its newest snapshot, as `head_first!` picks it);
+//! - every copy of the text the note holds now: its head (its newest snapshot,
+//!   as `head_first!` picks it) and each older snapshot with the head's body
+//!   id. An agent may have read any of them, and a base that is gone reads as
+//!   its own text, so removing one would turn an accept of unchanged text into
+//!   a conflict;
 //! - the snapshot a pending proposal was written against (`base_snapshot_id`),
 //!   which an accept and the review list read to tell whether the note moved;
 //! - for an accepted proposal that can still be undone (nothing written to the
@@ -24,7 +29,9 @@
 //!
 //! A version whose snapshot is protected counts as kept, so its newest
 //! snapshot stays too. Snapshots younger than the keep-everything window are
-//! never removed.
+//! never removed. The delete statement re-checks all of this itself (see
+//! `delete_batch`), so a save, a re-seal, a proposal or an accept that lands
+//! after the sweep read a note cannot lose what it needs.
 //!
 //! Times are the RFC 3339 strings every stored time uses. They are parsed here
 //! for the gaps between versions; the guard in the delete compares them as
@@ -79,10 +86,9 @@ const DELETE_BATCH: usize = MAX_IN_LIST - 10;
 
 /// Thin every account's earlier versions as of `now`, by `retention`. Returns
 /// how many snapshots went. Reads one page of notes at a time and deletes in
-/// short batches; the guard on each delete re-checks the head, the pending
-/// proposals' bases and the keep-everything window in the same statement, so a
-/// write that lands between the read and the delete cannot lose a version it
-/// needs.
+/// short batches; each delete re-checks what must stay in the same statement
+/// (see `delete_batch`), so a write that lands between the read and the
+/// delete cannot lose a version it needs.
 pub async fn prune(
     pool: &DbPool,
     retention: &HistoryRetention,
@@ -233,9 +239,15 @@ async fn prune_account(
     Ok(removed)
 }
 
-/// Delete `ids` from `account_id`'s notes, except a note's head, a pending
-/// proposal's base and anything written since `keep_all_since`, checked in the
-/// same statement as the delete.
+/// Delete `ids` from `account_id`'s notes, except what must stay, checked in
+/// the same statement as the delete so it holds against writes that landed
+/// after the sweep read the note:
+/// - anything written since `keep_all_since`;
+/// - every copy of the text the note holds now (its head among them);
+/// - the base of a pending proposal, or of an accept that can still be undone
+///   (nothing written to its note after it, as the undo itself checks);
+/// - the snapshot just before the head, when the head is what an accept wrote:
+///   undoing the accept deletes the head and makes that one the head again.
 async fn delete_batch(
     pool: &DbPool,
     account_id: &str,
@@ -247,13 +259,29 @@ async fn delete_batch(
             "DELETE FROM snapshots WHERE snapshot_id IN ({}) \
                AND created_at < ? \
                AND note_id IN (SELECT note_id FROM notes WHERE account_id = ?) \
-               AND snapshot_id NOT IN (SELECT base_snapshot_id FROM proposals \
-                                       WHERE account_id = ? AND status = 'pending' \
-                                         AND base_snapshot_id IS NOT NULL) \
-               AND rowid IS NOT (SELECT s2.rowid FROM snapshots s2 \
-                                 WHERE s2.note_id = snapshots.note_id ",
+               AND COALESCE(body_of, snapshot_id) IS NOT \
+                   (SELECT COALESCE(s2.body_of, s2.snapshot_id) FROM snapshots s2 \
+                    WHERE s2.note_id = snapshots.note_id ",
             head_first!("s2"),
-            ")"
+            ") \
+               AND snapshot_id NOT IN \
+                   (SELECT p.base_snapshot_id FROM proposals p \
+                    WHERE p.account_id = ? AND p.base_snapshot_id IS NOT NULL \
+                      AND (p.status = 'pending' \
+                           OR (p.status = 'accepted' AND p.target_note_id IS NOT NULL \
+                               AND NOT EXISTS (SELECT 1 FROM snapshots s3 \
+                                               WHERE s3.note_id = p.target_note_id \
+                                                 AND s3.created_at > p.resolved_at)))) \
+               AND NOT (rowid IS (SELECT s4.rowid FROM snapshots s4 \
+                                  WHERE s4.note_id = snapshots.note_id \
+                                  ORDER BY s4.created_at DESC, s4.rowid DESC LIMIT 1 OFFSET 1) \
+                        AND EXISTS (SELECT 1 FROM proposals p2 \
+                                    WHERE p2.target_note_id = snapshots.note_id \
+                                      AND p2.status = 'accepted' \
+                                      AND p2.resolved_at = (SELECT s5.created_at FROM snapshots s5 \
+                                                            WHERE s5.note_id = snapshots.note_id ",
+            head_first!("s5"),
+            ")))"
         ),
         placeholders(ids.len())
     );
@@ -296,10 +324,10 @@ fn to_remove<'a>(
     };
     let times: Vec<Option<OffsetDateTime>> = rows.iter().map(|r| parse(&r.created_at)).collect();
 
-    // Pinned: the head, a referenced snapshot, and the snapshot an undo would
-    // make the head again (the newest written before the accept's own).
-    let mut pinned = vec![false; rows.len()];
-    pinned[head] = true;
+    // Pinned: every copy of the text the note holds now (the head among them),
+    // a referenced snapshot, and the snapshot an undo would make the head
+    // again (the newest written before the accept's own).
+    let mut pinned: Vec<bool> = rows.iter().map(|r| r.body == rows[head].body).collect();
     for resolved_at in undo_points {
         // Text order, as `head_first!` and the undo's own check read times.
         if let Some(i) = rows
@@ -375,7 +403,10 @@ fn version_kept(
         // The last of its session: the next version came a full gap later.
         next - at >= rule.session_gap
     } else if age <= rule.thinning.per_day {
-        // The last of its UTC day.
+        // The last of its UTC day. Days are not built from the sessions that
+        // survived the band before: every version counts, so a session that
+        // ran past midnight leaves both its 23:59 version (the last of that
+        // day) and its last version (on the next day).
         utc_date(next) != utc_date(at)
     } else {
         false
@@ -631,6 +662,26 @@ pub(crate) mod tests {
         );
     }
 
+    /// A session that runs past midnight, from 30 to 90 days back: each UTC
+    /// day keeps its own last version, so both sides of midnight stay.
+    #[tokio::test]
+    async fn a_session_past_midnight_keeps_the_last_version_of_each_day() {
+        let pool = both_plans().await;
+        for (id, at) in [
+            ("before_midnight", "2026-10-21T23:55:00Z"),
+            ("last_of_day40", "2026-10-21T23:59:00Z"),
+            ("last_of_day39", "2026-10-22T00:01:00Z"),
+            ("head", "2026-12-01T11:00:00Z"),
+        ] {
+            save(&pool, PAID, id, at).await;
+        }
+        assert_eq!(run(&pool).await, 1);
+        assert_eq!(
+            left(&pool, PAID).await,
+            ["last_of_day40", "last_of_day39", "head"]
+        );
+    }
+
     #[tokio::test]
     async fn a_note_keeps_its_head_however_old() {
         let pool = both_plans().await;
@@ -706,15 +757,30 @@ pub(crate) mod tests {
         );
     }
 
-    /// A head that is a re-seal keeps its version: the older copies of its
-    /// text go, the head stays.
+    /// Every copy of the text the note holds now stays, re-seals and all. An
+    /// agent may have read any of them, and a base that is gone reads as its
+    /// own text, so dropping an older copy would turn a later accept of the
+    /// same text into a conflict.
     #[tokio::test]
-    async fn a_re_sealed_head_drops_only_the_older_copies_of_its_text() {
+    async fn every_copy_of_the_current_text_is_kept() {
         let pool = both_plans().await;
         save(&pool, FREE, "text", &ago(Duration::days(10))).await;
-        reseal(&pool, FREE, "head", "text", &ago(Duration::days(9))).await;
-        assert_eq!(run(&pool).await, 1);
-        assert_eq!(left(&pool, FREE).await, ["head"]);
+        reseal(&pool, FREE, "read", "text", &ago(Duration::days(2))).await;
+        reseal(&pool, FREE, "head", "read", &ago(Duration::minutes(1))).await;
+        assert_eq!(run(&pool).await, 0);
+        assert_eq!(left(&pool, FREE).await, ["text", "read", "head"]);
+        let moved = crate::snapshots::body_moved_from(
+            &pool,
+            FREE,
+            &note_of(FREE),
+            &snapshot_id(FREE, "read"),
+        )
+        .await
+        .unwrap();
+        assert!(
+            !moved,
+            "an agent that read the older copy read the same text"
+        );
     }
 
     /// A pending proposal's base stays, whatever its age, and so does the
@@ -869,5 +935,209 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(heads, notes as i64);
+    }
+
+    /// A snapshot in another note of `account`, its id named within the account.
+    async fn save_in(pool: &DbPool, account: &str, note: &str, id: &str, at: &str) {
+        let note_id = format!("{account}-{note}");
+        if notes::get_by_id(pool, &note_id, account)
+            .await
+            .unwrap()
+            .is_none()
+        {
+            notes::insert(pool, &note_sample(&note_id, account))
+                .await
+                .unwrap();
+        }
+        snapshots::insert(
+            pool,
+            &SnapshotRow {
+                note_id,
+                ..row(account, id, at)
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    /// A proposal on `note` of the free account, written against `base`.
+    async fn proposal_on(pool: &DbPool, id: &str, status: &str, note: &str, base: &str, at: &str) {
+        sqlx::query(
+            "INSERT INTO proposals (proposal_id, account_id, target_note_id, pairing_id, \
+                                    body_ciphertext, status, created_at, resolved_at, \
+                                    base_snapshot_id) \
+             VALUES (?, ?, ?, ?, 'p', ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(FREE)
+        .bind(format!("{FREE}-{note}"))
+        .bind(PAIRING)
+        .bind(status)
+        .bind(ago(Duration::days(200)))
+        .bind((status != "pending").then_some(at))
+        .bind(snapshot_id(FREE, base))
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// The delete itself refuses what must stay, whatever the plan read
+    /// before it named: each case is a snapshot the guard alone protects.
+    #[tokio::test]
+    async fn the_delete_guard_holds_on_its_own() {
+        let pool = both_plans().await;
+        let since = ago(RETENTION.keep_all);
+        let delete = |account: &'static str, ids: Vec<String>| {
+            let pool = pool.clone();
+            let since = since.clone();
+            async move {
+                let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+                delete_batch(&pool, account, &ids, &since).await.unwrap()
+            }
+        };
+        let id = |name: &str| snapshot_id(FREE, name);
+
+        // The head, and every older copy of the text it holds.
+        save_in(&pool, FREE, "copies", "text", &ago(Duration::days(10))).await;
+        sqlx::query(
+            "INSERT INTO snapshots (snapshot_id, note_id, payload, created_at, body_of) \
+             VALUES (?, ?, 'sealed', ?, ?)",
+        )
+        .bind(id("text_head"))
+        .bind(format!("{FREE}-copies"))
+        .bind(ago(Duration::days(9)))
+        .bind(id("text"))
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(delete(FREE, vec![id("text_head")]).await, 0, "the head");
+        assert_eq!(
+            delete(FREE, vec![id("text")]).await,
+            0,
+            "a copy of the head's text"
+        );
+
+        // Anything from the last 24 hours.
+        save_in(&pool, FREE, "recent", "recent", &ago(Duration::hours(2))).await;
+        save_in(
+            &pool,
+            FREE,
+            "recent",
+            "recent_head",
+            &ago(Duration::hours(1)),
+        )
+        .await;
+        assert_eq!(
+            delete(FREE, vec![id("recent")]).await,
+            0,
+            "the last 24 hours"
+        );
+
+        // Another account's snapshot, named under this one.
+        save(&pool, PAID, "theirs", &ago(Duration::days(10))).await;
+        save(&pool, PAID, "theirs_head", &ago(Duration::days(9))).await;
+        let theirs = vec![snapshot_id(PAID, "theirs")];
+        assert_eq!(delete(FREE, theirs.clone()).await, 0, "another account");
+        assert_eq!(delete(PAID, theirs).await, 1, "its own account");
+
+        // A pending proposal's base, and an undoable accept's base and the
+        // version its undo restores. The accept's snapshot is the head.
+        for name in ["pending_base", "plain", "pending_head"] {
+            let at = ago(Duration::days(match name {
+                "pending_base" => 10,
+                "plain" => 9,
+                _ => 8,
+            }));
+            save_in(&pool, FREE, "pending", name, &at).await;
+        }
+        proposal_on(&pool, "p_pending", "pending", "pending", "pending_base", "").await;
+        assert_eq!(
+            delete(FREE, vec![id("pending_base")]).await,
+            0,
+            "a pending base"
+        );
+        let accepted_at = ago(Duration::days(8));
+        for (name, at) in [
+            ("accept_base", ago(Duration::days(10))),
+            ("restored", ago(Duration::days(9))),
+            ("accepted", accepted_at.clone()),
+        ] {
+            save_in(&pool, FREE, "accept", name, &at).await;
+        }
+        proposal_on(
+            &pool,
+            "p_accepted",
+            "accepted",
+            "accept",
+            "accept_base",
+            &accepted_at,
+        )
+        .await;
+        assert_eq!(
+            delete(FREE, vec![id("accept_base")]).await,
+            0,
+            "an undoable accept's base"
+        );
+        assert_eq!(
+            delete(FREE, vec![id("restored")]).await,
+            0,
+            "what its undo restores"
+        );
+
+        // Unprotected snapshots of the same shape do go: the one before a head
+        // no accept wrote, and an old version nothing names.
+        assert_eq!(
+            delete(FREE, vec![id("plain")]).await,
+            1,
+            "nothing protects it"
+        );
+        save_in(&pool, FREE, "accept", "after", &ago(Duration::days(7))).await;
+        assert_eq!(
+            delete(FREE, vec![id("restored")]).await,
+            1,
+            "once the note moved on, the accept cannot be undone"
+        );
+    }
+
+    /// An accept that lands while the sweep runs, after it read which accepts
+    /// can be undone and before it deletes: the delete still keeps the version
+    /// the undo puts back, so the undo leaves the note its old text.
+    #[tokio::test]
+    async fn an_accept_during_the_sweep_keeps_what_its_undo_restores() {
+        let pool = pool_with(&[(FREE, None)]).await;
+        save(&pool, FREE, "old_head", &ago(Duration::days(10))).await;
+        // The sweep read the accepts it must respect: none yet.
+        let undoable: Vec<&str> = Vec::new();
+        // The accept lands.
+        let accepted_at = iso(OffsetDateTime::now_utc());
+        save(&pool, FREE, "accepted", &accepted_at).await;
+        proposal(&pool, "p", "accepted", "old_head", &accepted_at).await;
+        // The sweep reads the note and decides with what it read before.
+        let rows: Vec<SnapshotTime> = sqlx::query_as(
+            "SELECT note_id, snapshot_id, created_at, COALESCE(body_of, snapshot_id) AS body \
+             FROM snapshots WHERE note_id = ? ORDER BY created_at, rowid",
+        )
+        .bind(note_of(FREE))
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let rule = Rule {
+            thinning: &RETENTION.free,
+            keep_all: RETENTION.keep_all,
+            session_gap: RETENTION.session_gap,
+            now: now(),
+        };
+        let doomed = to_remove(&rows, &HashSet::new(), &undoable, &rule);
+        assert_eq!(doomed, [snapshot_id(FREE, "old_head")]);
+        let gone = delete_batch(&pool, FREE, &doomed, &ago(RETENTION.keep_all))
+            .await
+            .unwrap();
+        assert_eq!(gone, 0);
+
+        // The undo deletes the accept's snapshot; the old text is the head.
+        crate::snapshots::delete_for_note_at(&pool, &note_of(FREE), FREE, &accepted_at)
+            .await
+            .unwrap();
+        assert_eq!(left(&pool, FREE).await, ["old_head"]);
     }
 }
