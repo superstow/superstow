@@ -1,9 +1,9 @@
 /**
  * What the HTTP transport's gateways share with its root (`http.ts`): the key,
  * reached only through the root's functions, and what one unlocked session
- * has learned. The root creates both. Lock clears every one of the session's
- * caches; unlock clears only `bodies`, `acceptedTargets` and `warming`. Each
- * gateway is handed the parts it uses.
+ * has learned. The root creates both, and clears every one of the session's
+ * caches on lock and on unlock (`resetSessionState`). Each gateway is handed
+ * the parts it uses.
  */
 
 import type { createApiClient } from "@/lib/api/client";
@@ -78,4 +78,19 @@ export function createSessionState(): SessionState {
     paidRead: null,
     warming: null,
   };
+}
+
+/** Forget everything a session learned: on lock, and on an unlock, which starts a
+ *  new session even over an open one. */
+export function resetSessionState(state: SessionState): void {
+  state.bodies.clear();
+  state.acceptedTargets.clear();
+  state.openedChanges.clear();
+  state.acceptedChanges.clear();
+  state.firstHeads.clear();
+  state.openedMade.clear();
+  state.headKeys.clear();
+  state.unanswered.clear();
+  state.paidRead = null;
+  state.warming = null;
 }

@@ -30,7 +30,7 @@ import { createSignal } from "solid-js";
 import type { createApiClient } from "@/lib/api/client";
 import { createAccountActions } from "./account";
 import { createBridgesGateway } from "./bridges";
-import { createSessionState, type KeySession } from "./context";
+import { createSessionState, type KeySession, resetSessionState } from "./context";
 import type { DeviceBackend } from "./device-record";
 import { createDraftsGateway } from "./drafts";
 import type { DraftBackend } from "./drafts-store";
@@ -101,16 +101,6 @@ export function createHttpTransport({
   });
 
   const state = createSessionState();
-  const {
-    bodies,
-    acceptedTargets,
-    openedChanges,
-    acceptedChanges,
-    firstHeads,
-    openedMade,
-    headKeys,
-    unanswered,
-  } = state;
   const session: KeySession = { getKey: () => key, requireKey, getAccountId: () => keyAccountId };
 
   const noteBodies = createNoteBodies({ api, vault, session, state });
@@ -134,16 +124,7 @@ export function createHttpTransport({
     if (key) key.fill(0);
     key = null;
     vault.clear();
-    bodies.clear();
-    acceptedTargets.clear();
-    openedChanges.clear();
-    acceptedChanges.clear();
-    firstHeads.clear();
-    openedMade.clear();
-    headKeys.clear();
-    unanswered.clear();
-    state.paidRead = null;
-    state.warming = null;
+    resetSessionState(state);
     keyAccountId = null;
     setUnlocked(false);
   }
@@ -187,9 +168,7 @@ export function createHttpTransport({
       key = newKey;
       keyAccountId = accountId;
       vault.clear();
-      bodies.clear();
-      acceptedTargets.clear();
-      state.warming = null;
+      resetSessionState(state);
       await vault.openRecord();
       setUnlocked(true);
     },
