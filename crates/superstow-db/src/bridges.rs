@@ -405,6 +405,23 @@ pub async fn shared_head(
     .await?)
 }
 
+/// The head of each of `note_ids` a bridge may read, as `shared_head` reads
+/// one, without its body. A note it may not read is left out exactly as a
+/// missing one is.
+pub async fn shared_head_sizes(
+    conn: &mut sqlx::SqliteConnection,
+    account_id: &str,
+    note_ids: &[&str],
+) -> Result<Vec<crate::snapshots::HeadSize>, DbError> {
+    crate::snapshots::head_sizes_where(
+        conn,
+        account_id,
+        note_ids,
+        "AND n.deleted_at IS NULL AND n.access IN ('shared', 'trusted') AND s.seal_key > 0",
+    )
+    .await
+}
+
 /// The key and sealed metadata of those of `proposal_ids` that are bridge
 /// proposals, by id. Kept out of `ProposalRow` so the many places that build one
 /// stay unchanged. By id because these columns sit after the body in the row, so
