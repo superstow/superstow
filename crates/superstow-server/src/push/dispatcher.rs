@@ -45,9 +45,13 @@ pub const UPDATE_EVERY: Duration = Duration::from_secs(2 * 60);
 /// The most notifications one device gets in an hour.
 pub const DEVICE_HOURLY_CAP: usize = 20;
 const HOUR: Duration = Duration::from_secs(3600);
-/// Events waiting for the dispatcher; past this the newest are dropped, which
-/// at worst leaves a notification's count short.
+/// Events waiting for the dispatcher. Past this the newest are dropped (and
+/// logged): a dropped event can leave a count short, and if it was the first
+/// of a burst, that burst's notification never goes at all.
 pub const QUEUE: usize = 1024;
+/// How long a burst waits before trying again when its devices or count
+/// could not be read.
+const RETRY_AFTER_ERROR: Duration = Duration::from_secs(10);
 
 /// The time the dispatcher works by, in milliseconds since the Unix epoch.
 pub trait Clock: Send + Sync {
@@ -127,6 +131,8 @@ struct Burst {
     dirty: bool,
     /// Whether a notification of this burst has alerted already.
     alerted: bool,
+    /// Not before this: set when its devices or count could not be read.
+    retry_at: u64,
 }
 
 impl Burst {
@@ -137,11 +143,12 @@ impl Burst {
     /// When this burst next needs a look: a send, once events came in since
     /// the last, or else its close.
     fn due_at(&self) -> u64 {
-        match (self.dirty, self.last_sent) {
+        let due = match (self.dirty, self.last_sent) {
             (true, None) => self.opened + ms(FIRST_SEND),
             (true, Some((at, _))) => (at + ms(UPDATE_EVERY)).min(self.closes_at()),
             (false, _) => self.closes_at(),
-        }
+        };
+        due.max(self.retry_at)
     }
 }
 
@@ -279,6 +286,7 @@ impl Dispatcher {
                 last_sent: None,
                 dirty: true,
                 alerted: false,
+                retry_at: 0,
             },
         );
     }
@@ -293,7 +301,7 @@ impl Dispatcher {
     /// When the dispatcher next has something to do, if anything.
     pub fn next_due(&self) -> Option<u64> {
         let bursts = self.bursts.values().map(Burst::due_at);
-        let closed = self.closed.iter().map(|_| 0);
+        let closed = self.closed.iter().map(|(_, b)| b.retry_at);
         let deferred = self
             .deferred
             .keys()
@@ -331,8 +339,16 @@ impl Dispatcher {
         let mut out = Vec::new();
 
         for (key, mut burst) in std::mem::take(&mut self.closed) {
+            if burst.retry_at > now {
+                self.closed.push((key, burst));
+                continue;
+            }
             if burst.dirty {
                 self.send_burst(&key, &mut burst, now, &mut out).await;
+            }
+            // Still dirty: it could not be read, and is tried again.
+            if burst.dirty {
+                self.closed.push((key, burst));
             }
         }
 
@@ -350,7 +366,9 @@ impl Dispatcher {
             if burst.dirty {
                 self.send_burst(&key, &mut burst, now, &mut out).await;
             }
-            if !closing {
+            // A burst that could not be read stays, closing or not, to be
+            // tried again.
+            if !closing || burst.dirty {
                 self.bursts.insert(key, burst);
             }
         }
@@ -371,15 +389,24 @@ impl Dispatcher {
         now: u64,
         out: &mut Vec<Delivery>,
     ) {
-        burst.dirty = false;
         // Most accounts have no device to notify: no need to count for them.
         let targets = match self.targets(key).await {
-            Ok(targets) if !targets.is_empty() => targets,
-            _ => return,
+            Ok(targets) => targets,
+            Err(err) => {
+                eprintln!("push: could not list an account's devices: {err}");
+                burst.retry_at = now + ms(RETRY_AFTER_ERROR);
+                return;
+            }
         };
+        if targets.is_empty() {
+            burst.dirty = false;
+            return;
+        }
         let Some(count) = self.count(key, burst.events).await else {
+            burst.retry_at = now + ms(RETRY_AFTER_ERROR);
             return;
         };
+        burst.dirty = false;
         if count == 0 || burst.last_sent.map(|(_, c)| c) == Some(count) {
             return;
         }

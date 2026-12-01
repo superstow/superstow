@@ -725,6 +725,29 @@ async fn a_device_looking_at_the_app_or_with_the_switch_off_is_not_sent_to() {
     assert!(h.shown.iter().any(|s| s.session == session_id(&looking)));
 }
 
+/// A burst whose devices or count cannot be read (the database failed) is
+/// tried again, and sends once it can.
+#[tokio::test]
+async fn a_burst_that_cannot_be_read_is_tried_again() {
+    let mut h = Harness::new().await;
+    h.subscribe(&h.session).await;
+    let bridge = h.bridge("pair_devvps", "dev-vps").await;
+    h.propose(&bridge, "prop_one", false).await;
+    let db = h.db.clone();
+    let set_aside = |sql: &'static str| {
+        let db = db.clone();
+        async move { sqlx::query(sql).execute(&db).await.unwrap() }
+    };
+    set_aside("ALTER TABLE push_subscriptions RENAME TO push_subscriptions_aside").await;
+    h.run_to(60).await;
+    assert!(h.shown.is_empty());
+
+    set_aside("ALTER TABLE push_subscriptions_aside RENAME TO push_subscriptions").await;
+    h.run_to(90).await;
+    let titles: Vec<_> = h.shown.iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(titles, ["1 proposal from dev-vps"]);
+}
+
 #[tokio::test]
 async fn a_device_gets_at_most_twenty_an_hour_and_the_rest_after() {
     let mut h = Harness::new().await;

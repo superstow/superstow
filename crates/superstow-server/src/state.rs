@@ -60,7 +60,13 @@ fn engine_for(db: DbPool, event_bus: &Arc<EventBus>, push: Option<PushQueue>) ->
         move |account_id: &str, payload: Arc<String>| {
             if let Some(push) = &push {
                 if payload.contains("\"bridge_id\"") {
-                    let _ = push.try_send((account_id.to_string(), payload.clone()));
+                    if let Err(err) = push.try_send((account_id.to_string(), payload.clone())) {
+                        let why = match err {
+                            mpsc::error::TrySendError::Full(_) => "its queue is full",
+                            mpsc::error::TrySendError::Closed(_) => "it has stopped",
+                        };
+                        eprintln!("push: an event did not reach the dispatcher, {why}");
+                    }
                 }
             }
             bus.publish(account_id, payload)
