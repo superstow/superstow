@@ -26,7 +26,6 @@ import {
   rulesFrom,
 } from "@/lib/folders/sharing";
 import { useShortcutScope } from "@/lib/keyboard/registry";
-import { createEmptyNote } from "@/lib/notes/create-note";
 import { displayNameFromPath, folderLabel, noteDisplayName } from "@/lib/notes/display-name";
 import {
   type Clipboard,
@@ -57,6 +56,7 @@ import { type DropTarget, type NewFolder, NewFolderRow, ProjectTreeNode } from "
 import { MoveToDialog } from "./MoveToDialog";
 import { ShareFolderDialog } from "./ShareFolderDialog";
 import { TrashBin, useTrashPurge } from "./TrashBin";
+import { useCreateNote } from "./use-create-note";
 
 type Props = {
   /** Lock-the-vault handler forwarded from the route. */
@@ -164,7 +164,13 @@ export function Sidebar(props: Props) {
 
   /* ─── New note (⌘N) ─── */
 
-  const [creatingNote, setCreatingNote] = createSignal(false);
+  // Creates an empty live note with no frontmatter, then navigates to it.
+  const notes = useCreateNote({
+    onStart: () => setMutationError(null),
+    onError: (err) => setMutationError(errorText(err, "Couldn't create note.")),
+  });
+  const createNote = (folderPath: string | null = null) =>
+    notes.createNote(folderPath, liveNotes());
 
   // Inline folder creation: when set, an untitled row with a selected text
   // field renders as the first child of `parentPath` (or top of the live tree
@@ -232,21 +238,6 @@ export function Sidebar(props: Props) {
   function searchInFolder(folderPath: string) {
     closeMenu();
     ui?.openPalette(folderPath);
-  }
-
-  // Creates an empty live note with no frontmatter, then navigates to it.
-  async function createNote(folderPath: string | null = null) {
-    if (creatingNote()) return;
-    if (!transport.isUnlocked()) return;
-    setCreatingNote(true);
-    setMutationError(null);
-    try {
-      navigate(noteHref(await createEmptyNote(folderPath, liveNotes())));
-    } catch (err) {
-      setMutationError(errorText(err, "Couldn't create note."));
-    } finally {
-      setCreatingNote(false);
-    }
   }
 
   // Inline folder creation: drops an untitled row with a selected text field

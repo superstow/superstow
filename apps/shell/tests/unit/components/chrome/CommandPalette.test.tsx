@@ -128,6 +128,16 @@ describe("CommandPalette", () => {
     await waitFor(() => expect(history.get()).toBe("/notes/note-notes"));
   });
 
+  it("says so when a new note cannot be made, as the top bar does", async () => {
+    vi.spyOn(transport.notes, "createNote").mockRejectedValue(new Error("offline"));
+    const history = renderShell();
+    openWithKeys();
+    fireEvent.click(screen.getByRole("option", { name: /New note/ }));
+
+    expect(await screen.findByText("Couldn't create note.")).toBeInTheDocument();
+    expect(history.get()).toBe("/welcome");
+  });
+
   it("keeps Tab in the field: it is the dialog's only stop", () => {
     renderShell();
     openWithKeys();
