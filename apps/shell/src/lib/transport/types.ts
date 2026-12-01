@@ -11,7 +11,6 @@
  * every call site here. That coupling ended when the browser client was cut.
  */
 
-import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
 import type {
   Access,
   Account,
@@ -36,6 +35,7 @@ import type {
   Session,
 } from "@/lib/api/types";
 import type { SamePathNarrowing } from "@/lib/folders/plan";
+import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import type { EnvelopeErrorCode } from "./errors";
 
 /**

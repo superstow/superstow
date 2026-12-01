@@ -1,5 +1,5 @@
 import { createMemo, For, Show } from "solid-js";
-import type { ProposalBadge } from "./proposal-data";
+import type { ProposalBadge } from "@/lib/proposals/proposal-data";
 
 export type SortOrder = "newest" | "oldest" | "by_source";
 

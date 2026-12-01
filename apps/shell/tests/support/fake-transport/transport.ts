@@ -17,7 +17,6 @@
  * the way the server emits domain events for every write.
  */
 
-import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
 import type { ApiErrorCode } from "@/lib/api/errors";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type {
@@ -45,6 +44,7 @@ import { relinkOpenEditor } from "@/lib/notes/open-editors";
 import { leafName } from "@/lib/notes/paths";
 import { relinkText } from "@/lib/notes/text-links";
 import { applyFrontmatterChanges } from "@/lib/proposals/frontmatter-changes";
+import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import { publish } from "@/lib/realtime/bus";
 import { TransportLockedError } from "@/lib/transport/errors";
 import { createLocalSealer } from "@/lib/transport/local-sealer";

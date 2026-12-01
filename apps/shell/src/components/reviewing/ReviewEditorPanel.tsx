@@ -21,11 +21,15 @@ import { diffInline } from "@/lib/diff/inline";
 import { relativeTime } from "@/lib/format/datetime";
 import { displayCombo } from "@/lib/keyboard/registry";
 import { createNotesStore, refetchNotes } from "@/lib/notes/store";
+import {
+  bridgeName,
+  type DecryptedProposal,
+  projectProposals,
+} from "@/lib/proposals/proposal-data";
 import { ApiErrorResponse, transport } from "@/lib/transport";
 import { FrontmatterChanges } from "./FrontmatterChanges";
 import { KeptBehindNotice } from "./KeptBehindNotice";
 import { carryToQueue, leftNoteMessage } from "./left-note";
-import { bridgeName, type DecryptedProposal, projectProposals } from "./proposal-data";
 import { ReviewEditor } from "./ReviewEditor";
 import { ReviewFrontmatterRail } from "./ReviewFrontmatterRail";
 import { SuggestionView } from "./SuggestionView";

@@ -9,7 +9,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { KdfParams, Proposal } from "@/lib/api/types";
 import {
@@ -23,6 +22,7 @@ import {
   sharedKeyFor,
   WrongPassphraseError,
 } from "@/lib/crypto";
+import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import { TransportLockedError } from "@/lib/transport";
 import { EnvelopeError } from "@/lib/transport/errors";
 import type { Transport } from "@/lib/transport/types";

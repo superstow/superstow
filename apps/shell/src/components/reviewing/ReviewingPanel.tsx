@@ -19,6 +19,7 @@ import type { NoteMetadata, ProposalStatus } from "@/lib/api/types";
 import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { refetchNotes } from "@/lib/notes/store";
+import { applyFilters, projectProposals } from "@/lib/proposals/proposal-data";
 import { realtime } from "@/lib/realtime";
 import { ApiErrorResponse, type LeftNote, transport } from "@/lib/transport";
 import { heldLatest } from "@/lib/ui/held-latest";
@@ -29,7 +30,6 @@ import { DEFAULT_FILTER_STATE, FilterBar, type FilterState } from "./FilterBar";
 import { LandedOutsideCard } from "./LandedOutsideCard";
 import { leftNoteMessage, takeCarried } from "./left-note";
 import { ProposalCard } from "./ProposalCard";
-import { applyFilters, projectProposals } from "./proposal-data";
 import { ShortcutsPanel } from "./ShortcutsPanel";
 
 /**

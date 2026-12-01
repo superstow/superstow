@@ -12,7 +12,7 @@ vi.mock("@/lib/transport", () => ({
 }));
 
 import { ProposalCard } from "@/components/reviewing/ProposalCard";
-import { projectProposals } from "@/components/reviewing/proposal-data";
+import { projectProposals } from "@/lib/proposals/proposal-data";
 
 const item = (over: Partial<Proposal>) => ({
   proposal: {

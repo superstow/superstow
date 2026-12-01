@@ -2,11 +2,11 @@ import { A } from "@solidjs/router";
 import { batch, createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { ProposalPanelView } from "@/components/notes/ProposalPanelView";
 import { KeptBehindNotice } from "@/components/reviewing/KeptBehindNotice";
-import { type DecryptedProposal, projectProposals } from "@/components/reviewing/proposal-data";
 import { errorText, isConflict } from "@/lib/api/errors";
 import type { Proposal } from "@/lib/api/types";
 import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
 import { relativeTime } from "@/lib/format/datetime";
+import { type DecryptedProposal, projectProposals } from "@/lib/proposals/proposal-data";
 import { realtime } from "@/lib/realtime";
 import { transport } from "@/lib/transport";
 

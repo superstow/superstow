@@ -1,8 +1,8 @@
 import { render, screen } from "@solidjs/testing-library";
 import { describe, expect, it } from "vitest";
 import { ProposalCard } from "@/components/reviewing/ProposalCard";
-import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
 import type { Proposal } from "@/lib/api/types";
+import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 
 function makeProposal(overrides: Partial<Proposal> = {}): Proposal {
   return {

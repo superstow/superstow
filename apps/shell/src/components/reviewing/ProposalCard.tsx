@@ -3,10 +3,10 @@ import { Badge } from "@/components/primitives/Badge";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
+import { bridgeName, type DecryptedProposal } from "@/lib/proposals/proposal-data";
 import { FrontmatterChanges } from "./FrontmatterChanges";
 import { KeptBehindNotice } from "./KeptBehindNotice";
 import { ProposalHint } from "./ProposalHint";
-import { bridgeName, type DecryptedProposal } from "./proposal-data";
 
 type Props = {
   item: DecryptedProposal;

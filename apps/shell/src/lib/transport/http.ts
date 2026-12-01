@@ -24,7 +24,6 @@
  */
 
 import { createSignal } from "solid-js";
-import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
 import type { createApiClient } from "@/lib/api/client";
 import {
   ApiErrorResponse,
@@ -123,6 +122,7 @@ import {
   parseFrontmatterChanges,
   revertFrontmatterChanges,
 } from "@/lib/proposals/frontmatter-changes";
+import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import type { DeviceBackend } from "./device-record";
 import { createDraftsGateway } from "./drafts";
 import { type DraftBackend, eraseAllDrafts } from "./drafts-store";

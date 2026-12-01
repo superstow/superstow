@@ -5,7 +5,6 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
 import type { Proposal } from "@/lib/api/types";
 import {
   adForProposal,
@@ -15,6 +14,7 @@ import {
   sharedKeyFor,
 } from "@/lib/crypto";
 import { decodeRulesDoc, encodeRules, VaultDocError } from "@/lib/folders/vault-docs";
+import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import type { Transport } from "@/lib/transport/types";
 import { type FakeServer, installFakeServer } from "./fake-server";
 import { contentKey, TEST_KDF as KDF, memoryDeviceBackend, unlockedHttpTransport } from "./harness";
