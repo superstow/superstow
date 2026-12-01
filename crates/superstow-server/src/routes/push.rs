@@ -87,7 +87,13 @@ pub async fn save(
     Extension(auth): Extension<AuthContext>,
     Json(body): Json<SaveSubscription>,
 ) -> ApiResult<Json<PushStatus>> {
-    available(&state)?;
+    let push = available(&state)?;
+    if let Err(wait) = push.save_limiter.try_acquire(auth.session_id.clone()) {
+        return Err(ApiError::rate_limited_for(
+            "too many changes to notifications; try again shortly",
+            wait,
+        ));
+    }
     // A push service missing from the list shows up here, by host only.
     if let Err(EndpointError::UnknownService(host)) = webpush::check_endpoint(&body.endpoint) {
         eprintln!("push: refused a subscription at {host}, not a known push service");

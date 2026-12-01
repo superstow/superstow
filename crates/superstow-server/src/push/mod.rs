@@ -107,6 +107,9 @@ pub fn push_status_line(setup: &Result<PushConfig, PushOff>) -> String {
 
 /// Test notifications a session may ask for, per minute.
 const TESTS_PER_MINUTE: u32 = 5;
+/// Subscription saves a session may make, per minute: turning on, the two
+/// switches, and the resend after an unlock.
+const SAVES_PER_MINUTE: u32 = 10;
 
 /// Push as the routes see it: on, with its configuration and a way to send.
 pub struct PushService {
@@ -114,6 +117,8 @@ pub struct PushService {
     pub sender: Arc<dyn PushSender>,
     /// Test notifications per session.
     pub test_limiter: RateLimiter<String>,
+    /// Subscription saves per session.
+    pub save_limiter: RateLimiter<String>,
 }
 
 impl PushService {
@@ -122,6 +127,7 @@ impl PushService {
             config,
             sender,
             test_limiter: RateLimiter::new(TESTS_PER_MINUTE, Duration::from_secs(60)),
+            save_limiter: RateLimiter::new(SAVES_PER_MINUTE, Duration::from_secs(60)),
         }
     }
 }

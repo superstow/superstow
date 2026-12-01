@@ -406,7 +406,7 @@ async fn an_account_has_notifications_on_twenty_devices_at_most() {
 }
 
 #[tokio::test]
-async fn the_test_notification_goes_to_this_device_and_is_rate_limited() {
+async fn the_test_notification_goes_to_this_device() {
     let h = Harness::new().await;
     let (code, _) = send(
         &h.app,
@@ -445,26 +445,37 @@ async fn the_test_notification_goes_to_this_device_and_is_rate_limited() {
         payload["notification"]["navigate"],
         json!("https://superstow.test/settings#preferences")
     );
+}
 
-    for _ in 0..4 {
-        send(
-            &h.app,
-            Method::POST,
-            "/api/v1/push/test",
-            Auth::Session(&h.session),
-            None,
-        )
-        .await;
+/// The routes a session can call over and over, each held to its budget per
+/// session: another session of the same account keeps its own.
+#[tokio::test]
+async fn saving_a_subscription_and_test_notifications_are_rate_limited_per_session() {
+    let cases = [
+        (Method::PUT, "/api/v1/push/subscription", 10),
+        (Method::POST, "/api/v1/push/test", 5),
+    ];
+    for (method, uri, budget) in cases {
+        let h = Harness::new().await;
+        h.subscribe(&h.session).await;
+        let body = (method == Method::PUT).then(|| subscription(&h.session));
+        let call = |token: String| {
+            let (app, method, body) = (h.app.clone(), method.clone(), body.clone());
+            async move { send(&app, method, uri, Auth::Session(&token), body).await }
+        };
+        // One went already for the PUT, in `subscribe`.
+        let spent = usize::from(method == Method::PUT);
+        for n in spent..budget {
+            let (code, body) = call(h.session.clone()).await;
+            assert!(code.is_success(), "{uri} call {n}: {code} {body}");
+        }
+        let (code, _) = call(h.session.clone()).await;
+        assert_eq!(code, StatusCode::TOO_MANY_REQUESTS, "{uri}");
+
+        let other = sign_in_token(&h.app, &h.account).await;
+        h.subscribe(&other).await;
+        assert!(call(other).await.0.is_success(), "{uri}: another session");
     }
-    let (code, _) = send(
-        &h.app,
-        Method::POST,
-        "/api/v1/push/test",
-        Auth::Session(&h.session),
-        None,
-    )
-    .await;
-    assert_eq!(code, StatusCode::TOO_MANY_REQUESTS);
 }
 
 // ─── dispatcher ────────────────────────────────────────────────────────────
