@@ -9,7 +9,7 @@
  * with the server's error code and status, or `TransportLockedError`, so
  * callers branch on them exactly as they do in the app.
  *
- * Sign-in, bridges and billing are not modelled:
+ * Sign-in, billing and bridges are not modelled, except listing the bridges:
  * a suite that needs one mocks it. Every access throws, so a surface that
  * reaches for one unmocked fails visibly instead of rendering empty.
  *
@@ -17,7 +17,6 @@
  * the way the server emits domain events for every write.
  */
 
-import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
 import type { ApiErrorCode } from "@/lib/api/errors";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type {
@@ -45,6 +44,7 @@ import { relinkOpenEditor } from "@/lib/notes/open-editors";
 import { leafName } from "@/lib/notes/paths";
 import { relinkText } from "@/lib/notes/text-links";
 import { applyFrontmatterChanges } from "@/lib/proposals/frontmatter-changes";
+import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import { publish } from "@/lib/realtime/bus";
 import { TransportLockedError } from "@/lib/transport/errors";
 import { createLocalSealer } from "@/lib/transport/local-sealer";
@@ -94,6 +94,12 @@ function requireUnlocked(): void {
  *  callable, so a call fails with this message rather than "not a function". */
 function methodNotModelled(what: string): () => Promise<never> {
   return () => Promise.reject(new Error(`the fake transport does not model ${what}`));
+}
+
+/** Methods of a domain the fake models only in part: each call fails. Plain
+ *  properties, so a suite can still spy on one. */
+function notModelledMethods<T>(domain: string, names: ReadonlyArray<keyof T>): T {
+  return Object.fromEntries(names.map((name) => [name, methodNotModelled(domain)])) as T;
 }
 
 /** A domain the fake does not model. Every method access throws. */
@@ -531,7 +537,6 @@ export function createFakeTransport(): Transport {
         requireUnlocked();
         if (!store.notes.has(noteId)) notFound("note not found");
       },
-      opsSince: methodNotModelled("op history"),
       async readBody(noteId) {
         requireUnlocked();
         return snapshotWire(liveNote(noteId));
@@ -717,10 +722,6 @@ export function createFakeTransport(): Transport {
           requireUnlocked();
           return setAccess(key, access, kind);
         },
-        async delete(key) {
-          requireUnlocked();
-          store.folderSettings.delete(key);
-        },
         async rootProposals() {
           requireUnlocked();
           return store.rootProposals;
@@ -754,7 +755,6 @@ export function createFakeTransport(): Transport {
       },
     },
 
-    pairings: { list: async () => [...store.pairings.values()].map((p) => ({ ...p })) },
     account: {
       async get() {
         if (!store.account) return notFound("no account");
@@ -769,7 +769,30 @@ export function createFakeTransport(): Transport {
       },
     },
     auth: notModelled<Transport["auth"]>("sign-in"),
-    bridges: notModelled<Transport["bridges"]>("bridges"),
+    bridges: {
+      ...notModelledMethods<Transport["bridges"]>("bridges", [
+        "find",
+        "approve",
+        "deny",
+        "rename",
+        "resecureChoices",
+        "resecure",
+        "sharingBlocked",
+        "revoke",
+      ]),
+      // The seeded bridges, by the names proposals and notes are labelled with.
+      list: async () =>
+        [...store.pairings.values()].map((p) => ({
+          bridge_id: p.pairing_id,
+          label: p.label,
+          public_key: "",
+          fingerprint: "",
+          shared_key_version: 1,
+          created_at: p.created_at,
+          last_used_at: p.last_used_at,
+          revoked_at: p.revoked_at,
+        })),
+    },
     billing: notModelled<Transport["billing"]>("billing"),
     changePassphrase: () => Promise.reject(new Error("the fake transport does not model this")),
     deleteAccount: () => Promise.reject(new Error("the fake transport does not model this")),

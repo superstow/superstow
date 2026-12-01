@@ -134,6 +134,11 @@ describe("noticeText", () => {
     expect(noticeText(notice("connected", 1), null)).toBe("A bridge connected");
   });
 
+  it("never re-cases a bridge's own name, even one that reads like the stand-in", () => {
+    expect(noticeText(notice("connected", 1), "a bridge")).toBe("a bridge connected");
+    expect(noticeText(notice("disconnected", 1), "a bridge")).toBe("a bridge disconnected");
+  });
+
   it("sends a waiting proposal to the review queue, and a landed change to its history", () => {
     expect(noticeHref(notice("proposal", 1))).toBe("/reviewing");
     expect(noticeHref(notice("landed", 1))).toBe("/reviewing/history");

@@ -1,4 +1,4 @@
-import { createResource, createSignal, For, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/primitives/Modal";
 import { UsageMeter } from "@/components/primitives/UsageMeter";
@@ -11,6 +11,7 @@ import {
   PLANS,
   perMonth,
 } from "@/lib/billing/plans";
+import { billingSummaryUnavailable, useBillingSummary } from "@/lib/billing/use-billing-summary";
 import { shortDate } from "@/lib/format/datetime";
 import { formatMinorAmount } from "@/lib/format/money";
 import { transport } from "@/lib/transport";
@@ -25,14 +26,15 @@ export const PAID_THROUGH_BEFORE_KEY = "superstow.billing.before";
  * time. Time is prepaid and never renews by itself.
  */
 export function PlanCard() {
-  const [summary] = createResource(() => transport.billing.summary());
+  // The shared summary, so an accept, an import or emptying the trash
+  // elsewhere in the app shows here too. A later request that fails keeps the
+  // last one shown; only having none at all is an error.
+  const loaded = useBillingSummary({ keepLast: true });
   const [open, setOpen] = createSignal(false);
-  const loaded = () =>
-    summary.state === "ready" || summary.state === "refreshing" ? summary.latest : undefined;
 
   return (
     <>
-      <Show when={summary.state === "errored"}>
+      <Show when={billingSummaryUnavailable()}>
         <SettingsCard title="Plan">
           <SettingMessage tone="error">Couldn't load your plan.</SettingMessage>
         </SettingsCard>

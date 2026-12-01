@@ -125,7 +125,7 @@ describe("ReviewingPanel — pending", () => {
 
     for (const failing of [
       vi.spyOn(transport.proposals, "list"),
-      vi.spyOn(transport.pairings, "list"),
+      vi.spyOn(transport.bridges, "list"),
     ]) {
       failing.mockRejectedValue(new Error("502"));
       publish({ type: "resync" });

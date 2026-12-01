@@ -9,7 +9,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { KdfParams, Proposal } from "@/lib/api/types";
 import {
@@ -23,6 +22,7 @@ import {
   sharedKeyFor,
   WrongPassphraseError,
 } from "@/lib/crypto";
+import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import { TransportLockedError } from "@/lib/transport";
 import { EnvelopeError } from "@/lib/transport/errors";
 import type { Transport } from "@/lib/transport/types";
@@ -358,15 +358,13 @@ describe("HttpTransport", () => {
 
   it("cannot unlock without the account's KDF parameters", async () => {
     const fresh = makeTransport();
+    // @ts-expect-error: a caller the types would refuse, refused at run time too.
     await expect(fresh.unlock({ passphrase: PASSPHRASE })).rejects.toThrow(/KDF parameters/);
+    // @ts-expect-error: as above.
     await expect(fresh.unlock({ passphrase: PASSPHRASE, kdfParams: KDF })).rejects.toThrow(
       /account id/,
     );
     expect(fresh.isUnlocked()).toBe(false);
-  });
-
-  it("lists the bridges as the agents a proposal can come from", async () => {
-    await expect(transport.pairings.list()).resolves.toEqual([]);
   });
 
   it("accepts a new-note proposal with the reviewer's path and frontmatter", async () => {

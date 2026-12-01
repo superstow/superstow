@@ -17,15 +17,25 @@ import { Card } from "@/components/primitives/Card";
 import { errorText, isConflict } from "@/lib/api/errors";
 import type { Frontmatter } from "@/lib/api/types";
 import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
+import {
+  type BridgeDirectory,
+  loadBridgeDirectory,
+  useBridgeDirectory,
+} from "@/lib/bridges/directory";
 import { diffInline } from "@/lib/diff/inline";
 import { relativeTime } from "@/lib/format/datetime";
 import { displayCombo } from "@/lib/keyboard/registry";
 import { createNotesStore, refetchNotes } from "@/lib/notes/store";
+import {
+  bridgeName,
+  type DecryptedProposal,
+  projectProposals,
+} from "@/lib/proposals/proposal-data";
+import { pendingProposals } from "@/lib/proposals/store";
 import { ApiErrorResponse, transport } from "@/lib/transport";
 import { FrontmatterChanges } from "./FrontmatterChanges";
 import { KeptBehindNotice } from "./KeptBehindNotice";
 import { carryToQueue, leftNoteMessage } from "./left-note";
-import { bridgeName, type DecryptedProposal, projectProposals } from "./proposal-data";
 import { ReviewEditor } from "./ReviewEditor";
 import { ReviewFrontmatterRail } from "./ReviewFrontmatterRail";
 import { SuggestionView } from "./SuggestionView";
@@ -72,23 +82,30 @@ type LoadFail =
   | { readonly kind: "unauthorized" };
 type LoadState = Loaded | LoadFail;
 
-async function loadForReview(proposalId: string): Promise<LoadState> {
+/**
+ * The proposal under review, its place in the queue, and what it is shown
+ * against. The queue is the shared pending list, read on mount; only this
+ * proposal is opened.
+ */
+async function loadForReview(proposalId: string, bridges: BridgeDirectory): Promise<LoadState> {
   if (!transport.isUnlocked()) return { kind: "unauthorized" };
-  let items: ReadonlyArray<DecryptedProposal>;
-  try {
-    const [proposals, pairings] = await Promise.all([
-      transport.proposals.list("pending"),
-      transport.pairings.list(),
-    ]);
-    items = await projectProposals(proposals, pairings);
-  } catch (err) {
-    if (err instanceof ApiErrorResponse && err.code === "not_authenticated") {
+  // Fresh: a read sent before the editor opened may still hold one settled
+  // just now.
+  // Without the bridges it does not load: a bridge missing from a list that
+  // never arrived is not one that was disconnected.
+  const [read, named] = await Promise.all([pendingProposals.refresh(), loadBridgeDirectory()]);
+  const listed = pendingProposals.value();
+  if (!read || !named || listed === undefined) {
+    const failed = !read ? pendingProposals.error() : bridges.error();
+    if (failed instanceof ApiErrorResponse && failed.code === "not_authenticated") {
       return { kind: "unauthorized" };
     }
     return { kind: "network" };
   }
-  const index = items.findIndex((p) => p.proposal.proposal_id === proposalId);
-  const item = index === -1 ? undefined : items[index];
+  const index = listed.findIndex((p) => p.proposal_id === proposalId);
+  const proposal = index === -1 ? undefined : listed[index];
+  if (!proposal) return { kind: "not_found" };
+  const [item] = await projectProposals([proposal], bridges.bridges());
   if (!item) return { kind: "not_found" };
   if (item.body === null) return { kind: "unreadable" };
   // A working copy, if present, takes precedence over the proposal's body —
@@ -98,9 +115,9 @@ async function loadForReview(proposalId: string): Promise<LoadState> {
   const initialFrontmatter = (wc?.frontmatter ?? item.proposal.frontmatter ?? {}) as Frontmatter;
   const position = {
     index,
-    total: items.length,
-    prevId: items[index - 1]?.proposal.proposal_id ?? null,
-    nextId: items[index + 1]?.proposal.proposal_id ?? null,
+    total: listed.length,
+    prevId: listed[index - 1]?.proposal_id ?? null,
+    nextId: listed[index + 1]?.proposal_id ?? null,
   };
 
   return {
@@ -164,7 +181,14 @@ export function ReviewEditorPanel(props: Props) {
     if (!transport.isUnlocked()) props.onUnauthorized?.();
   });
 
-  const [state] = createResource(() => props.proposalId, loadForReview);
+  // Held for as long as the editor is open, so the list and the names it was
+  // loaded from are this session's. Read by the load below, not on mount.
+  pendingProposals.use({ read: "none" });
+  const bridges = useBridgeDirectory({ read: "none" });
+  const [state] = createResource(
+    () => props.proposalId,
+    (id) => loadForReview(id, bridges),
+  );
 
   return (
     <Switch>

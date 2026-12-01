@@ -608,30 +608,6 @@ export type FolderSetting = {
   readonly kind: RuleKind;
 };
 
-/* ─────────────────────── MCP pairings ─────────────────────── */
-
-export type McpPairing = {
-  readonly pairing_id: string;
-  readonly label: string; // free-form user-set name
-  readonly created_at: string;
-  readonly last_used_at: string | null;
-  readonly revoked_at: string | null;
-  /**
-   * When the bearer stops being accepted. `null` never expires.
-   *
-   * A bearer lives in an agent client's config file in plaintext, because that
-   * is how those clients are configured. An expiry bounds what a leaked one is
-   * worth, and the failure mode is the recoverable one: the agent stops working,
-   * which is noticed, and re-minting fixes it in a click.
-   */
-  readonly expires_at: string | null;
-  /** A bridge's short code, the one Settings lists it by. */
-  readonly fingerprint?: string;
-  /** Per-pairing rate limits, resolved to their effective values. */
-  readonly rate_limit_per_minute: number;
-  readonly auto_accept_hourly_cap: number;
-};
-
 /* ─────────────────────── WebSocket events ─────────────────────── */
 
 export type WsEvent =

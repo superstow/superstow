@@ -6,9 +6,10 @@
  * content key and AD reconstruction — card components stay presentation-only.
  */
 
-import type { McpPairing, Proposal } from "@/lib/api/types";
+import type { Bridge, Proposal } from "@/lib/api/types";
+import { UNKNOWN_BRIDGE, UNKNOWN_BRIDGE_OPENING } from "@/lib/bridges/label";
 import { transport } from "@/lib/transport";
-import type { EnvelopeErrorCode } from "@/lib/transport/errors";
+import type { BridgeNaming, EnvelopeErrorCode } from "@/lib/transport/errors";
 
 export type ProposalBadge = "new" | "edit" | "auto-accepted";
 
@@ -19,6 +20,8 @@ export type DecryptedProposal = {
   /** The bridge's short code, as Settings shows it: two bridges on one machine
    *  share a name. */
   readonly pairingCode?: string;
+  /** The list of bridges does not hold it: `pairingLabel` is the stand-in. */
+  readonly bridgeUnknown?: true;
   /** Of a proposal kept behind: its bridge is no longer connected. */
   readonly bridgeGone?: true;
   readonly body: string | null;
@@ -37,21 +40,29 @@ function badgeFor(proposal: Proposal): ProposalBadge {
   return proposal.target_note_id === null ? "new" : "edit";
 }
 
+/** What a card needs of the bridge a proposal came from. */
+export type ProposalSource = Pick<Bridge, "bridge_id" | "label" | "fingerprint" | "revoked_at">;
+
+/**
+ * Open each proposal and name the bridge it came from. Each is opened here,
+ * so a caller that shows one passes only that one.
+ */
 export async function projectProposals(
   proposals: ReadonlyArray<Proposal>,
-  pairings: ReadonlyArray<McpPairing>,
+  bridges: ReadonlyArray<ProposalSource>,
 ): Promise<ReadonlyArray<DecryptedProposal>> {
-  const byId = new Map(pairings.map((p) => [p.pairing_id, p]));
+  const byId = new Map(bridges.map((b) => [b.bridge_id, b]));
   return Promise.all(
     proposals.map(async (proposal) => {
       const decrypted = await transport.proposals.readBody(proposal);
-      const pairing = byId.get(proposal.pairing_id);
+      const bridge = byId.get(proposal.pairing_id);
       return {
         proposal,
         badge: badgeFor(proposal),
-        pairingLabel: pairing?.label ?? "Unknown client",
-        ...(pairing?.fingerprint ? { pairingCode: pairing.fingerprint } : {}),
-        ...(proposal.kept_behind && (!pairing || pairing.revoked_at)
+        pairingLabel: bridge?.label ?? UNKNOWN_BRIDGE,
+        ...(bridge ? {} : { bridgeUnknown: true as const }),
+        ...(bridge?.fingerprint ? { pairingCode: bridge.fingerprint } : {}),
+        ...(proposal.kept_behind && (!bridge || bridge.revoked_at)
           ? { bridgeGone: true as const }
           : {}),
         body: "body" in decrypted ? decrypted.body : null,
@@ -64,6 +75,14 @@ export async function projectProposals(
 /** Who proposed it: the bridge's name, and its short code when known. */
 export const bridgeName = (item: Pick<DecryptedProposal, "pairingLabel" | "pairingCode">) =>
   item.pairingCode ? `${item.pairingLabel} (${item.pairingCode})` : item.pairingLabel;
+
+/** `bridgeName`, in both the forms a sentence needs. */
+export const bridgeNaming = (
+  item: Pick<DecryptedProposal, "pairingLabel" | "pairingCode" | "bridgeUnknown">,
+): BridgeNaming => {
+  const inline = bridgeName(item);
+  return { inline, opening: item.bridgeUnknown ? UNKNOWN_BRIDGE_OPENING : inline };
+};
 
 /**
  * Filter + sort the projected list per the reviewing-surface controls.

@@ -31,7 +31,6 @@ export type {
   DraftsGateway,
   LeftNote,
   NotesGateway,
-  PairingsGateway,
   PatchBodyInput,
   ProposalBodyResult,
   ProposalsGateway,

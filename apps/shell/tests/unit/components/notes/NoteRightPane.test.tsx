@@ -300,7 +300,7 @@ describe("NoteRightPane (referenced by)", () => {
   });
 
   it("names no bridge when the pairings fail to load", async () => {
-    const list = vi.spyOn(transport.pairings, "list").mockRejectedValue(new Error("502"));
+    const list = vi.spyOn(transport.bridges, "list").mockRejectedValue(new Error("502"));
     onTestFinished(() => list.mockRestore());
     const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
     onTestFinished(() => quiet.mockRestore());
@@ -327,7 +327,7 @@ describe("NoteRightPane (referenced by)", () => {
 
   it("leaves no dangling 'from' while the bridge's name is still loading", async () => {
     // A list that never settles: the drawer is still looking the bridge up.
-    const list = vi.spyOn(transport.pairings, "list").mockReturnValue(new Promise<never>(() => {}));
+    const list = vi.spyOn(transport.bridges, "list").mockReturnValue(new Promise<never>(() => {}));
     onTestFinished(() => list.mockRestore());
     renderRouted(() => (
       <NoteRightPane

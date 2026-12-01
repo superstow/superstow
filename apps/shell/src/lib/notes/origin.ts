@@ -3,7 +3,8 @@
  * bridge, an import, or Superstow itself.
  */
 
-import type { AgentProvenance, McpPairing } from "@/lib/api/types";
+import type { AgentProvenance, Bridge } from "@/lib/api/types";
+import { UNKNOWN_BRIDGE } from "@/lib/bridges/label";
 
 export type NoteOrigin =
   | {
@@ -19,11 +20,12 @@ export type NoteOrigin =
 export type BridgeLookup =
   | { readonly state: "loading" }
   | { readonly state: "failed" }
-  | { readonly state: "ready"; readonly pairings: ReadonlyArray<McpPairing> };
+  | {
+      readonly state: "ready";
+      readonly find: (bridgeId: string) => Pick<Bridge, "label" | "revoked_at"> | undefined;
+    };
 
 export const DISCONNECTED_BRIDGE = "a disconnected bridge";
-/** The list would not load, so whether it is still connected is unknown. */
-export const UNKNOWN_BRIDGE = "a bridge";
 
 /**
  * A bridge's name as it is now, so a rename shows on every note it wrote. One
@@ -32,9 +34,10 @@ export const UNKNOWN_BRIDGE = "a bridge";
  */
 export function bridgeName(pairingId: string, lookup: BridgeLookup): string | null {
   if (lookup.state === "loading") return null;
+  // The list would not load, so whether it is still connected is unknown.
   if (lookup.state === "failed") return UNKNOWN_BRIDGE;
-  const pairing = lookup.pairings.find((p) => p.pairing_id === pairingId);
-  return pairing && !pairing.revoked_at ? pairing.label : DISCONNECTED_BRIDGE;
+  const bridge = lookup.find(pairingId);
+  return bridge && !bridge.revoked_at ? bridge.label : DISCONNECTED_BRIDGE;
 }
 
 /**

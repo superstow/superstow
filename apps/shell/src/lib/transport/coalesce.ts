@@ -14,12 +14,12 @@
  * At most two runs, then, however many callers, and none sees data older than
  * its own request.
  */
-export function coalesce(run: () => Promise<void>): () => Promise<void> {
-  let current: Promise<void> | null = null;
+export function coalesce<T = void>(run: () => Promise<T>): () => Promise<T> {
+  let current: Promise<T> | null = null;
   let joinable = false;
-  let queued: Promise<void> | null = null;
+  let queued: Promise<T> | null = null;
 
-  const start = (): Promise<void> => {
+  const start = (): Promise<T> => {
     joinable = true;
     queueMicrotask(() => {
       joinable = false;

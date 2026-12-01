@@ -17,7 +17,7 @@ export function EmptyQueue(props: Props) {
         <p class="font-sans text-body text-fg-secondary max-w-md">
           {isHistory
             ? "Nothing resolved yet. As you accept or discard proposals, they'll show up here."
-            : "No proposals waiting on you. When a paired client proposes a write, it'll appear here for review."}
+            : "No proposals waiting on you. When an agent proposes a write, it'll appear here for review."}
         </p>
       </div>
     </Card>

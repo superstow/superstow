@@ -10,8 +10,11 @@ import { diffInline } from "@/lib/diff/inline";
  * proposals, and the landing page's demo feeds it a sample one.
  */
 export function ProposalPanelView(props: {
-  /** The agent's label, e.g. its pairing name. */
+  /** The agent's label, e.g. its bridge's name. */
   readonly agent: string;
+  /** `agent` as it opens the head, when that differs (a bridge whose name is
+   *  not known takes a capital there). */
+  readonly agentOpening?: string;
   readonly model?: string | null;
   /** When it was proposed, already in words ("2 min ago"). */
   readonly when: string;
@@ -48,7 +51,7 @@ export function ProposalPanelView(props: {
         <span class="w-1.5 h-1.5 bg-accent shrink-0" aria-hidden="true" />
         <span class="text-accent-ink">PROPOSAL</span>
         {/* Who proposed it keeps its room; the model gives way first. */}
-        <span class="shrink-0 max-w-[12rem] truncate">{props.agent}</span>
+        <span class="shrink-0 max-w-[12rem] truncate">{props.agentOpening ?? props.agent}</span>
         <Show when={props.model}>
           <span class="min-w-0 text-fg-tertiary truncate">{props.model}</span>
         </Show>

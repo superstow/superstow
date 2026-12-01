@@ -17,13 +17,23 @@ export class TransportLockedError extends Error {
   }
 }
 
+/** A bridge's name in a sentence: `opening` where it starts one, `inline`
+ *  anywhere else. They differ only for a bridge whose name is not known. */
+export type BridgeNaming = { readonly inline: string; readonly opening: string };
+
 /** What a person is told about a bridge kept on an old key (spec 166). */
-export const keptBehindMessage = (bridge: string, what: "proposal" | "note" = "proposal") =>
-  `${bridge} is behind: this ${what} is sealed under an older shared key than the one this device knows is current, so a bridge you disconnected could read it. The server may be hiding a key change from ${bridge}. ${
+export const keptBehindMessage = (
+  bridge: string | BridgeNaming,
+  what: "proposal" | "note" = "proposal",
+) => {
+  const { inline, opening } =
+    typeof bridge === "string" ? { inline: bridge, opening: bridge } : bridge;
+  return `${opening} is behind: this ${what} is sealed under an older shared key than the one this device knows is current, so a bridge you disconnected could read it. The server may be hiding a key change from ${inline}. ${
     what === "note"
       ? "Disconnect that bridge, and connect it again only if you still use it."
       : "Disconnect it, then approve it again."
   }`;
+};
 
 /**
  * Why an envelope would not open. The review and read surfaces render these
