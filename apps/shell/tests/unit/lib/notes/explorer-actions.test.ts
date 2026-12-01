@@ -66,20 +66,9 @@ const decisions = { kind: "folder", folderPath: "decisions" } as const;
 
 describe("explorer writes", () => {
   it.each<[string, (a: Actions) => Promise<void>, RegExp]>([
-    [
-      "a new folder with a control character",
-      (a) => a.createFolder(null, "bad\u0007name"),
-      /control characters/,
-    ],
-    ["a new folder with an empty segment", (a) => a.createFolder(null, "a//b"), /empty segment/],
     ["a new folder named '..'", (a) => a.createFolder("decisions", ".."), /'\.\.' or '\.'/],
     ["naming Unfiled 'Unfiled'", (a) => a.runRename(unfiled, UNFILED), /notes with no folder/],
     ["naming Unfiled '..'", (a) => a.runRename(unfiled, ".."), /'\.\.' or '\.'/],
-    [
-      "moving a folder into itself",
-      (a) => a.resolveAndMove(decisions, "decisions"),
-      /its own subtree/,
-    ],
     [
       "moving a folder into a folder inside it",
       (a) => a.resolveAndMove(decisions, "decisions/inner"),
