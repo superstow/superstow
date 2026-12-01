@@ -57,9 +57,10 @@ const LEVEL_ROWS: ReadonlyArray<{
   },
 ];
 
-/** The free plan's bridges, as the table puts them: one bridge serves every
- *  app on its computer. */
-export function computersCell(bridges: number): string {
+/** A plan's bridges, as the table puts them: one bridge serves every app on
+ *  its computer, and `null` is no limit. */
+export function computersCell(bridges: number | null): string {
+  if (bridges === null) return "No limit";
   return bridges === 1 ? "1 computer, all its apps" : `${bridges} computers, all their apps`;
 }
 
@@ -79,8 +80,8 @@ const ROWS: ReadonlyArray<Row> = [
   },
   {
     label: "Connected agents (bridges)",
-    free: computersCell(PLANS.free.bridges ?? 0),
-    paid: "No limit",
+    free: computersCell(PLANS.free.bridges),
+    paid: computersCell(PLANS.paid.bridges),
     self: "No limit",
   },
   {
