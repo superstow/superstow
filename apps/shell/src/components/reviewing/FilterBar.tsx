@@ -36,7 +36,7 @@ const SORT_OPTIONS: ReadonlyArray<{ value: SortOrder; label: string }> = [
 ];
 
 /**
- * Triple filter: source (multi-select against paired clients), type
+ * Triple filter: source (multi-select against the bridges proposals came from), type
  * (new/edit multi-select), sort order (single-select). State
  * lives in the parent so the queue can re-derive its visible items
  * reactively; this component is presentation-only.
