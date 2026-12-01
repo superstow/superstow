@@ -16,3 +16,16 @@ export function wikilinkEnd(src: string, start: number, to: number): number {
   }
   return -1;
 }
+
+/**
+ * What a link's text cannot hold where a regex finds the link in one value,
+ * for use inside a negated character class: a bracket, which would close the
+ * link or open another. Stricter than `wikilinkEnd`, which reads a note's text
+ * and lets a link hold a `[` or a lone `]`. A frontmatter value is matched
+ * with this alone, so a link there may span lines.
+ */
+export const LINK_BRACKETS = String.raw`[\]`;
+
+/** `LINK_BRACKETS` and a line break: a link typed in the editor ends with
+ *  its line. */
+export const NOT_IN_TYPED_LINK = String.raw`${LINK_BRACKETS}\n`;
