@@ -30,16 +30,10 @@ import {
   sharedKeyFor,
 } from "@/lib/crypto";
 import { decodeMeta, encodeMeta } from "@/lib/notes/sealed-meta";
+import { createMemoryKv } from "@/lib/transport/idb-kv";
 import type { Transport } from "@/lib/transport/types";
 import { type FakeServer, installFakeServer } from "./fake-server";
-import {
-  contentKey,
-  intercept,
-  json,
-  TEST_KDF as KDF,
-  memoryDeviceBackend,
-  unlockedHttpTransport,
-} from "./harness";
+import { contentKey, intercept, json, TEST_KDF as KDF, unlockedHttpTransport } from "./harness";
 
 describe("a move that lands with no answer keeps the old place", () => {
   let server: FakeServer;
@@ -49,7 +43,7 @@ describe("a move that lands with no answer keeps the old place", () => {
 
   const device = (index: number): Promise<Transport> =>
     unlockedHttpTransport({
-      deviceBackend: memoryDeviceBackend(records[index] as Map<string, string>),
+      deviceBackend: createMemoryKv(records[index] as Map<string, string>),
     });
 
   beforeEach(async () => {

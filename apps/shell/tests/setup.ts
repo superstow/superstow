@@ -3,7 +3,7 @@ import { cleanup, configure } from "@solidjs/testing-library";
 import { afterEach, beforeEach } from "vitest";
 import { transport } from "@/lib/transport";
 import { setDeviceBackendFactory } from "@/lib/transport/device-record";
-import { createMemoryDeviceBackend } from "./support/device-record";
+import { createMemoryKv } from "@/lib/transport/idb-kv";
 import { seed } from "./support/fake-transport";
 import { installLockQueue } from "./support/web-locks";
 
@@ -34,8 +34,10 @@ if (typeof document !== "undefined") {
 }
 
 // Each transport a test makes is a device of its own, with its own record. A test of
-// a reload or a second tab hands two transports one store.
-setDeviceBackendFactory(createMemoryDeviceBackend);
+// a reload or a second tab hands two transports one store. The shipped code never
+// falls back to memory: where there is no store it refuses shared writes. The real
+// IndexedDB code runs in `device-record-store.test.ts`, on fake-indexeddb.
+setDeviceBackendFactory(() => createMemoryKv());
 
 // The component suites run over the in-memory fake transport, seeded fresh.
 // Suites that need arranged state re-seed or poke the store in beforeEach.

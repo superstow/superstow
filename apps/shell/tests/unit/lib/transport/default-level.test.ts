@@ -15,9 +15,10 @@ import {
 } from "@/lib/crypto";
 import { decodeRulesDoc, encodeRules, VaultDocError } from "@/lib/folders/vault-docs";
 import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
+import { createMemoryKv } from "@/lib/transport/idb-kv";
 import type { Transport } from "@/lib/transport/types";
 import { type FakeServer, installFakeServer } from "./fake-server";
-import { contentKey, TEST_KDF as KDF, memoryDeviceBackend, unlockedHttpTransport } from "./harness";
+import { contentKey, TEST_KDF as KDF, unlockedHttpTransport } from "./harness";
 
 describe("the rules document's default level", () => {
   it("reads a document without the field as private", () => {
@@ -47,7 +48,7 @@ describe("the default level in the web transport", () => {
   const open: Transport[] = [];
 
   async function tab(): Promise<Transport> {
-    const t = await unlockedHttpTransport({ deviceBackend: memoryDeviceBackend(record) });
+    const t = await unlockedHttpTransport({ deviceBackend: createMemoryKv(record) });
     open.push(t);
     return t;
   }

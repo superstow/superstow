@@ -11,12 +11,12 @@
  * down, after this tab's own write, or once the last read is old.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createMemoryKv } from "@/lib/transport/idb-kv";
 import type { Transport } from "@/lib/transport/types";
 import { type FakeServer, installFakeServer } from "./fake-server";
 import {
   TEST_ACCOUNT as ACCOUNT,
   TEST_KDF as KDF,
-  memoryDeviceBackend,
   TEST_PASSPHRASE as PASSPHRASE,
   unlockedHttpTransport,
 } from "./harness";
@@ -31,7 +31,7 @@ describe("plain reads of the vault documents", () => {
   let refuseRecord = false;
 
   async function tab(changes?: () => number | null): Promise<Transport> {
-    const kept = memoryDeviceBackend(record);
+    const kept = createMemoryKv(record);
     const t = await unlockedHttpTransport({
       deviceBackend: {
         ...kept,
