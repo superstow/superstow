@@ -25,6 +25,7 @@ use time::Duration;
 
 use crate::error::{EngineError, EngineResult};
 use crate::events::EventBatch;
+use crate::proposals::proposal_event;
 use crate::{now_iso, Engine};
 
 /// How long a request waits for approval.
@@ -729,15 +730,7 @@ impl Engine {
         } else {
             "proposal.created"
         };
-        // Ids only: listeners re-read the queue. The proposal's contents are
-        // sealed, and the event ring is not the place to keep even those.
-        // `bridge_id` says a bridge did this, and which: the app's notices
-        // name it. A person's own accept or undo carries none.
-        let payload = serde_json::to_string(&serde_json::json!({
-            "type": event_type,
-            "bridge_id": bridge.pairing_id,
-            "proposal": { "proposal_id": row.proposal_id, "status": row.status },
-        }))?;
+        let payload = proposal_event(event_type, Some(&bridge.pairing_id), &row)?;
         let mut events = EventBatch::default();
         events
             .record(&mut tx, account_id, event_type, payload, &now)
