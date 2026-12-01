@@ -4,7 +4,7 @@
  * folder search narrows to that folder.
  */
 
-import { cleanup, fireEvent, screen, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Sidebar } from "@/components/chrome/Sidebar";
 import { WorkspaceShell } from "@/components/chrome/WorkspaceShell";
@@ -170,6 +170,16 @@ describe("CommandPalette", () => {
     const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
     field().dispatchEvent(tab);
     expect(tab.defaultPrevented).toBe(true);
+  });
+
+  it("moves the open note through the explorer's picker", async () => {
+    renderShell("/notes/note-002", true);
+    const explorer = screen.getByRole("complementary", { name: "Note explorer", hidden: true });
+    await within(explorer).findByText("mock-layer");
+    openWithKeys();
+    fireEvent.input(field(), { target: { value: "move" } });
+    fireEvent.click(await screen.findByRole("option", { name: /Move this note to/ }));
+    expect(await screen.findByRole("dialog", { name: "Move mock-layer to…" })).toBeInTheDocument();
   });
 
   it("searches one folder from the explorer, and widens again with Backspace", async () => {
