@@ -107,7 +107,18 @@ export function createNotesGateway({
       requireKey();
       // The heads as they are now: a body cached at an older one is read again.
       await vault.listNotes();
-      return texts(noteIds);
+      const first = await texts(noteIds);
+      // A note saved elsewhere after that list came back at a newer head than the
+      // list names, and is not served at the old one. Listed again, the body just
+      // read is the current one: once, so a note saved over and over still ends.
+      const moved = noteIds.filter((id) => vault.headOf(id) !== null && cached(id) === undefined);
+      if (moved.length === 0) return first;
+      await vault.listNotes();
+      const again = await texts(moved);
+      return {
+        bodies: new Map([...first.bodies, ...again.bodies]),
+        complete: first.complete && again.complete,
+      };
     },
 
     updateMetadata: updateMeta,
