@@ -1,7 +1,8 @@
-import { createSignal, Show } from "solid-js";
+import { Show } from "solid-js";
 import { Badge, type BadgeTone } from "@/components/primitives/Badge";
 import type { Account } from "@/lib/api/types";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
+import { createCopy } from "@/lib/ui/copy";
 import { SettingRow, SettingsCard } from "./SettingsCard";
 
 type Props = {
@@ -23,17 +24,7 @@ const STATUS_TONE: Record<Account["status"], BadgeTone> = {
 };
 
 export function AccountInfoCard(props: Props) {
-  const [copied, setCopied] = createSignal(false);
-
-  async function onCopy() {
-    try {
-      await navigator.clipboard.writeText(props.account.account_id);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // best-effort — value is visible in the DOM for manual copy.
-    }
-  }
+  const { copied, copy } = createCopy();
 
   return (
     <SettingsCard title="Details">
@@ -45,9 +36,9 @@ export function AccountInfoCard(props: Props) {
           <button
             type="button"
             class="font-sans text-caption text-fg-tertiary hover:text-fg cursor-pointer underline decoration-hairline-1 underline-offset-2 shrink-0 bg-transparent border-none p-0"
-            onClick={onCopy}
+            onClick={() => void copy(props.account.account_id)}
           >
-            {copied() ? "copied ✓" : "copy"}
+            {copied() !== null ? "copied ✓" : "copy"}
           </button>
         </SettingRow>
 
