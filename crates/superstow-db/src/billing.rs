@@ -151,33 +151,6 @@ pub async fn stored_usage(
     Ok(row.map_or(0, |(bytes,)| bytes))
 }
 
-/// Drop history older than `before` (keeping each note's head) for accounts
-/// on the free rule: never paid, or paid time that ended by `lapsed_before`.
-/// Paid time that ended later is in its grace period and keeps its history.
-/// Returns how many snapshots went.
-pub async fn prune_free_history(
-    pool: &DbPool,
-    before: &str,
-    lapsed_before: &str,
-) -> Result<u64, DbError> {
-    Ok(sqlx::query(concat!(
-        "DELETE FROM snapshots WHERE created_at < ?1 \
-           AND rowid NOT IN (SELECT (SELECT s2.rowid FROM snapshots s2 \
-                                     WHERE s2.note_id = n.note_id ",
-        head_first!("s2"),
-        ") \
-                             FROM notes n) \
-           AND note_id IN (SELECT n.note_id FROM notes n JOIN accounts a \
-                             ON a.account_id = n.account_id \
-                           WHERE a.paid_through_at IS NULL OR a.paid_through_at <= ?2)",
-    ))
-    .bind(before)
-    .bind(lapsed_before)
-    .execute(pool)
-    .await?
-    .rows_affected())
-}
-
 /// The total length of the sealed metadata currently on these notes, to
 /// charge a metadata rewrite only for what it adds.
 pub async fn meta_bytes_of(
@@ -255,6 +228,7 @@ pub async fn delete_account(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::history::tests::RETENTION;
     use crate::notes::{
         self,
         tests::{note_sample, pool_with_account},
@@ -309,94 +283,30 @@ mod tests {
         // Ten bytes of history are not charged; the four-byte head is.
         assert_eq!(storage_bytes(&pool, "acct").await.unwrap(), 4);
 
-        let gone = prune_free_history(&pool, "2026-08-01T00:00:00Z", "2026-10-10T00:00:00Z")
-            .await
-            .unwrap();
-        assert_eq!(gone, 1);
+        let prune = || crate::history::prune(&pool, &RETENTION, crate::history::tests::now());
+        assert_eq!(prune().await.unwrap(), 1);
         let left: Vec<(String,)> = sqlx::query_as("SELECT snapshot_id FROM snapshots")
             .fetch_all(&pool)
             .await
             .unwrap();
         assert_eq!(left, vec![("s_head".to_string(),)]);
+        assert_eq!(stored_usage(&pool, "acct").await.unwrap(), 4);
 
-        // A paid account keeps its history.
-        snapshots::insert(&pool, &snap("s_mid", "cc", "2026-02-01T00:00:00Z"))
+        // Paid time keeps a session from 21 days ago; the old head, now 91 days
+        // old and no longer the head, goes.
+        snapshots::insert(&pool, &snap("s_mid", "cc", "2026-11-10T00:00:00Z"))
+            .await
+            .unwrap();
+        snapshots::insert(&pool, &snap("s_newest", "dddd", "2026-11-30T00:00:00Z"))
             .await
             .unwrap();
         sqlx::query("UPDATE accounts SET paid_through_at = '2099-01-01T00:00:00Z'")
             .execute(&pool)
             .await
             .unwrap();
-        assert_eq!(
-            prune_free_history(&pool, "2026-08-01T00:00:00Z", "2026-10-10T00:00:00Z")
-                .await
-                .unwrap(),
-            0
-        );
-    }
-
-    /// The free rule reaches an account that never paid, or whose paid time
-    /// ended by `lapsed_before` (at that instant included). Paid time that
-    /// ended later than that is still in its grace period: the history stays.
-    #[tokio::test]
-    async fn pruning_waits_out_the_grace_period_after_paid_time_ends() {
-        use crate::accounts::{self, tests::sample as account_sample, AccountRow};
-        use crate::pool::test_pool;
-
-        let pool = test_pool().await;
-        // (account, paid through, whether its old history goes)
-        let cases = [
-            ("ACRN-NEVER-PAID", None, true),
-            ("ACRN-PAID-NOW", Some("2099-01-01T00:00:00Z"), false),
-            ("ACRN-IN-GRACE", Some("2026-07-13T00:00:00Z"), false),
-            ("ACRN-AT-CUTOFF", Some("2026-07-12T00:00:00Z"), true),
-            ("ACRN-PAST-GRACE", Some("2026-07-11T00:00:00Z"), true),
-        ];
-        for (account, paid_through, _) in cases {
-            accounts::insert(
-                &pool,
-                &AccountRow {
-                    paid_through_at: paid_through.map(Into::into),
-                    ..account_sample(account)
-                },
-            )
-            .await
-            .unwrap();
-            let note_id = format!("n-{account}");
-            notes::insert(&pool, &note_sample(&note_id, account))
-                .await
-                .unwrap();
-            for (id, at) in [
-                ("old", "2026-01-01T00:00:00Z"),
-                ("head", "2026-09-01T00:00:00Z"),
-            ] {
-                snapshots::insert(
-                    &pool,
-                    &SnapshotRow {
-                        note_id: note_id.clone(),
-                        ..snap(&format!("{account}-{id}"), "aaaa", at)
-                    },
-                )
-                .await
-                .unwrap();
-            }
-        }
-
-        let gone = prune_free_history(&pool, "2026-08-01T00:00:00Z", "2026-07-12T00:00:00Z")
-            .await
-            .unwrap();
-        assert_eq!(gone, 3);
-        for (account, _, pruned) in cases {
-            let (left,): (i64,) = sqlx::query_as(
-                "SELECT count(*) FROM snapshots s JOIN notes n ON n.note_id = s.note_id \
-                 WHERE n.account_id = ?",
-            )
-            .bind(account)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-            assert_eq!(left, if pruned { 1 } else { 2 }, "{account}");
-        }
+        assert_eq!(prune().await.unwrap(), 1);
+        assert_eq!(stored_usage(&pool, "acct").await.unwrap(), 4);
+        assert_eq!(storage_bytes(&pool, "acct").await.unwrap(), 4);
     }
 
     /// An account with data from before the stored figure existed gets it from a

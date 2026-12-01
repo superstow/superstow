@@ -1266,6 +1266,14 @@ async fn the_free_plan_connects_one_bridge() {
     .await;
     assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{body}");
     assert_eq!(body["code"], json!("quota_exceeded"));
+    // One bridge is one computer, not one app: every app there shares it.
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("one bridge, which every app on one computer shares"),
+        "{body}"
+    );
 }
 
 /// A pairing request belongs to no account until one approves it, and anyone

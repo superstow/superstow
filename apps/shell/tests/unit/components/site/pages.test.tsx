@@ -12,7 +12,7 @@ import type { Component } from "solid-js";
 import { describe, expect, it } from "vitest";
 import { About } from "@/components/site/About";
 import { Landing } from "@/components/site/Landing";
-import { Pricing } from "@/components/site/Pricing";
+import { computersCell, Pricing } from "@/components/site/Pricing";
 import { Privacy } from "@/components/site/Privacy";
 import { Security } from "@/components/site/Security";
 import { SiteLayout } from "@/components/site/SiteLayout";
@@ -20,6 +20,11 @@ import { Terms } from "@/components/site/Terms";
 import { DURATIONS } from "@/lib/billing/plans";
 import Home from "@/routes/(site)/index";
 import { renderRouted } from "../../../support/router";
+
+/** `text` as a pattern, matching however the page wraps its lines. */
+function words(text: string): RegExp {
+  return new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/ /g, "\\s+"));
+}
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MANIFEST = resolve(HERE, "..", "..", "..", "..", "public", "manifest.webmanifest");
@@ -87,6 +92,24 @@ describe("public pages", () => {
     expect(screen.getByText(/no auto-renew/)).toBeInTheDocument();
   });
 
+  it("pricing says the free plan's one bridge serves every app on one computer", () => {
+    renderPage(Pricing);
+    const bridges = screen
+      .getByRole("rowheader", { name: "Connected agents (bridges)" })
+      .closest("tr");
+    const [free, paid] = within(bridges as HTMLElement).getAllByRole("cell");
+    expect(free).toHaveTextContent(/^1 computer, all its apps$/);
+    expect(computersCell(2)).toBe("2 computers, all their apps");
+    expect(computersCell(null)).toBe("No limit");
+    expect(paid).toHaveTextContent(/^No limit$/);
+    expect(
+      screen.getByText(/through one connected bridge, which every app on one computer can use\./),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/connects agents on every computer you use/)).toBeInTheDocument();
+    renderPage(Terms);
+    expect(screen.getByText(/adds more room and agents on more\s+computers/)).toBeInTheDocument();
+  });
+
   it("pricing states the three access levels, and that trusted needs paid time", () => {
     renderPage(Pricing);
     for (const name of ["Private", "Shared", "Trusted"]) {
@@ -144,22 +167,44 @@ describe("public pages", () => {
     ).toBeInTheDocument();
   });
 
-  it("pricing, terms and privacy keep history 90 days after paid time ends, as the server does", () => {
+  it("pricing, terms and privacy give the history rule the server keeps", () => {
     renderPage(Pricing);
+    const history = screen
+      .getByRole("rowheader", { name: "Earlier versions of a note" })
+      .closest("tr");
+    const [free, paid] = within(history as HTMLElement).getAllByRole("cell");
+    expect(free).toHaveTextContent(/^7 days$/);
+    expect(paid).toHaveTextContent(/^90 days$/);
     expect(
-      screen.getByText(/Your notes stay, and so do all their earlier versions for 90 days\./),
+      screen.getByText(
+        words(
+          "For 30 days after your time runs out, the paid plan's rule for earlier versions still applies (up to 90 days back). After that the free plan's applies: earlier versions of a note older than 7 days are removed, and each note's latest version is always kept. Every version from the last 24 hours is kept; older ones are kept one per editing session",
+        ),
+      ),
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        /Every earlier version of a note is kept for 90 days\s+after your time runs out/,
+        words(
+          "For 30 days after your time runs out, the paid plan's rule for earlier versions still applies (up to 90 days back); then the free plan's 7 days apply.",
+        ),
       ),
     ).toBeInTheDocument();
     renderPage(Terms);
     expect(
-      screen.getByText(/their earlier versions are kept for 90 days; after that, as on the free/),
+      screen.getByText(
+        words(
+          "For 30 days the paid plan's rule for earlier versions still applies (up to 90 days back); after that, as on the free plan, earlier versions of a note older than 7 days are removed.",
+        ),
+      ),
     ).toBeInTheDocument();
     renderPage(Privacy);
-    expect(screen.getByText(/they stay for 90 days after paid time ends/)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        words(
+          "earlier versions of a note are kept for 7 days; paid time keeps them for 90 days, and that rule lasts 30 days after paid time ends. Every version from the last 24 hours is kept; older ones are kept one per editing session, and with paid time, after 30 days, one per day. A version that a proposal waiting for your review, or an undo, still needs is kept until that is settled. A removed version can stay in backups, which expire on their own schedule, within 30 days.",
+        ),
+      ),
+    ).toBeInTheDocument();
   });
 
   it("privacy says the device cookie lasts 400 days from the browser's last sign-in", () => {

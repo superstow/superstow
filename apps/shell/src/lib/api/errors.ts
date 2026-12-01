@@ -98,7 +98,7 @@ export const STORAGE_FULL_MESSAGE =
 
 /** What a person reads when approving a bridge past the plan's bridge limit. */
 export const BRIDGE_LIMIT_MESSAGE =
-  "The free plan connects one bridge. Disconnect it, or add time for more.";
+  "The free plan connects one bridge, which every app on one computer shares. Disconnect it, or add time for more.";
 
 /** What a person reads when a request could not reach the server at all. */
 export const NETWORK_MESSAGE = "Couldn't reach the server. Check your connection.";
