@@ -13,7 +13,13 @@
  */
 
 import type { PushStatus, PushSubscriptionRequest } from "@/lib/api/types";
-import { applyPushAccount, getPushAccount } from "@/lib/theme";
+import {
+  applyPushAccount,
+  applyPushSwitches,
+  getPushAccount,
+  getPushSwitches,
+  type PushSwitches,
+} from "@/lib/theme";
 import { transport } from "@/lib/transport";
 
 /** Whether this browser can get notifications from Superstow. */
@@ -112,10 +118,7 @@ async function subscribe(
 
 /** The subscription as the server takes it, with the switches if given; left
  *  out, the server keeps the device's choice. */
-function request(
-  sub: PushSubscription,
-  switches?: { readonly waiting: boolean; readonly landed: boolean },
-): PushSubscriptionRequest {
+function request(sub: PushSubscription, switches?: PushSwitches | null): PushSubscriptionRequest {
   const json = sub.toJSON();
   return {
     endpoint: json.endpoint ?? sub.endpoint,
@@ -157,6 +160,7 @@ export async function turnOnPush(accountId: string, status: PushStatus): Promise
     return "failed";
   }
   applyPushAccount(accountId);
+  applyPushSwitches({ waiting: true, landed: true });
   return "on";
 }
 
@@ -164,7 +168,9 @@ export async function turnOnPush(accountId: string, status: PushStatus): Promise
 export async function savePushSwitches(waiting: boolean, landed: boolean): Promise<PushStatus> {
   const sub = await (await registration())?.pushManager.getSubscription();
   if (!sub) throw new Error("this device has no push subscription");
-  return transport.push.save(request(sub, { waiting, landed }));
+  const saved = await transport.push.save(request(sub, { waiting, landed }));
+  applyPushSwitches({ waiting: saved.waiting, landed: saved.landed });
+  return saved;
 }
 
 /**
@@ -174,6 +180,7 @@ export async function savePushSwitches(waiting: boolean, landed: boolean): Promi
  */
 export async function turnOffPush(): Promise<void> {
   applyPushAccount(null);
+  applyPushSwitches(null);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     // Bounded: a sign-out must not hang on a server that does not answer.
@@ -211,9 +218,10 @@ export async function resyncPush(accountId: string): Promise<void> {
     const reg = await registration();
     if (!reg) return;
     const sub = await subscribe(reg, status.public_key);
-    // No switches: the server keeps the ones this device had, though the
-    // unlock made it a new session.
-    await transport.push.save(request(sub));
+    // The switches as last saved here: the server may have lost them (a
+    // sign-out from elsewhere, an expired session, a new key). With none
+    // remembered, the server keeps the ones this device had.
+    await transport.push.save(request(sub, getPushSwitches()));
   } catch {
     // The next unlock tries again.
   }

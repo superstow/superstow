@@ -32,6 +32,10 @@ afterEach(() => {
   sessionStore.signOut();
 });
 
+/** Another server key a browser can subscribe with. */
+const OTHER_KEY =
+  "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4";
+
 const turnOn = () => screen.findByRole("button", { name: "Turn on for this device" });
 const mine = () => store.push.subscriptions.get(store.push.session);
 
@@ -138,13 +142,26 @@ describe("NotificationsCard", () => {
     expect(browser.requestPermission).not.toHaveBeenCalled();
   });
 
-  it("keeps a switch turned off through a lock and unlock", async () => {
+  it.each([
+    { what: "the server keeps the device's row", lose: () => undefined },
+    {
+      what: "the server lost the row (signed out elsewhere, or the session expired)",
+      lose: () => store.push.subscriptions.clear(),
+    },
+    {
+      what: "the server's key changed, so the device subscribes afresh",
+      lose: () => {
+        store.push.publicKey = OTHER_KEY;
+      },
+    },
+  ])("keeps a switch turned off through a lock and unlock when $what", async ({ lose }) => {
     installPushBrowser();
     render(() => <NotificationsCard />);
     fireEvent.click(await turnOn());
     fireEvent.click(await screen.findByRole("switch", { name: "Saved without review" }));
     await waitFor(() => expect(mine()?.landed).toBe(false));
     cleanup();
+    lose();
 
     // An unlock signs the device in as a new session and sends its
     // subscription again.
