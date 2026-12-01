@@ -9,9 +9,12 @@
 //! key, not a new version. Every snapshot of a note whose body id
 //! (`COALESCE(body_of, snapshot_id)`) is the same is one version, dated by the
 //! oldest of them, the time that text was first stored. A version that is kept
-//! keeps its newest snapshot: the same text under the latest key it was sealed
-//! with. Its older snapshots go once they are past the keep-everything window,
-//! except for the text the note holds now (below). `body_of` is only ever
+//! keeps its newest snapshot, the same text under the latest key it was sealed
+//! with, and its oldest, which carries that time: without it a later sweep
+//! would date the version by the re-seal, and could then remove it as a save
+//! in the middle of a session or a day. The snapshots between go once they are
+//! past the keep-everything window, except for the text the note holds now
+//! (below). `body_of` is only ever
 //! compared as an id, never followed to read the row it names, so removing
 //! the snapshot a re-seal names loses no text.
 //!
@@ -503,6 +506,8 @@ struct Version {
     /// When its text was first stored: the oldest of its snapshots. `None`
     /// when one of them has a time that does not parse.
     first_at: Option<OffsetDateTime>,
+    /// Its oldest snapshot, which dates it, by position in the note's rows.
+    oldest: usize,
     /// Its newest snapshot, by position in the note's rows.
     newest: usize,
     /// One of its snapshots must stay, so the version is kept.
@@ -564,6 +569,7 @@ fn to_remove<'a>(
         let v = *by_body.entry(row.body.as_str()).or_insert_with(|| {
             versions.push(Version {
                 first_at: times[i],
+                oldest: i,
                 newest: i,
                 pinned: false,
             });
@@ -585,6 +591,7 @@ fn to_remove<'a>(
     }
     for (k, version) in versions.iter().enumerate() {
         if keep_version[k] {
+            keep_row[version.oldest] = true;
             keep_row[version.newest] = true;
         }
     }
@@ -912,17 +919,18 @@ pub(crate) mod tests {
 
     /// A share and a rotation re-seal the same text: one version, dated when
     /// the text was written. Kept, it keeps its newest snapshot, the text
-    /// under the latest key, and drops the copies under older keys.
+    /// under the latest key, and its first, which dates it, and drops the
+    /// copies between.
     #[tokio::test]
-    async fn a_kept_version_keeps_its_newest_re_seal() {
+    async fn a_kept_version_keeps_its_first_copy_and_newest_re_seal() {
         let pool = both_plans().await;
         save(&pool, FREE, "text", &ago(Duration::days(3))).await;
         reseal(&pool, FREE, "shared", "text", &ago(Duration::days(2))).await;
         reseal(&pool, FREE, "rotated", "shared", &ago(Duration::hours(30))).await;
         save(&pool, FREE, "head", &ago(Duration::hours(1))).await;
 
-        assert_eq!(run(&pool).await, 2);
-        assert_eq!(left(&pool, FREE).await, ["rotated", "head"]);
+        assert_eq!(run(&pool).await, 1);
+        assert_eq!(left(&pool, FREE).await, ["text", "rotated", "head"]);
         // The kept copy still names the text it carries.
         let (body_of,): (Option<String>,) =
             sqlx::query_as("SELECT body_of FROM snapshots WHERE snapshot_id = ?")
@@ -965,10 +973,10 @@ pub(crate) mod tests {
         save(&pool, FREE, "burst1", &ago(start - Duration::minutes(14))).await;
         save(&pool, FREE, "head", &ago(Duration::hours(1))).await;
 
-        assert_eq!(run(&pool).await, 3);
+        assert_eq!(run(&pool).await, 2);
         assert_eq!(
             left(&pool, FREE).await,
-            ["own_session_shared", "burst1", "head"]
+            ["own_session", "own_session_shared", "burst1", "head"]
         );
     }
 
@@ -1508,6 +1516,85 @@ pub(crate) mod tests {
         assert_eq!(left(&pool, FREE).await, ["own_save", "a2"]);
         undo(&pool, &at[0]).await;
         assert_eq!(left(&pool, FREE).await, ["own_save"]);
+    }
+
+    /// A version keeps the time its text was written through any number of
+    /// sweeps: its first copy stays beside its newest re-seal, so a later
+    /// sweep does not date it by the re-seal, which could make it a save in
+    /// the middle of a session (or of a day) and remove text the rule keeps.
+    /// Each case sweeps today and again a day later; what is left, and when
+    /// History says each version was written, do not change.
+    #[tokio::test]
+    async fn a_re_sealed_version_keeps_its_time_through_later_sweeps() {
+        // (snapshot, the snapshot it re-seals, when)
+        type Row = (&'static str, Option<&'static str>, &'static str);
+        // (case, account, rows, what every sweep leaves)
+        type Case = (
+            &'static str,
+            &'static str,
+            &'static [Row],
+            &'static [&'static str],
+        );
+        let cases: [Case; 3] = [
+            (
+                "paid, shared 5 minutes after the save, edited 12 minutes after it",
+                PAID,
+                &[
+                    ("a", None, "2026-11-11T10:00:00Z"),
+                    ("a_shared", Some("a"), "2026-11-11T10:05:00Z"),
+                    ("b", None, "2026-11-11T10:12:00Z"),
+                    ("head", None, "2026-12-01T11:00:00Z"),
+                ],
+                &["a", "a_shared", "b", "head"],
+            ),
+            (
+                "free, the same within its seven days",
+                FREE,
+                &[
+                    ("a", None, "2026-11-27T10:00:00Z"),
+                    ("a_shared", Some("a"), "2026-11-27T10:05:00Z"),
+                    ("b", None, "2026-11-27T10:12:00Z"),
+                    ("head", None, "2026-12-01T11:00:00Z"),
+                ],
+                &["a", "a_shared", "b", "head"],
+            ),
+            (
+                "paid, the day's last version re-sealed after midnight",
+                PAID,
+                &[
+                    ("a", None, "2026-10-20T23:58:00Z"),
+                    ("a_shared", Some("a"), "2026-10-21T00:03:00Z"),
+                    ("b", None, "2026-10-21T12:00:00Z"),
+                    ("head", None, "2026-12-01T11:00:00Z"),
+                ],
+                &["a", "a_shared", "b", "head"],
+            ),
+        ];
+        for (case, account, rows, kept) in cases {
+            let pool = both_plans().await;
+            for (id, of, at) in rows {
+                match of {
+                    Some(of) => reseal(&pool, account, id, of, at).await,
+                    None => save(&pool, account, id, at).await,
+                }
+            }
+            let dated = |pool: DbPool, at: OffsetDateTime| async move {
+                list_versions(&pool, account, &note_of(account), Some(&RETENTION), at)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .versions
+                    .into_iter()
+                    .map(|v| v.created_at)
+                    .collect::<Vec<_>>()
+            };
+            let before = dated(pool.clone(), now()).await;
+            for later in [Duration::ZERO, Duration::days(1), Duration::days(2)] {
+                prune(&pool, &RETENTION, now() + later).await.unwrap();
+                assert_eq!(left(&pool, account).await, kept, "{case}, {later}");
+                assert_eq!(dated(pool.clone(), now() + later).await, before, "{case}");
+            }
+        }
     }
 
     /* ─────────────────────── what History lists ─────────────────────── */
