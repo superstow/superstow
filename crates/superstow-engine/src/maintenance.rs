@@ -22,9 +22,9 @@ impl Engine {
         superstow_db::ping(&self.db).await
     }
 
-    /// Permanently purge notes and declared folders trashed before `cutoff`
-    /// (an ISO 8601 timestamp), across all accounts, in one transaction.
-    /// Cascades drop the purged notes' snapshots and ops.
+    /// Permanently purge notes trashed before `cutoff` (an ISO 8601
+    /// timestamp), across all accounts. Cascades drop the purged notes'
+    /// snapshots and ops.
     ///
     /// The caller owns the retention policy and decides when to run this.
     pub async fn sweep_trash(&self, cutoff: &str) -> EngineResult<SweepResult> {

@@ -173,15 +173,32 @@ pub async fn pending_migrations(pool: &DbPool) -> Result<Vec<PendingMigration>, 
 /// For tests that need a database one migration behind this build.
 #[cfg(any(test, feature = "test-support"))]
 pub async fn run_migrations_but_latest(pool: &DbPool) -> Result<PendingMigration, DbError> {
+    let latest = up_migrations().next_back().expect("at least one migration");
+    run_migrations_through(pool, latest.version - 1).await?;
+    Ok(latest.into())
+}
+
+/// Apply the migrations up to and including `version` that `pool` has not
+/// applied yet, leaving the database as a build that ended there would. For
+/// tests that fill a database at an older schema and then migrate it.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn run_migrations_through(pool: &DbPool, version: i64) -> Result<(), DbError> {
+    use std::collections::HashSet;
+
     use sqlx::migrate::Migrate;
 
-    let latest = up_migrations().next_back().expect("at least one migration");
     let mut conn = pool.acquire().await?;
     conn.ensure_migrations_table().await?;
-    for m in up_migrations().filter(|m| m.version < latest.version) {
+    let applied: HashSet<i64> = conn
+        .list_applied_migrations()
+        .await?
+        .into_iter()
+        .map(|m| m.version)
+        .collect();
+    for m in up_migrations().filter(|m| m.version <= version && !applied.contains(&m.version)) {
         conn.apply(m).await?;
     }
-    Ok(latest.into())
+    Ok(())
 }
 
 /// Create an in-memory pool with migrations applied. Intended for tests
@@ -519,6 +536,10 @@ mod migration_immutability {
             (
                 "045_push_subscriptions.sql",
                 "e6be67578d34a596f9eaf03a7f7b711ffa224c7092d5dd5a2259655983de491f",
+            ),
+            (
+                "046_drop_schema_from_before_sealing.sql",
+                "8a1d66569f84b8b73ef8ab248152495944f40f01909600d791a8fec17d845579",
             ),
         ])
     }

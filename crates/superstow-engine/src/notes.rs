@@ -85,9 +85,6 @@ impl Engine {
         let note_row = NoteRow {
             note_id: note_id.clone(),
             account_id: account_id.to_string(),
-            path: None,
-            frontmatter: "{}".to_string(),
-            structure: None,
             created_at: now.clone(),
             updated_at: now.clone(),
             deleted_at: None,

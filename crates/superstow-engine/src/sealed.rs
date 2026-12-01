@@ -10,9 +10,9 @@
 use serde::Deserialize;
 use serde_json::json;
 use superstow_db::{
-    folder_settings::Access,
     sealed::{self, DocName, NoteChange, SealedNoteRow, VaultDocRow},
     snapshots::{self, SnapshotRow},
+    types::Access,
 };
 
 use crate::events::EventBatch;

@@ -112,12 +112,10 @@ impl ProposalStatusFilter {
 /// shape. It exists because the queue read is genuinely composite — resolving
 /// targets per-proposal would be an N+1.
 ///
-/// **What the adapter still owns**, since none of it is represented here:
-/// merging the stored `proposal.hints_json` into its hint list; carrying
-/// `target.path` into a stale-read hint; the hint ORDER (the stale hint is
-/// appended *after* the stored ones); and the hints-field shape (the HTTP wire
-/// emits `Some(vec)` for pending — even when empty — and `None` for resolved,
-/// so emitting `Some` unconditionally would flip `null` to `[]`).
+/// **What the adapter still owns**, since it is not represented here: the
+/// hints-field shape (the HTTP wire emits `Some(vec)` for pending — even when
+/// empty — and `None` for resolved, so emitting `Some` unconditionally would
+/// flip `null` to `[]`).
 #[derive(Debug, Clone)]
 pub struct ProposalWithTarget {
     pub proposal: ProposalRow,
@@ -161,18 +159,16 @@ impl ProposalWithTarget {
     pub fn stale_read_hint(&self) -> Option<StaleReadHint> {
         self.stale_target().map(|note| StaleReadHint {
             note_id: note.note_id.clone(),
-            note_path: note.path.clone().unwrap_or_default(),
         })
     }
 }
 
-/// The payload of a stale-read hint: the note the agent read, and where it
-/// lives. The verdict itself (`stale_read`) is the engine's; this carries
-/// only what a projection needs to say it.
+/// The payload of a stale-read hint: the note the agent read. Where it lives
+/// is sealed, so the server cannot say. The verdict itself (`stale_read`) is
+/// the engine's; this carries only what a projection needs to say it.
 #[derive(Debug, Clone)]
 pub struct StaleReadHint {
     pub note_id: String,
-    pub note_path: String,
 }
 
 /// Record a `note.updated` for a note whose head a proposal moved, inside the
@@ -830,9 +826,6 @@ mod tests {
             &NoteRow {
                 note_id: note_id.into(),
                 account_id: ACCOUNT.into(),
-                path: Some("captures/x".into()),
-                frontmatter: "{}".into(),
-                structure: None,
                 created_at: EARLY.into(),
                 updated_at: updated_at.into(),
                 deleted_at: None,
@@ -869,7 +862,6 @@ mod tests {
                 proposal_id: id.clone(),
                 account_id: ACCOUNT.into(),
                 target_note_id: target.map(str::to_string),
-                path: None,
                 pairing_id: "pair-q".into(),
                 body_ciphertext: "c".into(),
                 nonce: String::new(),
@@ -878,15 +870,11 @@ mod tests {
                 resolution_reason_ciphertext: None,
                 created_at: created_at.into(),
                 resolved_at: None,
-                hints_json: None,
                 auto_accepted: false,
-                frontmatter_json: None,
                 model: None,
                 prompt_hint: None,
-                summary: None,
                 session_id: None,
                 base_snapshot_id: base_snapshot_id.map(str::to_string),
-                sealed_under: superstow_db::proposals::SEALED_UNDER_CONTENT.into(),
             },
         )
         .await
@@ -1509,9 +1497,6 @@ mod tests {
             &NoteRow {
                 note_id: note_id.into(),
                 account_id: account.into(),
-                path: None,
-                frontmatter: "{}".into(),
-                structure: None,
                 created_at: created_at.into(),
                 updated_at: created_at.into(),
                 deleted_at: None,

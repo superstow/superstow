@@ -44,8 +44,6 @@ pub mod bridges;
 pub mod devices;
 pub mod error;
 pub mod events;
-pub mod folder_settings;
-pub mod folders;
 pub mod history;
 pub mod key_wraps;
 pub mod notes;
