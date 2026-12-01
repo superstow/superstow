@@ -214,11 +214,7 @@ async fn prune_account(
         };
         after_note = last.clone();
 
-        let sql = format!(
-            "SELECT note_id, snapshot_id, created_at, COALESCE(body_of, snapshot_id) AS body \
-             FROM snapshots WHERE note_id IN ({}) ORDER BY note_id, created_at, rowid",
-            placeholders(notes.len())
-        );
+        let sql = snapshot_times_sql(notes.len());
         let mut query = sqlx::query_as::<_, SnapshotTime>(&sql);
         for (note_id,) in &notes {
             query = query.bind(note_id);
@@ -239,6 +235,18 @@ async fn prune_account(
     Ok(removed)
 }
 
+/// The times and body ids of `n` notes' snapshots, each note's oldest first
+/// in head order. Read from `idx_snapshots_note_history` alone: the table row
+/// holds the sealed payload ahead of these columns, so reading them from it
+/// would read every payload too.
+fn snapshot_times_sql(n: usize) -> String {
+    format!(
+        "SELECT note_id, snapshot_id, created_at, COALESCE(body_of, snapshot_id) AS body \
+         FROM snapshots WHERE note_id IN ({}) ORDER BY note_id, created_at, rowid",
+        placeholders(n)
+    )
+}
+
 /// Delete `ids` from `account_id`'s notes, except what must stay, checked in
 /// the same statement as the delete so it holds against writes that landed
 /// after the sweep read the note:
@@ -254,7 +262,23 @@ async fn delete_batch(
     ids: &[&str],
     keep_all_since: &str,
 ) -> Result<u64, DbError> {
-    let sql = format!(
+    let sql = delete_sql(ids.len());
+    let mut query = sqlx::query::<Sqlite>(&sql);
+    for id in ids {
+        query = query.bind(*id);
+    }
+    Ok(query
+        .bind(keep_all_since)
+        .bind(account_id)
+        .bind(account_id)
+        .execute(pool)
+        .await?
+        .rows_affected())
+}
+
+/// The guarded delete of `n` snapshots: see `delete_batch`.
+fn delete_sql(n: usize) -> String {
+    format!(
         concat!(
             "DELETE FROM snapshots WHERE snapshot_id IN ({}) \
                AND created_at < ? \
@@ -283,19 +307,8 @@ async fn delete_batch(
             head_first!("s5"),
             ")))"
         ),
-        placeholders(ids.len())
-    );
-    let mut query = sqlx::query::<Sqlite>(&sql);
-    for id in ids {
-        query = query.bind(*id);
-    }
-    Ok(query
-        .bind(keep_all_since)
-        .bind(account_id)
-        .bind(account_id)
-        .execute(pool)
-        .await?
-        .rows_affected())
+        placeholders(n)
+    )
 }
 
 /// One version of a note: every snapshot with one body id.
@@ -1139,5 +1152,43 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(left(&pool, FREE).await, ["old_head"]);
+    }
+
+    async fn query_plan(pool: &DbPool, sql: &str, binds: usize) -> String {
+        let explain = format!("EXPLAIN QUERY PLAN {sql}");
+        let mut query = sqlx::query_as::<_, (i64, i64, i64, String)>(&explain);
+        for i in 0..binds {
+            query = query.bind(format!("v{i}"));
+        }
+        query
+            .fetch_all(pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(_, _, _, detail)| detail)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The sweep reads every snapshot's time and body id; from the table that
+    /// means reading every sealed payload as well. An index holds them all.
+    #[tokio::test]
+    async fn the_sweep_reads_snapshot_times_from_an_index_alone() {
+        let pool = test_pool().await;
+        let plan = query_plan(&pool, &snapshot_times_sql(3), 3).await;
+        assert!(
+            plan.contains("USING COVERING INDEX idx_snapshots_note_history"),
+            "{plan}"
+        );
+    }
+
+    /// The delete's check for an accept on the note finds it by note, not by
+    /// reading every proposal for each snapshot it deletes.
+    #[tokio::test]
+    async fn the_delete_finds_accepts_by_note() {
+        let pool = test_pool().await;
+        let plan = query_plan(&pool, &delete_sql(2), 2 + 3).await;
+        assert!(plan.contains("idx_proposals_target"), "{plan}");
+        assert!(!plan.contains("SCAN p2"), "{plan}");
     }
 }

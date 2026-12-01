@@ -512,6 +512,10 @@ mod migration_immutability {
                 "043_bridge_client_version.sql",
                 "de828674a13f9b744619a7596f80b292319f5f07ac093ad91b47b327da1faa43",
             ),
+            (
+                "044_history_sweep_indexes.sql",
+                "09045c1dd12c086b5d42d598af96fce5bd1bf615534e12bc7be6f39834b92e61",
+            ),
         ])
     }
 
