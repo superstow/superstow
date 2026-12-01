@@ -5,7 +5,6 @@ import { Portal } from "solid-js/web";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { DocumentScroll } from "@/components/notes/DocumentScroll";
 import { Button } from "@/components/primitives/Button";
-import { Card } from "@/components/primitives/Card";
 import { type SaveState, SaveStatus } from "@/components/primitives/SaveStatus";
 import { apiDetail, isConflict } from "@/lib/api/errors";
 import type { NoteStructure } from "@/lib/api/types";
@@ -23,6 +22,7 @@ import { ApiErrorResponse, type DecryptedSnapshot, transport } from "@/lib/trans
 import { EnvelopeError, type EnvelopeErrorCode } from "@/lib/transport/errors";
 import { DocumentSurface } from "./DocumentSurface";
 import { EditorHeader } from "./EditorHeader";
+import { EditorNotice } from "./EditorNotice";
 import { createToolbarBinding } from "./EditorToolbar";
 import { createLinkSuggest, editorSuggest } from "./LinkSuggest";
 import { editorEmbeds, editorLinks, type NoteLinks } from "./note-links";
@@ -117,6 +117,10 @@ export function NoteEditor(props: Props) {
   /// be newer than the card, so the person chooses again. `sharing`: the note's
   /// sharing changed, and only opening it again can save into it.
   const [cardNote, setCardNote] = createSignal<"unread" | "reloaded" | "sharing" | null>(null);
+  const cardNoteText = () => {
+    const note = cardNote();
+    return note ? CARD_NOTES[note] : null;
+  };
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let unmounted = false;
   /// Set by "Discard mine": closing the editor then must not send the typing.
@@ -647,129 +651,77 @@ export function NoteEditor(props: Props) {
       <DocumentScroll onClick={clickBlankPage}>
         <PaperSheet>
           <Show when={state() === "conflict"}>
-            <Card elevation="flat" tone="danger" padding="sm" class="mb-6">
-              <div class="flex items-start gap-3">
-                <span
-                  aria-hidden="true"
-                  class="i-iconoir-warning-triangle icon-lg text-danger mt-0.5"
-                />
-                <div class="flex flex-col gap-2 min-w-0">
-                  {/* Both options are destructive in opposite directions, so
-                      both say which work they cost. Offering only "Reload"
-                      quietly threw away whatever the user had just typed. */}
-                  <p class="font-sans text-body text-fg">
-                    This note changed somewhere else, in the same place you were editing. Your
-                    version is still here, unsaved.
-                  </p>
-                  <Show when={cardNote()}>
-                    {(note) => <p class="font-sans text-body text-fg">{CARD_NOTES[note()]}</p>}
-                  </Show>
-                  <div class="flex items-center gap-2 self-start">
-                    <Button variant="secondary" size="sm" onClick={discardMine}>
-                      Discard mine, load theirs
+            {/* Both options are destructive in opposite directions, so both
+                say which work they cost. Offering only "Reload" quietly threw
+                away whatever the user had just typed. */}
+            <EditorNotice
+              tone="danger"
+              icon
+              detail={cardNoteText()}
+              actions={
+                <>
+                  <Button variant="secondary" size="sm" onClick={discardMine}>
+                    Discard mine, load theirs
+                  </Button>
+                  <Show when={cardNote() !== "sharing"}>
+                    <Button variant="secondary" size="sm" onClick={() => void keepMine()}>
+                      Keep mine, overwrite theirs
                     </Button>
-                    <Show when={cardNote() !== "sharing"}>
-                      <Button variant="secondary" size="sm" onClick={() => void keepMine()}>
-                        Keep mine, overwrite theirs
-                      </Button>
-                    </Show>
-                  </div>
-                </div>
-              </div>
-            </Card>
+                  </Show>
+                </>
+              }
+            >
+              This note changed somewhere else, in the same place you were editing. Your version is
+              still here, unsaved.
+            </EditorNotice>
           </Show>
 
           <Show when={stalled()}>
-            <Card
-              elevation="flat"
+            <EditorNotice
               tone="warning"
-              padding="sm"
-              class="mb-6"
-              data-testid="editor-stalled"
-            >
-              <div class="flex flex-col gap-2">
-                <p class="font-sans text-body text-fg m-0">
-                  Saving is taking a long time. Your changes stay here while this note is open.
-                  Check your connection, then try again.
-                </p>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  class="self-start"
-                  onClick={() => void retryStalledSave()}
-                >
+              testId="editor-stalled"
+              actions={
+                <Button variant="secondary" size="sm" onClick={() => void retryStalledSave()}>
                   Try again
                 </Button>
-              </div>
-            </Card>
+              }
+            >
+              Saving is taking a long time. Your changes stay here while this note is open. Check
+              your connection, then try again.
+            </EditorNotice>
           </Show>
 
           <Show when={state() === "error" && refusal()}>
             {(why) => (
-              <Card
-                elevation="flat"
-                tone="danger"
-                padding="sm"
-                class="mb-6"
-                data-testid="editor-refused"
-              >
-                <p class="font-sans text-body text-fg m-0">
-                  Your last changes are not saved. {why()} They stay here while this note is open.
-                </p>
-              </Card>
+              <EditorNotice tone="danger" testId="editor-refused">
+                Your last changes are not saved. {why()} They stay here while this note is open.
+              </EditorNotice>
             )}
           </Show>
 
           <Show when={state() === "full"}>
-            <Card
-              elevation="flat"
-              tone="warning"
-              padding="sm"
-              class="mb-6"
-              data-testid="editor-full"
-            >
-              <p class="font-sans text-body text-fg m-0">
-                Your last changes are not saved: {fullMessage()}. They stay here while this note is
-                open.{" "}
-                <A href="/settings#plan" class="text-fg">
-                  See your plan
-                </A>
-              </p>
-            </Card>
+            <EditorNotice tone="warning" testId="editor-full">
+              Your last changes are not saved: {fullMessage()}. They stay here while this note is
+              open.{" "}
+              <A href="/settings#plan" class="text-fg">
+                See your plan
+              </A>
+            </EditorNotice>
           </Show>
 
           <Show when={state() === "gone"}>
-            <Card
-              elevation="flat"
-              tone="danger"
-              padding="sm"
-              class="mb-6"
-              data-testid="editor-gone"
-            >
-              <p class="font-sans text-body text-fg m-0">
-                This note was deleted or moved to the trash, so your last changes can't be saved.
-                They stay here while this note is open: copy anything you want to keep.
-              </p>
-            </Card>
+            <EditorNotice tone="danger" testId="editor-gone">
+              This note was deleted or moved to the trash, so your last changes can't be saved. They
+              stay here while this note is open: copy anything you want to keep.
+            </EditorNotice>
           </Show>
 
           <Show when={keptEdit() !== undefined}>
-            <Card
-              elevation="flat"
+            <EditorNotice
               tone="warning"
-              padding="sm"
-              class="mb-6"
-              data-testid="editor-unsaved-on-leave"
-            >
-              <div class="flex flex-col gap-2">
-                <p class="font-sans text-body text-fg m-0">
-                  Your last edit to this note was not saved before you left it.
-                  <Show when={keptEditIsBehind()}>
-                    {" "}
-                    The note has been saved since, so putting yours back replaces the newer version.
-                  </Show>
-                </p>
-                <div class="flex items-center gap-2 self-start">
+              testId="editor-unsaved-on-leave"
+              actions={
+                <>
                   <Button variant="secondary" size="sm" onClick={putKeptEditBack}>
                     Put it back
                   </Button>
@@ -780,9 +732,15 @@ export function NoteEditor(props: Props) {
                   >
                     Discard it
                   </Button>
-                </div>
-              </div>
-            </Card>
+                </>
+              }
+            >
+              Your last edit to this note was not saved before you left it.
+              <Show when={keptEditIsBehind()}>
+                {" "}
+                The note has been saved since, so putting yours back replaces the newer version.
+              </Show>
+            </EditorNotice>
           </Show>
 
           <Show when={props.meta}>

@@ -9,6 +9,7 @@ import {
   Show,
 } from "solid-js";
 import { Portal } from "solid-js/web";
+import { dismissOnEscape, dismissOnPressOutside } from "@/lib/ui/dismiss";
 
 export type ContextMenuItem = {
   label: string;
@@ -97,11 +98,6 @@ export function ContextMenu(props: Props) {
   }
 
   function onKeyDown(e: KeyboardEvent) {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      close();
-      return;
-    }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       moveFocus(e.key === "ArrowDown" ? 1 : -1);
@@ -120,11 +116,6 @@ export function ContextMenu(props: Props) {
     next?.focus();
     // A menu taller than the window scrolls; keep the focused item visible.
     next?.scrollIntoView?.({ block: "nearest" });
-  }
-
-  function onPointerDownOutside(e: PointerEvent) {
-    if (!containerRef) return;
-    if (e.target instanceof Node && !containerRef.contains(e.target)) close();
   }
 
   // Measure the rendered menu and place it so it fits the window. This runs
@@ -150,7 +141,8 @@ export function ContextMenu(props: Props) {
 
   onMount(() => {
     document.addEventListener("keydown", onKeyDown);
-    document.addEventListener("pointerdown", onPointerDownOutside, true);
+    dismissOnEscape(close);
+    dismissOnPressOutside(() => [containerRef], close);
     window.addEventListener("resize", place);
     // Defer focus to the next microtask so the menu has mounted.
     queueMicrotask(() => {
@@ -161,7 +153,6 @@ export function ContextMenu(props: Props) {
 
   onCleanup(() => {
     document.removeEventListener("keydown", onKeyDown);
-    document.removeEventListener("pointerdown", onPointerDownOutside, true);
     window.removeEventListener("resize", place);
   });
 

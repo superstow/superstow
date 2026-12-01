@@ -29,8 +29,8 @@ export function WorksWith() {
             title: "Chat apps",
             // How it works, not a step to take now, until the bridge is on npm.
             body: BRIDGE_PUBLISHED
-              ? `${namesIn("chat")}. You paste a short setup into its settings for now; a one-click Claude Desktop extension is in progress.`
-              : `${namesIn("chat")}. A short setup in the app's settings starts the bridge; a one-click Claude Desktop extension is in progress.`,
+              ? `${namesIn("chat")}. You paste a short setup into its settings for now; a one-click Claude Desktop extension is planned.`
+              : `${namesIn("chat")}. A short setup in the app's settings starts the bridge; a one-click Claude Desktop extension is planned.`,
           },
           {
             title: "Coding agents",

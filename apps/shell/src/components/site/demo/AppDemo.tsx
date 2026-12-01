@@ -23,7 +23,12 @@ import { NoteOriginView } from "@/components/notes/NoteOriginView";
 import { NOTE_META_LINE, NOTE_TITLE_TYPE } from "@/components/notes/note-typography";
 import { PaperSheet } from "@/components/notes/PaperSheet";
 import { ProposalPanelView } from "@/components/notes/ProposalPanelView";
-import { ToolButtonFace, ToolbarSep, toolbarButton } from "@/components/notes/ToolbarParts";
+import {
+  TOOLBAR_GROUPS,
+  ToolButtonFace,
+  ToolbarSep,
+  toolbarButton,
+} from "@/components/notes/ToolbarParts";
 import { AccessIcon, AccessLabel } from "@/components/primitives/AccessIcon";
 import { BrandLockup } from "@/components/primitives/BrandLockup";
 import { ContextMenu } from "@/components/primitives/ContextMenu";
@@ -70,22 +75,9 @@ function demoOrigin(note: DemoNote): NoteOrigin {
     : { kind: "superstow" };
 }
 
-/** The still toolbar: the first groups of the real one, for the look. */
-const TOOLBAR: ReadonlyArray<ReadonlyArray<{ readonly icon?: string; readonly glyph?: string }>> = [
-  [
-    { icon: "i-iconoir-bold" },
-    { icon: "i-iconoir-italic" },
-    { icon: "i-iconoir-code" },
-    { icon: "i-iconoir-link" },
-  ],
-  [{ glyph: "H1" }, { glyph: "H2" }, { glyph: "H3" }],
-  [
-    { icon: "i-iconoir-list" },
-    { icon: "i-iconoir-numbered-list-left" },
-    { icon: "i-iconoir-check-circle" },
-    { icon: "i-iconoir-quote" },
-  ],
-];
+/** The still toolbar, for the look: the real one's first three groups, up to
+ *  four tools of each, so it stays short on a narrow screen. */
+const TOOLBAR = TOOLBAR_GROUPS.slice(0, 3).map((group) => group.slice(0, 4));
 
 type AccessMenu = {
   readonly x: number;
@@ -454,7 +446,11 @@ function DemoNotePage(props: { readonly note: DemoNote; readonly vault: DemoVaul
                   <For each={group}>
                     {(tool) => (
                       <span class={toolbarButton()}>
-                        <ToolButtonFace icon={tool.icon} glyph={tool.glyph} />
+                        <ToolButtonFace
+                          icon={tool.icon}
+                          glyph={tool.glyph}
+                          glyphSize={tool.glyphSize}
+                        />
                       </span>
                     )}
                   </For>

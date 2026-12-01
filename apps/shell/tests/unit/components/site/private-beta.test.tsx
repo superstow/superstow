@@ -208,7 +208,7 @@ describe("once the source is public", () => {
 });
 
 describe("while the bridge is not on npm", () => {
-  it("the landing shows no setup to paste, and says invited users get it by email", async () => {
+  it("the landing shows no setup to paste, and says invited users get it with their invite", async () => {
     await renderSite("Landing");
     expect(screen.queryByText(/claude mcp add superstow/)).toBeNull();
     expect(screen.queryByTestId("connect-agent-snippet")).toBeNull();
@@ -217,7 +217,8 @@ describe("while the bridge is not on npm", () => {
     const agents = screen.getByRole("region", { name: "Connect the app you already use." });
     const steps = within(agents).getAllByRole("list")[0] as HTMLElement;
     expect(steps).not.toHaveTextContent(/\bpaste\b/i);
-    expect(steps).toHaveTextContent(/Invited users get setup details by email/);
+    expect(steps).toHaveTextContent(/Invited users get setup details with their invite\./);
+    expect(steps).not.toHaveTextContent(/email/i);
     // Nor does the list of apps that work today.
     const works = within(agents).getByTestId("works-with");
     expect(works).not.toHaveTextContent(/\bpaste\b/i);
@@ -233,6 +234,9 @@ describe("while the bridge is not on npm", () => {
     await renderSite("Landing");
     expect(screen.getAllByText(/claude mcp add superstow/).length).toBeGreaterThan(0);
     expect(screen.getByTestId("connect-agent-snippet")).toBeInTheDocument();
-    expect(screen.getByTestId("works-with")).toHaveTextContent(/One line in a terminal/);
+    const works = screen.getByTestId("works-with");
+    expect(works).toHaveTextContent(/One line in a terminal/);
+    expect(works).toHaveTextContent(/one-click Claude Desktop extension is planned\./);
+    expect(works).not.toHaveTextContent(/in progress/);
   });
 });

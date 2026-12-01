@@ -79,7 +79,8 @@ describe("public pages", () => {
     const works = screen.getByTestId("works-with");
     expect(works).toHaveTextContent(/Chat apps\s*Claude Desktop\./);
     expect(works).toHaveTextContent(/Claude Code, Codex, Grok Build, OpenCode, and Cursor\./);
-    expect(works).toHaveTextContent(/one-click Claude Desktop extension is in progress/);
+    expect(works).toHaveTextContent(/one-click Claude Desktop extension is planned\./);
+    expect(works).not.toHaveTextContent(/in progress/);
     expect(within(works).getByRole("link", { name: "why not" })).toHaveAttribute(
       "href",
       "/security#web-browser",
@@ -136,6 +137,13 @@ describe("public pages", () => {
     ).toBeInTheDocument();
     renderPage(Privacy);
     expect(screen.getByText(/they stay for 90 days after paid time ends/)).toBeInTheDocument();
+  });
+
+  it("privacy says the device cookie lasts 400 days from the browser's last sign-in", () => {
+    renderPage(Privacy);
+    expect(
+      screen.getByText(/kept for up to 400 days after that browser last\s+signed in/),
+    ).toBeInTheDocument();
   });
 
   it("about says it is one person and their agents, and what that means", () => {

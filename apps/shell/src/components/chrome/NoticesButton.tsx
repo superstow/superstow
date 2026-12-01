@@ -1,9 +1,10 @@
 import { A } from "@solidjs/router";
-import { createSignal, createUniqueId, For, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js";
 import { iconButton } from "@/components/primitives/icon-button";
 import { relativeTime } from "@/lib/format/datetime";
 import { type Notice, noticeHref, noticeText } from "@/lib/notices/notices";
 import { noticesEnabled, useNotices } from "@/lib/notices/store";
+import { dismissOnEscape, dismissOnPressOutside } from "@/lib/ui/dismiss";
 
 /** A quiet square icon button in the bar. */
 const BAR_BUTTON = iconButton({ size: "sm", tone: "quiet" });
@@ -50,19 +51,13 @@ function Notices() {
   }
 
   // Closes on a press outside it or on Escape, as a menu does.
-  const onPointerDown = (event: PointerEvent) => {
-    if (open() && root && !root.contains(event.target as Node)) close(false);
-  };
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (open() && event.key === "Escape") close(true);
-  };
-  onMount(() => {
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    onCleanup(() => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    });
+  createEffect(() => {
+    if (!open()) return;
+    dismissOnPressOutside(
+      () => [root],
+      () => close(false),
+    );
+    dismissOnEscape(() => close(true));
   });
 
   return (
