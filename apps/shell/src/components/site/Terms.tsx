@@ -3,7 +3,7 @@ import { SITE } from "@/lib/site/config";
 import { SOURCE_PUBLIC } from "@/lib/site/source";
 import { Prose, Section } from "./Section";
 
-export const TERMS_UPDATED = "28 November 2026";
+export const TERMS_UPDATED = "1 December 2026";
 
 export function Terms() {
   return (
