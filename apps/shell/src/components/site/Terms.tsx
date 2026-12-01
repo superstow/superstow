@@ -56,9 +56,9 @@ export function Terms() {
           </li>
           <li>
             When paid time ends, the account goes back to the free plan and its limits. Your notes
-            stay, and their earlier versions are kept as on the paid plan for 30 days; after that,
-            as on the free plan, earlier versions of a note older than 7 days are removed. Each
-            note's latest version is kept.
+            stay. For 30 days the paid plan's rule for earlier versions still applies (up to 90 days
+            back); after that, as on the free plan, earlier versions of a note older than 7 days are
+            removed. Each note's latest version is kept.
           </li>
         </ul>
 

@@ -9,13 +9,18 @@ import type { Component } from "solid-js";
 import { describe, expect, it } from "vitest";
 import { About } from "@/components/site/About";
 import { Landing } from "@/components/site/Landing";
-import { Pricing } from "@/components/site/Pricing";
+import { computersCell, Pricing } from "@/components/site/Pricing";
 import { Privacy } from "@/components/site/Privacy";
 import { Security } from "@/components/site/Security";
 import { SiteLayout } from "@/components/site/SiteLayout";
 import { Terms } from "@/components/site/Terms";
 import { DURATIONS } from "@/lib/billing/plans";
 import { renderRouted } from "../../../support/router";
+
+/** `text` as a pattern, matching however the page wraps its lines. */
+function words(text: string): RegExp {
+  return new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/ /g, "\\s+"));
+}
 
 function renderPage(Page: Component) {
   return renderRouted(
@@ -71,6 +76,7 @@ describe("public pages", () => {
       .closest("tr");
     const [free, paid] = within(bridges as HTMLElement).getAllByRole("cell");
     expect(free).toHaveTextContent(/^1 computer, all its apps$/);
+    expect(computersCell(2)).toBe("2 computers, all their apps");
     expect(paid).toHaveTextContent(/^No limit$/);
     expect(
       screen.getByText(/through one connected bridge, which every app on one computer can use\./),
@@ -147,32 +153,32 @@ describe("public pages", () => {
     expect(paid).toHaveTextContent(/^90 days$/);
     expect(
       screen.getByText(
-        /Your notes stay, and their earlier versions are kept as on the paid plan for 30 days\./,
-      ),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(/older than 7 days are removed; each note's latest version is always kept/),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(
-        /Every version from the last day is kept; older ones are kept one per editing session/,
+        words(
+          "For 30 days after your time runs out, the paid plan's rule for earlier versions still applies (up to 90 days back). After that the free plan's applies: earlier versions of a note older than 7 days are removed, and each note's latest version is always kept. Every version from the last 24 hours is kept; older ones are kept one per editing session",
+        ),
       ),
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        /kept as on the paid plan for 30 days\s+after your time runs out, then the free plan's 7 days apply/,
+        words(
+          "For 30 days after your time runs out, the paid plan's rule for earlier versions still applies (up to 90 days back); then the free plan's 7 days apply.",
+        ),
       ),
     ).toBeInTheDocument();
     renderPage(Terms);
     expect(
       screen.getByText(
-        /their earlier versions are kept as on the paid plan for 30 days; after that, as on the\s+free plan, earlier versions of a note older than 7 days are removed/,
+        words(
+          "For 30 days the paid plan's rule for earlier versions still applies (up to 90 days back); after that, as on the free plan, earlier versions of a note older than 7 days are removed.",
+        ),
       ),
     ).toBeInTheDocument();
     renderPage(Privacy);
     expect(
       screen.getByText(
-        /earlier versions of a note are kept for 7 days; paid time keeps\s+them for 90 days, and that rule lasts 30 days after paid time ends\. Every version from the\s+last day is kept; older ones are kept one per editing session/,
+        words(
+          "earlier versions of a note are kept for 7 days; paid time keeps them for 90 days, and that rule lasts 30 days after paid time ends. Every version from the last 24 hours is kept; older ones are kept one per editing session, and with paid time, after 30 days, one per day. A version that a proposal waiting for your review, or an undo, still needs is kept until that is settled.",
+        ),
       ),
     ).toBeInTheDocument();
   });
