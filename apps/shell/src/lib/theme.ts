@@ -114,7 +114,23 @@ export type UiPrefs = {
    * list in the top bar). Absent means on. Per-device, like the rest.
    */
   notices?: boolean;
+  /**
+   * The account this browser's push subscription was turned on for, so an
+   * unlock of that account can send it to the server again. One browser has
+   * one subscription, so at most one account. Gone at sign-out.
+   */
+  pushAccount?: string;
+  /**
+   * The device's two notification switches as last saved here, sent again
+   * with its subscription after an unlock: the server may have lost them
+   * (this device signed out from elsewhere, its session expired, or a new
+   * server key made a new subscription). Gone at sign-out.
+   */
+  pushSwitches?: PushSwitches;
 };
+
+/** Which agent work notifies this device. */
+export type PushSwitches = { readonly waiting: boolean; readonly landed: boolean };
 
 /** A bookmarked note (by id, so it survives renames) or folder (by path). */
 export type Bookmark =
@@ -277,6 +293,36 @@ export function getNoticesEnabled(): boolean {
 /** Persist whether notices are on. */
 export function applyNoticesEnabled(on: boolean): void {
   setPref("notices", on);
+}
+
+/** The account notifications were turned on for in this browser, if any. */
+export function getPushAccount(): string | null {
+  const stored = readPrefs().pushAccount;
+  return typeof stored === "string" ? stored : null;
+}
+
+/** Remember the account notifications are on for here, or `null` for none. */
+export function applyPushAccount(accountId: string | null): void {
+  const prefs = readPrefs();
+  if (accountId === null) delete prefs.pushAccount;
+  else prefs.pushAccount = accountId;
+  writePrefs(prefs);
+}
+
+/** The device's notification switches as last saved here, if any. */
+export function getPushSwitches(): PushSwitches | null {
+  const stored = readPrefs().pushSwitches;
+  return stored && typeof stored.waiting === "boolean" && typeof stored.landed === "boolean"
+    ? { waiting: stored.waiting, landed: stored.landed }
+    : null;
+}
+
+/** Remember the device's notification switches, or `null` to forget them. */
+export function applyPushSwitches(switches: PushSwitches | null): void {
+  const prefs = readPrefs();
+  if (switches === null) delete prefs.pushSwitches;
+  else prefs.pushSwitches = { waiting: switches.waiting, landed: switches.landed };
+  writePrefs(prefs);
 }
 
 export function applyReduceMotion(r: "system" | "always"): void {

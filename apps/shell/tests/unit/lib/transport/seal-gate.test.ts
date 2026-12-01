@@ -5200,6 +5200,20 @@ describe("the seal gate's rules", () => {
       g.observeListing([listed("n", 1)], g.writeMark());
       return g;
     };
+    /** This device wrote `n` at own/a (private); a listing then names the row with no
+     *  metadata, and the rules then share own/a. */
+    const listedWithoutMeta = () => {
+      let level: "private" | "shared" = "private";
+      const g = createSealGate({
+        getAccountId: () => "A",
+        levelOf: (p) => (p === null ? null : level),
+      });
+      g.wrote("n", 0, "own/a");
+      g.observeListing([{ noteId: "n", sealKey: 0, metaNull: true, path: null }], g.writeMark());
+      level = "shared";
+      g.observeListing([listed("n", 1)], g.writeMark());
+      return g;
+    };
     /** Tab a's place absorbed from tab b, whose copy is older; the place is then shared. */
     const olderTabCopy = () => {
       let level: "private" | "shared" = "private";
@@ -5258,6 +5272,12 @@ describe("the seal gate's rules", () => {
       {
         when: "a listing's place only confirms or takes away the one this device wrote: a body",
         make: replayedPlace,
+        ask: (g) => g.body("n", "accept"),
+        answer: key(0),
+      },
+      {
+        when: "a listing's place only confirms or takes away the one this device wrote: no metadata",
+        make: listedWithoutMeta,
         ask: (g) => g.body("n", "accept"),
         answer: key(0),
       },

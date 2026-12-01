@@ -24,6 +24,9 @@ export type FakeNote = {
   imported?: true;
   /** The agent whose proposal made it, recorded when that proposal was accepted. */
   origin?: import("@/lib/api/types").AgentProvenance;
+  /** While a folder's trash holds it: its level then, and its own rule's level. */
+  trashed_level?: import("@/lib/api/types").Access;
+  trashed_access?: import("@/lib/api/types").Access;
   // Body state.
   body: string;
   snapshot_id: string;
@@ -94,6 +97,25 @@ export type FakePairing = {
   auto_accept_hourly_cap: number;
 };
 
+/** One device's push subscription, as the server keeps it. */
+export type FakePushSubscription = { endpoint: string; waiting: boolean; landed: boolean };
+
+/**
+ * Web Push as the server models it: one subscription per session, an unlock
+ * signs the device in as a new session, and a save that leaves a switch out
+ * keeps the device's choice (see `push_subscriptions::save` on the server).
+ */
+export type FakePush = {
+  /** Whether the server has a VAPID key. */
+  available: boolean;
+  publicKey: string;
+  /** The session this tab is signed in as; each unlock is a new one. */
+  session: number;
+  subscriptions: Map<number, FakePushSubscription>;
+  /** Test notifications asked for. */
+  tests: number;
+};
+
 export type Store = {
   account_id: string | null;
   /** The passphrase the vault opens with. */
@@ -108,7 +130,7 @@ export type Store = {
   } | null;
   notes: Map<string, FakeNote>;
   proposals: Map<string, FakeProposal>;
-  folders: Map<string, { folder_path: string; deleted_at: string | null }>;
+  folders: Map<string, import("@/lib/api/types").Folder>;
   folderSettings: Map<string, FakeFolderSetting>;
   /** Whether agents may propose where no rule covers the path. */
   rootProposals: import("@/lib/api/types").RootProposals;
@@ -126,12 +148,17 @@ export type Store = {
       updatedAt: number;
     }
   >;
+  push: FakePush;
   /** Whose plan rule keeps notes' history, as History says; null where
    *  nothing is removed (a server without plans). */
   historyKept: import("@/lib/transport/types").NoteHistoryPage["kept"];
   /** Monotonic id source, reset on seed so fixtures are stable within a file. */
   nextId: number;
 };
+
+/** A server key a browser can subscribe with. */
+export const FAKE_PUSH_KEY =
+  "BHc7VtLmmPTnzWHGhu4HZw9XiGjziXDsNLQsfSMTuotBLunbUzy9OSdjr1g4oz3rTcyO-JNYgDtPxrs1-oGw310";
 
 export const store: Store = freshStore();
 
@@ -150,6 +177,13 @@ function freshStore(): Store {
     pairings: new Map(),
     sessions: new Map(),
     drafts: new Map(),
+    push: {
+      available: true,
+      publicKey: FAKE_PUSH_KEY,
+      session: 1,
+      subscriptions: new Map(),
+      tests: 0,
+    },
     historyKept: null,
     nextId: 1,
   };

@@ -165,7 +165,7 @@ describe("the device record", () => {
     vi.restoreAllMocks();
   });
 
-  describe("spec 26 case 2 and spec 69 across a reload: a shared key rolled back", () => {
+  describe("a shared key rolled back, across a reload", () => {
     /** Two bridges, one disconnected and the key moved on: then the server goes
      *  back to before that, whole, and the page reloads. */
     async function rolledBack() {
@@ -300,7 +300,7 @@ describe("the device record", () => {
     });
   });
 
-  describe("spec 26 case 3 across a reload: sharing rules replayed", () => {
+  describe("sharing rules replayed, across a reload", () => {
     async function replayed() {
       const t = await page();
       await t.folders.settings.set("work", "shared");
@@ -345,7 +345,7 @@ describe("the device record", () => {
     });
   });
 
-  describe("157: a Disconnect that did not land", () => {
+  describe("a Disconnect that did not land", () => {
     async function notLanded(pinWriteToo = false) {
       const t = await page();
       await t.folders.settings.set("work", "shared");
@@ -450,7 +450,7 @@ describe("the device record", () => {
     });
   });
 
-  describe("75: a rotation owed, after a reload", () => {
+  describe("a rotation owed, after a reload", () => {
     it("a save pays the rotation first: nothing goes under the old key", async () => {
       const t = await page();
       await t.folders.settings.set("work", "shared");
@@ -611,7 +611,7 @@ describe("the device record", () => {
     });
   });
 
-  describe("74: an accept after another device shared the note's folder", () => {
+  describe("an accept after another device shared the note's folder", () => {
     it("lands under the shared key with no re-open", async () => {
       const t = await page();
       const note = await t.notes.createNote({ body: "x", path: "work/a" });
@@ -643,7 +643,7 @@ describe("the device record", () => {
     });
   });
 
-  describe("81: a connected bridge and the server, for a note seen this page", () => {
+  describe("a connected bridge and the server, for a note seen this page", () => {
     /** Metadata sealed under the shared key a connected bridge holds, for a note
      *  this page saw under the content key. The rules do not share it. */
     async function forged(t: Transport) {
@@ -727,7 +727,7 @@ describe("the device record", () => {
       expect(sharedSeals()).toEqual(["patch:1"]);
     });
 
-    it("174: an unsaved edit put back after opening it is not sealed under its key", async () => {
+    it("an unsaved edit put back after opening it is not sealed under its key", async () => {
       const t = await page();
       const note = await forged(t);
       // The text was typed on the head this page read under the content key.
@@ -770,7 +770,7 @@ describe("the device record", () => {
       expect(sharedSeals()).toEqual(["patch:1"]);
     });
 
-    it("174: a head read under the content key and served again under a shared key stays private", async () => {
+    it("a head read under the content key and served again under a shared key stays private", async () => {
       const t = await page();
       const note = await forged(t);
       const typedOn = (await t.notes.readBody(note.note_id, { fresh: true })).snapshotId;
@@ -970,7 +970,7 @@ describe("the device record", () => {
     });
   });
 
-  describe("review round 1", () => {
+  describe("a server that forges, replays, hides or stalls", () => {
     /** The note on key 0, open in the editor; the server and a connected bridge then
      *  list its row and its head under key 1. */
     async function openThenForged(t: Transport) {
@@ -1004,7 +1004,7 @@ describe("the device record", () => {
       return { note, read };
     }
 
-    it("F2: a search warm-up reading the forged head does not end the private mark", async () => {
+    it("a search warm-up reading the forged head does not end the private mark", async () => {
       const t = await page();
       const { note, read } = await openThenForged(t);
       t.notes.prepareSearch();
@@ -1026,7 +1026,7 @@ describe("the device record", () => {
       expect(sharedSeals()).toEqual([]);
     });
 
-    it("F2: a read for anything but opening it, as an export does, does not either", async () => {
+    it("a read of a forged head for anything but opening it, as an export does, does not end the private mark either", async () => {
       const t = await page();
       const { note, read } = await openThenForged(t);
       await t.notes.readBody(note.note_id, { fresh: true });
@@ -1041,7 +1041,7 @@ describe("the device record", () => {
       expect(sharedSeals()).toEqual([]);
     });
 
-    it("F2: the person opening it does, and that is what they then see", async () => {
+    it("the person opening a forged head ends the private mark, and that is what they then see", async () => {
       const t = await page();
       const { note } = await openThenForged(t);
       const read = await t.notes.readBody(note.note_id, { fresh: true, opened: true });
@@ -1054,7 +1054,7 @@ describe("the device record", () => {
       expect(sharedSeals()).toEqual(["patch:1"]);
     });
 
-    it("F2: opening one a warm-up already cached still ends it", async () => {
+    it("opening a forged head a warm-up already cached still ends the private mark", async () => {
       const t = await page();
       const { note } = await openThenForged(t);
       await t.notes.search("forged");
@@ -1068,7 +1068,7 @@ describe("the device record", () => {
       expect(sharedSeals()).toEqual(["patch:1"]);
     });
 
-    it("F2: a rotation moving the forged row does not end the private mark", async () => {
+    it("a rotation moving the forged row does not end the private mark", async () => {
       const t = await page();
       const gone = await approve(t, 0x91, "breq_gone");
       const { note, read } = await openThenForged(t);
@@ -1086,7 +1086,7 @@ describe("the device record", () => {
       expect(sharedSeals()).toEqual([]);
     });
 
-    it("F3: a Disconnect's pin write over a replayed document does not end the refusal", async () => {
+    it("a Disconnect's pin write over a replayed document does not end the refusal", async () => {
       const d1 = await page();
       await d1.folders.settings.set("work", "shared");
       const c = await approve(d1, 0x92, "breq_c");
@@ -1116,7 +1116,7 @@ describe("the device record", () => {
       expect(await d1.bridges.sharingBlocked()).toBe("older_key");
     });
 
-    it("F3: a private folder write over a replayed document does not end the refusal", async () => {
+    it("a private folder write over a replayed document does not end the refusal", async () => {
       const t = await page();
       await t.folders.dirs.create("a");
       const old = { ...(server.docs.get("folders") as { payload: string; version: number }) };
@@ -1128,7 +1128,7 @@ describe("the device record", () => {
       expect(await t.bridges.sharingBlocked()).toBe("older_key");
     });
 
-    it("F4: Re-secure does not raise a private note on its record's old rule", async () => {
+    it("Re-secure does not raise a private note on its record's old rule", async () => {
       const d1 = await page();
       await d1.folders.settings.set("zzz", "shared");
       const oldRules = {
@@ -1151,7 +1151,7 @@ describe("the device record", () => {
       expect(server.notes.get(note.note_id)).toMatchObject({ seal_key: 0, access: "private" });
     });
 
-    describe("F5: Re-secure does not strand", () => {
+    describe("Re-secure does not strand a kept bridge, the rules or the folders", () => {
       async function ready() {
         const t = await page();
         await t.folders.dirs.create("declared");
@@ -1253,7 +1253,7 @@ describe("the device record", () => {
       });
     });
 
-    it("F6: a server cannot spend the version space, and the floor stays until it lands", async () => {
+    it("a server cannot spend the version space, and the floor stays until it lands", async () => {
       const t = await page();
       await t.folders.settings.set("work", "shared");
       const keep = await approve(t, 0xa1, "breq_keep");
@@ -1265,7 +1265,7 @@ describe("the device record", () => {
       expect(server.sharedKeyVersion()).toBe(2);
     });
 
-    it("F6: a failed move past the server's number does not raise this device's floor", async () => {
+    it("a failed move past the server's number does not raise this device's floor", async () => {
       const t = await page();
       await t.folders.settings.set("work", "shared");
       const keep = await approve(t, 0xa2, "breq_keep");
@@ -1285,7 +1285,7 @@ describe("the device record", () => {
       expect(await after.bridges.sharingBlocked()).toBeNull();
     });
 
-    it("F7: Re-secure will not write a document at a number far above its mark", async () => {
+    it("Re-secure will not write a document at a number far above its mark", async () => {
       const t = await page();
       await t.folders.settings.set("work", "shared");
       const keep = await approve(t, 0xa3, "breq_keep");
@@ -1296,7 +1296,7 @@ describe("the device record", () => {
       expect(server.docs.get("folders")?.version).toBe(900000);
     });
 
-    it("F8: a batch answered after another account unlocked marks nothing for that account", async () => {
+    it("a batch answered after another account unlocked marks nothing for that account", async () => {
       let key = new Uint8Array(32).fill(1);
       let account = "ACCOUNT-A";
       const api = createApiClient();
@@ -1335,7 +1335,7 @@ describe("the device record", () => {
       expect(vault.gate.recordedRules().at).toBe(0);
     });
 
-    it("F9: a document that will not open blocks a shared save, and Settings says so", async () => {
+    it("a document that will not open blocks a shared save, and Settings says so", async () => {
       const t = await page();
       await t.folders.settings.set("work", "shared");
       const note = await t.notes.createNote({ body: "x", path: "work/a" });
@@ -1359,7 +1359,7 @@ describe("the device record", () => {
       expect(sharedSeals()).toEqual([]);
     });
 
-    it("F9: a read with a document that will not open does not end a refusal", async () => {
+    it("a read with a document that will not open does not end a refusal", async () => {
       const t = await page();
       await t.folders.settings.set("work", "shared");
       const note = await t.notes.createNote({ body: "x", path: "work/a" });
@@ -1387,7 +1387,7 @@ describe("the device record", () => {
       expect(sharedSeals()).toEqual([]);
     });
 
-    it("F9: a save during Re-secure is still refused while the server is behind", async () => {
+    it("a save during Re-secure is still refused while the server is behind", async () => {
       const t = await page();
       await t.folders.settings.set("work", "shared");
       const note = await t.notes.createNote({ body: "x", path: "work/a" });
@@ -1422,7 +1422,7 @@ describe("the device record", () => {
       expect(String(during)).toMatch(/Re-secure sharing/);
     });
 
-    it("F10: no rotation goes on a record read that has just failed", async () => {
+    it("no rotation goes on a record read that has just failed", async () => {
       for (const failAt of [1, 2, 3, 4, 5, 6]) {
         server = installFakeServer(KDF);
         server.requireExactBridges();
@@ -1459,7 +1459,7 @@ describe("the device record", () => {
       }
     });
 
-    it("F12: a store that hangs is asked once in a while, and a rename does not wait on each", async () => {
+    it("a store that hangs is asked once in a while, and a rename does not wait on each", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       try {
         const hung: Store = createMemoryStore();
@@ -1647,7 +1647,7 @@ describe("the device record", () => {
     });
   });
 
-  describe("review round 2", () => {
+  describe("more replays, lost answers and stalls", () => {
     /** Device 2 disconnects C and its rotation is refused. Device 1 then sees the
      *  document that still names C, one version below its mark, with C listed again. */
     async function replayNamingC() {
@@ -1700,7 +1700,7 @@ describe("the device record", () => {
     }
 
     for (const how of ["misreport", "503", "none"] as const) {
-      it(`1: a pin write over a replay whose answer is ${how} launders nothing`, async () => {
+      it(`a pin write over a replay whose answer is ${how} launders nothing`, async () => {
         const { d1, c, e } = await replayNamingC();
         answerStored(how);
         await d1.bridges.revoke(e.bridge_id).catch(() => undefined);
@@ -1711,7 +1711,7 @@ describe("the device record", () => {
       });
     }
 
-    it("1: the mark for a write over a replay is on the record before the batch goes", async () => {
+    it("the mark for a write over a replay is on the record before the batch goes", async () => {
       const { d1, e } = await replayNamingC();
       const spy = globalThis.fetch as unknown as MockInstance<typeof fetch>;
       const inner = spy.getMockImplementation() as typeof fetch;
@@ -1731,7 +1731,7 @@ describe("the device record", () => {
       expect(answer).toBe("older_key");
     });
 
-    it("3: writes over a replay leave the record's pins, so Re-secure does not offer C", async () => {
+    it("writes over a replay leave the record's pins, so Re-secure does not offer C", async () => {
       const { d1, c, e, f, k } = await replayNamingC();
       await d1.bridges.revoke(e.bridge_id).catch(() => undefined);
       await d1.bridges.revoke(f.bridge_id).catch(() => undefined);
@@ -1744,7 +1744,7 @@ describe("the device record", () => {
       expect(wrapsFor(k.bridge_id)).toEqual([2]);
     });
 
-    it("2: a warm-up does not make a text read under key 0 pass as read under the shared key", async () => {
+    it("a warm-up does not make a text read under key 0 pass as read under the shared key", async () => {
       const t = await page();
       const note = await t.notes.createNote({ body: "private", path: "a/n" });
       await t.notes.list();
@@ -1792,7 +1792,7 @@ describe("the device record", () => {
       expect(sharedSeals()).toEqual([]);
     });
 
-    it("4: a number a bridge sealed the rules for bridges at does not become a mark", async () => {
+    it("a number a bridge sealed the rules for bridges at does not become a mark", async () => {
       const t = await page();
       await t.folders.settings.set("work", "shared");
       await t.bridges.sharingBlocked();
@@ -1818,7 +1818,7 @@ describe("the device record", () => {
       expect(await after.notes.createNote({ body: "n", path: "work/n" })).toBeTruthy();
     });
 
-    it("5: the folders replayed at a number above the mark are written over", async () => {
+    it("the folders replayed at a number above the mark are written over", async () => {
       const t = await page();
       await t.folders.dirs.create("declared");
       await t.folders.settings.set("work", "shared");
@@ -1839,7 +1839,7 @@ describe("the device record", () => {
       ]);
     });
 
-    it("6: a folder move does not leave behind a note it may not write, and says so", async () => {
+    it("a folder move does not leave behind a note it may not write, and says so", async () => {
       const here = await page();
       await here.folders.dirs.create("share");
       await here.folders.settings.set("share", "shared");
@@ -1860,7 +1860,7 @@ describe("the device record", () => {
       expect((await here.notes.list()).find((x) => x.note_id === n.note_id)?.path).toBe("share2/n");
     });
 
-    it("7: one account's hung store does not leave the next account unrefused", async () => {
+    it("one account's hung store does not leave the next account unrefused", async () => {
       const hanging: Store = createMemoryStore();
       const realGet = hanging.get;
       const api = createApiClient();
@@ -1892,7 +1892,7 @@ describe("the device record", () => {
       expect(vault.gate.owner().pendingRevokes().includes("pair_b")).toBe(true);
     }, 15000);
 
-    it("10: while refused, an edit that leaves a shared note where it is does not take it private", async () => {
+    it("while refused, an edit that leaves a shared note where it is does not take it private", async () => {
       const t = await page();
       await t.folders.settings.set("work", "shared");
       await approve(t, 0xb6, "breq_1");
@@ -1906,7 +1906,7 @@ describe("the device record", () => {
       expect(server.notes.get(note.note_id)).toMatchObject({ access: "shared", seal_key: 1 });
     });
 
-    it("11: Re-secure's document writes stop when a pass moves nothing", async () => {
+    it("Re-secure's document writes stop when a pass moves nothing", async () => {
       const t = await page();
       await t.folders.settings.set("work", "shared");
       await t.folders.settings.set("w2", "shared");
@@ -2213,7 +2213,7 @@ describe("the device record", () => {
       expect((await stored())?.revoked.size).toBe(0);
     });
 
-    it("177: a record found gone at a read saves what is open first, as a Forget heard does", async () => {
+    it("a record found gone at a read saves what is open first, as a Forget heard does", async () => {
       const a = await page();
       const b = await page();
       await everythingToForget(a);
@@ -2508,7 +2508,7 @@ describe("the device record", () => {
     });
   });
 
-  describe("a bridge kept on an old key (spec 166)", () => {
+  describe("a bridge kept on an old key", () => {
     /** What a bridge files: sealed under shared key `version`, under an id of its own. */
     async function file(id: string, version: number, pairing: string, text = "from the agent") {
       const key = sharedKeyFor(await contentKey(), version);
@@ -2596,7 +2596,7 @@ describe("the device record", () => {
       expect(seen?.kept_behind).toBeUndefined();
     });
 
-    describe("175: what lands without review", () => {
+    describe("what lands without review", () => {
       /** A note a bridge files without review: sealed under shared key `version`. */
       async function fileNote(id: string, version: number, pairing: string, path: string) {
         const key = sharedKeyFor(await contentKey(), version);

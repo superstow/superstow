@@ -69,6 +69,24 @@ pub async fn insert(
     Ok(())
 }
 
+/// How many of an account's proposals from one pairing wait for review now:
+/// the count a "waiting" notification shows.
+pub async fn count_pending_for_pairing(
+    pool: &DbPool,
+    account_id: &str,
+    pairing_id: &str,
+) -> Result<i64, DbError> {
+    Ok(sqlx::query_scalar(
+        "SELECT COUNT(*) FROM proposals \
+         WHERE account_id = ? AND status = ? AND pairing_id = ?",
+    )
+    .bind(account_id)
+    .bind(ProposalStatus::Pending)
+    .bind(pairing_id)
+    .fetch_one(pool)
+    .await?)
+}
+
 /// Count proposals auto-accepted for a pairing with `resolved_at >= since`.
 /// Feeds the per-pairing auto-accept rate budget: past the cap, further
 /// trusted-folder proposals fall back to the pending queue instead of being

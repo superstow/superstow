@@ -10,6 +10,10 @@
  * Keeping "locked" as its own type lets a caller map it to an "unlock your
  * vault" prompt without mistaking it for a not-found or a decrypt failure.
  */
+
+import { ApiErrorResponse } from "@/lib/api/errors";
+import type { PlanError } from "@/lib/folders/plan";
+
 export class TransportLockedError extends Error {
   constructor(message = "vault is locked") {
     super(message);
@@ -40,3 +44,12 @@ export const keptBehindMessage = (
  * (`ProposalBodyResult.decryptError`, the unreadable-note state).
  */
 export { EnvelopeError, type EnvelopeErrorCode } from "@/lib/crypto/envelope";
+
+/** A planner's refusal as the error envelope the interface already shows, so a
+ *  "folder already exists" reads the same as it did when the server decided it.
+ *  Its words are for the person. */
+export function planErrorResponse(err: PlanError): ApiErrorResponse {
+  const status = err.code === "conflict" ? 409 : err.code === "not_found" ? 404 : 400;
+  const code = err.code === "invalid" ? "invalid_input" : err.code;
+  return new ApiErrorResponse(status, { code, message: err.message }, true);
+}

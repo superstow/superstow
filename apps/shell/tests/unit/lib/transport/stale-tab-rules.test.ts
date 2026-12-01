@@ -20,9 +20,10 @@
 
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createMemoryKv } from "@/lib/transport/idb-kv";
 import type { Transport } from "@/lib/transport/types";
 import { type FakeServer, installFakeServer } from "./fake-server";
-import { TEST_KDF as KDF, memoryDeviceBackend, unlockedHttpTransport } from "./harness";
+import { TEST_KDF as KDF, unlockedHttpTransport } from "./harness";
 
 describe("a save in a tab whose rules are older than the record", () => {
   let server: FakeServer;
@@ -31,7 +32,7 @@ describe("a save in a tab whose rules are older than the record", () => {
   const record = new Map<string, string>();
 
   const tab = (): Promise<Transport> =>
-    unlockedHttpTransport({ deviceBackend: memoryDeviceBackend(record) });
+    unlockedHttpTransport({ deviceBackend: createMemoryKv(record) });
 
   beforeEach(async () => {
     record.clear();

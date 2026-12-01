@@ -18,15 +18,10 @@ import {
   sharedKeyFor,
 } from "@/lib/crypto";
 import { decodeRulesDoc, encodeRules, VaultDocError } from "@/lib/folders/vault-docs";
+import { createMemoryKv } from "@/lib/transport/idb-kv";
 import type { Transport } from "@/lib/transport/types";
 import { type FakeServer, installFakeServer } from "./fake-server";
-import {
-  approveBridge,
-  contentKey,
-  TEST_KDF as KDF,
-  memoryDeviceBackend,
-  unlockedHttpTransport,
-} from "./harness";
+import { approveBridge, contentKey, TEST_KDF as KDF, unlockedHttpTransport } from "./harness";
 
 const PAIRING = "pair_1";
 
@@ -59,7 +54,7 @@ describe("root proposals in the web transport", () => {
 
   /** A tab of this browser: every tab shares one device record. */
   async function tab(): Promise<Transport> {
-    const t = await unlockedHttpTransport({ deviceBackend: memoryDeviceBackend(record) });
+    const t = await unlockedHttpTransport({ deviceBackend: createMemoryKv(record) });
     open.push(t);
     return t;
   }

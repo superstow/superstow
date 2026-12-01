@@ -10,6 +10,7 @@ import {
   type Transaction,
 } from "prosemirror-state";
 import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
+import { NOT_IN_TYPED_LINK } from "./link-syntax";
 import { schema } from "./schema";
 
 /**
@@ -55,11 +56,11 @@ const key = new PluginKey<LinkState>("wikilinks");
 
 /** Text that is one link, as typed or as unwrapped for editing. Not after an
  *  `!` (an embed) or a `\` (escaped). */
-const LINK_TEXT = /(?<![!\\])\[\[([^[\]\n]+)\]\]/g;
+const LINK_TEXT = new RegExp(String.raw`(?<![!\\])\[\[([^${NOT_IN_TYPED_LINK}]+)\]\]`, "g");
 
 /** `[[Name]]` typed becomes a link. */
 export const wikilinkRule = new InputRule(
-  /(?<![!\\])\[\[([^[\]\n]+)\]\]$/,
+  new RegExp(`${LINK_TEXT.source}$`),
   (state, match, start, end) => {
     const inner = match[1];
     if (!inner?.trim()) return null;

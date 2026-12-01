@@ -29,6 +29,8 @@ import type {
   KdfParams,
   NoteMetadata,
   Proposal,
+  PushStatus,
+  PushSubscriptionRequest,
   RootProposals,
   RuleKind,
   Session,
@@ -241,6 +243,13 @@ export interface NotesGateway {
    * and the notes are not listed again for it.
    */
   textsForLinks(noteIds: ReadonlyArray<string>): Promise<NoteTexts>;
+  /**
+   * The text of these notes as it is now, for an export: the notes are listed
+   * again first, then every body not already read at its current head is
+   * fetched, a hundred to a request. A note that is a placeholder or will not
+   * open is left out of `bodies`.
+   */
+  readBodies(noteIds: ReadonlyArray<string>): Promise<NoteTexts>;
   createNote(input: CreateNoteInput): Promise<NoteMetadata>;
   /** Write `body` as the new head. Refuses, as a conflict, a base that is no
    *  longer the head. */
@@ -483,6 +492,16 @@ export interface BillingGateway {
   checkout(months: number): Promise<string>;
 }
 
+/** Web Push for this device's session: whether the server can send, and
+ *  this device's subscription and switches. */
+export interface PushGateway {
+  status(): Promise<PushStatus>;
+  save(body: PushSubscriptionRequest): Promise<PushStatus>;
+  remove(): Promise<void>;
+  /** Ask the server to send this device the test notification. */
+  test(): Promise<void>;
+}
+
 /** Account sign-up and sign-in. */
 export interface AuthGateway {
   signup(body: AuthSignupRequest): Promise<AuthSignupResponse>;
@@ -502,6 +521,7 @@ export interface Transport {
   readonly sessions: SessionsGateway;
   readonly bridges: BridgesGateway;
   readonly billing: BillingGateway;
+  readonly push: PushGateway;
   readonly account: AccountGateway;
   readonly auth: AuthGateway;
 
