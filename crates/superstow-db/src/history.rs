@@ -450,10 +450,12 @@ fn version_kept(
         // The last of its session: the next version came a full gap later.
         next - at >= rule.session_gap
     } else if age <= rule.thinning.per_day {
-        // The last of its UTC day. Days are not built from the sessions that
-        // survived the band before: every version counts, so a session that
-        // ran past midnight leaves both its 23:59 version (the last of that
-        // day) and its last version (on the next day).
+        // The last of its UTC day, among the versions still here. With the
+        // daily sweep, a version spends days 1 to 30 in the session band
+        // first, so this runs on what the session pass left: a session that
+        // ran past midnight is down to its last version, on the later day,
+        // and its 23:59 version is already gone. Only a sweep over older data
+        // that was never thinned keeps both sides of midnight.
         utc_date(next) != utc_date(at)
     } else {
         false
@@ -709,24 +711,26 @@ pub(crate) mod tests {
         );
     }
 
-    /// A session that runs past midnight, from 30 to 90 days back: each UTC
-    /// day keeps its own last version, so both sides of midnight stay.
+    /// A session that runs past midnight, swept daily as the server does: in
+    /// its first 30 days it is thinned to its last version, so by the time it
+    /// reaches the per-day band only that one is left, on the second day.
     #[tokio::test]
-    async fn a_session_past_midnight_keeps_the_last_version_of_each_day() {
+    async fn a_session_past_midnight_keeps_only_its_last_version() {
         let pool = both_plans().await;
         for (id, at) in [
             ("before_midnight", "2026-10-21T23:55:00Z"),
-            ("last_of_day40", "2026-10-21T23:59:00Z"),
-            ("last_of_day39", "2026-10-22T00:01:00Z"),
-            ("head", "2026-12-01T11:00:00Z"),
+            ("last_before_midnight", "2026-10-21T23:59:00Z"),
+            ("session_last", "2026-10-22T00:01:00Z"),
+            ("head", "2026-10-25T11:00:00Z"),
         ] {
             save(&pool, PAID, id, at).await;
         }
-        assert_eq!(run(&pool).await, 1);
-        assert_eq!(
-            left(&pool, PAID).await,
-            ["last_of_day40", "last_of_day39", "head"]
-        );
+        let two_days_on = parse("2026-10-24T12:00:00Z").unwrap();
+        assert_eq!(prune(&pool, &RETENTION, two_days_on).await.unwrap(), 2);
+        assert_eq!(left(&pool, PAID).await, ["session_last", "head"]);
+        // Today, 40 days on, the day band has nothing more to remove.
+        assert_eq!(run(&pool).await, 0);
+        assert_eq!(left(&pool, PAID).await, ["session_last", "head"]);
     }
 
     #[tokio::test]
