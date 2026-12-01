@@ -40,6 +40,17 @@ describe("BridgeNameField", () => {
     expect(field).toHaveValue("desk");
   });
 
+  it("will not take a visible label without the id it points at", () => {
+    // Checked by the type: a label with no id would not be tied to the field.
+    // @ts-expect-error label needs id
+    const props: Parameters<typeof BridgeNameField>[0] = {
+      label: "Name it",
+      value: "",
+      onValue: () => {},
+    };
+    expect(props.label).toBe("Name it");
+  });
+
   it("swaps the hint for what is wrong, quietly unless asked to announce it", () => {
     render(() => (
       <BridgeNameField

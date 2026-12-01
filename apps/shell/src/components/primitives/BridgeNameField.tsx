@@ -2,13 +2,17 @@ import { createUniqueId, type JSX, Show, splitProps } from "solid-js";
 import { BRIDGE_LABEL_MAX, bridgeLabelProblem } from "@/lib/bridges/label";
 import { Input } from "./Input";
 
-type BridgeNameFieldProps = {
+/**
+ * A visible label needs the field's id to point at it; without one, give the
+ * field an aria-label. The id, when given, also names the hint and problem.
+ */
+type BridgeNameFieldLabel =
+  | { readonly label: string; readonly id: string }
+  | { readonly label?: undefined; readonly id?: string };
+
+type BridgeNameFieldProps = BridgeNameFieldLabel & {
   readonly value: string;
   readonly onValue: (value: string) => void;
-  /** The field's id; the hint and problem ids are made from it. Needed with `label`. */
-  readonly id?: string;
-  /** A visible label above the field. Without one, give the field an aria-label. */
-  readonly label?: string;
   /** Under the field while the name is fine. */
   readonly hint?: string;
   /** Announce a problem as it appears (`role="alert"`), for a field with no visible label. */
@@ -16,9 +20,9 @@ type BridgeNameFieldProps = {
   /** On the field's row, after it, e.g. Save and Cancel. */
   readonly beside?: JSX.Element;
 } & Omit<
-  JSX.InputHTMLAttributes<HTMLInputElement>,
-  "value" | "onInput" | "id" | "maxLength" | "autocomplete" | "aria-describedby" | "aria-invalid"
->;
+    JSX.InputHTMLAttributes<HTMLInputElement>,
+    "value" | "onInput" | "id" | "maxLength" | "autocomplete" | "aria-describedby" | "aria-invalid"
+  >;
 
 /**
  * A bridge's name as a field, for approving one or renaming it: capped in
