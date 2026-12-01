@@ -160,15 +160,40 @@ describe("NoteEditor", () => {
     await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
   });
 
-  it("says the note was deleted, rather than a bare failure, on a 404 save", async () => {
-    patchSpy.mockRejectedValue(new ApiErrorResponse(404, { code: "not_found", message: "gone" }));
+  it.each([
+    {
+      why: "the note was deleted",
+      error: new ApiErrorResponse(404, { code: "not_found", message: "gone" }),
+      notice: "editor-gone",
+      status: "Not saved: note deleted",
+      says: undefined,
+    },
+    {
+      why: "there is no room left",
+      error: new ApiErrorResponse(402, { code: "quota_exceeded", message: "Your plan is full" }),
+      notice: "editor-full",
+      status: "Not saved: out of room",
+      says: "Your plan is full",
+    },
+  ])("says so, rather than a bare failure, when a save is refused because $why", async ({
+    error,
+    notice,
+    status,
+    says,
+  }) => {
+    patchSpy.mockRejectedValue(error);
 
-    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />);
+    // The full notice links to the plan, so it needs a router.
+    renderRouted(
+      () => <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />,
+      "/notes/note-test",
+    );
 
     typeInEditor(" world");
     await vi.advanceTimersByTimeAsync(1500);
-    await waitFor(() => expect(screen.getByTestId("editor-gone")).toBeInTheDocument());
-    expect(screen.getByText("Not saved: note deleted")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId(notice)).toBeInTheDocument());
+    if (says) expect(screen.getByTestId(notice)).toHaveTextContent(says);
+    expect(screen.getByText(status)).toBeInTheDocument();
     expect(screen.queryByText("Save failed")).toBeNull();
   });
 
