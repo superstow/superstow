@@ -54,6 +54,12 @@ describe("About, why and what's next", () => {
     expect(why.compareDocumentPosition(means) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByText(/more than 2,000 notes/)).toBeInTheDocument();
     expect(screen.getByText(/Quality over quantity\./)).toBeInTheDocument();
+    expect(
+      screen.getByText(/lands until I've read it, unless I've chosen to trust it\./),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/It's yours to leave\. Export every note whenever you like\./),
+    ).toBeInTheDocument();
   });
 
   it("lists what's next, with the labels in bold", async () => {
@@ -63,7 +69,10 @@ describe("About, why and what's next", () => {
     expect(screen.getByText("serve").tagName).toBe("CODE");
     expect(screen.getByText(/Linux as a first-class target/)).toBeInTheDocument();
     expect(screen.getByText("More file types,").tagName).toBe("STRONG");
-    expect(screen.getByText(/export the whole vault as Markdown at any time/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/never locked in: you can export every note as markdown at any time/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/whole vault|Markdown/)).toBeNull();
     expect(screen.queryByText(/Next up is a one-click/)).toBeNull();
   });
 });

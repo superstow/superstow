@@ -154,7 +154,7 @@ describe("public pages", () => {
     // No name is set in the test build, so none is invented.
     expect(screen.getByText(/built and run by one person\./)).toBeInTheDocument();
     expect(screen.getByText(/one person's pace/)).toBeInTheDocument();
-    expect(screen.getByText(/export every\s+note as markdown/)).toBeInTheDocument();
+    expect(screen.getByText(/You can export every\s+note as markdown/)).toBeInTheDocument();
   });
 
   it("the layout carries the navigation and the footer links a careful reader looks for", () => {

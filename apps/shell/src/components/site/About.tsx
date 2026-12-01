@@ -43,25 +43,25 @@ export function About() {
           what each agent could see, and switching tools meant starting again.
         </p>
         <p>
-          So I did what developers do and built my own: folders of Markdown files that my agents
+          So I did what developers do and built my own: folders of markdown files that my agents
           read and wrote. It worked, until it didn't. Agents wrote whatever they liked, nothing was
           reviewed, and I ended up with more than 2,000 notes I couldn't manage or trust.
         </p>
         <p>
-          You'll hear that Markdown files can't be memory, and that what agents need is a database,
+          You'll hear that markdown files can't be memory, and that what agents need is a database,
           a graph, a bigger engine. At 2,000 unreviewed notes, I'd have agreed. But the files
-          weren't the problem. Nobody was choosing what went in. Superstow keeps Markdown because
+          weren't the problem. Nobody was choosing what went in. Superstow keeps markdown because
           it's the one format both you and every agent can read, and the one you can take anywhere.
           It answers sprawl with review, not a bigger engine.
         </p>
         <p>
           Superstow is what I wanted instead: one memory that every AI tool can share, where I
-          decide what each agent can see, and nothing an agent writes lands until I've read it.
-          Fewer, better notes. Quality over quantity.
+          decide what each agent can see, and nothing an agent writes lands until I've read it,
+          unless I've chosen to trust it. Fewer, better notes. Quality over quantity.
         </p>
         <p>
-          It's end-to-end encrypted, and it's yours to leave. Export the whole vault whenever you
-          like. If Superstow stops being right for you, your notes go with you.
+          It's yours to leave. Export every note whenever you like. If Superstow stops being right
+          for you, your notes go with you.
         </p>
 
         <h2>What that means for you</h2>
@@ -130,8 +130,8 @@ export function About() {
           </li>
         </ul>
         <p>
-          Whatever comes next, your notes are never locked in: you can export the whole vault as
-          Markdown at any time.
+          Whatever comes next, your notes are never locked in: you can export every note as markdown
+          at any time.
         </p>
 
         {/* Null until the source is public (see `SOURCE_PUBLIC`). */}
