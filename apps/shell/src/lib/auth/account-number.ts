@@ -1,7 +1,7 @@
 /**
  * Account-number character set: **Crockford base32** — digits 0-9 and
  * uppercase A-Z excluding I, L, O, U. This is the single source of truth for
- * the alphabet; it MUST match the backend generator (superstow-core
+ * the alphabet; it MUST match the backend generator (superstow-crypto
  * `crockford::ALPHABET`) and the mock generator. A mismatch silently rejects
  * valid account numbers at signup-verify and login — which is exactly what
  * happened when this was RFC 4648 (`[A-Z2-7]`) and dropped 0/1/8/9.

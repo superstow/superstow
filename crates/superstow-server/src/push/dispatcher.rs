@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
-use superstow_core::webpush;
+use superstow_crypto::webpush;
 use superstow_db::push_subscriptions::PushSubscriptionRow;
 use superstow_engine::Engine;
 use tokio::sync::mpsc;

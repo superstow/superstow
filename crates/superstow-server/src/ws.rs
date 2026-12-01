@@ -203,7 +203,7 @@ fn presence_of(text: &str) -> Option<(bool, Option<String>)> {
     let endpoint = v
         .get("endpoint")
         .and_then(Value::as_str)
-        .and_then(|e| superstow_core::webpush::check_endpoint(e).ok())
+        .and_then(|e| superstow_crypto::webpush::check_endpoint(e).ok())
         .map(|url| url.to_string());
     Some((visible, endpoint))
 }

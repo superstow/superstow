@@ -5,7 +5,7 @@
 //! the same shape as everything else here — the engine is ciphertext-shaped, and
 //! the adapter holding the key does the crypto.
 
-use superstow_core::{stored_passphrase_hash, verify_passphrase_hash};
+use superstow_crypto::{stored_passphrase_hash, verify_passphrase_hash};
 use superstow_db::key_wraps::{self, KeyWrapRow, WrapMethod};
 use superstow_db::{accounts, auth_failures, sessions, AccountStatus, DbError};
 use time::OffsetDateTime;
@@ -445,7 +445,7 @@ mod tests {
     /// test reads the same file.
     #[test]
     fn wrap_parity_vectors_open_in_rust() {
-        use superstow_core::{ad_for_key_wrap, decrypt_envelope, encrypt_envelope};
+        use superstow_crypto::{ad_for_key_wrap, decrypt_envelope, encrypt_envelope};
         let v: serde_json::Value = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../fixtures/key-wrap-vectors.json"

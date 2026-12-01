@@ -3,9 +3,9 @@
 //!
 //! Every subscription is checked before it is stored: the server will POST
 //! to its endpoint, so it must be a known push service (see
-//! `superstow_core::webpush`).
+//! `superstow_crypto::webpush`).
 
-use superstow_core::webpush;
+use superstow_crypto::webpush;
 use superstow_db::push_subscriptions::{self, NewSubscription, PushSubscriptionRow};
 
 use crate::{now_iso, Engine, EngineError, EngineResult};

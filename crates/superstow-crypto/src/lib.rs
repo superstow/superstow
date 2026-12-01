@@ -10,8 +10,9 @@
 //! `@noble/ciphers`). One implementation everywhere dissolves the
 //! JS-vs-Rust ciphertext-parity risk.
 //!
-//! `superstow-core` re-exports this crate's public surface, so existing
-//! server-side callers are unchanged.
+//! The `webpush` feature adds the `webpush` module: the server's Web Push keys
+//! and payload encryption. It is off by default, so the wasm build does not
+//! carry it.
 
 pub mod ad;
 pub mod envelope;

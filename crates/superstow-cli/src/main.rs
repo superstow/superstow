@@ -61,7 +61,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
 /// Print a new VAPID key pair. The private key is the server's secret: it goes
 /// to standard output only, for the operator to put in the secret store.
 fn cmd_vapid_keygen() {
-    let key = superstow_core::webpush::VapidKey::generate();
+    let key = superstow_crypto::webpush::VapidKey::generate();
     println!("VAPID_PRIVATE_KEY={}", key.private_key());
     println!(
         "# Public key, which GET /api/v1/push reports once the server has the secret: {}",

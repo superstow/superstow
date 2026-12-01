@@ -13,7 +13,7 @@
 //! belonging to another account reads as absent, never as an error.
 
 use serde_json::{json, Value};
-use superstow_core::{new_note_id, new_snapshot_id};
+use superstow_crypto::{new_note_id, new_snapshot_id};
 use superstow_db::{
     history::{self, NoteHistory},
     notes::{self, NoteRow},
