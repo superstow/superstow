@@ -18,7 +18,7 @@ import { AccessIcon, AccessLabel, iconKind } from "@/components/primitives/Acces
 import { ContextMenu, type ContextMenuItem } from "@/components/primitives/ContextMenu";
 import { FolderGroup } from "@/components/primitives/FolderGroup";
 import { NoteRow } from "@/components/primitives/NoteRow";
-import { createToastStack, ToastStack } from "@/components/primitives/Toast";
+import { createToastStack } from "@/components/primitives/Toast";
 import { TreeIndent } from "@/components/primitives/TreeIndent";
 import { errorText } from "@/lib/api/errors";
 import type { Access, FolderSetting, NoteMetadata, RuleKind } from "@/lib/api/types";
@@ -1478,7 +1478,6 @@ export function Sidebar(props: Props) {
 
   return (
     <aside class="w-full h-full flex flex-col" aria-label="Note explorer" data-testid="sidebar">
-      <ToastStack toasts={moveToasts.toasts()} onDismiss={moveToasts.dismiss} />
       {/* ── Vault label, with the create menu (new note, new folder) ── */}
       <div class="flex items-center justify-between pl-4 pr-2 pt-2.5 pb-1.5">
         <span class="eyebrow-label">Vault</span>

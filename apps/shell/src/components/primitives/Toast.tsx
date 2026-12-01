@@ -1,6 +1,5 @@
-import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { Portal } from "solid-js/web";
-import { claimToastRoom } from "@/lib/ui/toast-room";
 
 /**
  * Single toast descriptor. The id is opaque to the renderer — callers
@@ -52,8 +51,9 @@ type Props = {
  * claims the room it covers, so the page can leave that room free.
  *
  * The container holds zero or more `ToastItem`s; callers control the
- * lifecycle via the toasts prop + onDismiss callback. The hook below
- * (`createToastStack`) is the typical entry point.
+ * lifecycle via the toasts prop + onDismiss callback. The app shows one,
+ * `ToastHost`, against the store every surface pushes to through
+ * `createToastStack` (below).
  */
 export function ToastStack(props: Props) {
   return (
@@ -77,23 +77,31 @@ export function ToastStack(props: Props) {
 /** Space between a toast and whatever the page puts above it. */
 const TOAST_ROOM_GAP_PX = 8;
 
+/** Where the room the stack takes is published, on the root element. */
+const TOAST_ROOM_PROPERTY = "--toast-room";
+
 /**
  * Claim the room the stack takes, from its top edge to the screen's bottom,
  * for as long as it shows, so the page can keep its own controls out from
- * under it (see `lib/ui/toast-room`). Tracks the stack as toasts come and go.
+ * under it. Published as `--toast-room` on the root element and removed, not
+ * zeroed, when the stack goes: every reader falls back to `0px`, and an unset
+ * property leaves the root's inline style as it was. Tracks the stack as
+ * toasts come and go.
  */
 function leaveRoomFor(stack: HTMLElement) {
-  const claim = claimToastRoom();
+  const root = document.documentElement.style;
   const measure = () => {
     const offset = Number.parseFloat(getComputedStyle(stack).bottom) || 0;
-    claim.set(stack.getBoundingClientRect().height + offset + TOAST_ROOM_GAP_PX);
+    const room = stack.getBoundingClientRect().height + offset + TOAST_ROOM_GAP_PX;
+    if (room > 0) root.setProperty(TOAST_ROOM_PROPERTY, `${Math.ceil(room)}px`);
+    else root.removeProperty(TOAST_ROOM_PROPERTY);
   };
   measure();
   const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
   observer?.observe(stack);
   onCleanup(() => {
     observer?.disconnect();
-    claim.release();
+    root.removeProperty(TOAST_ROOM_PROPERTY);
   });
 }
 
@@ -181,9 +189,40 @@ function ToastView(props: ViewProps) {
 }
 
 /**
- * Convenience hook that owns a toast list signal + the push/dismiss
- * helpers. Returns the signal and the helpers; the surface renders
- * `<ToastStack>` against the signal.
+ * Every toast the app shows, in the order they came, each tagged with the
+ * surface that pushed it. Module-level, so it needs no provider and no
+ * resource: one store for the whole app, shown by the one `ToastHost`.
+ *
+ * Two surfaces may push the same id, so the stack shows each toast as `shown`,
+ * a copy whose id is this entry's own key: the stack's dismissals (the X, the
+ * timer, after an action) then take exactly the toast they belong to.
+ */
+type Entry = {
+  readonly surface: symbol;
+  readonly toast: ToastItem;
+  readonly shown: ToastItem;
+};
+
+const [entries, setEntries] = createSignal<ReadonlyArray<Entry>>([]);
+
+/**
+ * The app's one toast stack, at its root. Every surface's toasts show here,
+ * stacked in the order they came.
+ */
+export function ToastHost() {
+  const toasts = createMemo(() => entries().map((e) => e.shown));
+  return (
+    <ToastStack
+      toasts={toasts()}
+      onDismiss={(key) => setEntries((prev) => prev.filter((e) => e.shown.id !== key))}
+    />
+  );
+}
+
+/**
+ * A surface's hold on the app's toasts: what it pushes shows in the app's one
+ * stack, and goes when the surface does (its owner is disposed), so a screen's
+ * toasts do not outlive it. `toasts` and `dismiss` see this surface's only.
  */
 export type ToastStackController = {
   readonly toasts: () => ReadonlyArray<ToastItem>;
@@ -192,23 +231,34 @@ export type ToastStackController = {
 };
 
 export function createToastStack(): ToastStackController {
-  const [toasts, setToasts] = createSignal<ReadonlyArray<ToastItem>>([]);
+  const surface = Symbol("toast-surface");
+  // Read on demand only: no surface renders its own list any more.
+  const toasts = () =>
+    entries()
+      .filter((e) => e.surface === surface)
+      .map((e) => e.toast);
+
+  // Once the surface has gone, what it pushes shows nowhere: an action that
+  // settles after its screen has closed must not toast (or offer its Undo) on
+  // the next one.
+  let gone = false;
 
   function push(input: Omit<ToastItem, "id"> & { id?: string }): string {
     const id = input.id ?? crypto.randomUUID();
-    const next: ToastItem = { ...input, id };
-    setToasts((prev) => [...prev, next]);
+    const toast: ToastItem = { ...input, id };
+    const shown: ToastItem = { ...input, id: crypto.randomUUID() };
+    if (!gone) setEntries((prev) => [...prev, { surface, toast, shown }]);
     return id;
   }
 
-  function dismiss(id: string) {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
-  }
+  onCleanup(() => {
+    gone = true;
+    setEntries((prev) => prev.filter((e) => e.surface !== surface));
+  });
 
-  // Best-effort cleanup if the controller's owner unmounts mid-toast.
-  // Solid signals are inert after disposal but emptying the list lets
-  // any portaled DOM be reaped on the next paint.
-  onCleanup(() => setToasts([]));
+  function dismiss(id: string) {
+    setEntries((prev) => prev.filter((e) => e.surface !== surface || e.toast.id !== id));
+  }
 
   return { toasts, push, dismiss };
 }

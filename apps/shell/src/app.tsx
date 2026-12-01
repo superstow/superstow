@@ -1,7 +1,7 @@
 import { Router } from "@solidjs/router";
 import { FileRoutes } from "@solidjs/start/router";
 import { onCleanup, onMount, Suspense } from "solid-js";
-import { createToastStack, ToastStack } from "@/components/primitives/Toast";
+import { createToastStack, ToastHost } from "@/components/primitives/Toast";
 import { registerServiceWorker } from "@/lib/pwa";
 import { getThemePreference, resolveTheme, watchSystemTheme } from "@/lib/theme";
 import "virtual:uno.css";
@@ -18,6 +18,7 @@ import "./styles/site.css";
 
 export default function App() {
   // App-wide notices that belong to no one screen: a new version waiting.
+  // Shown, with every screen's toasts, by the one stack below.
   const notices = createToastStack();
 
   onMount(() => {
@@ -43,7 +44,7 @@ export default function App() {
       <Router root={(props) => <Suspense>{props.children}</Suspense>}>
         <FileRoutes />
       </Router>
-      <ToastStack toasts={notices.toasts()} onDismiss={notices.dismiss} />
+      <ToastHost />
     </>
   );
 }

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@solidjs/testing-library";
+import { fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { createRoot, createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createToastStack, type ToastItem, ToastStack } from "@/components/primitives/Toast";
@@ -189,22 +189,96 @@ describe("ToastStack room", () => {
     for (const cb of resize) cb();
     expect(room()).toBe("128px");
   });
+});
 
-  it("keeps the room while another stack still shows", () => {
-    stackHeight(60);
-    const [first, setFirst] = createSignal<ToastItem[]>([
-      { id: "a", message: "One", durationMs: Infinity },
+/**
+ * Every surface pushes to one store, shown by one stack at the app's root (the
+ * suite's setup mounts it, as the app does). Two surfaces' toasts used to sit in
+ * separate stacks in the same corner, one drawn over the other.
+ */
+describe("the app's one toast stack", () => {
+  const messages = () => screen.queryAllByTestId("toast").map((t) => t.textContent ?? "");
+
+  /** A surface on its own owner, as a component would hold one. */
+  function surface() {
+    return createRoot((dispose) => ({ ...createToastStack(), dispose }));
+  }
+
+  it("shows every surface's toasts in one stack, in the order they came", () => {
+    const bar = surface();
+    const explorer = surface();
+    bar.push({ message: "First", durationMs: Infinity });
+    explorer.push({ message: "Second", durationMs: Infinity });
+    bar.push({ message: "Third", durationMs: Infinity });
+    expect(screen.getAllByTestId("toast-stack")).toHaveLength(1);
+    expect(messages().map((m) => m.match(/First|Second|Third/)?.[0])).toEqual([
+      "First",
+      "Second",
+      "Third",
     ]);
-    render(() => (
-      <>
-        <ToastStack toasts={first()} onDismiss={() => {}} />
-        <ToastStack
-          toasts={[{ id: "b", message: "Two", durationMs: Infinity }]}
-          onDismiss={() => {}}
-        />
-      </>
-    ));
-    setFirst([]);
-    expect(room()).toBe("68px");
+    bar.dispose();
+    explorer.dispose();
+    expect(screen.queryByTestId("toast-stack")).not.toBeInTheDocument();
+  });
+
+  it("takes a surface's toasts away when the surface goes, and keeps the others", () => {
+    const app = surface();
+    const panel = surface();
+    app.push({ message: "A new version is ready.", durationMs: Infinity });
+    panel.push({ message: "Accepted.", durationMs: Infinity });
+    expect(messages()).toHaveLength(2);
+    panel.dispose();
+    expect(messages()).toHaveLength(1);
+    expect(messages()[0]).toContain("A new version is ready.");
+    expect(app.toasts()).toHaveLength(1);
+    app.dispose();
+  });
+
+  it("removes a toast from its surface when it is dismissed in the stack", () => {
+    const panel = surface();
+    panel.push({ message: "Kept where it is.", durationMs: Infinity });
+    fireEvent.click(screen.getByRole("button", { name: /Dismiss/ }));
+    expect(panel.toasts()).toHaveLength(0);
+    expect(screen.queryByTestId("toast")).not.toBeInTheDocument();
+    panel.dispose();
+  });
+
+  // An action that settles after its screen has gone (an accept the server
+  // answers once the person has left the queue) must not toast on the next
+  // screen: its toast, and its Undo, belonged to the one that went.
+  it("shows nothing a surface pushes after it has gone", () => {
+    const panel = surface();
+    panel.dispose();
+    panel.push({ message: "Accepted.", durationMs: Infinity });
+    expect(screen.queryByTestId("toast")).not.toBeInTheDocument();
+  });
+
+  // The stack's own dismissals (the X, the timer, after an action) take the
+  // one toast they belong to, even where another surface used the same id.
+  it("dismissing one toast in the stack leaves another surface's toast with the same id", () => {
+    const one = surface();
+    const two = surface();
+    one.push({ id: "same", message: "One", durationMs: Infinity });
+    two.push({ id: "same", message: "Two", durationMs: Infinity });
+    const [first] = screen.getAllByTestId("toast");
+    fireEvent.click(within(first as HTMLElement).getByRole("button", { name: /Dismiss/ }));
+    expect(one.toasts()).toHaveLength(0);
+    expect(two.toasts()).toHaveLength(1);
+    expect(messages()).toHaveLength(1);
+    expect(messages()[0]).toContain("Two");
+    one.dispose();
+    two.dispose();
+  });
+
+  it("a surface's dismiss leaves another surface's toast alone", () => {
+    const one = surface();
+    const two = surface();
+    one.push({ id: "same", message: "One", durationMs: Infinity });
+    two.push({ id: "same", message: "Two", durationMs: Infinity });
+    one.dismiss("same");
+    expect(one.toasts()).toHaveLength(0);
+    expect(two.toasts()).toHaveLength(1);
+    one.dispose();
+    two.dispose();
   });
 });
