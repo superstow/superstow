@@ -91,7 +91,7 @@ import {
 } from "@/lib/notes/tree";
 import { pathError } from "@/lib/notes/validate";
 import { realtime } from "@/lib/realtime";
-import { noteHref, useActiveNoteId, WORKSPACE_HOME } from "@/lib/routes";
+import { noteHistoryHref, noteHref, useActiveNoteId, WORKSPACE_HOME } from "@/lib/routes";
 import {
   applyBookmarks,
   applyExpandedFolders,
@@ -1284,6 +1284,11 @@ export function Sidebar(props: Props) {
         label: "Make a copy",
         icon: "i-iconoir-copy",
         onSelect: () => void duplicateNote(target.noteId),
+      },
+      {
+        label: "History",
+        icon: "i-iconoir-clock-rotate-right",
+        onSelect: () => navigate(noteHistoryHref(target.noteId)),
       },
       {
         label: bookmarkKeys().has(`note:${target.noteId}`) ? "Remove bookmark" : "Bookmark",
