@@ -67,9 +67,9 @@ export function Privacy() {
             session and deleted with it: when the device signs out, is signed out from elsewhere or
             its session expires, and when you delete your account. It is also deleted when you turn
             notifications off, when the same browser turns them on under another session or account,
-            when the push service says the address is gone, and after five failed sends in a row.
-            While the app is open, whether it is in front of you is held in memory only, so that
-            device is not sent what it already shows. Lawful basis: the contract.
+            when the push service says the address is gone, and after five attempts in a row to send
+            to it fail. While the app is open, whether it is in front of you is held in memory only,
+            so that device is not sent what it already shows. Lawful basis: the contract.
           </li>
           <li>
             <strong>Server logs</strong> with IP addresses, kept for at most 30 days to keep the
