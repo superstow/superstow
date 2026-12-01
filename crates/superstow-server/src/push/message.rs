@@ -11,6 +11,7 @@
 use std::time::Duration;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use icu_properties::{props::GeneralCategory, CodePointMapData};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -65,8 +66,28 @@ fn plural(n: i64, one: &'static str, many: &'static str) -> &'static str {
     }
 }
 
+/// A bridge's name as a notification shows it. An agent chooses its bridge's
+/// name, so invisible format characters (bidirectional overrides, zero-width
+/// joiners and the like, Unicode category Cf) are dropped and runs of white
+/// space become one space: the name cannot reorder or hide the words around
+/// it. The name is stored and shown elsewhere as given.
+fn shown_name(bridge: &str) -> String {
+    let categories = CodePointMapData::<GeneralCategory>::new();
+    let kept: String = bridge
+        .chars()
+        .filter(|c| categories.get(*c) != GeneralCategory::Format)
+        .collect();
+    let name = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() {
+        UNKNOWN_BRIDGE.to_string()
+    } else {
+        name
+    }
+}
+
 /// The title and body for a burst, as the app words its notices.
 pub fn burst_text(kind: Kind, count: i64, bridge: &str) -> (String, &'static str) {
+    let bridge = shown_name(bridge);
     match kind {
         Kind::Waiting => (
             format!(
@@ -188,13 +209,39 @@ mod tests {
     #[test]
     fn a_title_names_the_bridge_and_counts_in_plain_words() {
         let cases = [
-            (Kind::Waiting, 1, "1 proposal from dev-vps"),
-            (Kind::Waiting, 5, "5 proposals from dev-vps"),
-            (Kind::Landed, 1, "1 change from dev-vps saved"),
-            (Kind::Landed, 3, "3 changes from dev-vps saved"),
+            (Kind::Waiting, 1, "dev-vps", "1 proposal from dev-vps"),
+            (Kind::Waiting, 5, "dev-vps", "5 proposals from dev-vps"),
+            (Kind::Landed, 1, "dev-vps", "1 change from dev-vps saved"),
+            (Kind::Landed, 3, "dev-vps", "3 changes from dev-vps saved"),
+            // An agent names its bridge: invisible formatting cannot reorder
+            // or hide the words around the name.
+            (
+                Kind::Landed,
+                3,
+                "dev\u{202E}spv",
+                "3 changes from devspv saved",
+            ),
+            (
+                Kind::Waiting,
+                1,
+                "dev\u{200B}-\u{2066}vps",
+                "1 proposal from dev-vps",
+            ),
+            (
+                Kind::Waiting,
+                2,
+                " dev \u{3000}  vps ",
+                "2 proposals from dev vps",
+            ),
+            (
+                Kind::Waiting,
+                2,
+                "\u{202E}\u{FEFF}",
+                "2 proposals from a bridge",
+            ),
         ];
-        for (kind, count, title) in cases {
-            assert_eq!(burst_text(kind, count, "dev-vps").0, title);
+        for (kind, count, bridge, title) in cases {
+            assert_eq!(burst_text(kind, count, bridge).0, title, "{bridge:?}");
         }
     }
 
