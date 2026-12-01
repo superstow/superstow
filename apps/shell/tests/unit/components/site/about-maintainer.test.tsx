@@ -43,3 +43,25 @@ describe("About, with the maintainer set at build time", () => {
     expect(screen.queryByRole("link", { name: "Sam Example" })).toBeNull();
   });
 });
+
+describe("About, why and what's next", () => {
+  it("says why Superstow exists, before what that means for you", async () => {
+    await renderAbout();
+    const why = screen.getByRole("heading", { name: "Why I built Superstow" });
+    const means = screen.getByRole("heading", { name: "What that means for you" });
+    expect(why.compareDocumentPosition(means) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText(/more than 2,000 notes/)).toBeInTheDocument();
+    expect(screen.getByText(/Quality over quantity\./)).toBeInTheDocument();
+  });
+
+  it("lists what's next, with the labels in bold", async () => {
+    await renderAbout();
+    expect(screen.getByRole("heading", { name: "What's next" })).toBeInTheDocument();
+    expect(screen.getByText("Always-on access.").tagName).toBe("STRONG");
+    expect(screen.getByText("serve").tagName).toBe("CODE");
+    expect(screen.getByText(/Linux as a first-class target/)).toBeInTheDocument();
+    expect(screen.getByText("More file types,").tagName).toBe("STRONG");
+    expect(screen.getByText(/export the whole vault as Markdown at any time/)).toBeInTheDocument();
+    expect(screen.queryByText(/Next up is a one-click/)).toBeNull();
+  });
+});
