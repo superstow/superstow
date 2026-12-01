@@ -25,6 +25,8 @@ Outputs (under brand/):
                                  filling most of it so it reads at 16/32 px
   favicon-{16,32}.png, apple-touch-icon{,-light}.png, favicon.ico
   safari-pinned-tab.svg          the one-colour brain, no canvas
+  notification-badge.{svg,png}   the one-colour brain in white, no canvas:
+                                 Android's small notification badge
   pwa-icon.svg, pwa-icon-maskable.svg, android-chrome-{192,512}.png,
   maskable-icon-512.png          the brain alone, full bleed (as are the
                                  apple-touch icons): the OS prints the name
@@ -105,6 +107,7 @@ APP_PUBLIC_ICONS = (
     "android-chrome-192.png",
     "android-chrome-512.png",
     "maskable-icon-512.png",
+    "notification-badge.png",
 )
 
 
@@ -309,6 +312,20 @@ def mask_svg(brain: BrainSource) -> str:
     return svg_document(canvas, canvas, brain_svg(brain, cx=canvas / 2, cy=canvas / 2, width=canvas * 0.92))
 
 
+def badge_svg(brain: BrainSource) -> str:
+    """Android's notification badge: the one-colour brain in white on no
+    canvas. The system draws the badge in its own colour from the alpha
+    alone, so only the shape counts.
+    """
+    canvas = 96.0
+    white = BrainSource(
+        width=brain.width,
+        height=brain.height,
+        paths=re.sub(r'fill="[^"]*"', 'fill="#FFFFFF"', brain.paths),
+    )
+    return svg_document(canvas, canvas, brain_svg(white, cx=canvas / 2, cy=canvas / 2, width=canvas * 0.92))
+
+
 def concept_icon_svg(
     font: TTFont,
     *,
@@ -455,6 +472,9 @@ def main() -> int:
     )
 
     (OUT_DIR / "safari-pinned-tab.svg").write_text(mask_svg(load_brain(BRAIN_MONO_SRC)))
+    badge = OUT_DIR / "notification-badge.svg"
+    badge.write_text(badge_svg(load_brain(BRAIN_MONO_SRC)))
+    rasterise(badge, OUT_DIR / "notification-badge.png", w=96, h=96)
 
     rasterise(favicon, OUT_DIR / "favicon-16.png", w=16, h=16)
     rasterise(favicon, OUT_DIR / "favicon-32.png", w=32, h=32)

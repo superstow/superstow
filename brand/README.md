@@ -61,6 +61,7 @@ input.
 | `favicon-light-{16,32}.png`, `apple-touch-icon-light.png` | Light-variant equivalents. |
 | `favicon.ico` | Multi-size legacy bundle (16/32/48) for old browsers and link-unfurlers that probe `/favicon.ico`. |
 | `safari-pinned-tab.svg` | The one-colour brain (no canvas) for Safari's pinned-tab slot. |
+| `notification-badge.{svg,png}` | The one-colour brain in white on no canvas, 96 x 96: the small badge Android shows with a notification, drawn in the system's colour from its alpha. |
 | `pwa-icon.svg`, `android-chrome-{192,512}.png` | Standard PWA icons: the brain alone, full-bleed dark canvas. |
 | `pwa-icon-maskable.svg`, `maskable-icon-512.png` | Adaptive-icon variant — composition shrunk to fit Android's 80%-diameter safe zone, full-bleed canvas, no rounded corners (the launcher applies its own mask). |
 | `site.webmanifest` | PWA manifest. Reference from the HTML head with `<link rel="manifest" href="/brand/site.webmanifest">`. |
