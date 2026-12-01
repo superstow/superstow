@@ -28,6 +28,7 @@ import { AccessIcon, AccessLabel } from "@/components/primitives/AccessIcon";
 import { BrandLockup } from "@/components/primitives/BrandLockup";
 import { ContextMenu } from "@/components/primitives/ContextMenu";
 import { FolderGroup } from "@/components/primitives/FolderGroup";
+import { iconButton } from "@/components/primitives/icon-button";
 import { NoteRow } from "@/components/primitives/NoteRow";
 import { RightPane } from "@/components/primitives/RightPane";
 import type { RuleKind } from "@/lib/api/types";
@@ -39,6 +40,9 @@ import { type TreeNode, treeNodeKey } from "@/lib/notes/tree";
 import { isMenuKey, NARROW_QUERY } from "@/lib/ui/workspace-layout";
 import type { DemoBlock, DemoNote } from "./demo-data";
 import { createDemoVault, type DemoVault } from "./demo-store";
+
+/** A quiet square icon button in the bar. */
+const BAR_BUTTON = iconButton({ size: "sm", tone: "quiet" });
 
 const MB = 1024 * 1024;
 
@@ -304,7 +308,7 @@ function DemoTopBar(props: {
         </span>
         <button
           type="button"
-          class="topbar-ib focus-ring"
+          class={BAR_BUTTON}
           onClick={() => v.toggleExplorer()}
           aria-label={v.explorerOpen() ? "Hide explorer" : "Show explorer"}
           aria-expanded={v.explorerOpen()}
@@ -350,7 +354,7 @@ function DemoTopBar(props: {
         <Show when={v.activeNote()}>
           <button
             type="button"
-            class="topbar-ib focus-ring"
+            class={BAR_BUTTON}
             onClick={() => v.toggleFrontmatter()}
             aria-label={props.frontmatterOpen ? "Hide frontmatter" : "Show frontmatter"}
             aria-expanded={props.frontmatterOpen}

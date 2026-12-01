@@ -1,8 +1,12 @@
 import { A } from "@solidjs/router";
 import { createSignal, createUniqueId, For, onCleanup, onMount, Show } from "solid-js";
+import { iconButton } from "@/components/primitives/icon-button";
 import { relativeTime } from "@/lib/format/datetime";
 import { type Notice, noticeHref, noticeText } from "@/lib/notices/notices";
 import { noticesEnabled, useNotices } from "@/lib/notices/store";
+
+/** A quiet square icon button in the bar. */
+const BAR_BUTTON = iconButton({ size: "sm", tone: "quiet" });
 
 /** Above this, the badge says "9+": it is a nudge, not a tally. */
 const BADGE_MAX = 9;
@@ -66,7 +70,7 @@ function Notices() {
       <button
         ref={button}
         type="button"
-        class="topbar-ib focus-ring"
+        class={BAR_BUTTON}
         onClick={toggle}
         aria-label={label()}
         aria-expanded={open()}

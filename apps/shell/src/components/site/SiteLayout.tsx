@@ -106,7 +106,7 @@ export function SiteLayout(props: { readonly children: JSX.Element }) {
             </div>
             <button
               type="button"
-              class={`md:hidden ${iconButton({ size: "md", active: menuOpen() ? "true" : "false" })}`}
+              class={`md:hidden ${iconButton({ size: "md", active: menuOpen() })}`}
               aria-label={menuOpen() ? "Close menu" : "Open menu"}
               aria-expanded={menuOpen()}
               aria-controls="site-menu"

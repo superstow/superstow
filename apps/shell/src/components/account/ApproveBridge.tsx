@@ -1,5 +1,6 @@
 import { A, useSearchParams } from "@solidjs/router";
 import { createSignal, Match, onMount, Show, Switch } from "solid-js";
+import { BridgeNameField } from "@/components/primitives/BridgeNameField";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { Input } from "@/components/primitives/Input";
@@ -12,7 +13,7 @@ import {
   forgetApprovalSecret,
   parseApprovalCode,
 } from "@/lib/bridge-approval";
-import { BRIDGE_LABEL_MAX, bridgeLabelProblem, cleanBridgeLabel } from "@/lib/bridges/label";
+import { cleanBridgeLabel } from "@/lib/bridges/label";
 import { relativeTime } from "@/lib/format/datetime";
 import { transport } from "@/lib/transport";
 
@@ -56,7 +57,6 @@ export function ApproveBridge() {
   const [stage, setStage] = createSignal<Stage>({ kind: "enter" });
   // What the bridge will be listed as: the label it asked with, until changed.
   const [name, setName] = createSignal("");
-  const nameProblem = () => bridgeLabelProblem(name());
   // Still the code the link supplied, so the person has not typed it.
   const fromLink = () => initial !== "" && plain(code()) === plain(initial);
   // For the request on screen. Never in a stage: a stage's text can reach the page.
@@ -260,43 +260,15 @@ export function ApproveBridge() {
                       it.
                     </p>
                   </Show>
-                  <div class="flex flex-col gap-2">
-                    <label for="bridge-name" class="font-sans text-caption text-fg-tertiary">
-                      Name it
-                    </label>
-                    <Input
-                      value={name()}
-                      onInput={(e) => setName(e.currentTarget.value)}
-                      maxLength={BRIDGE_LABEL_MAX * 2}
-                      autocomplete="off"
-                      invalid={nameProblem() !== null}
-                      aria-invalid={nameProblem() !== null}
-                      aria-describedby={
-                        nameProblem() === null ? "bridge-name-hint" : "bridge-name-problem"
-                      }
-                      disabled={stage().kind === "approving"}
-                      id="bridge-name"
-                      data-testid="bridge-name"
-                    />
-                    <Show
-                      when={nameProblem()}
-                      fallback={
-                        <span id="bridge-name-hint" class="font-sans text-caption text-fg-tertiary">
-                          How it is listed in Settings. You can rename it there later.
-                        </span>
-                      }
-                    >
-                      {(problem) => (
-                        <span
-                          id="bridge-name-problem"
-                          class="font-sans text-caption text-danger"
-                          data-testid="bridge-name-problem"
-                        >
-                          {problem()}
-                        </span>
-                      )}
-                    </Show>
-                  </div>
+                  <BridgeNameField
+                    id="bridge-name"
+                    label="Name it"
+                    hint="How it is listed in Settings. You can rename it there later."
+                    value={name()}
+                    onValue={setName}
+                    disabled={stage().kind === "approving"}
+                    data-testid="bridge-name"
+                  />
                   <p class="font-sans text-caption text-fg-secondary m-0 max-w-prose">
                     Approve only if this code matches the one your bridge shows. It will be able to
                     read the notes and folders you share with agents, and propose changes. Your
