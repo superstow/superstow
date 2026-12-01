@@ -7,8 +7,7 @@
  * that quietly omit them. See `src/lib/site/config.ts` for what each holds.
  */
 
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { loadEnv } from "vite";
 import { SOURCE_PUBLIC } from "../src/lib/site/source";
 
 export const REQUIRED_FOR_PUBLIC_SITE = [
@@ -35,34 +34,15 @@ export function missingSiteSettings(
   return required.filter((name) => !env[name]?.trim());
 }
 
-/** Vite's env files for a production build, lowest priority first. */
-const ENV_FILES = [".env", ".env.local", ".env.production", ".env.production.local"];
-
-/** `KEY=value` lines, ignoring blanks and comments, with surrounding quotes
- *  removed. Enough for the settings above; not a full dotenv parser. */
-export function parseEnvFile(text: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const line of text.split(/\r?\n/)) {
-    const match = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
-    if (!match || line.trimStart().startsWith("#")) continue;
-    const [, key, raw] = match as unknown as [string, string, string];
-    out[key] = raw.replace(/^(["'])(.*)\1$/, "$2");
-  }
-  return out;
-}
-
-/** The settings a production build sees: Vite's env files in `dir`, with the
- *  process environment winning, as it does in Vite. The config loads before
- *  Vite reads those files, so the guard has to read them itself. */
+/** The settings a production build sees: Vite's env files in `dir` for the
+ *  production mode, every key and not only the `VITE_` ones, with the process
+ *  environment winning, as it does in Vite. The config loads before Vite
+ *  reads those files, so the guard asks Vite to read them now. Vite lays
+ *  the real `process.env` over the files whatever `processEnv` is passed;
+ *  `processEnv` is then laid over that. */
 export function productionEnv(
   dir: string,
   processEnv: Readonly<Record<string, string | undefined>>,
 ): Record<string, string | undefined> {
-  const fromFiles = ENV_FILES.map((name) => join(dir, name))
-    .filter((path) => existsSync(path))
-    .reduce<Record<string, string>>(
-      (acc, path) => Object.assign(acc, parseEnvFile(readFileSync(path, "utf8"))),
-      {},
-    );
-  return { ...fromFiles, ...processEnv };
+  return { ...loadEnv("production", dir, ""), ...processEnv };
 }

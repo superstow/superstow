@@ -1,14 +1,5 @@
 import { type JSX, Match, Show, Switch } from "solid-js";
-
-export type SaveState =
-  | "idle"
-  | "dirty"
-  | "saving"
-  | "saved"
-  | "conflict"
-  | "full"
-  | "gone"
-  | "error";
+import type { SaveState } from "@/lib/notes/note-saver";
 
 type Props = {
   state: SaveState;
