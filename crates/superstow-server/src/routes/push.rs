@@ -33,19 +33,16 @@ pub struct SubscriptionKeys {
 }
 
 /// A browser's subscription, as `PushSubscription.toJSON()` gives it, and the
-/// switches. Both switches are on unless said otherwise.
+/// switches. A switch left out keeps the device's choice, or is on for a
+/// device new to the account.
 #[derive(Debug, Deserialize)]
 pub struct SaveSubscription {
     pub endpoint: String,
     pub keys: SubscriptionKeys,
-    #[serde(default = "on")]
-    pub waiting: bool,
-    #[serde(default = "on")]
-    pub landed: bool,
-}
-
-fn on() -> bool {
-    true
+    #[serde(default)]
+    pub waiting: Option<bool>,
+    #[serde(default)]
+    pub landed: Option<bool>,
 }
 
 fn available(state: &AppState) -> ApiResult<&Arc<PushService>> {

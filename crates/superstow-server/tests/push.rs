@@ -410,6 +410,73 @@ async fn an_endpoint_saved_from_another_accounts_session_moves_there() {
     }
 }
 
+/// An unlock signs the device in afresh and its app sends the subscription
+/// again with no switches: the person's choices go with the device to the new
+/// session, and never to another account.
+#[tokio::test]
+async fn a_new_session_of_the_same_device_keeps_its_switches() {
+    let h = Harness::new().await;
+    let mut body = subscription(&h.session);
+    body["landed"] = json!(false);
+    send(
+        &h.app,
+        Method::PUT,
+        "/api/v1/push/subscription",
+        Auth::Session(&h.session),
+        Some(body.clone()),
+    )
+    .await;
+
+    let resend = |body: &Value| {
+        let mut b = body.clone();
+        b.as_object_mut().unwrap().remove("waiting");
+        b.as_object_mut().unwrap().remove("landed");
+        b
+    };
+    let unlocked = sign_in_token(&h.app, &h.account).await;
+    let (code, _) = send(
+        &h.app,
+        Method::PUT,
+        "/api/v1/push/subscription",
+        Auth::Session(&unlocked),
+        Some(resend(&body)),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    let now = status(&h.app, &unlocked).await;
+    assert_eq!(
+        (&now["waiting"], &now["landed"]),
+        (&json!(true), &json!(false))
+    );
+    assert_eq!(status(&h.app, &h.session).await["subscribed"], json!(false));
+
+    // The same session sending it again keeps them too.
+    send(
+        &h.app,
+        Method::PUT,
+        "/api/v1/push/subscription",
+        Auth::Session(&unlocked),
+        Some(resend(&body)),
+    )
+    .await;
+    assert_eq!(status(&h.app, &unlocked).await["landed"], json!(false));
+
+    let stranger = signup_as(&h.app, &"c".repeat(64)).await;
+    send(
+        &h.app,
+        Method::PUT,
+        "/api/v1/push/subscription",
+        Auth::Session(&stranger.session),
+        Some(resend(&body)),
+    )
+    .await;
+    assert_eq!(
+        status(&h.app, &stranger.session).await["landed"],
+        json!(true),
+        "another account starts afresh"
+    );
+}
+
 #[tokio::test]
 async fn an_account_has_notifications_on_twenty_devices_at_most() {
     let h = Harness::new().await;

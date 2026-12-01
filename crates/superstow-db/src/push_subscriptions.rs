@@ -29,16 +29,46 @@ pub struct PushSubscriptionRow {
     pub failures: i64,
 }
 
-/// Save `row` as its session's subscription, replacing the one the session
+/// A subscription being saved. A switch left `None` keeps what the device had.
+#[derive(Debug, Clone)]
+pub struct NewSubscription<'a> {
+    pub session_id: &'a str,
+    pub account_id: &'a str,
+    pub endpoint: &'a str,
+    pub p256dh: &'a str,
+    pub auth: &'a str,
+    pub waiting: Option<bool>,
+    pub landed: Option<bool>,
+    pub created_at: &'a str,
+}
+
+/// Save `new` as its session's subscription, replacing the one the session
 /// had. The endpoint is one browser's, so any other session holding it (the
 /// same browser signed in to another account, or signed in again) gives it
 /// up: one device never gets two accounts' notifications. The send history
 /// (`last_sent_at`, `failures`) starts afresh when the endpoint changes.
-pub async fn save(pool: &DbPool, row: &PushSubscriptionRow) -> Result<(), DbError> {
+///
+/// A switch left out keeps the device's choice: from the row that held this
+/// endpoint, if it was the same account's (an unlock signs the device in
+/// afresh), or else from this session's own row. With neither it is on.
+pub async fn save(pool: &DbPool, new: &NewSubscription<'_>) -> Result<(), DbError> {
     let mut tx = crate::begin(pool).await?;
+    let held: Option<(bool, bool)> = sqlx::query_as(
+        "SELECT notify_waiting, notify_landed FROM push_subscriptions \
+         WHERE account_id = ? AND (endpoint = ? OR session_id = ?) \
+         ORDER BY endpoint = ? DESC LIMIT 1",
+    )
+    .bind(new.account_id)
+    .bind(new.endpoint)
+    .bind(new.session_id)
+    .bind(new.endpoint)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let waiting = new.waiting.or(held.map(|h| h.0)).unwrap_or(true);
+    let landed = new.landed.or(held.map(|h| h.1)).unwrap_or(true);
     sqlx::query("DELETE FROM push_subscriptions WHERE endpoint = ? AND session_id != ?")
-        .bind(&row.endpoint)
-        .bind(&row.session_id)
+        .bind(new.endpoint)
+        .bind(new.session_id)
         .execute(&mut *tx)
         .await?;
     sqlx::query(
@@ -56,14 +86,14 @@ pub async fn save(pool: &DbPool, row: &PushSubscriptionRow) -> Result<(), DbErro
            failures = CASE WHEN endpoint = excluded.endpoint THEN failures ELSE 0 END, \
            endpoint = excluded.endpoint",
     )
-    .bind(&row.session_id)
-    .bind(&row.account_id)
-    .bind(&row.endpoint)
-    .bind(&row.p256dh)
-    .bind(&row.auth)
-    .bind(row.notify_waiting)
-    .bind(row.notify_landed)
-    .bind(&row.created_at)
+    .bind(new.session_id)
+    .bind(new.account_id)
+    .bind(new.endpoint)
+    .bind(new.p256dh)
+    .bind(new.auth)
+    .bind(waiting)
+    .bind(landed)
+    .bind(new.created_at)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -189,21 +219,6 @@ mod tests {
 
     const ACCOUNT: &str = "ACRN-PUSH-A";
 
-    fn subscription(session_id: &str) -> PushSubscriptionRow {
-        PushSubscriptionRow {
-            session_id: session_id.into(),
-            account_id: ACCOUNT.into(),
-            endpoint: format!("https://fcm.googleapis.com/fcm/send/{session_id}"),
-            p256dh: "key".into(),
-            auth: "auth".into(),
-            notify_waiting: true,
-            notify_landed: true,
-            created_at: "2026-12-01T00:00:00Z".into(),
-            last_sent_at: None,
-            failures: 0,
-        }
-    }
-
     async fn subscribed_session(pool: &DbPool, session_id: &str) {
         sessions::insert(
             pool,
@@ -218,7 +233,22 @@ mod tests {
         )
         .await
         .unwrap();
-        save(pool, &subscription(session_id)).await.unwrap();
+        let endpoint = format!("https://fcm.googleapis.com/fcm/send/{session_id}");
+        save(
+            pool,
+            &NewSubscription {
+                session_id,
+                account_id: ACCOUNT,
+                endpoint: &endpoint,
+                p256dh: "key",
+                auth: "auth",
+                waiting: None,
+                landed: None,
+                created_at: "2026-12-01T00:00:00Z",
+            },
+        )
+        .await
+        .unwrap();
     }
 
     /// Every way a device stops being signed in takes its subscription with it.

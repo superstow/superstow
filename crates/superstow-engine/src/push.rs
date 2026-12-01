@@ -6,7 +6,7 @@
 //! `superstow_core::webpush`).
 
 use superstow_core::webpush;
-use superstow_db::push_subscriptions::{self, PushSubscriptionRow};
+use superstow_db::push_subscriptions::{self, NewSubscription, PushSubscriptionRow};
 
 use crate::{now_iso, Engine, EngineError, EngineResult};
 
@@ -23,10 +23,11 @@ pub struct PushSubscriptionInput {
     pub endpoint: String,
     pub p256dh: String,
     pub auth: String,
-    /// Notify when an agent's proposal waits for review.
-    pub waiting: bool,
-    /// Notify when an agent's write lands without review.
-    pub landed: bool,
+    /// Notify when an agent's proposal waits for review; `None` keeps the
+    /// device's choice (see `push_subscriptions::save`).
+    pub waiting: Option<bool>,
+    /// Notify when an agent's write lands without review; `None` as above.
+    pub landed: Option<bool>,
 }
 
 impl Engine {
@@ -61,22 +62,23 @@ impl Engine {
                  turn them off on one first"
             )));
         }
-        let row = PushSubscriptionRow {
-            session_id: session_id.to_string(),
-            account_id: account_id.to_string(),
-            endpoint,
-            p256dh: input.p256dh,
-            auth: input.auth,
-            notify_waiting: input.waiting,
-            notify_landed: input.landed,
-            created_at: now_iso(),
-            last_sent_at: None,
-            failures: 0,
-        };
-        push_subscriptions::save(&self.db, &row).await?;
-        Ok(push_subscriptions::get_for_session(&self.db, session_id)
+        push_subscriptions::save(
+            &self.db,
+            &NewSubscription {
+                session_id,
+                account_id,
+                endpoint: &endpoint,
+                p256dh: &input.p256dh,
+                auth: &input.auth,
+                waiting: input.waiting,
+                landed: input.landed,
+                created_at: &now_iso(),
+            },
+        )
+        .await?;
+        push_subscriptions::get_for_session(&self.db, session_id)
             .await?
-            .unwrap_or(row))
+            .ok_or_else(|| EngineError::not_found("the subscription was not saved"))
     }
 
     /// This session's subscription, if it has one.
