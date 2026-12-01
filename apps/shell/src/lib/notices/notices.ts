@@ -10,6 +10,7 @@
 
 import type { WsEvent } from "@/lib/api/types";
 import { UNKNOWN_BRIDGE, UNKNOWN_BRIDGE_OPENING } from "@/lib/bridges/label";
+import burstMs from "./burst-ms.json";
 
 /** What a notice says happened. */
 export type NoticeKind =
@@ -34,8 +35,10 @@ export interface Notice {
   readonly unread: boolean;
 }
 
-/** Events of one kind from one bridge this close together are one burst. */
-export const BURST_MS = 2 * 60_000;
+/** Events of one kind from one bridge this close together are one burst.
+ *  The server's push notifications group by the same span, read from the
+ *  same file. */
+export const BURST_MS: number = burstMs;
 
 /** The most notices kept: a short list, not a log. */
 export const MAX_NOTICES = 20;

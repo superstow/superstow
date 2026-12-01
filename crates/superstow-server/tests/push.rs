@@ -21,8 +21,7 @@ use superstow_db::{
     DbPool,
 };
 use superstow_server::push::{
-    dispatcher::BURST, sender::BoxFuture, Dispatcher, ManualClock, PushConfig, PushMessage,
-    PushSender, SendOutcome,
+    sender::BoxFuture, Dispatcher, ManualClock, PushConfig, PushMessage, PushSender, SendOutcome,
 };
 use superstow_server::{build_router, AppState};
 
@@ -965,21 +964,6 @@ async fn a_gone_device_is_dropped_and_so_is_one_that_fails_five_times_running() 
     script(&h, &[SendOutcome::Refused(413)]);
     one_burst(&mut h, &bridge, &mut n).await;
     assert!(!subscribed(&h).await, "five failures in a row drop it");
-}
-
-#[test]
-fn bursts_last_as_long_as_the_apps_notices_group_them() {
-    let notices = include_str!("../../../apps/shell/src/lib/notices/notices.ts");
-    let line = notices
-        .lines()
-        .find_map(|l| l.strip_prefix("export const BURST_MS = "))
-        .expect("BURST_MS in the app's notices");
-    let ms: u64 = line
-        .trim_end_matches(';')
-        .split('*')
-        .map(|n| n.trim().replace('_', "").parse::<u64>().unwrap())
-        .product();
-    assert_eq!(Duration::from_millis(ms), BURST);
 }
 
 // ─── the HTTP sender, against a local push service ─────────────────────────

@@ -36,8 +36,32 @@ use super::sender::{PushSender, SendOutcome};
 use super::PushConfig;
 
 /// Events of one kind from one bridge this close together are one burst.
-/// The app's notices group by the same span (`BURST_MS` in the web app).
-pub const BURST: Duration = Duration::from_secs(2 * 60);
+/// The app's notices group by the same span: both read it from this file.
+pub const BURST: Duration = Duration::from_millis(parse_ms(include_str!(
+    "../../../../apps/shell/src/lib/notices/burst-ms.json"
+)));
+
+/// A file holding one whole number of milliseconds, read when the server is
+/// built: anything else in it fails the build.
+const fn parse_ms(text: &str) -> u64 {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    let mut ms: u64 = 0;
+    let mut digits = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'0'..=b'9' => {
+                ms = ms * 10 + (bytes[i] - b'0') as u64;
+                digits += 1;
+            }
+            b' ' | b'\n' | b'\r' | b'\t' => {}
+            _ => panic!("the burst file must hold a whole number of milliseconds"),
+        }
+        i += 1;
+    }
+    assert!(digits > 0, "the burst file is empty");
+    ms
+}
 /// How long after a burst opens its first notification goes.
 pub const FIRST_SEND: Duration = Duration::from_secs(15);
 /// The least time between two notifications of one burst.
