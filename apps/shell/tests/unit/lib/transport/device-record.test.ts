@@ -8,7 +8,6 @@
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { createApiClient } from "@/lib/api/client";
 import type { Proposal } from "@/lib/api/types";
-import { clientIdStore } from "@/lib/client-id";
 import {
   adForLocalPrefs,
   adForNoteMeta,
@@ -23,7 +22,6 @@ import {
 import { PlanError } from "@/lib/folders/plan";
 import { encodeFolders, encodeRules, VaultDocError } from "@/lib/folders/vault-docs";
 import { encodeMeta } from "@/lib/notes/sealed-meta";
-import { createTestSessionStore } from "@/lib/session/store";
 import {
   type DeviceRecord,
   decodeRecord,
@@ -1301,7 +1299,7 @@ describe("the device record", () => {
     it("F8: a batch answered after another account unlocked marks nothing for that account", async () => {
       let key = new Uint8Array(32).fill(1);
       let account = "ACCOUNT-A";
-      const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
+      const api = createApiClient();
       const vault = createSealedVault({
         api,
         getKey: () => key,
@@ -1865,7 +1863,7 @@ describe("the device record", () => {
     it("7: one account's hung store does not leave the next account unrefused", async () => {
       const hanging: Store = createMemoryStore();
       const realGet = hanging.get;
-      const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
+      const api = createApiClient();
       let key = new Uint8Array(32).fill(1);
       let account = "ACCOUNT-A";
       const vault = createSealedVault({
@@ -2257,7 +2255,7 @@ describe("the device record", () => {
       for (const flushes of [false, true]) {
         const onRecordGone = vi.fn();
         const vault = createSealedVault({
-          api: createApiClient({ sessionStore: createTestSessionStore(), clientIdStore }),
+          api: createApiClient(),
           getKey: () => key,
           getAccountId: () => account,
           deviceBackend: store,

@@ -7,9 +7,7 @@
 import type { MockInstance } from "vitest";
 import { createApiClient } from "@/lib/api/client";
 import type { KdfParams } from "@/lib/api/types";
-import { clientIdStore } from "@/lib/client-id";
 import { deriveKek, fingerprintOf, unwrapContentKey } from "@/lib/crypto";
-import { createTestSessionStore } from "@/lib/session/store";
 import type { DeviceBackend } from "@/lib/transport/device-record";
 import { createHttpTransport } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
@@ -36,10 +34,11 @@ export const TEST_SECRET = Object.freeze({
 
 type HttpTransportConfig = Parameters<typeof createHttpTransport>[0];
 
-/** A locked web transport on a session of its own. Its draft backend is never
- *  touched here, so any value satisfies the factory. */
+/** A locked web transport. It sends no bearer: these suites never sign the
+ *  tab's session in. Its draft backend is never touched here, so any value
+ *  satisfies the factory. */
 export function makeHttpTransport(config: Omit<HttpTransportConfig, "api"> = {}): Transport {
-  const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
+  const api = createApiClient();
   return createHttpTransport({ api, draftBackend: {} as never, ...config });
 }
 

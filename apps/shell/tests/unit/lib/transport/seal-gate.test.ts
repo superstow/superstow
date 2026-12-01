@@ -12,7 +12,6 @@ import {
 } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Proposal } from "@/lib/api/types";
-import { clientIdStore } from "@/lib/client-id";
 import {
   adForNoteMeta,
   adForProposal,
@@ -25,7 +24,6 @@ import {
 } from "@/lib/crypto";
 import { decodeBridges, decodeRules } from "@/lib/folders/vault-docs";
 import { encodeMeta } from "@/lib/notes/sealed-meta";
-import { createTestSessionStore } from "@/lib/session/store";
 import { TransportLockedError } from "@/lib/transport/errors";
 import { createSealGate, type Decision, type SealGate } from "@/lib/transport/seal-gate";
 import { createSealedVault, SHARING_WRITE_BUDGET_MS } from "@/lib/transport/sealed-vault";
@@ -3452,7 +3450,7 @@ describe("the seal gate, on the fake server", () => {
         signals.push(init?.signal);
         return json(200, {});
       });
-      await call(createApiClient({ sessionStore: createTestSessionStore(), clientIdStore }));
+      await call(createApiClient());
       expect(signals).toHaveLength(1);
       expect(signals[0] != null).toBe(bounded);
     });
