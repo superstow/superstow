@@ -121,22 +121,44 @@ describe("public pages", () => {
     ).toBeInTheDocument();
   });
 
-  it("pricing, terms and privacy keep history 90 days after paid time ends, as the server does", () => {
+  it("pricing, terms and privacy give the history rule the server keeps", () => {
     renderPage(Pricing);
+    const history = screen
+      .getByRole("rowheader", { name: "Earlier versions of a note" })
+      .closest("tr");
+    const [free, paid] = within(history as HTMLElement).getAllByRole("cell");
+    expect(free).toHaveTextContent(/^7 days$/);
+    expect(paid).toHaveTextContent(/^90 days$/);
     expect(
-      screen.getByText(/Your notes stay, and so do all their earlier versions for 90 days\./),
+      screen.getByText(
+        /Your notes stay, and their earlier versions are kept as on the paid plan for 30 days\./,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/older than 7 days are removed; each note's latest version is always kept/),
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        /Every earlier version of a note is kept for 90 days\s+after your time runs out/,
+        /Every version from the last day is kept; older ones are kept one per editing session/,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /kept as on the paid plan for 30 days\s+after your time runs out, then the free plan's 7 days apply/,
       ),
     ).toBeInTheDocument();
     renderPage(Terms);
     expect(
-      screen.getByText(/their earlier versions are kept for 90 days; after that, as on the free/),
+      screen.getByText(
+        /their earlier versions are kept as on the paid plan for 30 days; after that, as on the\s+free plan, earlier versions of a note older than 7 days are removed/,
+      ),
     ).toBeInTheDocument();
     renderPage(Privacy);
-    expect(screen.getByText(/they stay for 90 days after paid time ends/)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /earlier versions of a note are kept for 7 days; paid time keeps\s+them for 90 days, and that rule lasts 30 days after paid time ends\. Every version from the\s+last day is kept; older ones are kept one per editing session/,
+      ),
+    ).toBeInTheDocument();
   });
 
   it("privacy says the device cookie lasts 400 days from the browser's last sign-in", () => {

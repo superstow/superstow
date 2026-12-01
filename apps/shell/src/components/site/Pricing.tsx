@@ -79,8 +79,8 @@ const ROWS: ReadonlyArray<Row> = [
   },
   {
     label: "Earlier versions of a note",
-    free: "30 days",
-    paid: "All of them",
+    free: "7 days",
+    paid: "90 days",
     self: "All of them",
   },
   { label: "Import and export", free: "Yes", paid: "Yes", self: "Yes" },
@@ -92,7 +92,7 @@ const FAQ: ReadonlyArray<{ readonly q: string; readonly a: () => JSX.Element }> 
   {
     q: "What happens when my time runs out?",
     a: () =>
-      "Your account goes back to the free limits. Your notes stay, and so do all their earlier versions for 90 days. After that, as on the free plan, earlier versions of a note older than 30 days are removed; each note's latest version is always kept. Agents' writes to folders you trusted wait for your review until you add time. If you store more than the free plan holds, you can still read, move, share, shorten, export and delete; anything that adds text waits until there is room or you add time.",
+      "Your account goes back to the free limits. Your notes stay, and their earlier versions are kept as on the paid plan for 30 days. After that, as on the free plan, earlier versions of a note older than 7 days are removed; each note's latest version is always kept. Every version from the last day is kept; older ones are kept one per editing session, and with paid time, after 30 days, one per day. Agents' writes to folders you trusted wait for your review until you add time. If you store more than the free plan holds, you can still read, move, share, shorten, export and delete; anything that adds text waits until there is room or you add time.",
   },
   {
     q: "Is it a subscription?",
@@ -254,8 +254,8 @@ export function Pricing() {
         </div>
         <p class="font-sans text-caption text-fg-tertiary mt-4 mb-0">
           If your paid time runs out, folders you trusted stay marked. Agents' writes to them wait
-          for your review until you add time. Every earlier version of a note is kept for 90 days
-          after your time runs out, then the free plan's 30 days apply.
+          for your review until you add time. Earlier versions of a note are kept as on the paid
+          plan for 30 days after your time runs out, then the free plan's 7 days apply.
         </p>
       </Section>
 
