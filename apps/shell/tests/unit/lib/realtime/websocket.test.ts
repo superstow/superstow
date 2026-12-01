@@ -254,3 +254,35 @@ describe("vault changes heard", () => {
     expect(vaultChangesHeard()).toBeNull();
   });
 });
+
+describe("presence", () => {
+  /** The presence frames this connection has sent, as their `visible`. */
+  const presence = () =>
+    latest()
+      .sent.map((s) => JSON.parse(s) as { type: string; visible?: boolean })
+      .filter((f) => f.type === "presence")
+      .map((f) => f.visible);
+
+  function setVisibility(state: "visible" | "hidden") {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: state });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }
+
+  afterEach(() => Reflect.deleteProperty(document, "visibilityState"));
+
+  it("says whether the page is visible after the hello and on every change, until it closes", () => {
+    setVisibility("visible");
+    subscribe();
+    expect(presence()).toEqual([true]);
+
+    setVisibility("hidden");
+    setVisibility("visible");
+    expect(presence()).toEqual([true, false, true]);
+
+    const socket = latest();
+    unsubscribe?.();
+    unsubscribe = null;
+    setVisibility("hidden");
+    expect(socket.sent.filter((s) => s.includes("presence"))).toHaveLength(3);
+  });
+});

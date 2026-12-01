@@ -61,3 +61,87 @@ self.addEventListener("fetch", (event) => {
     );
   }
 });
+
+// ── Notifications ────────────────────────────────────────────────────────────
+//
+// The server sends a push when an agent proposes something or saves to a
+// trusted note (Settings, Notifications). It names a bridge and a count, never
+// anything from a note: this worker never holds the key that opens notes.
+//
+// Every push shows a notification, even one it cannot read. A browser treats
+// a push that shows nothing as misuse (Chrome shows its own notice, Safari
+// drops the subscription), so whether to stay quiet is decided on the server.
+
+// Where a tap goes, by the kind the server named. Only these: a link is never
+// taken from the payload.
+const NOTIFICATION_PATHS = {
+  waiting: "/reviewing",
+  landed: "/reviewing/history",
+  test: "/settings#preferences",
+};
+
+/** What a push asks to show, or null when it cannot be read. */
+function readPush(data) {
+  try {
+    const push = data ? data.json() : null;
+    const shown = push?.notification;
+    if (!shown || typeof shown.title !== "string") return null;
+    const extra = push.superstow || {};
+    return {
+      title: shown.title,
+      body: typeof shown.body === "string" ? shown.body : "",
+      tag: typeof shown.tag === "string" ? shown.tag : "",
+      kind: typeof extra.kind === "string" ? extra.kind : "",
+      renotify: extra.renotify === true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+self.addEventListener("push", (event) => {
+  const push = readPush(event.data) || {
+    title: "Superstow",
+    body: "Agents did something. Open Superstow to see what.",
+    tag: "",
+    kind: "",
+    renotify: false,
+  };
+  const options = {
+    body: push.body,
+    icon: "/brand/android-chrome-192.png",
+    badge: "/brand/notification-badge.png",
+    data: { kind: push.kind },
+  };
+  // One notification per tag, each send replacing the last; only the first
+  // of a burst sounds. A browser refuses renotify without a tag.
+  if (push.tag) {
+    options.tag = push.tag;
+    options.renotify = push.renotify;
+  }
+  event.waitUntil(self.registration.showNotification(push.title, options));
+});
+
+/** Focus an open Superstow window on `path`, or open one there. */
+async function openApp(path) {
+  const url = new URL(path, self.location.origin).href;
+  const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  const open = windows.find((client) => new URL(client.url).origin === self.location.origin);
+  if (open) {
+    await open.focus();
+    try {
+      await open.navigate(url);
+      return;
+    } catch {
+      // A window this worker does not control cannot be moved: open another.
+    }
+  }
+  await self.clients.openWindow(url);
+}
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const kind = event.notification.data?.kind;
+  const path = Object.hasOwn(NOTIFICATION_PATHS, kind) ? NOTIFICATION_PATHS[kind] : "/reviewing";
+  event.waitUntil(openApp(path));
+});
