@@ -18,10 +18,11 @@
  *     owns the keyboard, so surface shortcuts never leak behind it.
  *
  * Combo format: case-insensitive key names joined with `+`. Order is
- * fixed: `Shift+`, then `Alt+`, then `Mod+` (Ctrl on Linux/Windows,
- * Cmd on macOS), then `Ctrl+`, then the key itself. Examples: `j`,
- * `Shift+D`, `?`, `Escape`, `Mod+s`, `Shift+Ctrl+k`. A shifted symbol is
- * written as the character itself: `?`, never `Shift+/` or `Shift+?`.
+ * fixed: `Shift+`, then `Alt+`, then `Mod+` (either Ctrl or Cmd, on any
+ * platform), then the key itself. Examples: `j`, `Shift+D`, `?`, `Escape`,
+ * `Mod+s`, `Shift+Mod+k`. There is no `Ctrl+`: Ctrl is read as `Mod`. A
+ * shifted symbol is written as the character itself: `?`, never `Shift+/` or
+ * `Shift+?`.
  */
 
 import { onCleanup, onMount } from "solid-js";
@@ -103,8 +104,9 @@ function canonicalCombo(event: KeyboardEvent): string {
   return parts.join("+").toLowerCase();
 }
 
-function normaliseDef(combo: string): string {
-  return combo.toLowerCase();
+/** Whether `event` is the key combo `combo` (see the format above). */
+export function matchesCombo(combo: string, event: KeyboardEvent): boolean {
+  return combo.toLowerCase() === canonicalCombo(event);
 }
 
 function onKeydown(event: KeyboardEvent): void {
@@ -118,13 +120,12 @@ function onKeydown(event: KeyboardEvent): void {
   // its own keyboard story via the Modal primitive.
   if (isDialogOpen()) return;
 
-  const combo = canonicalCombo(event);
   // Top scope handles. We don't fall through to lower scopes — a
   // pushed scope is meant to fully own the keyboard until it pops.
   const top = scopes[scopes.length - 1];
   if (!top) return;
   for (const def of top.shortcuts) {
-    if (normaliseDef(def.keys) === combo) {
+    if (matchesCombo(def.keys, event)) {
       if (def.preventDefault !== false) event.preventDefault();
       def.handler(event);
       return;
@@ -207,7 +208,6 @@ export function displayCombo(combo: string): string {
       if (part.toLowerCase() === "mod") return isMac ? "⌘" : "Ctrl";
       if (part.toLowerCase() === "shift") return "⇧";
       if (part.toLowerCase() === "alt") return isMac ? "⌥" : "Alt";
-      if (part.toLowerCase() === "ctrl") return "Ctrl";
       if (part.toLowerCase() === " ") return "Space";
       if (part.toLowerCase() === "escape") return "Esc";
       if (part.length === 1) return part.toUpperCase();

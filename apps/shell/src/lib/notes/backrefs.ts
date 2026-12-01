@@ -1,4 +1,5 @@
 import type { NoteMetadata } from "@/lib/api/types";
+import { pushInto } from "@/lib/collections";
 import { frontmatterLinks, linkIndex, parseInner, resolveLink } from "@/lib/notes/links";
 import type { TextLink } from "@/lib/notes/text-links";
 
@@ -51,11 +52,7 @@ export type BackrefGroup = {
 /** Group back-references by key, preserving first-seen key order. */
 export function groupBackrefs(refs: ReadonlyArray<Backref>): ReadonlyArray<BackrefGroup> {
   const byKey = new Map<string, NoteMetadata[]>();
-  for (const ref of refs) {
-    const group = byKey.get(ref.key);
-    if (group) group.push(ref.note);
-    else byKey.set(ref.key, [ref.note]);
-  }
+  for (const ref of refs) pushInto(byKey, ref.key, ref.note);
   return [...byKey].map(([key, notes]) => ({ key, notes }));
 }
 

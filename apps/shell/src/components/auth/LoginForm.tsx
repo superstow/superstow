@@ -4,7 +4,7 @@ import { EncryptionCue } from "@/components/auth/EncryptionCue";
 import { Input } from "@/components/primitives/Input";
 import { Toggle } from "@/components/primitives/Toggle";
 import type { KdfParams } from "@/lib/api/types";
-import { normalizeAccountNumber } from "@/lib/auth/normalize-account-number";
+import { normalizeAccountNumber } from "@/lib/auth/account-number";
 import { saveRememberChoice } from "@/lib/auth/remember";
 import { NO_KEY_WRAP_COPY, unlockErrorCode } from "@/lib/auth/unlock-error";
 import { computePassphraseHash, defaultKdfParams } from "@/lib/crypto";

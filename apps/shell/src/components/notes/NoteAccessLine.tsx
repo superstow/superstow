@@ -8,7 +8,7 @@ import {
   enableFolderSettingsOnClient,
 } from "@/lib/folders/settings-store";
 import { accessStateOf, parentLevelOf, rulesFrom } from "@/lib/folders/sharing";
-import { displayNameFromPath } from "@/lib/notes/display-name";
+import { folderLabel } from "@/lib/notes/display-name";
 
 /**
  * The note's agent access, in the meta line under its title: the access icon
@@ -33,7 +33,7 @@ export function NoteAccessLine(props: { path: string | null }) {
     return accessMarkFor(
       accessStateOf(path, r, "file"),
       () => parentLevelOf(path, r, "file"),
-      (from) => displayNameFromPath(from) ?? from,
+      folderLabel,
     );
   });
   return <AccessLineView mark={mark()} lapsed={!mayMarkTrusted(billing())} />;

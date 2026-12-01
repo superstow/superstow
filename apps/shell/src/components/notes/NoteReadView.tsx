@@ -40,7 +40,7 @@ import {
   reconcileNotes,
   refetchNotes,
 } from "@/lib/notes/store";
-import { validatePath } from "@/lib/notes/validate";
+import { pathError } from "@/lib/notes/validate";
 import {
   ApiErrorResponse,
   type DecryptedSnapshot,
@@ -337,7 +337,7 @@ export function NoteReadView(props: Props) {
     const refused = nameRefusal(nextLeaf);
     if (refused) return refused;
     const nextPath = withLeaf(current.path ?? null, nextLeaf);
-    if (validatePath(nextPath).length > 0) return null;
+    if (pathError(nextPath) !== null) return null;
     const taken = takenPath(notesStore.allNotes(), new Map([[props.noteId, nextPath]]));
     if (taken !== null) return noteAlreadyThere(taken);
     // Links to it from other notes follow, on screen as in the write, planned

@@ -3,7 +3,8 @@
  * timestamp (no implicit timezone); local where it's user-facing.
  */
 
-/** "5 minutes ago", "2 hours ago", "yesterday", "12 May 2026". */
+/** "just now", "5 minutes ago", "2 hours ago", "1 day ago", then from a week
+ *  back the short date, "12 May 2026". */
 export function relativeTime(iso: string, now: Date = new Date()): string {
   const then = new Date(iso);
   const seconds = Math.round((now.getTime() - then.getTime()) / 1000);
@@ -20,7 +21,7 @@ export function relativeTime(iso: string, now: Date = new Date()): string {
     const d = Math.round(seconds / 86_400);
     return `${d} day${d === 1 ? "" : "s"} ago`;
   }
-  return then.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  return shortDate(iso);
 }
 
 /** "12 May 2026" in the user's locale. */

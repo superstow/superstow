@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  ACCOUNT_NUMBER_REGEX,
-  extractAccountNumber,
-  formatRecoveryCard,
-  recoveryCardFilename,
-} from "@/lib/recovery-card";
+import { ACCOUNT_NUMBER_REGEX, extractAccountNumber } from "@/lib/auth/account-number";
+import { formatRecoveryCard, recoveryCardFilename } from "@/lib/recovery-card";
 
 // Account numbers use the Crockford base32 alphabet (0-9, A-Z minus I/L/O/U),
 // matching the backend generator. `DIGITS_SAMPLE` is a synthetic number whose

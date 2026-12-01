@@ -39,12 +39,6 @@ function longerThan(s: string, max: number): boolean {
   return false;
 }
 
-export type ValidationError = { readonly field: string; readonly reason: string };
-
-function ok(): ValidationError[] {
-  return [];
-}
-
 export type PathOptions = {
   /**
    * Let C1 controls through. Only for a note whose stored path already holds
@@ -55,36 +49,27 @@ export type PathOptions = {
 };
 
 /**
- * Validate a path string for the explorer / metadata-patch flow. `null`
- * is always valid (means "move to Unfiled"). Rules: no `..` segments,
- * no control chars, no leading/trailing slash after trim, length cap.
+ * Why a path string is refused for the explorer / metadata-patch flow, or
+ * null when it is fine. `null` is always fine (means "move to Unfiled").
+ * Rules: no `..` segments, no control chars, no leading/trailing slash after
+ * trim, length cap.
  */
-export function validatePath(
+export function pathError(
   path: string | null,
   { allowC1 = false }: PathOptions = {},
-): ReadonlyArray<ValidationError> {
-  if (path === null) return ok();
-  if (longerThan(path, PATH_MAX_CHARS)) {
-    return [{ field: "path", reason: `path exceeds ${PATH_MAX_CHARS} characters` }];
-  }
+): string | null {
+  if (path === null) return null;
+  if (longerThan(path, PATH_MAX_CHARS)) return `path exceeds ${PATH_MAX_CHARS} characters`;
   if ((allowC1 ? CONTROL_CHAR_BUT_C1 : CONTROL_CHAR).test(path)) {
-    return [{ field: "path", reason: "path contains control characters" }];
+    return "path contains control characters";
   }
   const trimmed = path.trim();
-  if (trimmed !== path) {
-    return [{ field: "path", reason: "path has leading or trailing whitespace" }];
-  }
-  if (trimmed.startsWith("/") || trimmed.endsWith("/")) {
-    return [{ field: "path", reason: "path must not start or end with /" }];
-  }
+  if (trimmed !== path) return "path has leading or trailing whitespace";
+  if (trimmed.startsWith("/") || trimmed.endsWith("/")) return "path must not start or end with /";
   const segments = trimmed.split("/");
   for (const seg of segments) {
-    if (seg.length === 0) {
-      return [{ field: "path", reason: "path contains empty segment" }];
-    }
-    if (seg === "." || seg === "..") {
-      return [{ field: "path", reason: "path segment '..' or '.' is not allowed" }];
-    }
+    if (seg.length === 0) return "path contains empty segment";
+    if (seg === "." || seg === "..") return "path segment '..' or '.' is not allowed";
   }
-  return ok();
+  return null;
 }

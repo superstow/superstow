@@ -4,6 +4,7 @@ import {
   _resetShortcutRegistryForTests,
   activeShortcuts,
   displayCombo,
+  matchesCombo,
   type ShortcutDef,
   useShortcutScope,
 } from "@/lib/keyboard/registry";
@@ -150,6 +151,18 @@ describe("useShortcutScope", () => {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: " ", shiftKey: true }));
     expect(tab).not.toHaveBeenCalled();
     expect(space).not.toHaveBeenCalled();
+  });
+});
+
+describe("matchesCombo", () => {
+  const key = (init: KeyboardEventInit) => new KeyboardEvent("keydown", init);
+
+  it("reads Mod as Ctrl or Cmd, and has no Ctrl+ of its own to match", () => {
+    expect(matchesCombo("Mod+k", key({ key: "k", ctrlKey: true }))).toBe(true);
+    expect(matchesCombo("Mod+K", key({ key: "k", metaKey: true }))).toBe(true);
+    expect(matchesCombo("Mod+k", key({ key: "K", ctrlKey: true, shiftKey: true }))).toBe(false);
+    expect(matchesCombo("Mod+k", key({ key: "k", ctrlKey: true, altKey: true }))).toBe(false);
+    expect(matchesCombo("Ctrl+k", key({ key: "k", ctrlKey: true }))).toBe(false);
   });
 });
 

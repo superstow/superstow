@@ -1,5 +1,6 @@
 import { ApiErrorResponse, errorText } from "@/lib/api/errors";
 import type { Frontmatter } from "@/lib/api/types";
+import { pushInto } from "@/lib/collections";
 import { isAbort, isServerError, retryDelayMs, waitForNetwork } from "@/lib/notes/import-retry";
 import { frontmatterLinks, type LinkNote, linkIndex, resolveLink } from "@/lib/notes/links";
 import {
@@ -303,9 +304,7 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
         refsResolved++;
         continue;
       }
-      const list = missing.get(key);
-      if (list) list.push(link.target);
-      else missing.set(key, [link.target]);
+      pushInto(missing, key, link.target);
     }
     for (const [field, targets] of missing) {
       unresolvedRefs.push({ path: note.sourcePath, field, targets });

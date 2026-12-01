@@ -3,7 +3,7 @@ import type { NoteMetadata } from "@/lib/api/types";
 import { displayNameFromPath } from "@/lib/notes/display-name";
 import { type Link, linkedPath, nameRefusal } from "@/lib/notes/links";
 import { refetchNotes } from "@/lib/notes/store";
-import { validatePath } from "@/lib/notes/validate";
+import { pathError } from "@/lib/notes/validate";
 import { transport } from "@/lib/transport";
 
 /** Why a note an unresolved link names could not be made, for the person. */
@@ -17,8 +17,8 @@ export class LinkedNoteError extends Error {}
  */
 export async function createLinkedNote(link: Pick<Link, "target">): Promise<NoteMetadata> {
   const path = linkedPath(link);
-  const issue = validatePath(path)[0];
-  if (issue) throw new LinkedNoteError(`Can't make "${path}": ${issue.reason}`);
+  const issue = pathError(path);
+  if (issue) throw new LinkedNoteError(`Can't make "${path}": ${issue}`);
   const refused = nameRefusal(displayNameFromPath(path) ?? path);
   if (refused) throw new LinkedNoteError(refused);
   try {

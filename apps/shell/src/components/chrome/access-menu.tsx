@@ -3,7 +3,7 @@ import type { ContextMenuItem } from "@/components/primitives/ContextMenu";
 import type { Access, RuleKind } from "@/lib/api/types";
 import { ACCESS_LEVELS, levelInfo, TRUSTED_LAPSED } from "@/lib/folders/access-levels";
 import { type AccessRule, accessStateOf, parentLevelOf } from "@/lib/folders/sharing";
-import { displayNameFromPath } from "@/lib/notes/display-name";
+import { folderLabel } from "@/lib/notes/display-name";
 
 /**
  * The "Agent access" menu for one row: the three levels with what each
@@ -45,7 +45,7 @@ export function accessLevelItems(
       kind,
     ).from;
     items.push({
-      label: from ? `Inherit from ${displayNameFromPath(from) ?? from}` : "Inherit (private)",
+      label: from ? `Inherit from ${folderLabel(from)}` : "Inherit (private)",
       description: `Drop this setting and use the parent's: ${levelInfo(parent).label.toLowerCase()}.`,
       checked: false,
       onSelect: () => choose(null),
@@ -56,7 +56,7 @@ export function accessLevelItems(
     items.unshift({
       label: state.from ? `Inherited: ${now}` : `Default: ${now}`,
       description: state.from
-        ? `From ${displayNameFromPath(state.from) ?? state.from}. Pick a level to set one here.`
+        ? `From ${folderLabel(state.from)}. Pick a level to set one here.`
         : "Nothing above sets a level. Pick one to set it here.",
       checked: true,
       disabled: true,

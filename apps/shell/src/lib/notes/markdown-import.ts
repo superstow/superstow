@@ -10,7 +10,7 @@ import { frontmatterLinks, linkIndex, resolveLink } from "@/lib/notes/links";
 import { bodyOverLimit, formatSize, metaOverLimit } from "@/lib/notes/note-limits";
 import { firstFreePath, TakenPaths } from "@/lib/notes/paths";
 import { checkMeta, MetaError, type NoteMeta, serialiseMeta } from "@/lib/notes/sealed-meta";
-import { validatePath } from "@/lib/notes/validate";
+import { pathError } from "@/lib/notes/validate";
 
 /**
  * Pure planning for bulk markdown import (the owner path: warnings, never
@@ -189,8 +189,8 @@ function locate(filePath: string): { path: string; trimmed: boolean } | { error:
     .split("/")
     .map((segment) => segment.trim())
     .join("/");
-  const issue = validatePath(path)[0];
-  return issue ? { error: issue.reason } : { path, trimmed: path !== bare };
+  const issue = pathError(path);
+  return issue ? { error: issue } : { path, trimmed: path !== bare };
 }
 
 type Warn = (kind: ImportWarningKind, message: string) => void;

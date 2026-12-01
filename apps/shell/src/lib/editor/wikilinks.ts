@@ -355,27 +355,46 @@ export function relinkDoc(
   return tr === null ? null : (tr as Transaction).setMeta("addToHistory", false);
 }
 
+/** A heading in a document: the node, where it starts, and its index in its parent. */
+export type HeadingAt = { readonly node: Node; readonly pos: number; readonly index: number };
+
 /**
- * Put the caret at the start of the heading whose text is `heading` (case and
- * surrounding space ignored; for `A#B`, a heading `B` too) and scroll it to the
- * top. False when there is none.
+ * The heading a link to `heading` names: its text matched with case and
+ * surrounding space ignored, and for `A#B` a heading `B` too, the whole text
+ * tried first. `topLevel` looks at the document's own blocks only; otherwise a
+ * heading inside a quote, list or callout counts too. Null when there is none.
  */
-export function scrollToHeading(view: EditorView, heading: string): boolean {
+export function findHeading(doc: Node, heading: string, topLevel = false): HeadingAt | null {
   const wanted = [heading, heading.slice(heading.lastIndexOf("#") + 1)].map((h) =>
     h.trim().toLowerCase(),
   );
-  let found = -1;
   for (const want of wanted) {
-    view.state.doc.descendants((node, pos) => {
-      if (found >= 0) return false;
-      if (node.type === schema.nodes.heading && node.textContent.trim().toLowerCase() === want) {
-        found = pos;
-      }
-      return node.isBlock && !node.isTextblock;
-    });
-    if (found >= 0) break;
+    const named = (node: Node) =>
+      node.type === schema.nodes.heading && node.textContent.trim().toLowerCase() === want;
+    let found = null as HeadingAt | null;
+    if (topLevel) {
+      doc.forEach((node, pos, index) => {
+        if (found === null && named(node)) found = { node, pos, index };
+      });
+    } else {
+      doc.descendants((node, pos, _parent, index) => {
+        if (found !== null) return false;
+        if (named(node)) found = { node, pos, index };
+        return node.isBlock && !node.isTextblock;
+      });
+    }
+    if (found !== null) return found;
   }
-  if (found < 0) return false;
+  return null;
+}
+
+/**
+ * Put the caret at the start of the heading `heading` names (see `findHeading`)
+ * and scroll it to the top. False when there is none.
+ */
+export function scrollToHeading(view: EditorView, heading: string): boolean {
+  const found = findHeading(view.state.doc, heading)?.pos;
+  if (found === undefined) return false;
   view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, found + 1)));
   const dom = view.nodeDOM(found);
   if (dom instanceof HTMLElement) dom.scrollIntoView?.({ block: "start" });

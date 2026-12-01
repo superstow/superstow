@@ -3,7 +3,7 @@ import { NodeSelection, Plugin } from "prosemirror-state";
 import type { EditorView, NodeView } from "prosemirror-view";
 import { schema, wikilinkLabel } from "./schema";
 import { markdownToDoc } from "./serialise";
-import { type LinkHere, scrollToHeading } from "./wikilinks";
+import { findHeading, type LinkHere, scrollToHeading } from "./wikilinks";
 
 /**
  * Embeds in the editor (the `embed` atom, `![[Name]]`): the note it names,
@@ -129,36 +129,16 @@ function parse(noteId: string, text: string): Node {
  * `B` too). Null when there is none.
  */
 export function sectionOf(doc: Node, heading: string): Fragment | null {
-  const wanted = [heading, heading.slice(heading.lastIndexOf("#") + 1)].map((h) =>
-    h.trim().toLowerCase(),
-  );
-  for (const want of wanted) {
-    let start = -1;
-    let level = 0;
-    let end = doc.childCount;
-    for (let i = 0; i < doc.childCount; i++) {
-      const child = doc.child(i);
-      if (child.type !== schema.nodes.heading) continue;
-      const lvl = child.attrs.level as number;
-      if (start < 0) {
-        if (child.textContent.trim().toLowerCase() === want) {
-          start = i;
-          level = lvl;
-        }
-      } else if (lvl <= level) {
-        end = i;
-        break;
-      }
-    }
-    if (start >= 0) {
-      let from = 0;
-      for (let i = 0; i < start; i++) from += doc.child(i).nodeSize;
-      let to = from;
-      for (let i = start; i < end; i++) to += doc.child(i).nodeSize;
-      return doc.content.cut(from, to);
-    }
+  const at = findHeading(doc, heading, true);
+  if (at === null) return null;
+  const level = at.node.attrs.level as number;
+  let to = at.pos + at.node.nodeSize;
+  for (let i = at.index + 1; i < doc.childCount; i++) {
+    const child = doc.child(i);
+    if (child.type === schema.nodes.heading && (child.attrs.level as number) <= level) break;
+    to += child.nodeSize;
   }
-  return null;
+  return doc.content.cut(at.pos, to);
 }
 
 // ── Drawing ──────────────────────────────────────────────────────────────────

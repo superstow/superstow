@@ -1,4 +1,5 @@
 import type { Frontmatter, FrontmatterValue, NoteMetadata } from "@/lib/api/types";
+import { pushInto } from "@/lib/collections";
 import { type AccessRule, mayRead, resolveAccess } from "@/lib/folders/sharing";
 import { displayNameFromPath } from "@/lib/notes/display-name";
 import { IMPORT_RAW_KEY } from "@/lib/notes/frontmatter-yaml";
@@ -183,19 +184,14 @@ export function linkIndex(notes: ReadonlyArray<LinkNote>): LinkIndex {
   const byName = new Map<string, LinkNote[]>();
   const byRootName = new Map<string, LinkNote[]>();
   const byId = new Map<string, LinkNote>();
-  const add = (map: Map<string, LinkNote[]>, key: string, note: LinkNote) => {
-    const list = map.get(key);
-    if (list) list.push(note);
-    else map.set(key, [note]);
-  };
   for (const note of notes) {
     if (note.deleted_at !== null) continue;
     byId.set(note.note_id, note);
-    if (note.path) add(byPath, note.path.toLowerCase(), note);
+    if (note.path) pushInto(byPath, note.path.toLowerCase(), note);
     const name = linkName(note);
     if (name) {
-      add(byName, name.toLowerCase(), note);
-      if (parentFolder(note.path) === null) add(byRootName, name.toLowerCase(), note);
+      pushInto(byName, name.toLowerCase(), note);
+      if (parentFolder(note.path) === null) pushInto(byRootName, name.toLowerCase(), note);
     }
   }
   const index: LinkIndex = { byPath, byName, byRootName, byId };
@@ -297,10 +293,7 @@ export function sharedPathRenames(
   for (const note of notes) {
     if (note.deleted_at !== null || !note.path) continue;
     const key = note.path.toLowerCase();
-    const entry = { note, path: note.path };
-    const group = groups.get(key);
-    if (group) group.push(entry);
-    else groups.set(key, [entry]);
+    pushInto(groups, key, { note, path: note.path });
   }
   const out = new Map<string, string>();
   const taken = new TakenPaths(groups.keys());
@@ -349,6 +342,30 @@ export function resolveLink(
   let best: LinkNote | null = null;
   for (const c of candidates) if (best === null || before(c, best, home)) best = c;
   return best;
+}
+
+/** What a link's inner text names: a heading in the note it is written in, a
+ *  note (at a heading or not), or a note that is not there. */
+export type InnerTarget =
+  | { readonly kind: "here"; readonly heading: string }
+  | { readonly kind: "note"; readonly note: LinkNote; readonly heading: string | null }
+  | { readonly kind: "missing"; readonly link: Link };
+
+/**
+ * What the text between a link's brackets names, seen from a note at
+ * `fromPath` (null: unfiled). Null when it is no link at all.
+ */
+export function resolveInner(
+  inner: string,
+  fromPath: string | null,
+  index: LinkIndex,
+): InnerTarget | null {
+  const own = sameNoteHeading(inner);
+  if (own !== null) return { kind: "here", heading: own };
+  const link = parseInner(inner);
+  if (!link) return null;
+  const note = resolveLink(link.target, fromPath, index);
+  return note ? { kind: "note", note, heading: link.heading } : { kind: "missing", link };
 }
 
 /** The notes a cleaned, lower-cased target could name. */

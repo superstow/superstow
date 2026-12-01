@@ -1,5 +1,5 @@
 import { Key } from "@solid-primitives/keyed";
-import { useLocation, useNavigate } from "@solidjs/router";
+import { useNavigate } from "@solidjs/router";
 import {
   createEffect,
   createMemo,
@@ -54,7 +54,7 @@ import {
 } from "@/lib/folders/sharing";
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { createEmptyNote } from "@/lib/notes/create-note";
-import { displayNameFromPath, noteDisplayName } from "@/lib/notes/display-name";
+import { displayNameFromPath, folderLabel, noteDisplayName } from "@/lib/notes/display-name";
 import { nameRefusal, noteAlreadyThere, takenPath } from "@/lib/notes/links";
 import {
   copyPath,
@@ -89,9 +89,9 @@ import {
   treeNodeKey,
   UNFILED,
 } from "@/lib/notes/tree";
-import { validatePath } from "@/lib/notes/validate";
+import { pathError } from "@/lib/notes/validate";
 import { realtime } from "@/lib/realtime";
-import { WORKSPACE_HOME } from "@/lib/routes";
+import { noteHref, useActiveNoteId, WORKSPACE_HOME } from "@/lib/routes";
 import {
   applyBookmarks,
   applyExpandedFolders,
@@ -163,7 +163,6 @@ export function Sidebar(props: Props) {
     enableFolderSettingsOnClient();
   });
 
-  const location = useLocation();
   const navigate = useNavigate();
   const billing = useBillingSummary();
   const storage = useStorageReadout(billing);
@@ -171,10 +170,7 @@ export function Sidebar(props: Props) {
   const ui = useWorkspaceUi();
   const moveToasts = createToastStack();
 
-  const activeNoteId = createMemo(() => {
-    const m = location.pathname.match(/^\/notes\/([^/]+)/);
-    return m?.[1] ?? null;
-  });
+  const activeNoteId = useActiveNoteId();
 
   /* ─── Explorer: the folder tree is the only spatial view ─── */
 
@@ -224,7 +220,7 @@ export function Sidebar(props: Props) {
     return accessMarkFor(
       accessStateOf(key, rules, kind),
       () => parentLevelOf(key, rules, kind),
-      (from) => displayNameFromPath(from) ?? from,
+      folderLabel,
     );
   };
   // Feed the builder live notes AND trashed notes: it routes deleted_at rows
@@ -359,7 +355,7 @@ export function Sidebar(props: Props) {
   const resolvedBookmarks = createMemo<ReadonlyArray<ResolvedBookmark>>(() =>
     bookmarks().flatMap((bookmark): ResolvedBookmark[] => {
       if (bookmark.kind === "folder") {
-        const label = displayNameFromPath(bookmark.folderPath) ?? bookmark.folderPath;
+        const label = folderLabel(bookmark.folderPath);
         return [{ bookmark, label }];
       }
       const note = notesById().get(bookmark.noteId);
@@ -370,15 +366,14 @@ export function Sidebar(props: Props) {
   /** Open a bookmark: the note, or the folder expanded and revealed. */
   function openBookmark(bookmark: Bookmark) {
     if (bookmark.kind === "note") {
-      navigate(`/notes/${bookmark.noteId}`);
+      navigate(noteHref(bookmark.noteId));
       return;
     }
     // A folder is a place, not a route: expand it and every ancestor so the
     // row it names is actually on screen.
     setOpenFolders((prev) => {
       const next = new Set<string>(prev);
-      const parts = bookmark.folderPath.split("/");
-      for (let i = 1; i <= parts.length; i++) next.add(parts.slice(0, i).join("/"));
+      for (const folder of withAncestors([bookmark.folderPath])) next.add(folder);
       applyExpandedFolders(next);
       return next;
     });
@@ -422,7 +417,7 @@ export function Sidebar(props: Props) {
         frontmatter: note.frontmatter,
       });
       refetchNotes();
-      navigate(`/notes/${created.note_id}`);
+      navigate(noteHref(created.note_id));
     } catch (err) {
       setMutationError(errorText(err, "Couldn't make a copy."));
     }
@@ -471,7 +466,7 @@ export function Sidebar(props: Props) {
     setCreatingNote(true);
     setMutationError(null);
     try {
-      navigate(`/notes/${await createEmptyNote(folderPath, liveNotes())}`);
+      navigate(noteHref(await createEmptyNote(folderPath, liveNotes())));
     } catch (err) {
       setMutationError(errorText(err, "Couldn't create note."));
     } finally {
@@ -498,9 +493,9 @@ export function Sidebar(props: Props) {
     if (name.length === 0) return; // empty/cancelled name creates nothing
     const full = parentPath ? `${parentPath}/${name}` : name;
     setMutationError(null);
-    const errors = validatePath(full);
-    if (errors.length > 0) {
-      setMutationError(errors[0]?.reason ?? null);
+    const invalid = pathError(full);
+    if (invalid) {
+      setMutationError(invalid);
       return;
     }
     try {
@@ -599,9 +594,9 @@ export function Sidebar(props: Props) {
       setMutationError(UNFILED_IS_TAKEN);
       return;
     }
-    const issue = validatePath(name)[0];
+    const issue = pathError(name);
     if (issue) {
-      setMutationError(issue.reason);
+      setMutationError(issue);
       return;
     }
     const taken = takenPathRefusal(fileUnfiledPaths(liveNotes(), name));
@@ -681,9 +676,9 @@ export function Sidebar(props: Props) {
       }
       const path = withLeaf(target.currentPath, leaf);
       if (path === target.currentPath) return;
-      const errors = validatePath(path);
-      if (errors.length > 0) {
-        setMutationError(errors[0]?.reason ?? null);
+      const invalid = pathError(path);
+      if (invalid) {
+        setMutationError(invalid);
         return;
       }
       await transport.notes.updateMetadata(target.noteId, { path });
@@ -711,9 +706,9 @@ export function Sidebar(props: Props) {
       planNoteMoveRules(rules, store.allNotes(), noteId, note.path, next),
     );
     if (move === undefined) return;
-    const errors = validatePath(next);
-    if (errors.length > 0) {
-      setMutationError(errors[0]?.reason ?? null);
+    const invalid = pathError(next);
+    if (invalid) {
+      setMutationError(invalid);
       return;
     }
     const taken = takenPathRefusal(new Map([[noteId, next]]));
@@ -770,7 +765,7 @@ export function Sidebar(props: Props) {
       message: moveNotice(
         effect,
         displayNameFromPath(path) ?? path,
-        dest === null ? null : (displayNameFromPath(dest) ?? dest),
+        dest === null ? null : folderLabel(dest),
       ),
       durationMs: 8000,
     });
@@ -802,9 +797,9 @@ export function Sidebar(props: Props) {
     targetFolder: string | null,
   ) {
     if (newFolderPath === srcPath) return; // no-op
-    const errors = validatePath(newFolderPath);
-    if (errors.length > 0) {
-      setMutationError(errors[0]?.reason ?? null);
+    const invalid = pathError(newFolderPath);
+    if (invalid) {
+      setMutationError(invalid);
       return;
     }
     const taken = takenPathRefusal(folderMovePaths(liveNotes(), srcPath, newFolderPath));
@@ -1071,7 +1066,7 @@ export function Sidebar(props: Props) {
               displayNameFromPath(only.folder_path) ?? only.folder_path,
               displayNameFromPath(parentFolder(only.folder_path)),
             )
-          : `${held.length} notes in "${displayNameFromPath(scope) ?? scope}" stayed private, though agents can read where they are.`,
+          : `${held.length} notes in "${folderLabel(scope)}" stayed private, though agents can read where they are.`,
       durationMs: 8000,
     });
   }
@@ -1892,7 +1887,7 @@ type NoteListItemProps = {
 function NoteListItem(props: NoteListItemProps) {
   const navigate = useNavigate();
   const label = () => noteDisplayName(props.note);
-  const href = () => `/notes/${props.note.note_id}`;
+  const href = () => noteHref(props.note.note_id);
   const target = (): MenuTarget => ({
     kind: "note",
     noteId: props.note.note_id,
