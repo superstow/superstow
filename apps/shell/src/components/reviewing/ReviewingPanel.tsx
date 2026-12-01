@@ -106,7 +106,8 @@ export function ReviewingPanel(props: Props) {
   // The view and the lock are read once: the route remounts the panel for the
   // other view, and the panel is only shown unlocked.
   const unlocked = transport.isUnlocked();
-  const bridges = useBridgeDirectory();
+  // History reads the names with its list; the queue, through its own hold.
+  const bridges = useBridgeDirectory({ read: "none" });
   // The queue is the shared pending list, opened here; it follows proposals as
   // they arrive and resolve. History is a read of its own, made once.
   const pending =

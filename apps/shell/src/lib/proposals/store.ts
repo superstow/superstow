@@ -48,7 +48,7 @@ export function useOpenedPending<R>(
 ): OpenedPending<R> {
   // Fresh, as a surface that accepts and discards: never a read sent before
   // it opened, which may still hold one settled just now.
-  const listed = pendingProposals.use({ fresh: true });
+  const listed = pendingProposals.use({ read: "fresh" });
   const directory = useBridgeDirectory();
   const [opened, setOpened] = createSignal<R | undefined>(undefined);
   // Lists can change faster than they open; only the newest may land.

@@ -180,9 +180,9 @@ export function ReviewEditorPanel(props: Props) {
   });
 
   // Held for as long as the editor is open, so the list and the names it was
-  // loaded from are this session's.
-  pendingProposals.use({ fresh: true });
-  const bridges = useBridgeDirectory();
+  // loaded from are this session's. Read by the load below, not on mount.
+  pendingProposals.use({ read: "none" });
+  const bridges = useBridgeDirectory({ read: "none" });
   const [state] = createResource(
     () => props.proposalId,
     (id) => loadForReview(id, bridges),

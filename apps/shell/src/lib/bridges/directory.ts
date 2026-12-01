@@ -76,9 +76,10 @@ const state = (): "loading" | "failed" | "ready" =>
 const find = (bridgeId: string) => byId().get(bridgeId);
 const nameOf = (bridgeId: string) => find(bridgeId)?.label ?? null;
 
-/** The directory, kept while the calling component is mounted. */
-export function useBridgeDirectory(): BridgeDirectory {
-  const settled = directory.use();
+/** The directory, kept while the calling component is mounted, and read on
+ *  mount unless the caller reads it itself (`read: "none"`). */
+export function useBridgeDirectory(opts?: { readonly read?: "shared" | "none" }): BridgeDirectory {
+  const settled = directory.use(opts);
   return { bridges, state, settled, find, nameOf };
 }
 

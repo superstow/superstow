@@ -60,7 +60,7 @@ describe("createSharedQuery", () => {
     mountReaders(query, 1);
     await settle();
     render(() => {
-      query.use({ fresh: true });
+      query.use({ read: "fresh" });
       return null;
     });
     expect(read).toHaveBeenCalledTimes(1);
@@ -68,6 +68,20 @@ describe("createSharedQuery", () => {
     await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
     answers[1]?.resolve(2);
     await vi.waitFor(() => expect(query.value()).toBe(2));
+  });
+
+  it("a reader that reads for itself is held without a read on mount", async () => {
+    const read = vi.fn(async () => 1);
+    const query = createSharedQuery(read);
+    render(() => {
+      const settled = query.use({ read: "none" });
+      expect(settled()).toBe(true);
+      return null;
+    });
+    await settle();
+    expect(read).not.toHaveBeenCalled();
+    await query.load();
+    expect(query.value()).toBe(1);
   });
 
   it("news while a read is out reads once more after it, however much news", async () => {
