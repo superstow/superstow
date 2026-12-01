@@ -55,8 +55,9 @@ export const READ_TIMEOUT_MS = 30_000;
  * fail and let go. Abandoned, it may still land, so what follows must allow for
  * that: a batch's versions refuse the next write and it re-plans, a late rotation
  * is read like another device's, a revoke with no answer owes a rotation, and a
- * new note's accept with no answer keeps its note (`http.ts`). The bound is per
- * request. Long, since a rotation carries every shared note's head in one request.
+ * new note's accept with no answer keeps its note (`transport/proposals.ts`). The
+ * bound is per request. Long, since a rotation carries every shared note's head in
+ * one request.
  */
 export const LOCKED_WRITE_TIMEOUT_MS = 120_000;
 
