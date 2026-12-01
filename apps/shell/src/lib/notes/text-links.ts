@@ -3,6 +3,7 @@ import { defaultMarkdownParser } from "prosemirror-markdown";
 // editor reads them, by the same rule.
 import "@/lib/editor/markdown-extensions";
 import { lineStarts } from "@/lib/editor/line-starts";
+import { linkEnd } from "@/lib/editor/link-syntax";
 
 /**
  * Links in a note's text, as the editor reads them: a `wikilink` token from
@@ -173,17 +174,6 @@ function closingRun(body: string, ticks: string, from: number, to: number): numb
     while (run < to && body.charCodeAt(run) === 0x60) run++;
     if (run - at === ticks.length) return at;
     at = run;
-  }
-  return -1;
-}
-
-/** Where the `]]` closing a link whose text starts at `start` is, or -1 when
- *  it is empty or the line ends first. */
-function linkEnd(body: string, start: number, to: number): number {
-  for (let i = start; i < to - 1; i++) {
-    const c = body.charCodeAt(i);
-    if (c === 0x0a || c === 0x0d) return -1;
-    if (c === 0x5d && body.charCodeAt(i + 1) === 0x5d) return i === start ? -1 : i;
   }
   return -1;
 }
