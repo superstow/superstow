@@ -14,6 +14,7 @@ use superstow_core::stored_passphrase_hash;
 use superstow_db::{
     accounts,
     billing::{self, PaymentRow},
+    history::{self, HistoryRetention},
     DbError,
 };
 use time::{format_description::well_known::Rfc3339, Month, OffsetDateTime};
@@ -119,18 +120,16 @@ impl Plan {
 }
 
 impl Engine {
-    /// Drop free accounts' history older than `days` days, keeping every
-    /// note's current body. Paid accounts keep all of it, and so does an
-    /// account for `grace_days` days after its paid time ends. Nothing happens
-    /// on a server without plans.
-    pub async fn prune_free_history(&self, days: i64, grace_days: i64) -> EngineResult<u64> {
+    /// Thin every account's earlier versions by `retention`: recent ones all
+    /// kept, older ones one per editing session, then one per day, then gone,
+    /// with paid time (and its grace period) reaching further back than the
+    /// free plan. Every note's current body is kept. Nothing happens on a
+    /// server without plans.
+    pub async fn prune_history(&self, retention: &HistoryRetention) -> EngineResult<u64> {
         if !self.plan_limits {
             return Ok(0);
         }
-        let now = OffsetDateTime::now_utc();
-        let before = crate::iso(now - time::Duration::days(days));
-        let lapsed_before = crate::iso(now - time::Duration::days(grace_days));
-        Ok(billing::prune_free_history(&self.db, &before, &lapsed_before).await?)
+        Ok(history::prune(&self.db, retention, OffsetDateTime::now_utc()).await?)
     }
 
     pub async fn plan(&self, account_id: &str) -> EngineResult<Plan> {
@@ -344,6 +343,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use superstow_db::history::Thinning;
     use time::macros::datetime;
 
     const USAGE_ACCOUNT: &str = "ACRN-USAGE-TEST-0001";
@@ -352,6 +352,20 @@ mod tests {
     const LONG_AGO: &str = "2020-01-01T00:00:00Z";
     /// After any note's `updated_at`, so accepting is never a conflict.
     const FAR_FUTURE: &str = "2999-01-01T00:00:00Z";
+    /// The rule as the hosted server sets it.
+    const RETENTION: HistoryRetention = HistoryRetention {
+        keep_all: time::Duration::hours(24),
+        session_gap: time::Duration::minutes(10),
+        lapse_grace: time::Duration::days(30),
+        free: Thinning {
+            per_session: time::Duration::days(7),
+            per_day: time::Duration::days(7),
+        },
+        paid: Thinning {
+            per_session: time::Duration::days(30),
+            per_day: time::Duration::days(90),
+        },
+    };
 
     async fn usage_fixture() -> Engine {
         let engine =
@@ -643,7 +657,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(assert_usage_is_right(&engine, "add old history").await, 750);
-        assert_eq!(engine.prune_free_history(30, 90).await.unwrap(), 1);
+        assert_eq!(engine.prune_history(&RETENTION).await.unwrap(), 1);
         assert_eq!(assert_usage_is_right(&engine, "history prune").await, 750);
 
         // Trash keeps counting until the purge.
@@ -674,8 +688,9 @@ mod tests {
         );
     }
 
-    /// An earlier version of `n1`, long before any history window.
-    async fn ancient_version(engine: &Engine, snapshot_id: &str) {
+    /// An earlier version of `n1` from `days` days ago, its own editing
+    /// session: paid time keeps it up to 30 days, the free plan up to 7.
+    async fn earlier_version(engine: &Engine, snapshot_id: &str, days: i64) {
         superstow_db::snapshots::insert(
             &engine.db,
             &superstow_db::snapshots::SnapshotRow {
@@ -685,36 +700,40 @@ mod tests {
                 nonce: String::new(),
                 associated_data: String::new(),
                 op_count: 0,
-                created_at: LONG_AGO.into(),
+                created_at: crate::iso_in(-time::Duration::days(days)),
             },
         )
         .await
         .unwrap();
     }
 
-    /// Paid time that has ended keeps the history for the grace period: a day
-    /// short of it nothing goes, a day past it the free rule applies.
+    async fn set_paid_through(engine: &Engine, days_ago: i64) {
+        sqlx::query("UPDATE accounts SET paid_through_at = ? WHERE account_id = ?")
+            .bind(crate::iso_in(-time::Duration::days(days_ago)))
+            .bind(USAGE_ACCOUNT)
+            .execute(&engine.db)
+            .await
+            .unwrap();
+    }
+
+    /// Paid time that has ended keeps the paid rule for the grace period: a
+    /// day short of it a session from 20 days ago stays, a day past it the free
+    /// rule removes it.
     #[tokio::test]
     async fn history_outlives_paid_time_by_the_grace_period() {
         let engine = usage_fixture().await;
-        create(&engine, "n1", Some(10), 0).await.unwrap();
-        ancient_version(&engine, "n1-ancient").await;
-        let paid_through = |days_ago: i64| {
-            let engine = engine.clone();
-            async move {
-                sqlx::query("UPDATE accounts SET paid_through_at = ? WHERE account_id = ?")
-                    .bind(crate::iso_in(-time::Duration::days(days_ago)))
-                    .bind(USAGE_ACCOUNT)
-                    .execute(&engine.db)
-                    .await
-                    .unwrap();
-            }
-        };
+        earlier_version_before_head(&engine).await;
 
-        paid_through(89).await;
-        assert_eq!(engine.prune_free_history(30, 90).await.unwrap(), 0);
-        paid_through(91).await;
-        assert_eq!(engine.prune_free_history(30, 90).await.unwrap(), 1);
+        set_paid_through(&engine, 29).await;
+        assert_eq!(engine.prune_history(&RETENTION).await.unwrap(), 0);
+        set_paid_through(&engine, 31).await;
+        assert_eq!(engine.prune_history(&RETENTION).await.unwrap(), 1);
+    }
+
+    /// `n1`, with a head written now and a version from 20 days ago.
+    async fn earlier_version_before_head(engine: &Engine) {
+        create(engine, "n1", Some(10), 0).await.unwrap();
+        earlier_version(engine, "n1-earlier", 20).await;
     }
 
     /// Paid time that ended the grace period ago has had all of it: the free
@@ -724,15 +743,9 @@ mod tests {
     #[tokio::test]
     async fn the_grace_period_ends_at_exactly_its_length() {
         let engine = usage_fixture().await;
-        create(&engine, "n1", Some(10), 0).await.unwrap();
-        ancient_version(&engine, "n1-ancient").await;
-        sqlx::query("UPDATE accounts SET paid_through_at = ? WHERE account_id = ?")
-            .bind(crate::iso_in(-time::Duration::days(90)))
-            .bind(USAGE_ACCOUNT)
-            .execute(&engine.db)
-            .await
-            .unwrap();
-        assert_eq!(engine.prune_free_history(30, 90).await.unwrap(), 1);
+        earlier_version_before_head(&engine).await;
+        set_paid_through(&engine, 30).await;
+        assert_eq!(engine.prune_history(&RETENTION).await.unwrap(), 1);
     }
 
     /// A refund that takes the paid time back into the past leaves that past
@@ -741,8 +754,7 @@ mod tests {
     #[tokio::test]
     async fn a_refund_into_the_past_keeps_the_grace_period() {
         let engine = usage_fixture().await;
-        create(&engine, "n1", Some(10), 0).await.unwrap();
-        ancient_version(&engine, "n1-ancient").await;
+        earlier_version_before_head(&engine).await;
         assert!(engine
             .record_paid_order(PaidOrder {
                 provider: "dodo",
@@ -768,7 +780,22 @@ mod tests {
         assert!(!plan.paid);
         let until = plan.paid_through.as_deref().and_then(parse).unwrap();
         assert!(until <= OffsetDateTime::now_utc());
-        assert_eq!(engine.prune_free_history(30, 90).await.unwrap(), 0);
+        assert_eq!(engine.prune_history(&RETENTION).await.unwrap(), 0);
+    }
+
+    /// A server without plans removes no history, however old.
+    #[tokio::test]
+    async fn a_server_without_plans_keeps_every_version() {
+        let engine = usage_fixture().await.with_plan_limits(false);
+        create(&engine, "n1", Some(10), 0).await.unwrap();
+        earlier_version(&engine, "n1-ancient", 400).await;
+        earlier_version(&engine, "n1-old", 100).await;
+        assert_eq!(engine.prune_history(&RETENTION).await.unwrap(), 0);
+        let (left,): (i64,) = sqlx::query_as("SELECT count(*) FROM snapshots WHERE note_id = 'n1'")
+            .fetch_one(&engine.db)
+            .await
+            .unwrap();
+        assert_eq!(left, 3);
     }
 
     #[tokio::test]
