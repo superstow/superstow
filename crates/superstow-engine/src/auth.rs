@@ -11,7 +11,7 @@
 //! Per-IP rate limiting and `Set-Cookie` stay in the transport adapter — they
 //! need the socket address; only the account-level rules live here.
 
-use superstow_core::{
+use superstow_crypto::{
     new_account_id, new_session_id, session_id_for, stored_passphrase_hash, verify_passphrase_hash,
 };
 use superstow_db::{
@@ -440,7 +440,10 @@ impl Engine {
     ) -> EngineResult<Option<String>> {
         let cookie = match presented.filter(|c| is_minted_device_cookie(c)) {
             Some(c) => c.to_string(),
-            None => format!("{DEVICE_COOKIE_PREFIX}{}", superstow_core::random_secret()),
+            None => format!(
+                "{DEVICE_COOKIE_PREFIX}{}",
+                superstow_crypto::random_secret()
+            ),
         };
         let now = OffsetDateTime::now_utc();
         let mut tx = self.begin().await?;

@@ -255,7 +255,7 @@ mod tests {
         let tag = format!("landed-pair_{}-{}", "x".repeat(64), u64::MAX);
         let message = burst_message(&url, Kind::Landed, i64::MAX, &name, &tag, true);
         assert!(
-            message.payload.len() < superstow_core::webpush::PADDED_RECORD,
+            message.payload.len() < superstow_crypto::webpush::PADDED_RECORD,
             "{} bytes",
             message.payload.len()
         );

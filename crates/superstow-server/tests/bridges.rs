@@ -8,7 +8,7 @@ use axum::http::{header, Method, StatusCode};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use common::*;
 use serde_json::{json, Value};
-use superstow_core::{
+use superstow_crypto::{
     ad::ad_for_bridge_wrap,
     bridge_wrap::{fingerprint, open_sealed, seal_to, BridgeKeyPair},
 };

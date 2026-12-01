@@ -9,6 +9,7 @@
  */
 
 import { bridgeFingerprint, deriveSharedKey, sealSharedKeyToBridge } from "superstow-crypto-wasm";
+import { TAG_PROPOSAL_META, taggedAd } from "./envelope";
 
 const textEncoder = new TextEncoder();
 
@@ -39,11 +40,7 @@ export function sealSharedKeyForBridge(
 
 /** AD for a proposal's sealed metadata: `UTF-8(proposal_id) ‖ 0x0D`. */
 export function adForProposalMeta(proposalId: string): Uint8Array {
-  const id = textEncoder.encode(proposalId);
-  const out = new Uint8Array(id.length + 1);
-  out.set(id, 0);
-  out[id.length] = 0x0d;
-  return out;
+  return taggedAd(proposalId, TAG_PROPOSAL_META);
 }
 
 /** Decode a base64url public key (no padding) to its 32 bytes, or null. */

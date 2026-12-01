@@ -2,7 +2,7 @@
 //! accept and the note create/patch paths.
 
 use serde::Deserialize;
-use superstow_core::new_op_id;
+use superstow_crypto::new_op_id;
 use superstow_db::ops::OpRow;
 
 use crate::error::{EngineError, EngineResult};

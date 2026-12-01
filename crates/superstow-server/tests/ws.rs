@@ -384,7 +384,7 @@ async fn ws_presence_frames_say_whether_the_device_is_looking() {
             account,
         },
     ) = ws_test_server().await;
-    let session = superstow_core::session_id_for(&token);
+    let session = superstow_crypto::session_id_for(&token);
     // A subscription saved by another session of the account (another tab's,
     // or one an unlock replaced): the same device, by its endpoint.
     let device = superstow_db::push_subscriptions::PushSubscriptionRow {

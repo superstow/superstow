@@ -13,7 +13,7 @@ use axum::http::{Method, StatusCode};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use common::*;
 use serde_json::{json, Value};
-use superstow_core::webpush::VapidKey;
+use superstow_crypto::webpush::VapidKey;
 use superstow_db::{
     bridges::{self, BridgeRow, NewBridge},
     pool::test_pool,
@@ -239,7 +239,7 @@ fn subscription(token: &str) -> Value {
 }
 
 fn session_id(token: &str) -> String {
-    superstow_core::session_id_for(token)
+    superstow_crypto::session_id_for(token)
 }
 
 async fn status(app: &axum::Router, token: &str) -> Value {
@@ -973,7 +973,7 @@ mod http_sender {
 
     use axum::{body::Bytes, http::HeaderMap, routing::post, Router};
     use std::time::Instant;
-    use superstow_core::webpush::is_subscription_key;
+    use superstow_crypto::webpush::is_subscription_key;
     use superstow_server::push::message::{burst_message, Kind};
 
     use superstow_server::push::sender::{client_builder, HttpSender, SendPolicy};
@@ -1071,13 +1071,13 @@ mod http_sender {
 
         // An aes128gcm body: salt, record size, the server's one-off public
         // key, then the sealed record. The encryption itself is checked
-        // against the RFC's worked example in superstow-core.
+        // against the RFC's worked example in superstow-crypto.
         assert_eq!(&body[16..20], &4096u32.to_be_bytes());
         assert_eq!(body[20], 65);
         assert!(is_subscription_key(&URL_SAFE_NO_PAD.encode(&body[21..86])));
         assert_eq!(
             body.len(),
-            86 + superstow_core::webpush::PADDED_RECORD + 16,
+            86 + superstow_crypto::webpush::PADDED_RECORD + 16,
             "padded"
         );
         assert!(

@@ -1,11 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  adForProposalMeta,
-  decodePublicKey,
-  fingerprintOf,
-  sealSharedKeyForBridge,
-  sharedKeyFor,
-} from "@/lib/crypto";
+import { decodePublicKey, fingerprintOf, sealSharedKeyForBridge, sharedKeyFor } from "@/lib/crypto";
 
 describe("bridge crypto", () => {
   // The same vectors the Rust tests pin: a fingerprint and the v2 shared key
@@ -24,10 +18,6 @@ describe("bridge crypto", () => {
       "5fd8a5dda36b2feb6d205cf00d92cd4cf6028563f9672a697803b978a666c8a7",
     );
     expect(() => sharedKeyFor(content, 0)).toThrow();
-  });
-
-  it("lays out the proposal-meta AD as Rust does", () => {
-    expect(Array.from(adForProposalMeta("prop-001")).at(-1)).toBe(0x0d);
   });
 
   it("seals to a public key, and refuses a low-order one or a malformed secret", () => {

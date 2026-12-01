@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use reqwest::{redirect, StatusCode};
-use superstow_core::webpush::{self, VapidKey};
+use superstow_crypto::webpush::{self, VapidKey};
 use superstow_db::push_subscriptions::PushSubscriptionRow;
 
 use super::message::PushMessage;
