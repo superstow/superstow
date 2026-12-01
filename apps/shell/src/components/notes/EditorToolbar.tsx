@@ -17,7 +17,21 @@ import {
   toggleCodeBlock,
   toggleList,
 } from "@/lib/editor/view";
-import { ToolbarSep as Sep, ToolButtonFace, toolbarButton } from "./ToolbarParts";
+import {
+  ToolbarSep as Sep,
+  TOOLBAR_GROUPS,
+  ToolButtonFace,
+  type ToolFace,
+  type ToolId,
+  toolbarButton,
+} from "./ToolbarParts";
+
+/** What a toolbar button does, and when it shows pressed or is disabled. */
+type ToolAction = {
+  readonly active?: () => boolean | undefined;
+  readonly disabled?: () => boolean | undefined;
+  readonly onClick: () => void;
+};
 
 type Props = {
   /** Live selection read-out; null until the ProseMirror view mounts. */
@@ -25,6 +39,8 @@ type Props = {
   /** The editor handle; null until mounted. Commands run through it. */
   editor: () => EditorHandle | null;
 };
+
+const [MARKS, HEADINGS, BLOCKS, HISTORY] = TOOLBAR_GROUPS;
 
 /**
  * The formatting toolbar pinned over the note, as in a document editor.
@@ -91,6 +107,47 @@ export function EditorToolbar(props: Props) {
       >
         <ToolButtonFace icon={p.icon} glyph={p.glyph} glyphSize={p.glyphSize} />
       </button>
+    );
+  }
+
+  const actions: Record<ToolId, ToolAction> = {
+    bold: { active: () => s()?.marks.strong, onClick: () => run(toggleMark(schema.marks.strong)) },
+    italic: { active: () => s()?.marks.em, onClick: () => run(toggleMark(schema.marks.em)) },
+    code: { active: () => s()?.marks.code, onClick: () => run(toggleMark(schema.marks.code)) },
+    link: { active: () => s()?.marks.link, disabled: () => !s()?.canLink, onClick: openLink },
+    heading1: { active: () => s()?.block === "heading1", onClick: () => run(setHeading(1)) },
+    heading2: { active: () => s()?.block === "heading2", onClick: () => run(setHeading(2)) },
+    heading3: { active: () => s()?.block === "heading3", onClick: () => run(setHeading(3)) },
+    bulletList: { active: () => s()?.list === "bullet", onClick: () => run(toggleList("bullet")) },
+    orderedList: {
+      active: () => s()?.list === "ordered",
+      onClick: () => run(toggleList("ordered")),
+    },
+    taskList: { disabled: () => s()?.list !== null, onClick: () => run(insertTaskList) },
+    quote: { active: () => s()?.blockquote, onClick: () => run(toggleBlockquote) },
+    codeBlock: { active: () => s()?.block === "code_block", onClick: () => run(toggleCodeBlock) },
+    divider: { disabled: () => s()?.table, onClick: () => run(insertRule) },
+    table: { disabled: () => s()?.table, onClick: () => run(insertTable) },
+    undo: { disabled: () => !s()?.can.undo, onClick: () => run(undo) },
+    redo: { disabled: () => !s()?.can.redo, onClick: () => run(redo) },
+  };
+
+  /** One group of the bar, each button wired to what it does. */
+  function Tools(p: { readonly group: ReadonlyArray<ToolFace> | undefined }) {
+    return (
+      <For each={p.group}>
+        {(tool) => (
+          <ToolButton
+            icon={tool.icon}
+            glyph={tool.glyph}
+            glyphSize={tool.glyphSize}
+            label={tool.label}
+            active={actions[tool.id].active?.()}
+            disabled={actions[tool.id].disabled?.()}
+            onClick={actions[tool.id].onClick}
+          />
+        )}
+      </For>
     );
   }
 
@@ -186,101 +243,11 @@ export function EditorToolbar(props: Props) {
       }}
     >
       <Show when={!linking()} fallback={linkField()}>
-        <ToolButton
-          icon="i-iconoir-bold"
-          label="Bold"
-          active={s()?.marks.strong}
-          onClick={() => run(toggleMark(schema.marks.strong))}
-        />
-        <ToolButton
-          icon="i-iconoir-italic"
-          label="Italic"
-          active={s()?.marks.em}
-          onClick={() => run(toggleMark(schema.marks.em))}
-        />
-        <ToolButton
-          icon="i-iconoir-code"
-          label="Inline code"
-          active={s()?.marks.code}
-          onClick={() => run(toggleMark(schema.marks.code))}
-        />
-        <ToolButton
-          icon="i-iconoir-link"
-          label="Link"
-          active={s()?.marks.link}
-          disabled={!s()?.canLink}
-          onClick={openLink}
-        />
-
+        <Tools group={MARKS} />
         <Sep />
-
-        {/* Sized to the hierarchy they set, so the row reads at a glance. */}
-        <ToolButton
-          glyph="H1"
-          glyphSize={15}
-          label="Heading 1"
-          active={s()?.block === "heading1"}
-          onClick={() => run(setHeading(1))}
-        />
-        <ToolButton
-          glyph="H2"
-          glyphSize={13}
-          label="Heading 2"
-          active={s()?.block === "heading2"}
-          onClick={() => run(setHeading(2))}
-        />
-        <ToolButton
-          glyph="H3"
-          glyphSize={11}
-          label="Heading 3"
-          active={s()?.block === "heading3"}
-          onClick={() => run(setHeading(3))}
-        />
-
+        <Tools group={HEADINGS} />
         <Sep />
-
-        <ToolButton
-          icon="i-iconoir-list"
-          label="Bullet list"
-          active={s()?.list === "bullet"}
-          onClick={() => run(toggleList("bullet"))}
-        />
-        <ToolButton
-          icon="i-iconoir-numbered-list-left"
-          label="Numbered list"
-          active={s()?.list === "ordered"}
-          onClick={() => run(toggleList("ordered"))}
-        />
-        <ToolButton
-          icon="i-iconoir-check-circle"
-          label="To-do list"
-          disabled={s()?.list !== null}
-          onClick={() => run(insertTaskList)}
-        />
-        <ToolButton
-          icon="i-iconoir-quote"
-          label="Quote"
-          active={s()?.blockquote}
-          onClick={() => run(toggleBlockquote)}
-        />
-        <ToolButton
-          icon="i-iconoir-code-brackets-square"
-          label="Code block"
-          active={s()?.block === "code_block"}
-          onClick={() => run(toggleCodeBlock)}
-        />
-        <ToolButton
-          icon="i-iconoir-minus"
-          label="Divider"
-          disabled={s()?.table}
-          onClick={() => run(insertRule)}
-        />
-        <ToolButton
-          icon="i-iconoir-table"
-          label="Table"
-          disabled={s()?.table}
-          onClick={() => run(insertTable)}
-        />
+        <Tools group={BLOCKS} />
 
         <Show when={s()?.table}>
           <Sep />
@@ -300,19 +267,7 @@ export function EditorToolbar(props: Props) {
         </Show>
 
         <Sep />
-
-        <ToolButton
-          icon="i-iconoir-undo"
-          label="Undo"
-          disabled={!s()?.can.undo}
-          onClick={() => run(undo)}
-        />
-        <ToolButton
-          icon="i-iconoir-redo"
-          label="Redo"
-          disabled={!s()?.can.redo}
-          onClick={() => run(redo)}
-        />
+        <Tools group={HISTORY} />
       </Show>
     </div>
   ) as JSX.Element;
