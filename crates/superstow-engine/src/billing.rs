@@ -120,15 +120,17 @@ impl Plan {
 
 impl Engine {
     /// Drop free accounts' history older than `days` days, keeping every
-    /// note's current body. Paid accounts keep all of it. Nothing happens on a
-    /// server without plans.
-    pub async fn prune_free_history(&self, days: i64) -> EngineResult<u64> {
+    /// note's current body. Paid accounts keep all of it, and so does an
+    /// account for `grace_days` days after its paid time ends. Nothing happens
+    /// on a server without plans.
+    pub async fn prune_free_history(&self, days: i64, grace_days: i64) -> EngineResult<u64> {
         if !self.plan_limits {
             return Ok(0);
         }
         let now = OffsetDateTime::now_utc();
         let before = crate::iso(now - time::Duration::days(days));
-        Ok(billing::prune_free_history(&self.db, &before, &crate::iso(now)).await?)
+        let lapsed_before = crate::iso(now - time::Duration::days(grace_days));
+        Ok(billing::prune_free_history(&self.db, &before, &lapsed_before).await?)
     }
 
     pub async fn plan(&self, account_id: &str) -> EngineResult<Plan> {
@@ -641,7 +643,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(assert_usage_is_right(&engine, "add old history").await, 750);
-        assert_eq!(engine.prune_free_history(30).await.unwrap(), 1);
+        assert_eq!(engine.prune_free_history(30, 90).await.unwrap(), 1);
         assert_eq!(assert_usage_is_right(&engine, "history prune").await, 750);
 
         // Trash keeps counting until the purge.
@@ -670,6 +672,44 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    /// Paid time that has ended keeps the history for the grace period: a day
+    /// short of it nothing goes, a day past it the free rule applies.
+    #[tokio::test]
+    async fn history_outlives_paid_time_by_the_grace_period() {
+        let engine = usage_fixture().await;
+        create(&engine, "n1", Some(10), 0).await.unwrap();
+        superstow_db::snapshots::insert(
+            &engine.db,
+            &superstow_db::snapshots::SnapshotRow {
+                snapshot_id: "n1-ancient".into(),
+                note_id: "n1".into(),
+                payload: "b".repeat(10),
+                nonce: String::new(),
+                associated_data: String::new(),
+                op_count: 0,
+                created_at: LONG_AGO.into(),
+            },
+        )
+        .await
+        .unwrap();
+        let paid_through = |days_ago: i64| {
+            let engine = engine.clone();
+            async move {
+                sqlx::query("UPDATE accounts SET paid_through_at = ? WHERE account_id = ?")
+                    .bind(crate::iso_in(-time::Duration::days(days_ago)))
+                    .bind(USAGE_ACCOUNT)
+                    .execute(&engine.db)
+                    .await
+                    .unwrap();
+            }
+        };
+
+        paid_through(89).await;
+        assert_eq!(engine.prune_free_history(30, 90).await.unwrap(), 0);
+        paid_through(91).await;
+        assert_eq!(engine.prune_free_history(30, 90).await.unwrap(), 1);
     }
 
     #[tokio::test]
