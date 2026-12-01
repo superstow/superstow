@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@solidjs/testing-library";
+import { fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { createRoot, createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createToastStack, type ToastItem, ToastStack } from "@/components/primitives/Toast";
@@ -251,6 +251,23 @@ describe("the app's one toast stack", () => {
     panel.dispose();
     panel.push({ message: "Accepted.", durationMs: Infinity });
     expect(screen.queryByTestId("toast")).not.toBeInTheDocument();
+  });
+
+  // The stack's own dismissals (the X, the timer, after an action) take the
+  // one toast they belong to, even where another surface used the same id.
+  it("dismissing one toast in the stack leaves another surface's toast with the same id", () => {
+    const one = surface();
+    const two = surface();
+    one.push({ id: "same", message: "One", durationMs: Infinity });
+    two.push({ id: "same", message: "Two", durationMs: Infinity });
+    const [first] = screen.getAllByTestId("toast");
+    fireEvent.click(within(first as HTMLElement).getByRole("button", { name: /Dismiss/ }));
+    expect(one.toasts()).toHaveLength(0);
+    expect(two.toasts()).toHaveLength(1);
+    expect(messages()).toHaveLength(1);
+    expect(messages()[0]).toContain("Two");
+    one.dispose();
+    two.dispose();
   });
 
   it("a surface's dismiss leaves another surface's toast alone", () => {

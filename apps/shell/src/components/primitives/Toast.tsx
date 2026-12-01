@@ -192,25 +192,31 @@ function ToastView(props: ViewProps) {
  * Every toast the app shows, in the order they came, each tagged with the
  * surface that pushed it. Module-level, so it needs no provider and no
  * resource: one store for the whole app, shown by the one `ToastHost`.
+ *
+ * Two surfaces may push the same id, so the stack shows each toast as `shown`,
+ * a copy whose id is this entry's own key: the stack's dismissals (the X, the
+ * timer, after an action) then take exactly the toast they belong to.
  */
-type Entry = { readonly surface: symbol; readonly toast: ToastItem };
+type Entry = {
+  readonly surface: symbol;
+  readonly toast: ToastItem;
+  readonly shown: ToastItem;
+};
 
 const [entries, setEntries] = createSignal<ReadonlyArray<Entry>>([]);
-
-/** Remove the toasts with this id: one surface's only, or any surface's. */
-function removeToast(id: string, surface?: symbol): void {
-  setEntries((prev) =>
-    prev.filter((e) => e.toast.id !== id || (surface !== undefined && e.surface !== surface)),
-  );
-}
 
 /**
  * The app's one toast stack, at its root. Every surface's toasts show here,
  * stacked in the order they came.
  */
 export function ToastHost() {
-  const toasts = createMemo(() => entries().map((e) => e.toast));
-  return <ToastStack toasts={toasts()} onDismiss={(id) => removeToast(id)} />;
+  const toasts = createMemo(() => entries().map((e) => e.shown));
+  return (
+    <ToastStack
+      toasts={toasts()}
+      onDismiss={(key) => setEntries((prev) => prev.filter((e) => e.shown.id !== key))}
+    />
+  );
 }
 
 /**
@@ -240,7 +246,8 @@ export function createToastStack(): ToastStackController {
   function push(input: Omit<ToastItem, "id"> & { id?: string }): string {
     const id = input.id ?? crypto.randomUUID();
     const toast: ToastItem = { ...input, id };
-    if (!gone) setEntries((prev) => [...prev, { surface, toast }]);
+    const shown: ToastItem = { ...input, id: crypto.randomUUID() };
+    if (!gone) setEntries((prev) => [...prev, { surface, toast, shown }]);
     return id;
   }
 
@@ -249,5 +256,9 @@ export function createToastStack(): ToastStackController {
     setEntries((prev) => prev.filter((e) => e.surface !== surface));
   });
 
-  return { toasts, push, dismiss: (id) => removeToast(id, surface) };
+  function dismiss(id: string) {
+    setEntries((prev) => prev.filter((e) => e.surface !== surface || e.toast.id !== id));
+  }
+
+  return { toasts, push, dismiss };
 }
