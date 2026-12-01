@@ -21,6 +21,16 @@ if (typeof navigator !== "undefined" && !("locks" in navigator)) {
   beforeEach(installLockQueue);
 }
 
+// The app shows every toast in one stack at its root. Mount it once here, as
+// the app does, so a component a test renders alone still shows its toasts. A
+// component's toasts go when testing-library's cleanup disposes it. Loaded
+// only where there is a document: the stack's module needs one.
+if (typeof document !== "undefined") {
+  const { createComponent, render } = await import("solid-js/web");
+  const { ToastHost } = await import("@/components/primitives/Toast");
+  render(() => createComponent(ToastHost, {}), document.createElement("div"));
+}
+
 // Each transport a test makes is a device of its own, with its own record. A test of
 // a reload or a second tab hands two transports one store.
 setDeviceBackendFactory(createMemoryDeviceBackend);

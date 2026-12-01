@@ -5,7 +5,7 @@ import { NoticesButton } from "@/components/chrome/NoticesButton";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { BrandLockup } from "@/components/primitives/BrandLockup";
 import { iconButton } from "@/components/primitives/icon-button";
-import { createToastStack, ToastStack } from "@/components/primitives/Toast";
+import { createToastStack } from "@/components/primitives/Toast";
 import { displayCombo } from "@/lib/keyboard/registry";
 import { createEmptyNote } from "@/lib/notes/create-note";
 import { usePendingCount } from "@/lib/proposals/pending-count";
@@ -163,7 +163,6 @@ export function TopBar(props: {
           </button>
         </Show>
       </div>
-      <ToastStack toasts={toasts.toasts()} onDismiss={toasts.dismiss} />
     </header>
   );
 }

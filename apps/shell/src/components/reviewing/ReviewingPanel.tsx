@@ -13,7 +13,7 @@ import {
 import { createStore } from "solid-js/store";
 import { Card } from "@/components/primitives/Card";
 import { PageHeader } from "@/components/primitives/PageHeader";
-import { createToastStack, ToastStack } from "@/components/primitives/Toast";
+import { createToastStack } from "@/components/primitives/Toast";
 import { errorText, isConflict } from "@/lib/api/errors";
 import type { NoteMetadata, ProposalStatus } from "@/lib/api/types";
 import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
@@ -746,8 +746,6 @@ export function ReviewingPanel(props: Props) {
           </Show>
         </Match>
       </Switch>
-
-      <ToastStack toasts={toasts.toasts()} onDismiss={toasts.dismiss} />
 
       <ConflictDialog
         open={conflict() !== null}
