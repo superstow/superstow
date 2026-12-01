@@ -358,15 +358,13 @@ describe("HttpTransport", () => {
 
   it("cannot unlock without the account's KDF parameters", async () => {
     const fresh = makeTransport();
+    // @ts-expect-error: a caller the types would refuse, refused at run time too.
     await expect(fresh.unlock({ passphrase: PASSPHRASE })).rejects.toThrow(/KDF parameters/);
+    // @ts-expect-error: as above.
     await expect(fresh.unlock({ passphrase: PASSPHRASE, kdfParams: KDF })).rejects.toThrow(
       /account id/,
     );
     expect(fresh.isUnlocked()).toBe(false);
-  });
-
-  it("lists the bridges as the agents a proposal can come from", async () => {
-    await expect(transport.pairings.list()).resolves.toEqual([]);
   });
 
   it("accepts a new-note proposal with the reviewer's path and frontmatter", async () => {

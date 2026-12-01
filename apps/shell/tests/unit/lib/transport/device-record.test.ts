@@ -242,7 +242,7 @@ describe("the device record", () => {
       await t.bridges.revoke(gone.bridge_id);
       restore();
       await t.folders.settings.list();
-      await expect(t.folders.settings.delete("work")).rejects.toThrow(/Re-secure sharing/);
+      await expect(t.folders.settings.set("work", null)).rejects.toThrow(/Re-secure sharing/);
       await expect(t.folders.settings.set("work", "private")).rejects.toThrow(/Re-secure sharing/);
     });
 

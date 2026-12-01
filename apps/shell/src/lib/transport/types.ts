@@ -26,9 +26,7 @@ import type {
   FolderSetting,
   Frontmatter,
   KdfParams,
-  McpPairing,
   NoteMetadata,
-  Op,
   Proposal,
   RootProposals,
   RuleKind,
@@ -55,8 +53,8 @@ export type Restored<T> = T & { readonly narrowed?: ReadonlyArray<SamePathNarrow
  */
 export type UnlockSecret = {
   readonly passphrase: string;
-  readonly accountId?: string;
-  readonly kdfParams?: KdfParams;
+  readonly accountId: string;
+  readonly kdfParams: KdfParams;
 };
 
 /** What changing the passphrase needs: the current one, to prove it, and the
@@ -178,8 +176,6 @@ export interface NotesGateway {
    *  level its folder gives it, and stop flagging it. */
   keep(noteId: string): Promise<void>;
   purge(noteId: string): Promise<void>;
-  /** Op history. */
-  opsSince(noteId: string, since: string): Promise<ReadonlyArray<Op>>;
 
   /** The note's current body. Served from this session's memory when the
    *  note has not changed since it was last read; `fresh` always asks the
@@ -315,12 +311,6 @@ export interface ResecureChoice {
   readonly pinned: boolean;
 }
 
-/** The agents a proposal can come from, in the pairing shape a proposal's
- *  `pairing_id` refers to. Read only: it labels who proposed what. */
-export interface PairingsGateway {
-  list(): Promise<ReadonlyArray<McpPairing>>;
-}
-
 /** A draft of a proposal under review: the user's in-progress edits, held
  *  client-side until Accept promotes them or Discard throws them away. */
 export interface Draft {
@@ -395,7 +385,6 @@ export interface FolderSettingsGateway {
   /** Set the level on a folder or a note, or clear it with `null` so it
    *  inherits again. Answers with the rule as it now stands, or `null`. */
   set(key: string, access: Access | null, kind?: RuleKind): Promise<FolderSetting | null>;
-  delete(key: string): Promise<void>;
   /** Whether an agent may propose a new note where no rule covers its path. */
   rootProposals(): Promise<RootProposals>;
   setRootProposals(value: RootProposals): Promise<void>;
@@ -462,7 +451,6 @@ export interface Transport {
   readonly localPrefs: LocalSealer;
   readonly folders: FoldersGateway;
   readonly sessions: SessionsGateway;
-  readonly pairings: PairingsGateway;
   readonly bridges: BridgesGateway;
   readonly billing: BillingGateway;
   readonly account: AccountGateway;

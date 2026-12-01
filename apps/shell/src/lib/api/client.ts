@@ -28,7 +28,6 @@ import type {
   NotePatchRequest,
   NoteRecord,
   NoteSnapshot,
-  Op,
   Proposal,
   ProposalAcceptRequest,
   ProposalRejectRequest,
@@ -256,11 +255,6 @@ export function createApiClient() {
       /** The same request made while holding the sharing lock, so it has to let go. */
       patchLocked: (noteId: string, body: NotePatchRequest) =>
         request<NoteSnapshot>("PATCH", `/notes/${noteId}`, body, LOCKED_WRITE_TIMEOUT_MS),
-      opsSince: (noteId: string, since: string) =>
-        request<ReadonlyArray<Op>>(
-          "GET",
-          `/notes/${noteId}/ops?since=${encodeURIComponent(since)}`,
-        ),
       /** Note changes and document writes, all or nothing (409 if any is stale). */
       batch: (body: BatchRequest) =>
         request<BatchResponse>("POST", "/notes/batch", body, LOCKED_WRITE_TIMEOUT_MS),

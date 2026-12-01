@@ -537,7 +537,6 @@ export function createFakeTransport(): Transport {
         requireUnlocked();
         if (!store.notes.has(noteId)) notFound("note not found");
       },
-      opsSince: methodNotModelled("op history"),
       async readBody(noteId) {
         requireUnlocked();
         return snapshotWire(liveNote(noteId));
@@ -723,10 +722,6 @@ export function createFakeTransport(): Transport {
           requireUnlocked();
           return setAccess(key, access, kind);
         },
-        async delete(key) {
-          requireUnlocked();
-          store.folderSettings.delete(key);
-        },
         async rootProposals() {
           requireUnlocked();
           return store.rootProposals;
@@ -760,7 +755,6 @@ export function createFakeTransport(): Transport {
       },
     },
 
-    pairings: { list: async () => [...store.pairings.values()].map((p) => ({ ...p })) },
     account: {
       async get() {
         if (!store.account) return notFound("no account");
