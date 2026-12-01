@@ -499,6 +499,30 @@ async fn a_right_sign_in_gives_a_new_device_its_cookie() {
     }
 }
 
+/// A right sign-in carrying a device cookie the server would not have made
+/// gets a new one, never the value it sent.
+#[tokio::test]
+async fn a_right_sign_in_replaces_a_device_cookie_the_server_did_not_make() {
+    let app = test_app().await;
+    let Signup {
+        account: account_id,
+        ..
+    } = signup(&app).await;
+    for sent in ["dev_MADEUP0000000000000000000000", "hello,world"] {
+        let body = json!({"account_id": account_id, "passphrase_hash": FAKE_HASH});
+        let req = request(Method::POST, "/api/v1/auth/login", Auth::None, Some(body));
+        let r = app
+            .clone()
+            .oneshot(with_device_cookie(req, sent))
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let given = device_cookie(&r).expect("a new device cookie");
+        assert_ne!(given, sent);
+        assert!(given.starts_with("dev_") && given.len() == 36, "{given}");
+    }
+}
+
 /// The full `Set-Cookie` value a response gives the device cookie, if any.
 fn device_set_cookie(response: &axum::response::Response) -> Option<String> {
     response
