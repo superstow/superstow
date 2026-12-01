@@ -72,22 +72,22 @@ const row = (name: string) =>
 describe("demo vault", () => {
   it("starts on a private note, with nothing marked", () => {
     withVault((v) => {
-      expect(v.active()).toBe("board-prep");
-      expect(v.markFor("board", "folder")).toBeNull();
+      expect(v.active()).toBe("project-memory");
+      expect(v.markFor("habit-tracker", "folder")).toBeNull();
     });
   });
 
   it("sharing a folder marks it set here and its notes inherited", () => {
     withVault((v) => {
-      v.setAccess("finance", "folder", "shared");
-      expect(v.markFor("finance", "folder")).toMatchObject({ level: "shared", inherited: false });
-      expect(v.markFor("finance/Monthly close", "file")).toMatchObject({
+      v.setAccess("release", "folder", "shared");
+      expect(v.markFor("release", "folder")).toMatchObject({ level: "shared", inherited: false });
+      expect(v.markFor("release/checklist", "file")).toMatchObject({
         level: "shared",
         inherited: true,
-        where: "from finance",
+        where: "from release",
       });
-      v.setAccess("finance", "folder", null);
-      expect(v.markFor("finance", "folder")).toBeNull();
+      v.setAccess("release", "folder", null);
+      expect(v.markFor("release", "folder")).toBeNull();
     });
   });
 
@@ -106,7 +106,7 @@ describe("demo vault", () => {
     withVault((v) => {
       v.goTo("trusted");
       expect(v.noteById("benchmark")).not.toBeNull();
-      expect(v.markFor("scratch", "folder")?.level).toBe("trusted");
+      expect(v.markFor("agents", "folder")?.level).toBe("trusted");
       v.goTo("private");
       expect(v.noteById("benchmark")).toBeNull();
       expect(v.rules()).toEqual([]);
@@ -117,11 +117,11 @@ describe("demo vault", () => {
   it("asking again for the scene showing keeps what the person did since", () => {
     withVault((v) => {
       v.goTo("shared");
-      v.setAccess("planning", "folder", "trusted");
+      v.setAccess("team", "folder", "trusted");
       v.goTo("shared");
-      expect(v.markFor("planning", "folder")?.level).toBe("trusted");
+      expect(v.markFor("team", "folder")?.level).toBe("trusted");
       v.goTo("private");
-      expect(v.markFor("planning", "folder")).toBeNull();
+      expect(v.markFor("team", "folder")).toBeNull();
     });
   });
 
@@ -138,9 +138,9 @@ describe("demo vault", () => {
   it("closing the showing tab moves to its neighbour", () => {
     withVault((v) => {
       v.goTo("shared");
-      v.closeNoteTab("interviews");
-      expect(v.tabs()).toEqual(["q1-bets"]);
-      expect(v.active()).toBe("q1-bets");
+      v.closeNoteTab("conventions");
+      expect(v.tabs()).toEqual(["hiring-plan"]);
+      expect(v.active()).toBe("hiring-plan");
     });
   });
 });
@@ -148,10 +148,10 @@ describe("demo vault", () => {
 describe("AppDemo", () => {
   it("opens folders and notes, and a note opens a tab", () => {
     render(() => <AppDemo />);
-    fireEvent.click(row("finance"));
-    fireEvent.click(row("Monthly close"));
+    fireEvent.click(row("release"));
+    fireEvent.click(row("checklist"));
     const tabs = screen.getByRole("navigation", { name: "Open notes" });
-    expect(within(tabs).getByRole("button", { name: "Monthly close" })).toHaveAttribute(
+    expect(within(tabs).getByRole("button", { name: "checklist" })).toHaveAttribute(
       "aria-current",
       "page",
     );
@@ -159,9 +159,9 @@ describe("AppDemo", () => {
 
   it("changes a folder's agent access from its menu, by keyboard", async () => {
     render(() => <AppDemo />);
-    fireEvent.keyDown(row("board"), { key: "F10", shiftKey: true });
+    fireEvent.keyDown(row("habit-tracker"), { key: "F10", shiftKey: true });
     fireEvent.click(await screen.findByRole("menuitemradio", { name: /^Shared/ }));
-    expect(row("board").querySelector("svg")).toHaveAttribute("data-access-mark", "shared");
+    expect(row("habit-tracker").querySelector("svg")).toHaveAttribute("data-access-mark", "shared");
   });
 
   it("shows the agent's proposal and accepts it", () => {
@@ -177,7 +177,7 @@ describe("AppDemo", () => {
     const vault = vaultAt("trusted");
     render(() => <AppDemo vault={vault} />);
     expect(screen.getByTestId("note-origin")).toHaveTextContent(/from Claude Code/);
-    expect(screen.getByTestId("note-access")).toHaveTextContent("Trusted · from scratch");
+    expect(screen.getByTestId("note-access")).toHaveTextContent("Trusted · from agents");
   });
 
   it("a note made in Superstow says so, as every note has an origin", () => {
@@ -190,30 +190,47 @@ describe("AppDemo", () => {
   it("closes a tab from its cross", () => {
     const vault = vaultAt("shared");
     render(() => <AppDemo vault={vault} />);
-    fireEvent.click(screen.getByRole("button", { name: "Close Onboarding interviews" }));
-    expect(vault.tabs()).toEqual(["q1-bets"]);
-    expect(screen.getByText("Guided import")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Close conventions" }));
+    expect(vault.tabs()).toEqual(["hiring-plan"]);
+    expect(screen.getByText("Second backend hire")).toBeInTheDocument();
   });
 
   it("opens a note row's menu with the menu key and returns focus to the row", async () => {
     const vault = vaultAt("shared");
     render(() => <AppDemo vault={vault} />);
-    const note = row("Churn survey");
+    const note = row("decisions");
     note.focus();
     fireEvent.keyDown(note, { key: "ContextMenu" });
     fireEvent.click(await screen.findByRole("menuitemradio", { name: /^Private/ }));
-    expect(vault.markFor("discovery/Churn survey", "file")?.level).toBe("private");
-    expect(document.activeElement).toBe(row("Churn survey"));
+    expect(vault.markFor("platform/decisions", "file")?.level).toBe("private");
+    expect(document.activeElement).toBe(row("decisions"));
   });
 
-  it("each step is a different person's vault, and the demo says whose", () => {
-    const owners = new Set(Object.values(SCENES).map((s) => s.owner));
-    expect(owners.size).toBe(Object.keys(SCENES).length);
+  it("each step is a different developer's vault, and the demo says whose", () => {
+    expect(Object.values(SCENES).map((s) => s.owner)).toEqual([
+      "A solo developer's vault",
+      "A team lead's vault",
+      "An open-source maintainer's vault",
+      "A backend engineer's vault",
+    ]);
     const vault = vaultAt("proposed");
     render(() => <AppDemo vault={vault} />);
     expect(
-      screen.getByRole("region", { name: /A research scientist's vault/ }),
+      screen.getByRole("region", { name: /An open-source maintainer's vault/ }),
     ).toBeInTheDocument();
+  });
+
+  it("the agent's proposal rewrites the architecture note in the maintainer's docs", () => {
+    const note = SCENES.proposed.notes.find((n) => n.id === PROPOSAL.noteId);
+    expect(note?.path).toBe("docs/architecture");
+    expect(SCENES.proposed.rules).toEqual([
+      { folderPath: "docs", kind: "folder", access: "shared" },
+    ]);
+  });
+
+  it("all sample text is plain ASCII", () => {
+    const text = JSON.stringify(SCENES);
+    expect(text).toMatch(/^[\x20-\x7e]*$/);
   });
 
   it("every scene's tabs and proposal point at notes in its own vault", () => {
@@ -263,8 +280,8 @@ describe("AppDemo on a phone", () => {
     const vault = vaultAt("private");
     render(() => <AppDemo vault={vault} />);
     vault.toggleExplorer();
-    fireEvent.click(row("Comp bands 2027"));
+    fireEvent.click(row("open-questions"));
     expect(vault.explorerOpen()).toBe(false);
-    expect(vault.active()).toBe("comp-bands");
+    expect(vault.active()).toBe("open-questions");
   });
 });

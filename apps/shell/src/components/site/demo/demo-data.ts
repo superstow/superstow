@@ -2,7 +2,7 @@ import type { AccessRule } from "@/lib/folders/sharing";
 
 /**
  * The sample vaults the landing page's demo shows, one per step, each
- * belonging to a different kind of person. Made up, local, and never saved:
+ * belonging to a different kind of developer. Made up, local, and never saved:
  * nothing here reaches the server, a store or the crypto.
  */
 
@@ -72,185 +72,191 @@ const folder = (folderPath: string, access: AccessRule["access"]): AccessRule =>
   access,
 });
 
-/** Private: notes nobody else should read, agents included. */
-const CFO: DemoSetup = {
-  owner: "A CFO's vault",
-  folders: ["board", "finance"],
+/** Private: a project's memory, kept from agents until it is shared. */
+const SOLO_DEVELOPER: DemoSetup = {
+  owner: "A solo developer's vault",
+  folders: ["habit-tracker", "release"],
   notes: [
     {
-      id: "board-prep",
-      path: "board/Q4 board prep",
+      id: "project-memory",
+      path: "habit-tracker/project-memory",
       body: [
         {
           kind: "p",
-          text: "Runway is 19 months at current burn, or 14 if the January hires land.",
+          text: "A habit tracker: TypeScript front end, Go API, SQLite on one small server.",
         },
         {
           kind: "p",
-          text: "Lead with gross margin, up from 61% to 68%, then the hiring plan. Keep the downside case out of the deck, but have it ready if asked.",
+          text: "Run the tests before every commit. Keep migrations additive, and ask me before touching anything in billing.",
         },
         {
           kind: "tasks",
           items: [
-            { text: "Reconcile deferred revenue with the auditors' figure", done: false },
-            { text: "Send the cap table to legal", done: true },
+            { text: "Move reminder emails onto the job queue", done: false },
+            { text: "Pin the Go version in CI", done: true },
           ],
         },
       ],
     },
     {
-      id: "comp-bands",
-      path: "board/Comp bands 2027",
+      id: "open-questions",
+      path: "habit-tracker/open-questions",
       body: [
         {
           kind: "p",
-          text: "Proposed bands go to the committee on 3 December. Two job families are still open.",
+          text: "Two calls to make before the beta. Neither blocks the current work.",
         },
         {
           kind: "ul",
           items: [
-            "Engineering: survey data due mid-November",
-            "Sales: agree the split between base and commission",
+            "Sign-in: magic links or passkeys",
+            "Hosting: stay on the server or move to containers",
           ],
         },
       ],
     },
     {
-      id: "close",
-      path: "finance/Monthly close",
+      id: "checklist",
+      path: "release/checklist",
       body: [
         {
           kind: "tasks",
           items: [
-            { text: "Accruals booked", done: true },
-            { text: "Bank reconciliation", done: true },
-            { text: "Variance commentary for the board pack", done: false },
+            { text: "Tests green on main", done: true },
+            { text: "Changelog updated", done: true },
+            { text: "Tag the release and deploy", done: false },
           ],
         },
       ],
     },
   ],
   rules: [],
-  open: ["board"],
-  tabs: ["board-prep"],
-  active: "board-prep",
+  open: ["habit-tracker"],
+  tabs: ["project-memory"],
+  active: "project-memory",
   proposal: null,
   frontmatter: false,
 };
 
-/** Shared: research an agent may read and help with, beside plans it may not. */
-const PRODUCT_MANAGER: DemoSetup = {
-  owner: "A product manager's vault",
-  folders: ["discovery", "planning"],
+/** Shared: conventions an agent may read and follow, beside plans it may not. */
+const TEAM_LEAD: DemoSetup = {
+  owner: "A team lead's vault",
+  folders: ["platform", "team"],
   notes: [
     {
-      id: "interviews",
-      path: "discovery/Onboarding interviews",
+      id: "conventions",
+      path: "platform/conventions",
       body: [
-        { kind: "p", text: "Six customers, 40 minutes each, over the first week of October." },
-        { kind: "h2", text: "What we heard" },
+        { kind: "p", text: "For anyone changing the platform services, people and agents alike." },
+        { kind: "h2", text: "Rules" },
         {
           kind: "ul",
           items: [
-            "Four of six couldn't find import on first run.",
-            "Two expected their old folder layout to carry over.",
-            "Nobody read the empty state.",
+            "Wrap errors with context; never swallow them.",
+            "Every new endpoint ships with an integration test.",
+            "No new dependency without an entry in decisions.",
           ],
         },
         { kind: "h2", text: "Open question" },
-        { kind: "p", text: "Is import a first-run step, or a prompt after the first note?" },
+        { kind: "p", text: "Do we split billing out of the monolith this quarter, or next?" },
       ],
     },
     {
-      id: "churn",
-      path: "discovery/Churn survey",
+      id: "decisions",
+      path: "platform/decisions",
       body: [
         {
           kind: "p",
-          text: "31 responses. The top reason for leaving was setup time, not price.",
+          text: "14 entries. The latest: keep the job queue in the database, not a broker.",
         },
       ],
     },
     {
-      id: "q1-bets",
-      path: "planning/Q1 bets (draft)",
+      id: "hiring-plan",
+      path: "team/hiring-plan",
       body: [
         {
           kind: "ul",
-          items: ["Guided import", "Team spaces, once pricing has an answer"],
+          items: ["Second backend hire", "On-call rota, once the second hire starts"],
         },
       ],
     },
   ],
-  rules: [folder("discovery", "shared")],
-  open: ["discovery", "planning"],
-  tabs: ["q1-bets", "interviews"],
-  active: "interviews",
+  rules: [folder("platform", "shared")],
+  open: ["platform", "team"],
+  tabs: ["hiring-plan", "conventions"],
+  active: "conventions",
   proposal: null,
   frontmatter: false,
 };
 
-/** Proposed: an agent checks a protocol against a source in the same folder. */
-const SCIENTIST: DemoSetup = {
-  owner: "A research scientist's vault",
-  folders: ["protocols", "grant"],
+/** Proposed: an agent checks the architecture note against the changelog. */
+const MAINTAINER: DemoSetup = {
+  owner: "An open-source maintainer's vault",
+  folders: ["docs", "drafts"],
   notes: [
     {
-      id: "assay",
-      path: "protocols/Assay protocol v3",
-      body: [
-        { kind: "p", text: "Coat the plate overnight at 4 °C, then block for an hour." },
-        { kind: "p", text: "Incubate at 37 °C for 30 minutes, then read at 450 nm." },
-        { kind: "h2", text: "Controls" },
-        { kind: "ul", items: ["A blank, and a standard curve in duplicate on every plate."] },
-      ],
-    },
-    {
-      id: "insert",
-      path: "protocols/Kit insert v3",
+      id: "architecture",
+      path: "docs/architecture",
       body: [
         {
           kind: "p",
-          text: "Changes from v2: substrate incubation is now 60 minutes at 37 °C. The stop solution volume is unchanged.",
+          text: "The CLI reads the config, builds a plan, then runs each step in a worker pool.",
+        },
+        {
+          kind: "p",
+          text: "Workers share one cache on disk, locked per key. Plugins run in the main process.",
+        },
+        { kind: "h2", text: "Invariants" },
+        { kind: "ul", items: ["A plan never writes outside the project directory."] },
+      ],
+    },
+    {
+      id: "changelog",
+      path: "docs/changelog",
+      body: [
+        {
+          kind: "p",
+          text: "3.0: plugins now run in a separate process and talk to the CLI over stdin. Plugin authors need no changes.",
         },
       ],
     },
     {
-      id: "renewal",
-      path: "grant/Renewal draft",
+      id: "release-post",
+      path: "drafts/release-post",
       body: [
         {
           kind: "p",
-          text: "Aim 2 needs the pilot data from the November runs. Reviewers flagged sample size last round, so answer it in the first paragraph.",
+          text: "3.0 is the first release with outside plugin authors. Thank them first, then say plainly what broke in the beta.",
         },
       ],
     },
   ],
-  rules: [folder("protocols", "shared")],
-  open: ["protocols"],
-  tabs: ["renewal", "assay"],
-  active: "assay",
+  rules: [folder("docs", "shared")],
+  open: ["docs"],
+  tabs: ["release-post", "architecture"],
+  active: "architecture",
   proposal: {
-    noteId: "assay",
+    noteId: "architecture",
     block: 1,
     after:
-      "Incubate at 37 °C for 60 minutes, then read at 450 nm. The v3 kit changed this from 30 minutes.",
+      "Workers share one cache on disk, locked per key. Plugins run in a separate process since 3.0.",
     agent: "Claude Desktop",
     model: "claude-sonnet-5-5",
     when: "4 min ago",
-    summary: "Checked against the kit insert in protocols.",
+    summary: "Checked against the changelog in docs.",
   },
   frontmatter: false,
 };
 
 /** Trusted: an agent's own scratch space, written to without review. */
-const ENGINEER: DemoSetup = {
-  owner: "An engineer's vault",
-  folders: ["ingest", "scratch"],
+const BACKEND_ENGINEER: DemoSetup = {
+  owner: "A backend engineer's vault",
+  folders: ["ingest", "agents"],
   notes: [
     {
       id: "design",
-      path: "ingest/Ingest v2 design",
+      path: "ingest/ingest-v2-design",
       body: [
         { kind: "p", text: "Bulk imports block the app for minutes at a time." },
         {
@@ -263,7 +269,7 @@ const ENGINEER: DemoSetup = {
     },
     {
       id: "postmortem",
-      path: "ingest/Webhook postmortem",
+      path: "ingest/webhook-postmortem",
       body: [
         {
           kind: "p",
@@ -274,7 +280,7 @@ const ENGINEER: DemoSetup = {
     },
     {
       id: "todo",
-      path: "scratch/Ingest to do",
+      path: "agents/todo",
       body: [
         {
           kind: "tasks",
@@ -287,7 +293,7 @@ const ENGINEER: DemoSetup = {
     },
     {
       id: "benchmark",
-      path: "scratch/Ingest batch benchmark",
+      path: "agents/batch-benchmark",
       body: [
         { kind: "p", text: "On the March export (1.2 M rows), by batch size:" },
         {
@@ -310,8 +316,8 @@ const ENGINEER: DemoSetup = {
       },
     },
   ],
-  rules: [folder("ingest", "shared"), folder("scratch", "trusted")],
-  open: ["ingest", "scratch"],
+  rules: [folder("ingest", "shared"), folder("agents", "trusted")],
+  open: ["ingest", "agents"],
   tabs: ["design", "benchmark"],
   active: "benchmark",
   proposal: null,
@@ -319,8 +325,8 @@ const ENGINEER: DemoSetup = {
 };
 
 export const SCENES: Readonly<Record<DemoScene, DemoSetup>> = {
-  private: CFO,
-  shared: PRODUCT_MANAGER,
-  proposed: SCIENTIST,
-  trusted: ENGINEER,
+  private: SOLO_DEVELOPER,
+  shared: TEAM_LEAD,
+  proposed: MAINTAINER,
+  trusted: BACKEND_ENGINEER,
 };
