@@ -8,7 +8,6 @@ import type { MockInstance } from "vitest";
 import { createApiClient } from "@/lib/api/client";
 import type { KdfParams } from "@/lib/api/types";
 import { deriveKek, fingerprintOf, unwrapContentKey } from "@/lib/crypto";
-import type { DeviceBackend } from "@/lib/transport/device-record";
 import { createHttpTransport } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
 import { APPROVAL_SECRET, type FakeServer } from "./fake-server";
@@ -49,21 +48,6 @@ export async function unlockedHttpTransport(
   const t = makeHttpTransport(config);
   await t.unlock(TEST_SECRET);
   return t;
-}
-
-/** A device record kept in `data`: a page's IndexedDB, shared by its tabs. */
-export function memoryDeviceBackend(data: Map<string, string>): DeviceBackend {
-  return {
-    get: (k) => Promise.resolve(data.get(k)),
-    set: (k, v) => {
-      data.set(k, v);
-      return Promise.resolve();
-    },
-    delete: (k) => {
-      data.delete(k);
-      return Promise.resolve();
-    },
-  };
 }
 
 /** The content key, recovered the way a second device would: from the door the

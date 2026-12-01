@@ -129,6 +129,12 @@ describe("Sidebar", () => {
     await waitFor(() => expect(history.get()).toBe("/notes/note-002"));
   });
 
+  it("opens a note's history from its menu", async () => {
+    const { history } = await renderSidebar({ showing: "mock-layer" });
+    await chooseRowMenu("mock-layer", "History");
+    await waitFor(() => expect(history.get()).toBe("/notes/note-002?history=1"));
+  });
+
   it("marks the row matching the current /notes/[id] as active", async () => {
     await renderSidebar({ at: "/notes/note-002", showing: "mock-layer" });
     expect(rowButton("mock-layer").getAttribute("data-active")).toBe("");

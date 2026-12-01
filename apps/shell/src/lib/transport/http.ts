@@ -18,8 +18,8 @@
  *
  * This file keeps the key and the session's state, and composes the gateways:
  * `notes.ts`, `proposals.ts`, `bridges.ts`, `folders.ts` and `account.ts`,
- * with the body cache in `note-bodies.ts` and the note writes they share in
- * `note-writes.ts`.
+ * with the body cache in `note-bodies.ts`, a note's history in
+ * `note-history.ts`, and the note writes they share in `note-writes.ts`.
  *
  * Agents reach a web vault through a bridge the person runs and approves
  * here: the shared key is sealed to the bridge in this tab, never by the
@@ -30,7 +30,7 @@ import { createSignal } from "solid-js";
 import type { createApiClient } from "@/lib/api/client";
 import { createAccountActions } from "./account";
 import { createBridgesGateway } from "./bridges";
-import { createSessionState, type KeySession } from "./context";
+import { createSessionState, type KeySession, resetSessionState } from "./context";
 import type { DeviceBackend } from "./device-record";
 import { createDraftsGateway } from "./drafts";
 import type { DraftBackend } from "./drafts-store";
@@ -38,6 +38,7 @@ import { TransportLockedError } from "./errors";
 import { createFoldersGateway } from "./folders";
 import { createLocalSealer } from "./local-sealer";
 import { createNoteBodies } from "./note-bodies";
+import { createNoteHistory } from "./note-history";
 import { createNoteWrites } from "./note-writes";
 import { createNotesGateway } from "./notes";
 import { createProposalsGateway } from "./proposals";
@@ -101,21 +102,12 @@ export function createHttpTransport({
   });
 
   const state = createSessionState();
-  const {
-    bodies,
-    acceptedTargets,
-    openedChanges,
-    acceptedChanges,
-    firstHeads,
-    openedMade,
-    headKeys,
-    unanswered,
-  } = state;
   const session: KeySession = { getKey: () => key, requireKey, getAccountId: () => keyAccountId };
 
   const noteBodies = createNoteBodies({ api, vault, session, state });
   const writes = createNoteWrites({ api, vault, state, bodies: noteBodies, notes: () => notes });
-  const notes = createNotesGateway({ vault, session, state, bodies: noteBodies, writes });
+  const history = createNoteHistory({ api, vault, session, bodies: noteBodies });
+  const notes = createNotesGateway({ vault, session, state, bodies: noteBodies, writes, history });
   const proposals = createProposalsGateway({
     api,
     vault,
@@ -134,16 +126,7 @@ export function createHttpTransport({
     if (key) key.fill(0);
     key = null;
     vault.clear();
-    bodies.clear();
-    acceptedTargets.clear();
-    openedChanges.clear();
-    acceptedChanges.clear();
-    firstHeads.clear();
-    openedMade.clear();
-    headKeys.clear();
-    unanswered.clear();
-    state.paidRead = null;
-    state.warming = null;
+    resetSessionState(state);
     keyAccountId = null;
     setUnlocked(false);
   }
@@ -187,9 +170,7 @@ export function createHttpTransport({
       key = newKey;
       keyAccountId = accountId;
       vault.clear();
-      bodies.clear();
-      acceptedTargets.clear();
-      state.warming = null;
+      resetSessionState(state);
       await vault.openRecord();
       setUnlocked(true);
     },

@@ -14,10 +14,10 @@ use superstow_core::stored_passphrase_hash;
 use superstow_db::{
     accounts,
     billing::{self, PaymentRow},
-    history::{self, HistoryRetention},
+    history::{self, HistoryRetention, Thinning},
     DbError,
 };
-use time::{format_description::well_known::Rfc3339, Month, OffsetDateTime};
+use time::{format_description::well_known::Rfc3339, Duration, Month, OffsetDateTime};
 
 use crate::error::{EngineError, EngineResult};
 use crate::Engine;
@@ -28,6 +28,36 @@ pub const PAID_STORAGE_BYTES: i64 = 5 * 1024 * MB;
 pub const FREE_BRIDGES: i64 = 1;
 /// The durations time is sold in.
 pub const DURATIONS_MONTHS: [i64; 4] = [1, 3, 6, 12];
+
+/// How long after paid time ends an account keeps the paid plan's rule for
+/// earlier versions of a note, before the free plan's rule applies.
+const LAPSED_HISTORY_GRACE_DAYS: i64 = 30;
+/// Every earlier version this recent is kept, on every plan.
+const HISTORY_KEEP_ALL_HOURS: i64 = 24;
+/// Saves of one note less than this far apart are one editing session, which
+/// keeps only its last version once it is older than a day.
+const HISTORY_SESSION_GAP_MINUTES: i64 = 10;
+/// How long the free plan keeps earlier versions (one per editing session).
+const FREE_HISTORY_DAYS: i64 = 7;
+/// How long paid time keeps one version per editing session.
+const PAID_PER_SESSION_DAYS: i64 = 30;
+/// How long paid time keeps earlier versions (one per day past the sessions).
+const PAID_HISTORY_DAYS: i64 = 90;
+
+/// The rule the history sweep thins earlier versions by.
+pub const HISTORY_RETENTION: HistoryRetention = HistoryRetention {
+    keep_all: Duration::hours(HISTORY_KEEP_ALL_HOURS),
+    session_gap: Duration::minutes(HISTORY_SESSION_GAP_MINUTES),
+    lapse_grace: Duration::days(LAPSED_HISTORY_GRACE_DAYS),
+    free: Thinning {
+        per_session: Duration::days(FREE_HISTORY_DAYS),
+        per_day: Duration::days(FREE_HISTORY_DAYS),
+    },
+    paid: Thinning {
+        per_session: Duration::days(PAID_PER_SESSION_DAYS),
+        per_day: Duration::days(PAID_HISTORY_DAYS),
+    },
+};
 
 /// An account's plan, as of now.
 #[derive(Debug, Clone, PartialEq, Eq)]

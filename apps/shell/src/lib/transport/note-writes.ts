@@ -94,26 +94,40 @@ function rulesMoved(err: unknown): boolean {
   return isStaleDoc(err, "access_rules");
 }
 
-/** The notes as the folder planner sees them. */
-export function planNotes(s: VaultState): ReadonlyArray<PlanNote> {
-  return [...s.notes.values()].map(({ record, meta }) => ({
-    note_id: record.note_id,
-    path: meta.path,
-    deleted_at: record.deleted_at,
-    ...(meta.unfiled_name ? { unfiled_name: meta.unfiled_name } : {}),
-  }));
+/**
+ * A projection of the notes, made once per notes map. The vault replaces its map
+ * whenever a note changes and never changes one in place, so every plan of every
+ * try against the same notes shares one projection. The planners never change
+ * what they are given.
+ */
+function projection<T>(project: (note: OpenNote) => T): (s: VaultState) => ReadonlyArray<T> {
+  const made = new WeakMap<VaultState["notes"], ReadonlyArray<T>>();
+  return (s) => {
+    let out = made.get(s.notes);
+    if (!out) {
+      out = [...s.notes.values()].map(project);
+      made.set(s.notes, out);
+    }
+    return out;
+  };
 }
 
+/** The notes as the folder planner sees them. */
+export const planNotes = projection<PlanNote>(({ record, meta }) => ({
+  note_id: record.note_id,
+  path: meta.path,
+  deleted_at: record.deleted_at,
+  ...(meta.unfiled_name ? { unfiled_name: meta.unfiled_name } : {}),
+}));
+
 /** The notes as the link resolver sees them. */
-export function linkSources(s: VaultState): ReadonlyArray<LinkSource> {
-  return [...s.notes.values()].map(({ record, meta }) => ({
-    note_id: record.note_id,
-    path: meta.path,
-    deleted_at: record.deleted_at,
-    frontmatter: meta.frontmatter,
-    ...(meta.unfiled_name ? { unfiled_name: meta.unfiled_name } : {}),
-  }));
-}
+export const linkSources = projection<LinkSource>(({ record, meta }) => ({
+  note_id: record.note_id,
+  path: meta.path,
+  deleted_at: record.deleted_at,
+  frontmatter: meta.frontmatter,
+  ...(meta.unfiled_name ? { unfiled_name: meta.unfiled_name } : {}),
+}));
 
 /**
  * Bring notes back from the trash. A note in the trash keeps the level it went

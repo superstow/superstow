@@ -28,6 +28,7 @@ import type {
   NotePatchRequest,
   NoteRecord,
   NoteSnapshot,
+  NoteVersionsPage,
   Proposal,
   ProposalAcceptRequest,
   ProposalRejectRequest,
@@ -247,6 +248,15 @@ export function createApiClient() {
           READ_TIMEOUT_MS,
           true,
         ),
+      /** One page of a note's earlier versions, newest first: ids and times. */
+      versions: (noteId: string, before?: string) =>
+        request<NoteVersionsPage>(
+          "GET",
+          `/notes/${noteId}/versions${before ? `?before=${encodeURIComponent(before)}` : ""}`,
+        ),
+      /** One earlier version, sealed, as `get` returns a head. */
+      version: (noteId: string, snapshotId: string) =>
+        request<NoteSnapshot>("GET", `/notes/${noteId}/versions/${snapshotId}`),
       /** `signal` aborts it; abandoned, it may still land (see `LOCKED_WRITE_TIMEOUT_MS`). */
       create: (body: NoteCreateRequest, signal?: AbortSignal) =>
         request<NoteRecord>("POST", "/notes", body, LOCKED_WRITE_TIMEOUT_MS, false, signal),

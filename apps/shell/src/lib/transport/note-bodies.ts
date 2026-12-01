@@ -17,6 +17,10 @@ const textDecoder = new TextDecoder();
 const TYPED_PRIVATE_MESSAGE =
   "This text was typed while the note was private, and the note is shared with agents now, so it was not saved. Copy it to keep it.";
 
+/** An earlier version put back, written while the note was private, on a note shared now. */
+const RESTORED_PRIVATE_MESSAGE =
+  "This version was written while the note was private, and the note is shared with agents now, so it was not restored. Copy its text to keep it.";
+
 /** A new head as a patch sends it: sealed, so its nonce and associated data are inside. */
 export const sealedHead = (
   snapshotId: string,
@@ -305,6 +309,10 @@ export function createNoteBodies({ api, vault, session, state }: NoteBodiesConte
       (headKeys.get(input.typedOn) ?? 0) === 0
     ) {
       throw personRefusal(TYPED_PRIVATE_MESSAGE);
+    }
+    // Nor does putting back a version only ever sealed under the content key.
+    if (input.restoredFrom === 0 && under.ok && under.key > 0) {
+      throw personRefusal(RESTORED_PRIVATE_MESSAGE);
     }
     const { snapshotId, ciphertext, sealKey } = sealSnapshot(noteId, input.body, under, "save");
     const gen = generation();

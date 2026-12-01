@@ -9,9 +9,12 @@
 //! key, not a new version. Every snapshot of a note whose body id
 //! (`COALESCE(body_of, snapshot_id)`) is the same is one version, dated by the
 //! oldest of them, the time that text was first stored. A version that is kept
-//! keeps its newest snapshot: the same text under the latest key it was sealed
-//! with. Its older snapshots go once they are past the keep-everything window,
-//! except for the text the note holds now (below). `body_of` is only ever
+//! keeps its newest snapshot, the same text under the latest key it was sealed
+//! with, and its oldest, which carries that time: without it a later sweep
+//! would date the version by the re-seal, and could then remove it as a save
+//! in the middle of a session or a day. The snapshots between go once they are
+//! past the keep-everything window, except for the text the note holds now
+//! (below). `body_of` is only ever
 //! compared as an id, never followed to read the row it names, so removing
 //! the snapshot a re-seal names loses no text.
 //!
@@ -334,11 +337,177 @@ fn delete_sql(n: usize) -> String {
     )
 }
 
+/// Which plan's rule a note's history is kept by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeptBy {
+    /// Never paid, or paid time that ended `lapse_grace` ago or earlier.
+    Free,
+    /// Paid time now, or within `lapse_grace` of ending.
+    Paid,
+}
+
+/// A note's history as the browser lists it: what the sweep keeps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteHistory {
+    /// Newest first. The first is the text the note holds now.
+    pub versions: Vec<ListedVersion>,
+    /// The rule its versions are kept by, or `None` where nothing is removed.
+    pub kept_by: Option<KeptBy>,
+}
+
+/// One version of a note, as History lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedVersion {
+    /// The snapshot it opens from: its newest, under the latest key the text
+    /// was sealed with.
+    pub snapshot_id: String,
+    /// Its body id: every re-seal of the text shares it.
+    pub body_id: String,
+    /// When its text was stored: the oldest of its snapshots still kept.
+    pub created_at: String,
+    /// The text the note holds now.
+    pub current: bool,
+    /// The agent whose accepted edit wrote it, when one did.
+    pub author: Option<VersionAuthor>,
+}
+
+/// The agent behind an accepted edit.
+#[derive(Debug, Clone, PartialEq, Eq, FromRow)]
+pub struct VersionAuthor {
+    pub pairing_id: String,
+    pub model: Option<String>,
+}
+
+#[derive(Debug, FromRow)]
+struct AcceptedEdit {
+    resolved_at: String,
+    base_snapshot_id: Option<String>,
+    pairing_id: String,
+    model: Option<String>,
+}
+
+/// The versions of `account_id`'s note `note_id` that the history rule keeps
+/// as of `now`, newest first. With `retention` the list is what the sweep
+/// would leave if it ran now, decided by the same rule and guards (see
+/// `to_remove`), so a version due to go is not shown and the list does not
+/// change when the sweep runs. Without it (a server without plans) every
+/// version is listed. `None` for a note that is not the account's, or is in
+/// the trash. Reads ids and times only, never a sealed body.
+pub async fn list_versions(
+    pool: &DbPool,
+    account_id: &str,
+    note_id: &str,
+    retention: Option<&HistoryRetention>,
+    now: OffsetDateTime,
+) -> Result<Option<NoteHistory>, DbError> {
+    let note: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT n.deleted_at, a.paid_through_at FROM notes n \
+         JOIN accounts a ON a.account_id = n.account_id \
+         WHERE n.note_id = ? AND n.account_id = ?",
+    )
+    .bind(note_id)
+    .bind(account_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some((None, paid_through)) = note else {
+        return Ok(None);
+    };
+    let rows = sqlx::query_as::<_, SnapshotTime>(&snapshot_times_sql(1))
+        .bind(note_id)
+        .fetch_all(pool)
+        .await?;
+    let accepted: Vec<AcceptedEdit> = sqlx::query_as(
+        "SELECT resolved_at, base_snapshot_id, pairing_id, model FROM proposals \
+         WHERE account_id = ? AND target_note_id = ? AND status = 'accepted' \
+           AND resolved_at IS NOT NULL",
+    )
+    .bind(account_id)
+    .bind(note_id)
+    .fetch_all(pool)
+    .await?;
+
+    let mut kept_by = None;
+    let mut doomed: HashSet<&str> = HashSet::new();
+    if let Some(retention) = retention {
+        let free = on_free_rule(paid_through.as_deref(), now - retention.lapse_grace);
+        kept_by = Some(if free { KeptBy::Free } else { KeptBy::Paid });
+        let pending: Vec<(String,)> = sqlx::query_as(
+            "SELECT base_snapshot_id FROM proposals \
+             WHERE account_id = ? AND target_note_id = ? AND status = 'pending' \
+               AND base_snapshot_id IS NOT NULL",
+        )
+        .bind(account_id)
+        .bind(note_id)
+        .fetch_all(pool)
+        .await?;
+        let protected: HashSet<String> = pending.into_iter().map(|(id,)| id).collect();
+        let accepts: Vec<Accepted> = accepted
+            .iter()
+            .map(|a| Accepted {
+                target_note_id: note_id.to_string(),
+                resolved_at: a.resolved_at.clone(),
+                base_snapshot_id: a.base_snapshot_id.clone(),
+            })
+            .collect();
+        let accepts: Vec<&Accepted> = accepts.iter().collect();
+        let rule = Rule {
+            thinning: if free {
+                &retention.free
+            } else {
+                &retention.paid
+            },
+            keep_all: retention.keep_all,
+            session_gap: retention.session_gap,
+            now,
+        };
+        doomed.extend(to_remove(&rows, &protected, &accepts, &rule));
+    }
+
+    let head_body = rows.last().map(|r| r.body.as_str());
+    let authors: HashMap<&str, &AcceptedEdit> = accepted
+        .iter()
+        .map(|a| (a.resolved_at.as_str(), a))
+        .collect();
+    // One entry per body id, in the order its oldest kept snapshot was
+    // written; each takes its newest kept snapshot to open from.
+    let mut versions: Vec<ListedVersion> = Vec::new();
+    let mut by_body: HashMap<&str, usize> = HashMap::new();
+    for row in rows
+        .iter()
+        .filter(|r| !doomed.contains(r.snapshot_id.as_str()))
+    {
+        let at = *by_body.entry(row.body.as_str()).or_insert_with(|| {
+            versions.push(ListedVersion {
+                snapshot_id: String::new(),
+                body_id: row.body.clone(),
+                created_at: row.created_at.clone(),
+                current: Some(row.body.as_str()) == head_body,
+                author: None,
+            });
+            versions.len() - 1
+        });
+        let version = &mut versions[at];
+        version.snapshot_id = row.snapshot_id.clone();
+        // What an accept wrote is the snapshot it stamped with its own time;
+        // a re-seal of that text is not the agent's write.
+        if row.snapshot_id == row.body {
+            version.author = authors.get(row.created_at.as_str()).map(|a| VersionAuthor {
+                pairing_id: a.pairing_id.clone(),
+                model: a.model.clone(),
+            });
+        }
+    }
+    versions.reverse();
+    Ok(Some(NoteHistory { versions, kept_by }))
+}
+
 /// One version of a note: every snapshot with one body id.
 struct Version {
     /// When its text was first stored: the oldest of its snapshots. `None`
     /// when one of them has a time that does not parse.
     first_at: Option<OffsetDateTime>,
+    /// Its oldest snapshot, which dates it, by position in the note's rows.
+    oldest: usize,
     /// Its newest snapshot, by position in the note's rows.
     newest: usize,
     /// One of its snapshots must stay, so the version is kept.
@@ -400,6 +569,7 @@ fn to_remove<'a>(
         let v = *by_body.entry(row.body.as_str()).or_insert_with(|| {
             versions.push(Version {
                 first_at: times[i],
+                oldest: i,
                 newest: i,
                 pinned: false,
             });
@@ -421,6 +591,7 @@ fn to_remove<'a>(
     }
     for (k, version) in versions.iter().enumerate() {
         if keep_version[k] {
+            keep_row[version.oldest] = true;
             keep_row[version.newest] = true;
         }
     }
@@ -748,17 +919,18 @@ pub(crate) mod tests {
 
     /// A share and a rotation re-seal the same text: one version, dated when
     /// the text was written. Kept, it keeps its newest snapshot, the text
-    /// under the latest key, and drops the copies under older keys.
+    /// under the latest key, and its first, which dates it, and drops the
+    /// copies between.
     #[tokio::test]
-    async fn a_kept_version_keeps_its_newest_re_seal() {
+    async fn a_kept_version_keeps_its_first_copy_and_newest_re_seal() {
         let pool = both_plans().await;
         save(&pool, FREE, "text", &ago(Duration::days(3))).await;
         reseal(&pool, FREE, "shared", "text", &ago(Duration::days(2))).await;
         reseal(&pool, FREE, "rotated", "shared", &ago(Duration::hours(30))).await;
         save(&pool, FREE, "head", &ago(Duration::hours(1))).await;
 
-        assert_eq!(run(&pool).await, 2);
-        assert_eq!(left(&pool, FREE).await, ["rotated", "head"]);
+        assert_eq!(run(&pool).await, 1);
+        assert_eq!(left(&pool, FREE).await, ["text", "rotated", "head"]);
         // The kept copy still names the text it carries.
         let (body_of,): (Option<String>,) =
             sqlx::query_as("SELECT body_of FROM snapshots WHERE snapshot_id = ?")
@@ -801,10 +973,10 @@ pub(crate) mod tests {
         save(&pool, FREE, "burst1", &ago(start - Duration::minutes(14))).await;
         save(&pool, FREE, "head", &ago(Duration::hours(1))).await;
 
-        assert_eq!(run(&pool).await, 3);
+        assert_eq!(run(&pool).await, 2);
         assert_eq!(
             left(&pool, FREE).await,
-            ["own_session_shared", "burst1", "head"]
+            ["own_session", "own_session_shared", "burst1", "head"]
         );
     }
 
@@ -1344,5 +1516,204 @@ pub(crate) mod tests {
         assert_eq!(left(&pool, FREE).await, ["own_save", "a2"]);
         undo(&pool, &at[0]).await;
         assert_eq!(left(&pool, FREE).await, ["own_save"]);
+    }
+
+    /// A version keeps the time its text was written through any number of
+    /// sweeps: its first copy stays beside its newest re-seal, so a later
+    /// sweep does not date it by the re-seal, which could make it a save in
+    /// the middle of a session (or of a day) and remove text the rule keeps.
+    /// Each case sweeps today and again a day later; what is left, and when
+    /// History says each version was written, do not change.
+    #[tokio::test]
+    async fn a_re_sealed_version_keeps_its_time_through_later_sweeps() {
+        // (snapshot, the snapshot it re-seals, when)
+        type Row = (&'static str, Option<&'static str>, &'static str);
+        // (case, account, rows, what every sweep leaves)
+        type Case = (
+            &'static str,
+            &'static str,
+            &'static [Row],
+            &'static [&'static str],
+        );
+        let cases: [Case; 3] = [
+            (
+                "paid, shared 5 minutes after the save, edited 12 minutes after it",
+                PAID,
+                &[
+                    ("a", None, "2026-11-11T10:00:00Z"),
+                    ("a_shared", Some("a"), "2026-11-11T10:05:00Z"),
+                    ("b", None, "2026-11-11T10:12:00Z"),
+                    ("head", None, "2026-12-01T11:00:00Z"),
+                ],
+                &["a", "a_shared", "b", "head"],
+            ),
+            (
+                "free, the same within its seven days",
+                FREE,
+                &[
+                    ("a", None, "2026-11-27T10:00:00Z"),
+                    ("a_shared", Some("a"), "2026-11-27T10:05:00Z"),
+                    ("b", None, "2026-11-27T10:12:00Z"),
+                    ("head", None, "2026-12-01T11:00:00Z"),
+                ],
+                &["a", "a_shared", "b", "head"],
+            ),
+            (
+                "paid, the day's last version re-sealed after midnight",
+                PAID,
+                &[
+                    ("a", None, "2026-10-20T23:58:00Z"),
+                    ("a_shared", Some("a"), "2026-10-21T00:03:00Z"),
+                    ("b", None, "2026-10-21T12:00:00Z"),
+                    ("head", None, "2026-12-01T11:00:00Z"),
+                ],
+                &["a", "a_shared", "b", "head"],
+            ),
+        ];
+        for (case, account, rows, kept) in cases {
+            let pool = both_plans().await;
+            for (id, of, at) in rows {
+                match of {
+                    Some(of) => reseal(&pool, account, id, of, at).await,
+                    None => save(&pool, account, id, at).await,
+                }
+            }
+            let dated = |pool: DbPool, at: OffsetDateTime| async move {
+                list_versions(&pool, account, &note_of(account), Some(&RETENTION), at)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .versions
+                    .into_iter()
+                    .map(|v| v.created_at)
+                    .collect::<Vec<_>>()
+            };
+            let before = dated(pool.clone(), now()).await;
+            for later in [Duration::ZERO, Duration::days(1), Duration::days(2)] {
+                prune(&pool, &RETENTION, now() + later).await.unwrap();
+                assert_eq!(left(&pool, account).await, kept, "{case}, {later}");
+                assert_eq!(dated(pool.clone(), now() + later).await, before, "{case}");
+            }
+        }
+    }
+
+    /* ─────────────────────── what History lists ─────────────────────── */
+
+    async fn history(
+        pool: &DbPool,
+        account: &str,
+        retention: Option<&HistoryRetention>,
+    ) -> NoteHistory {
+        list_versions(pool, account, &note_of(account), retention, now())
+            .await
+            .unwrap()
+            .expect("the account's own note")
+    }
+
+    /// The snapshots History opens the note's versions from, newest first.
+    async fn listed(pool: &DbPool, account: &str) -> Vec<String> {
+        history(pool, account, Some(&RETENTION))
+            .await
+            .versions
+            .into_iter()
+            .map(|v| short(account, &v.snapshot_id))
+            .collect()
+    }
+
+    fn short(account: &str, id: &str) -> String {
+        id.trim_start_matches(&snapshot_id(account, "")).to_string()
+    }
+
+    /// History shows what the sweep keeps, by the same rule and guards: a
+    /// version the next sweep would remove is not listed, so running the
+    /// sweep changes nothing on screen. A server without plans lists every
+    /// version.
+    #[tokio::test]
+    async fn history_lists_what_the_sweep_keeps() {
+        let pool = both_plans().await;
+        for account in [FREE, PAID] {
+            save(&pool, account, "pending_base", &ago(Duration::days(40))).await;
+            save(&pool, account, "eight_days", &ago(Duration::days(8))).await;
+            save(&pool, account, "burst0", &ago(Duration::days(3))).await;
+            let burst1 = ago(Duration::days(3) - Duration::minutes(1));
+            save(&pool, account, "burst1", &burst1).await;
+            save(&pool, account, "head", &ago(Duration::hours(1))).await;
+        }
+        // Kept on the free plan only because a proposal waits on it; paid
+        // time keeps it as its day's last version.
+        proposal(&pool, "p_pending", "pending", "pending_base", "").await;
+
+        let expected = [
+            (FREE, KeptBy::Free, vec!["head", "burst1", "pending_base"]),
+            (
+                PAID,
+                KeptBy::Paid,
+                vec!["head", "burst1", "eight_days", "pending_base"],
+            ),
+        ];
+        for (account, kept_by, versions) in &expected {
+            assert_eq!(listed(&pool, account).await, *versions, "{account}");
+            let shown = history(&pool, account, Some(&RETENTION)).await;
+            assert_eq!(shown.kept_by, Some(*kept_by));
+            assert!(shown.versions[0].current && !shown.versions[1].current);
+        }
+        run(&pool).await;
+        for (account, _, versions) in &expected {
+            assert_eq!(listed(&pool, account).await, *versions, "{account}");
+            let mut left = left(&pool, account).await;
+            left.reverse();
+            assert_eq!(left, *versions, "{account}");
+        }
+
+        let pool = both_plans().await;
+        save(&pool, FREE, "eight_days", &ago(Duration::days(8))).await;
+        save(&pool, FREE, "head", &ago(Duration::hours(1))).await;
+        let unthinned = history(&pool, FREE, None).await;
+        assert_eq!(unthinned.kept_by, None);
+        assert_eq!(unthinned.versions.len(), 2);
+    }
+
+    /// A share and a rotation re-seal one text: History lists it once, dated
+    /// when the text was written, and opens it from its newest copy, under
+    /// the latest key. A version an accepted edit wrote names that agent; a
+    /// re-seal of it is still the agent's version.
+    #[tokio::test]
+    async fn history_lists_a_text_once_and_names_the_agent_that_wrote_it() {
+        let pool = both_plans().await;
+        let written = ago(Duration::hours(6));
+        save(&pool, FREE, "text", &written).await;
+        reseal(&pool, FREE, "shared", "text", &ago(Duration::hours(5))).await;
+        let accepted_at = ago(Duration::hours(4));
+        save(&pool, FREE, "agent_edit", &accepted_at).await;
+        proposal(&pool, "p_accepted", "accepted", "shared", &accepted_at).await;
+        reseal(
+            &pool,
+            FREE,
+            "rotated",
+            "agent_edit",
+            &ago(Duration::hours(3)),
+        )
+        .await;
+        save(&pool, FREE, "head", &ago(Duration::hours(1))).await;
+
+        let shown = history(&pool, FREE, Some(&RETENTION)).await.versions;
+        let rows: Vec<(String, String, Option<String>)> = shown
+            .iter()
+            .map(|v| {
+                (
+                    short(FREE, &v.snapshot_id),
+                    v.created_at.clone(),
+                    v.author.as_ref().map(|a| a.pairing_id.clone()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("head".into(), ago(Duration::hours(1)), None),
+                ("rotated".into(), accepted_at, Some(PAIRING.into())),
+                ("shared".into(), written, None),
+            ]
+        );
     }
 }

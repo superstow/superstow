@@ -13,6 +13,7 @@ import "./styles/themes/superstow-light.css";
 import "./styles/global.css";
 import "./styles/editor.css";
 import "./styles/proposal.css";
+import "./styles/history.css";
 import "./styles/shell.css";
 import "./styles/site.css";
 
