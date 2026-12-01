@@ -120,15 +120,17 @@ impl Plan {
 
 impl Engine {
     /// Drop free accounts' history older than `days` days, keeping every
-    /// note's current body. Paid accounts keep all of it. Nothing happens on a
-    /// server without plans.
-    pub async fn prune_free_history(&self, days: i64) -> EngineResult<u64> {
+    /// note's current body. Paid accounts keep all of it, and so does an
+    /// account for `grace_days` days after its paid time ends. Nothing happens
+    /// on a server without plans.
+    pub async fn prune_free_history(&self, days: i64, grace_days: i64) -> EngineResult<u64> {
         if !self.plan_limits {
             return Ok(0);
         }
         let now = OffsetDateTime::now_utc();
         let before = crate::iso(now - time::Duration::days(days));
-        Ok(billing::prune_free_history(&self.db, &before, &crate::iso(now)).await?)
+        let lapsed_before = crate::iso(now - time::Duration::days(grace_days));
+        Ok(billing::prune_free_history(&self.db, &before, &lapsed_before).await?)
     }
 
     pub async fn plan(&self, account_id: &str) -> EngineResult<Plan> {
@@ -248,8 +250,9 @@ impl Engine {
         Ok(true)
     }
 
-    /// A full refund takes the order's months back off the paid time (never
-    /// before now). Once per order. Returns whether this call applied it.
+    /// A full refund takes the order's months back off the paid time, which
+    /// may leave it ended in the past. Once per order. Returns whether this
+    /// call applied it.
     ///
     /// A refund can arrive before its payment (deliveries are not ordered).
     /// Then it is recorded as a refunded order, so the payment that follows
@@ -291,13 +294,12 @@ impl Engine {
             .as_deref()
             .and_then(parse)
         {
+            // Kept even when it falls in the past: the account reads as unpaid
+            // from it, and the history grace period runs from it. Clearing it
+            // would read as never paid, and lose the grace.
             let back = add_months(current, -payment.months);
-            let until = if back > now_dt {
-                Some(crate::iso(back))
-            } else {
-                None
-            };
-            billing::set_paid_through(&mut *tx, &payment.account_id, until.as_deref()).await?;
+            billing::set_paid_through(&mut *tx, &payment.account_id, Some(&crate::iso(back)))
+                .await?;
         }
         tx.commit().await.map_err(DbError::from)?;
         Ok(true)
@@ -641,7 +643,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(assert_usage_is_right(&engine, "add old history").await, 750);
-        assert_eq!(engine.prune_free_history(30).await.unwrap(), 1);
+        assert_eq!(engine.prune_free_history(30, 90).await.unwrap(), 1);
         assert_eq!(assert_usage_is_right(&engine, "history prune").await, 750);
 
         // Trash keeps counting until the purge.
@@ -670,6 +672,103 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    /// An earlier version of `n1`, long before any history window.
+    async fn ancient_version(engine: &Engine, snapshot_id: &str) {
+        superstow_db::snapshots::insert(
+            &engine.db,
+            &superstow_db::snapshots::SnapshotRow {
+                snapshot_id: snapshot_id.into(),
+                note_id: "n1".into(),
+                payload: "b".repeat(10),
+                nonce: String::new(),
+                associated_data: String::new(),
+                op_count: 0,
+                created_at: LONG_AGO.into(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    /// Paid time that has ended keeps the history for the grace period: a day
+    /// short of it nothing goes, a day past it the free rule applies.
+    #[tokio::test]
+    async fn history_outlives_paid_time_by_the_grace_period() {
+        let engine = usage_fixture().await;
+        create(&engine, "n1", Some(10), 0).await.unwrap();
+        ancient_version(&engine, "n1-ancient").await;
+        let paid_through = |days_ago: i64| {
+            let engine = engine.clone();
+            async move {
+                sqlx::query("UPDATE accounts SET paid_through_at = ? WHERE account_id = ?")
+                    .bind(crate::iso_in(-time::Duration::days(days_ago)))
+                    .bind(USAGE_ACCOUNT)
+                    .execute(&engine.db)
+                    .await
+                    .unwrap();
+            }
+        };
+
+        paid_through(89).await;
+        assert_eq!(engine.prune_free_history(30, 90).await.unwrap(), 0);
+        paid_through(91).await;
+        assert_eq!(engine.prune_free_history(30, 90).await.unwrap(), 1);
+    }
+
+    /// Paid time that ended the grace period ago has had all of it: the free
+    /// rule applies from that instant on. The sweep runs a moment after the
+    /// date is set, so this cannot tell `<` from `<=`; the database test pins
+    /// the instant itself.
+    #[tokio::test]
+    async fn the_grace_period_ends_at_exactly_its_length() {
+        let engine = usage_fixture().await;
+        create(&engine, "n1", Some(10), 0).await.unwrap();
+        ancient_version(&engine, "n1-ancient").await;
+        sqlx::query("UPDATE accounts SET paid_through_at = ? WHERE account_id = ?")
+            .bind(crate::iso_in(-time::Duration::days(90)))
+            .bind(USAGE_ACCOUNT)
+            .execute(&engine.db)
+            .await
+            .unwrap();
+        assert_eq!(engine.prune_free_history(30, 90).await.unwrap(), 1);
+    }
+
+    /// A refund that takes the paid time back into the past leaves that past
+    /// date, not "never paid": the grace period runs from it, and the history
+    /// stays.
+    #[tokio::test]
+    async fn a_refund_into_the_past_keeps_the_grace_period() {
+        let engine = usage_fixture().await;
+        create(&engine, "n1", Some(10), 0).await.unwrap();
+        ancient_version(&engine, "n1-ancient").await;
+        assert!(engine
+            .record_paid_order(PaidOrder {
+                provider: "dodo",
+                order_id: "ord_grace".into(),
+                account_id: USAGE_ACCOUNT.into(),
+                months: 1,
+                amount_cents: 500,
+                currency: "USD".into(),
+            })
+            .await
+            .unwrap());
+        assert!(engine
+            .record_refund(RefundedOrder {
+                provider: "dodo",
+                order_id: "ord_grace".into(),
+                account_id: None,
+                months: None,
+            })
+            .await
+            .unwrap());
+
+        let plan = engine.plan(USAGE_ACCOUNT).await.unwrap();
+        assert!(!plan.paid);
+        let until = plan.paid_through.as_deref().and_then(parse).unwrap();
+        assert!(until <= OffsetDateTime::now_utc());
+        assert_eq!(engine.prune_free_history(30, 90).await.unwrap(), 0);
     }
 
     #[tokio::test]

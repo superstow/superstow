@@ -125,8 +125,9 @@ export function Privacy() {
         <p>
           Your account and notes stay until you delete them. Notes in the trash are erased after 30
           days. On the free plan, earlier versions of a note are kept for 30 days; paid time keeps
-          them all. Deleting your account (Settings, Account, Delete account) erases everything in
-          it at once; backups holding it expire on their own schedule, within 30 days.
+          them all, and they stay for 90 days after paid time ends. Deleting your account (Settings,
+          Account, Delete account) erases everything in it at once; backups holding it expire on
+          their own schedule, within 30 days.
         </p>
 
         <h2>Your rights</h2>

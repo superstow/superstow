@@ -14,6 +14,9 @@ const DEFAULT_SWEEP_INTERVAL_HOURS: u64 = 24;
 const DEFAULT_AUTH_SWEEP_INTERVAL_MINUTES: u64 = 10;
 /// How long the free plan keeps earlier versions of a note.
 const FREE_HISTORY_DAYS: i64 = 30;
+/// How long after paid time ends an account keeps all its earlier versions,
+/// before the free plan's rule applies.
+const LAPSED_HISTORY_GRACE_DAYS: i64 = 90;
 
 fn parse_env_u64(name: &str, default: u64) -> u64 {
     env::var(name)
@@ -34,7 +37,10 @@ async fn sweep_task(engine: superstow_engine::Engine, retention_days: u64) {
 
     loop {
         let cutoff = trash_cutoff(retention_days);
-        match engine.prune_free_history(FREE_HISTORY_DAYS).await {
+        match engine
+            .prune_free_history(FREE_HISTORY_DAYS, LAPSED_HISTORY_GRACE_DAYS)
+            .await
+        {
             Ok(n) if n > 0 => println!("history prune: {n} old versions dropped"),
             Ok(_) => {}
             Err(err) => eprintln!("history prune failed: {err}"),

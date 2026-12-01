@@ -23,6 +23,14 @@ const STATUS_TONE: Record<Account["status"], BadgeTone> = {
   closed: "danger",
 };
 
+/** The end of paid time while it is still to come. Paid time that has ended
+ *  (run out, or taken back by a refund) keeps its date on the account, and
+ *  that date is not shown as active. */
+function activeUntil(account: Account): string | null {
+  const at = account.paid_through_at;
+  return at !== null && Date.parse(at) > Date.now() ? at : null;
+}
+
 export function AccountInfoCard(props: Props) {
   const { copied, copy } = createCopy();
 
@@ -48,12 +56,12 @@ export function AccountInfoCard(props: Props) {
           </Badge>
         </SettingRow>
 
-        <Show when={props.account.paid_through_at}>
-          <SettingRow label="Active until">
-            <span class="font-sans text-ui text-fg">
-              {shortDate(props.account.paid_through_at as string)}
-            </span>
-          </SettingRow>
+        <Show when={activeUntil(props.account)}>
+          {(until) => (
+            <SettingRow label="Active until">
+              <span class="font-sans text-ui text-fg">{shortDate(until())}</span>
+            </SettingRow>
+          )}
         </Show>
 
         <Show when={props.account.last_login_at}>

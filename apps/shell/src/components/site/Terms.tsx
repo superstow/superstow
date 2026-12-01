@@ -3,7 +3,7 @@ import { SITE } from "@/lib/site/config";
 import { SOURCE_PUBLIC } from "@/lib/site/source";
 import { Prose, Section } from "./Section";
 
-export const TERMS_UPDATED = "28 November 2026";
+export const TERMS_UPDATED = "1 December 2026";
 
 export function Terms() {
   return (
@@ -55,8 +55,9 @@ export function Terms() {
           </li>
           <li>
             When paid time ends, the account goes back to the free plan and its limits. Your notes
-            stay, but as on the free plan, earlier versions of a note older than 30 days are
-            removed; each note's latest version is kept.
+            stay, and their earlier versions are kept for 90 days; after that, as on the free plan,
+            earlier versions of a note older than 30 days are removed. Each note's latest version is
+            kept.
           </li>
         </ul>
 
