@@ -22,7 +22,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 use superstow_core::webpush;
@@ -53,16 +53,39 @@ pub const QUEUE: usize = 1024;
 /// could not be read.
 const RETRY_AFTER_ERROR: Duration = Duration::from_secs(10);
 
-/// The time the dispatcher works by, in milliseconds since the Unix epoch.
+/// The time the dispatcher works by. `now_ms` is monotonic, for timing
+/// bursts, so a change to the wall clock cannot stall or rush them;
+/// `unix_ms` is the wall clock, for naming a burst in its tag.
 pub trait Clock: Send + Sync {
     fn now_ms(&self) -> u64;
+    fn unix_ms(&self) -> u64;
 }
 
-/// The wall clock.
-pub struct SystemClock;
+/// The system's clocks.
+pub struct SystemClock {
+    started: Instant,
+}
+
+impl SystemClock {
+    pub fn new() -> Self {
+        Self {
+            started: Instant::now(),
+        }
+    }
+}
+
+impl Default for SystemClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl Clock for SystemClock {
     fn now_ms(&self) -> u64 {
+        self.started.elapsed().as_millis() as u64
+    }
+
+    fn unix_ms(&self) -> u64 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
@@ -91,6 +114,10 @@ impl ManualClock {
 impl Clock for ManualClock {
     fn now_ms(&self) -> u64 {
         self.0.load(Ordering::SeqCst)
+    }
+
+    fn unix_ms(&self) -> u64 {
+        self.now_ms()
     }
 }
 
@@ -122,6 +149,8 @@ struct BurstKey {
 #[derive(Debug)]
 struct Burst {
     opened: u64,
+    /// When it opened by the wall clock, which names it in its tag.
+    opened_unix: u64,
     last_event: u64,
     /// Events heard in this burst: the count a "landed" notification shows.
     events: i64,
@@ -164,16 +193,91 @@ struct Deferred {
     count: i64,
 }
 
+/// Sends to one device go one at a time, in the order they were made, and
+/// a send that a newer one of the same notification has overtaken is
+/// dropped: a retry of an older count can never land after the newer one.
+#[derive(Default)]
+struct Lanes {
+    /// One lock per device (session) with a send under way or waiting.
+    devices: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// The newest send made for each device and tag.
+    newest: std::sync::Mutex<HashMap<(String, String), u64>>,
+    made: AtomicU64,
+}
+
+impl Lanes {
+    /// Number a new send for `session`'s notification `tag`.
+    fn number(&self, session: &str, tag: &str) -> u64 {
+        let n = self.made.fetch_add(1, Ordering::SeqCst) + 1;
+        self.newest
+            .lock()
+            .expect("lanes")
+            .insert((session.to_string(), tag.to_string()), n);
+        n
+    }
+
+    fn lane(&self, session: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.devices
+            .lock()
+            .expect("lanes")
+            .entry(session.to_string())
+            .or_default()
+            .clone()
+    }
+
+    fn is_newest(&self, session: &str, tag: &str, n: u64) -> bool {
+        self.newest
+            .lock()
+            .expect("lanes")
+            .get(&(session.to_string(), tag.to_string()))
+            == Some(&n)
+    }
+
+    /// The send numbered `n` is done: forget what no other send needs.
+    fn done(&self, session: &str, tag: &str, n: u64) {
+        let key = (session.to_string(), tag.to_string());
+        let mut newest = self.newest.lock().expect("lanes");
+        if newest.get(&key) == Some(&n) {
+            newest.remove(&key);
+        }
+        drop(newest);
+        let mut devices = self.devices.lock().expect("lanes");
+        if devices
+            .get(session)
+            .is_some_and(|lane| Arc::strong_count(lane) == 1)
+        {
+            devices.remove(session);
+        }
+    }
+}
+
 /// One notification on its way to one device.
 pub struct Delivery {
     pub target: PushSubscriptionRow,
     pub message: PushMessage,
+    lanes: Arc<Lanes>,
+    number: u64,
 }
 
 impl Delivery {
-    /// Send it, and keep the subscription's record of how sends went.
-    pub async fn send(self, engine: &Engine, sender: &dyn PushSender) -> SendOutcome {
-        deliver(engine, sender, &self.target, &self.message).await
+    /// Send it, after any earlier send to the same device, unless a newer
+    /// send of the same notification was made meanwhile; and keep the
+    /// subscription's record of how sends went.
+    pub async fn send(self, engine: &Engine, sender: &dyn PushSender) -> Option<SendOutcome> {
+        let session = &self.target.session_id;
+        let tag = &self.message.tag;
+        let lane = self.lanes.lane(session);
+        let outcome = {
+            let _turn = lane.lock().await;
+            if self.lanes.is_newest(session, tag, self.number) {
+                Some(deliver(engine, sender, &self.target, &self.message).await)
+            } else {
+                None
+            }
+        };
+        drop(lane);
+        self.lanes.done(session, tag, self.number);
+        outcome
     }
 }
 
@@ -231,6 +335,7 @@ pub struct Dispatcher {
     sent: HashMap<String, VecDeque<u64>>,
     /// Notifications a session is owed once its hour allows, by tag.
     deferred: HashMap<String, HashMap<String, Deferred>>,
+    lanes: Arc<Lanes>,
 }
 
 impl Dispatcher {
@@ -253,6 +358,17 @@ impl Dispatcher {
             closed: Vec::new(),
             sent: HashMap::new(),
             deferred: HashMap::new(),
+            lanes: Arc::default(),
+        }
+    }
+
+    fn delivery(&self, target: PushSubscriptionRow, message: PushMessage) -> Delivery {
+        let number = self.lanes.number(&target.session_id, &message.tag);
+        Delivery {
+            target,
+            message,
+            lanes: self.lanes.clone(),
+            number,
         }
     }
 
@@ -277,10 +393,12 @@ impl Dispatcher {
             let old = self.bursts.remove(&key).expect("present");
             self.closed.push((key.clone(), old));
         }
+        let opened_unix = self.clock.unix_ms();
         self.bursts.insert(
             key,
             Burst {
                 opened: now,
+                opened_unix,
                 last_event: now,
                 events: 1,
                 last_sent: None,
@@ -415,16 +533,13 @@ impl Dispatcher {
         burst.alerted = true;
         let tag = match key.kind {
             Kind::Waiting => format!("waiting-{}", key.bridge_id),
-            Kind::Landed => format!("landed-{}-{}", key.bridge_id, burst.opened),
+            Kind::Landed => format!("landed-{}-{}", key.bridge_id, burst.opened_unix),
         };
         let message = self.message(key, count, &tag, alert).await;
         for target in targets {
             let session = target.session_id.clone();
             if self.take_room(&session, now) {
-                out.push(Delivery {
-                    target,
-                    message: message.clone(),
-                });
+                out.push(self.delivery(target, message.clone()));
             } else {
                 self.deferred.entry(session).or_default().insert(
                     tag.clone(),
@@ -470,7 +585,7 @@ impl Dispatcher {
                     continue;
                 }
                 let message = self.message(&deferred.key, count, &tag, true).await;
-                out.push(Delivery { target, message });
+                out.push(self.delivery(target, message));
             }
             if !left.is_empty() {
                 self.deferred.insert(session, left);

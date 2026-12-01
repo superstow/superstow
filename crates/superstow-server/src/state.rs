@@ -159,7 +159,7 @@ impl AppState {
                 engine.clone(),
                 sender.clone(),
                 presence.clone(),
-                Arc::new(SystemClock),
+                Arc::new(SystemClock::new()),
                 config.clone(),
             );
             tokio::spawn(dispatcher.run());

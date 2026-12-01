@@ -673,13 +673,21 @@ async fn nothing_is_sent_once_the_queue_is_empty() {
 }
 
 #[tokio::test]
-async fn a_device_looking_at_the_app_or_with_the_switch_off_is_not_sent_to() {
+async fn a_device_looking_at_the_app_expired_or_with_the_switch_off_is_not_sent_to() {
     let mut h = Harness::new().await;
     let looking = h.session.clone();
     let away = sign_in_token(&h.app, &h.account).await;
     let landed_off = sign_in_token(&h.app, &h.account).await;
+    let expired = sign_in_token(&h.app, &h.account).await;
     h.subscribe(&looking).await;
     h.subscribe(&away).await;
+    h.subscribe(&expired).await;
+    // Its session ran out; the sweep has not removed it yet.
+    sqlx::query("UPDATE sessions SET expires_at = '2000-01-01T00:00:00Z' WHERE session_id = ?")
+        .bind(session_id(&expired))
+        .execute(&h.db)
+        .await
+        .unwrap();
     let mut body = subscription(&landed_off);
     body["landed"] = json!(false);
     send(
@@ -723,6 +731,37 @@ async fn a_device_looking_at_the_app_or_with_the_switch_off_is_not_sent_to() {
     h.propose(&bridge, "prop_wait2", false).await;
     h.settle().await;
     assert!(h.shown.iter().any(|s| s.session == session_id(&looking)));
+}
+
+/// Two sends of one notification to one device go in order, and one that a
+/// newer send has overtaken is dropped: the device never ends on an older
+/// count.
+#[tokio::test]
+async fn a_send_overtaken_by_a_newer_one_of_the_same_notification_is_dropped() {
+    let mut h = Harness::new().await;
+    h.subscribe(&h.session).await;
+    let bridge = h.bridge("pair_devvps", "dev-vps").await;
+    h.propose(&bridge, "prop_1", false).await;
+    h.dispatcher.pump();
+    h.clock.set(START + 15_000);
+    let first = h.dispatcher.due().await;
+    h.propose(&bridge, "prop_2", false).await;
+    h.dispatcher.pump();
+    h.clock.set(START + 135_000);
+    let second = h.dispatcher.due().await;
+    assert_eq!((first.len(), second.len()), (1, 1));
+
+    for delivery in second.into_iter().chain(first) {
+        delivery.send(&h.state.engine, h.sender.as_ref()).await;
+    }
+    let sent = h.sender.sent.lock().unwrap();
+    let titles: Vec<_> = sent
+        .iter()
+        .map(|(_, m)| {
+            serde_json::from_str::<Value>(&m.payload).unwrap()["notification"]["title"].clone()
+        })
+        .collect();
+    assert_eq!(titles, [json!("2 proposals from dev-vps")]);
 }
 
 /// A burst whose devices or count cannot be read (the database failed) is

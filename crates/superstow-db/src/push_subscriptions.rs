@@ -133,13 +133,19 @@ pub async fn get_for_session(
     .await?)
 }
 
-/// Every subscription of an account: the devices a notification goes to.
+/// The subscriptions of an account whose sessions are live: the devices a
+/// notification goes to. A session past its expiry is not sent to, though the
+/// sweep has not removed it yet. Expiry is compared as a time, as
+/// `sessions::get_live` does.
 pub async fn list_for_account(
     pool: &DbPool,
     account_id: &str,
 ) -> Result<Vec<PushSubscriptionRow>, DbError> {
     Ok(sqlx::query_as::<_, PushSubscriptionRow>(
-        "SELECT * FROM push_subscriptions WHERE account_id = ? ORDER BY created_at",
+        "SELECT p.* FROM push_subscriptions p JOIN sessions s ON s.session_id = p.session_id \
+         WHERE p.account_id = ? \
+           AND (s.expires_at IS NULL OR julianday(s.expires_at) > julianday('now')) \
+         ORDER BY p.created_at",
     )
     .bind(account_id)
     .fetch_all(pool)
