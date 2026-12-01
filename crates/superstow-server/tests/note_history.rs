@@ -57,7 +57,7 @@ fn ids(page: &Value) -> Vec<&str> {
 /// note's text now; one opens sealed, with the key it was sealed under.
 #[tokio::test]
 async fn versions_list_newest_first_and_open_sealed() {
-    let app = test_app().await;
+    let (app, db) = test_app_and_db().await;
     let token = signup_with_door(&app).await.session;
     let note_id = create_note(&app, &token).await["note_id"]
         .as_str()
@@ -87,6 +87,13 @@ async fn versions_list_newest_first_and_open_sealed() {
     assert_eq!(opened["snapshot_id"], json!(first));
     assert_eq!(opened["ciphertext"], json!("c2VlZA=="));
     assert_eq!(opened["seal_key"], json!(0));
+    // One sealed under a shared key opens with that key's version.
+    sqlx::query("UPDATE snapshots SET seal_key = 2 WHERE snapshot_id = 'snap_second'")
+        .execute(&db)
+        .await
+        .unwrap();
+    let (_, opened) = versions(&app, &token, &format!("{list}/snap_second")).await;
+    assert_eq!(opened["seal_key"], json!(2));
 }
 
 /// Another account's note, a snapshot asked for under another note, and a

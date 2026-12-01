@@ -144,18 +144,28 @@ pub async fn get_latest_for_note(
     Ok(row)
 }
 
-/// One snapshot of a live note, `snapshot_id`, if the note is `account_id`'s
-/// and the snapshot is one of its own: an earlier version as History opens it.
-/// A note in the trash has none to show.
+/// A snapshot with the key it was sealed under: 0 the content key, n shared
+/// key version n.
+#[derive(Debug, Clone, FromRow)]
+pub struct SealedSnapshot {
+    #[sqlx(flatten)]
+    pub row: SnapshotRow,
+    pub seal_key: i64,
+}
+
+/// One snapshot of a live note, `snapshot_id`, with its key, if the note is
+/// `account_id`'s and the snapshot is one of its own: an earlier version as
+/// History opens it. A note in the trash has none to show. One read, so the
+/// key is the row's own.
 pub async fn get_for_note(
     executor: impl Executor<'_, Database = sqlx::Sqlite>,
     account_id: &str,
     note_id: &str,
     snapshot_id: &str,
-) -> Result<Option<SnapshotRow>, DbError> {
-    Ok(sqlx::query_as::<_, SnapshotRow>(
+) -> Result<Option<SealedSnapshot>, DbError> {
+    Ok(sqlx::query_as::<_, SealedSnapshot>(
         "SELECT s.snapshot_id, s.note_id, s.payload, s.nonce, \
-                s.associated_data, s.op_count, s.created_at \
+                s.associated_data, s.op_count, s.created_at, s.seal_key \
          FROM snapshots s JOIN notes n ON s.note_id = n.note_id \
          WHERE s.snapshot_id = ? AND s.note_id = ? AND n.account_id = ? \
            AND n.deleted_at IS NULL",

@@ -18,7 +18,7 @@ use superstow_db::{
     history::{self, NoteHistory},
     notes::{self, NoteRow},
     ops::{self, OpRow},
-    snapshots::{self, SnapshotRow},
+    snapshots::{self, SealedSnapshot, SnapshotRow},
     DbError,
 };
 
@@ -321,15 +321,15 @@ impl Engine {
         .await?)
     }
 
-    /// One version of a live note, sealed, as History opens it. `None` when
-    /// the note is not the account's, is in the trash, or has no such
-    /// snapshot.
+    /// One version of a live note, sealed, with the key it was sealed under,
+    /// as History opens it. `None` when the note is not the account's, is in
+    /// the trash, or has no such snapshot.
     pub async fn get_note_version(
         &self,
         account_id: &str,
         note_id: &str,
         snapshot_id: &str,
-    ) -> EngineResult<Option<SnapshotRow>> {
+    ) -> EngineResult<Option<SealedSnapshot>> {
         Ok(snapshots::get_for_note(&self.db, account_id, note_id, snapshot_id).await?)
     }
 

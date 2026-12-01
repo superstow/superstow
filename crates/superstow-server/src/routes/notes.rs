@@ -274,7 +274,7 @@ pub async fn get_version(
         .get_note_version(&ctx.account_id, &note_id, &snapshot_id)
         .await?
         .ok_or_else(|| ApiError::not_found("version not found"))?;
-    let mut out = NoteSnapshot::from(&snap);
-    out.seal_key = state.engine.snapshot_seal_key(&snap.snapshot_id).await?;
+    let mut out = NoteSnapshot::from(&snap.row);
+    out.seal_key = snap.seal_key;
     Ok(Json(out))
 }
