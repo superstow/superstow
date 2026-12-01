@@ -1,0 +1,34 @@
+import { For, Show } from "solid-js";
+
+type ReferrerListProps = {
+  /** The line above the list, e.g. "2 notes reference this note and ...:". */
+  readonly lead: string;
+  readonly referrers: ReadonlyArray<{ readonly name: string }>;
+};
+
+/**
+ * The notes a delete would leave pointing at nothing: a line saying so, then
+ * one row per note, scrolling past a few. Renders nothing when there are none.
+ */
+export function ReferrerList(props: ReferrerListProps) {
+  return (
+    <Show when={props.referrers.length > 0}>
+      <div class="flex flex-col gap-1">
+        <p class="font-sans text-caption text-fg-secondary">{props.lead}</p>
+        <ul class="flex flex-col gap-0.5 list-none pl-0 max-h-40 overflow-y-auto">
+          <For each={props.referrers}>
+            {(r) => (
+              <li class="font-sans text-caption text-fg truncate">
+                <span
+                  class="i-iconoir-arrow-up-right icon-xs text-fg-tertiary"
+                  aria-hidden="true"
+                />{" "}
+                {r.name}
+              </li>
+            )}
+          </For>
+        </ul>
+      </div>
+    </Show>
+  );
+}
