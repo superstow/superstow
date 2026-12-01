@@ -1,8 +1,9 @@
 /**
  * What the HTTP transport's gateways share with its root (`http.ts`): the key,
  * reached only through the root's functions, and what one unlocked session
- * has learned. The root creates both and clears the session's caches on lock
- * and unlock; each gateway is handed the parts it uses.
+ * has learned. The root creates both. Lock clears every one of the session's
+ * caches; unlock clears only `bodies`, `acceptedTargets` and `warming`. Each
+ * gateway is handed the parts it uses.
  */
 
 import type { createApiClient } from "@/lib/api/client";
