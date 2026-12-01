@@ -2,7 +2,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 
 /** A file in the build's static output. */
-export type OutputFile = {
+type OutputFile = {
   /** Relative to the output folder, with forward slashes. */
   readonly path: string;
   readonly bytes: Buffer;

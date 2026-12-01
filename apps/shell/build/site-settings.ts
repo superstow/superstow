@@ -37,8 +37,9 @@ export function missingSiteSettings(
 /** The settings a production build sees: Vite's env files in `dir` for the
  *  production mode, every key and not only the `VITE_` ones, with the process
  *  environment winning, as it does in Vite. The config loads before Vite
- *  reads those files, so the guard asks Vite to read them now. `processEnv`
- *  is laid over the result; Vite's own reading takes `process.env`. */
+ *  reads those files, so the guard asks Vite to read them now. Vite lays
+ *  the real `process.env` over the files whatever `processEnv` is passed;
+ *  `processEnv` is then laid over that. */
 export function productionEnv(
   dir: string,
   processEnv: Readonly<Record<string, string | undefined>>,

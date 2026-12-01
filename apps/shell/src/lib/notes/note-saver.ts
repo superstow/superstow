@@ -46,8 +46,6 @@ export type SaveState =
 /** Why Keep mine has not saved, for a line under the conflict card. */
 export type CardNote = "unread" | "reloaded" | "sharing";
 
-export type NoteSaver = ReturnType<typeof createNoteSaver>;
-
 /**
  * The save state machine of one open note: debounced saves, one on the wire
  * at a time, the conflict card's Keep mine and Discard mine, stalled saves,
@@ -103,7 +101,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
   const [stalled, setStalled] = createSignal(false);
   /// Taken while the note is open, so a save failing after sign-out keeps nothing.
   const keepUnsavedEdit = unsavedEditKeeper();
-  // A save here wins over when the note was last written.
+  /// When this editor last saved, if it has.
   const [savedHere, setSavedAt] = createSignal<Date | null>(null);
 
   const [state, setState] = createSignal<SaveState>("idle");
