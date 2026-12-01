@@ -776,6 +776,33 @@ describe("HttpTransport", () => {
       expect((await transport.notes.readBody(note.note_id)).body).toBe("theirs");
     });
 
+    it("reads the bodies for an export together, each as it is now", async () => {
+      const mine = await transport.notes.createNote({ body: "mine" });
+      const kept = await transport.notes.createNote({ body: "kept" });
+      await transport.notes.readBody(mine.note_id);
+
+      const other = makeTransport();
+      await other.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
+      await other.notes.list();
+      const theirs = await other.notes.readBody(mine.note_id);
+      await other.notes.patchBody(mine.note_id, {
+        body: "theirs",
+        opCount: theirs.opCount,
+        previousSnapshotId: theirs.snapshotId,
+      });
+      other.lock();
+
+      const before = server.calls.length;
+      const { bodies } = await transport.notes.readBodies([mine.note_id, kept.note_id]);
+      expect(Object.fromEntries(bodies)).toEqual({
+        [mine.note_id]: "theirs",
+        [kept.note_id]: "kept",
+      });
+      // One request for the bodies, not one per note.
+      const notes = server.calls.slice(before).filter((c) => c.path.startsWith("/notes/"));
+      expect(notes.map((c) => `${c.method} ${c.path}`)).toEqual(["POST /notes/heads"]);
+    });
+
     it("reads a note fresh after an undo moved its head back", async () => {
       const key = await contentKeyFromServer();
       const note = await transport.notes.createNote({ body: "before" });

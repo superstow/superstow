@@ -418,6 +418,17 @@ function setAccess(key: string, access: Access | null, kind: RuleKind): FakeFold
   return setting;
 }
 
+/** The bodies of these notes, the live ones. */
+function texts(noteIds: ReadonlyArray<string>) {
+  requireUnlocked();
+  const bodies = new Map<string, string>();
+  for (const noteId of noteIds) {
+    const n = store.notes.get(noteId);
+    if (n && n.deleted_at === null) bodies.set(noteId, n.body);
+  }
+  return { bodies, complete: true };
+}
+
 export function createFakeTransport(): Transport {
   return {
     notes: {
@@ -428,15 +439,8 @@ export function createFakeTransport(): Transport {
           .map(noteWire);
       },
       prepareSearch() {},
-      async textsForLinks(noteIds) {
-        requireUnlocked();
-        const bodies = new Map<string, string>();
-        for (const noteId of noteIds) {
-          const n = store.notes.get(noteId);
-          if (n && n.deleted_at === null) bodies.set(noteId, n.body);
-        }
-        return { bodies, complete: true };
-      },
+      textsForLinks: async (noteIds) => texts(noteIds),
+      readBodies: async (noteIds) => texts(noteIds),
       async search(query, limit = 20) {
         const q = query.trim().toLowerCase();
         if (q === "") return { notes: [], complete: true };

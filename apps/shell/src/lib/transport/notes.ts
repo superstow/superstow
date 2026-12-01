@@ -59,6 +59,20 @@ export function createNotesGateway({
     purgePlan,
   } = writes;
 
+  /** The bodies of these notes, read at the heads the vault last listed. */
+  async function texts(noteIds: ReadonlyArray<string>): Promise<NoteTexts> {
+    requireKey();
+    const gen = generation();
+    await state.warming?.catch(() => undefined);
+    const complete = await loadBodies(noteIds, gen);
+    const bodies = new Map<string, string>();
+    for (const noteId of noteIds) {
+      const body = cached(noteId)?.snap?.body;
+      if (body !== undefined) bodies.set(noteId, body);
+    }
+    return { bodies, complete };
+  }
+
   const notes = {
     list: (opts?: { include_deleted?: boolean }) => vault.listNotes(opts),
 
@@ -87,17 +101,13 @@ export function createNotesGateway({
       void warm().catch(() => undefined);
     },
 
-    async textsForLinks(noteIds: ReadonlyArray<string>): Promise<NoteTexts> {
+    textsForLinks: texts,
+
+    async readBodies(noteIds: ReadonlyArray<string>): Promise<NoteTexts> {
       requireKey();
-      const gen = generation();
-      await state.warming?.catch(() => undefined);
-      const complete = await loadBodies(noteIds, gen);
-      const bodies = new Map<string, string>();
-      for (const noteId of noteIds) {
-        const body = cached(noteId)?.snap?.body;
-        if (body !== undefined) bodies.set(noteId, body);
-      }
-      return { bodies, complete };
+      // The heads as they are now: a body cached at an older one is read again.
+      await vault.listNotes();
+      return texts(noteIds);
     },
 
     updateMetadata: updateMeta,
