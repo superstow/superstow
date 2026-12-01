@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "superstow admin CLI: migrate."
+description = "superstow admin CLI: migrate, vapid-keygen."
 
 [[bin]]
 name = "superstow-cli"
@@ -14,6 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 superstow-db = { version = "0.0.0", path = "../superstow-db" }
+superstow-core = { version = "0.0.0", path = "../superstow-core" }
 clap = { version = "4", features = ["derive"] }
 dotenvy = "0.15"
 tokio = { version = "1", features = ["full"] }

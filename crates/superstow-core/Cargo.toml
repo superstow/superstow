@@ -10,3 +10,14 @@ description = "Server-side core; re-exports superstow-crypto primitives."
 
 [dependencies]
 superstow-crypto = { version = "0.0.0", path = "../superstow-crypto" }
+# Web Push: the server's VAPID key (ES256, RFC 8292), the checks on a
+# browser's subscription, and the payload encryption (aes128gcm, RFC 8291).
+# Server-side only, so kept out of superstow-crypto, which also builds to wasm.
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "ecdh", "std"] }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+hkdf = "0.12"
+getrandom = "0.2"
+sha2 = "0.10"
+base64 = "0.22"
+serde_json = "1"
+url = "2.5"

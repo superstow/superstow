@@ -24,6 +24,9 @@ enum Command {
         )]
         check: bool,
     },
+    /// Make a new VAPID key pair for Web Push. Prints the private key, for the
+    /// server's VAPID_PRIVATE_KEY secret, and the public key, for checking.
+    VapidKeygen,
 }
 
 // ── entry point ───────────────────────────────────────────────────────────────
@@ -42,14 +45,28 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         .init();
     let cli = Cli::parse();
     let database_url =
-        env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://./data/superstow.db".to_string());
+        || env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://./data/superstow.db".to_string());
 
     match cli.command {
-        Command::Migrate { check: false } => cmd_migrate(&database_url).await?,
-        Command::Migrate { check: true } => return Ok(cmd_migrate_check(&database_url).await),
+        Command::Migrate { check: false } => cmd_migrate(&database_url()).await?,
+        Command::Migrate { check: true } => return Ok(cmd_migrate_check(&database_url()).await),
+        Command::VapidKeygen => cmd_vapid_keygen(),
     }
 
     Ok(ExitCode::SUCCESS)
+}
+
+// ── vapid-keygen ──────────────────────────────────────────────────────────────
+
+/// Print a new VAPID key pair. The private key is the server's secret: it goes
+/// to standard output only, for the operator to put in the secret store.
+fn cmd_vapid_keygen() {
+    let key = superstow_core::webpush::VapidKey::generate();
+    println!("VAPID_PRIVATE_KEY={}", key.private_key());
+    println!(
+        "# Public key, which GET /api/v1/push reports once the server has the secret: {}",
+        key.public_key()
+    );
 }
 
 // ── migrate ───────────────────────────────────────────────────────────────────
