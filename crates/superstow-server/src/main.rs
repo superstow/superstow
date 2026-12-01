@@ -2,6 +2,7 @@ use std::env;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use superstow_db::history::{HistoryRetention, Thinning};
 use superstow_server::{build_router, AppState};
 use time::Duration as TimeDuration;
 
@@ -12,11 +13,35 @@ const DEFAULT_SWEEP_INTERVAL_HOURS: u64 = 24;
 /// ever holds about one window's worth of rows, however many distinct account
 /// numbers a flood sends.
 const DEFAULT_AUTH_SWEEP_INTERVAL_MINUTES: u64 = 10;
-/// How long the free plan keeps earlier versions of a note.
-const FREE_HISTORY_DAYS: i64 = 30;
-/// How long after paid time ends an account keeps all its earlier versions,
-/// before the free plan's rule applies.
-const LAPSED_HISTORY_GRACE_DAYS: i64 = 90;
+/// How long after paid time ends an account keeps the paid plan's rule for
+/// earlier versions of a note, before the free plan's rule applies.
+const LAPSED_HISTORY_GRACE_DAYS: i64 = 30;
+/// Every earlier version this recent is kept, on every plan.
+const HISTORY_KEEP_ALL_HOURS: i64 = 24;
+/// Saves of one note less than this far apart are one editing session, which
+/// keeps only its last version once it is older than a day.
+const HISTORY_SESSION_GAP_MINUTES: i64 = 10;
+/// How long the free plan keeps earlier versions (one per editing session).
+const FREE_HISTORY_DAYS: i64 = 7;
+/// How long paid time keeps one version per editing session.
+const PAID_PER_SESSION_DAYS: i64 = 30;
+/// How long paid time keeps earlier versions (one per day past the sessions).
+const PAID_HISTORY_DAYS: i64 = 90;
+
+/// The rule the history sweep thins earlier versions by.
+const HISTORY_RETENTION: HistoryRetention = HistoryRetention {
+    keep_all: TimeDuration::hours(HISTORY_KEEP_ALL_HOURS),
+    session_gap: TimeDuration::minutes(HISTORY_SESSION_GAP_MINUTES),
+    lapse_grace: TimeDuration::days(LAPSED_HISTORY_GRACE_DAYS),
+    free: Thinning {
+        per_session: TimeDuration::days(FREE_HISTORY_DAYS),
+        per_day: TimeDuration::days(FREE_HISTORY_DAYS),
+    },
+    paid: Thinning {
+        per_session: TimeDuration::days(PAID_PER_SESSION_DAYS),
+        per_day: TimeDuration::days(PAID_HISTORY_DAYS),
+    },
+};
 
 fn parse_env_u64(name: &str, default: u64) -> u64 {
     env::var(name)
@@ -37,10 +62,7 @@ async fn sweep_task(engine: superstow_engine::Engine, retention_days: u64) {
 
     loop {
         let cutoff = trash_cutoff(retention_days);
-        match engine
-            .prune_free_history(FREE_HISTORY_DAYS, LAPSED_HISTORY_GRACE_DAYS)
-            .await
-        {
+        match engine.prune_history(&HISTORY_RETENTION).await {
             Ok(n) if n > 0 => println!("history prune: {n} old versions dropped"),
             Ok(_) => {}
             Err(err) => eprintln!("history prune failed: {err}"),

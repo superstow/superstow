@@ -124,10 +124,14 @@ export function Privacy() {
         <h2>How long we keep it</h2>
         <p>
           Your account and notes stay until you delete them. Notes in the trash are erased after 30
-          days. On the free plan, earlier versions of a note are kept for 30 days; paid time keeps
-          them all, and they stay for 90 days after paid time ends. Deleting your account (Settings,
-          Account, Delete account) erases everything in it at once; backups holding it expire on
-          their own schedule, within 30 days.
+          days. On the free plan, earlier versions of a note are kept for 7 days; paid time keeps
+          them for 90 days, and that rule lasts 30 days after paid time ends. Every version from the
+          last 24 hours is kept; older ones are kept one per editing session, and with paid time,
+          after 30 days, one per day. A version that a proposal waiting for your review, or an undo,
+          still needs is kept until that is settled. A removed version can stay in backups, which
+          expire on their own schedule, within 30 days. Deleting your account (Settings, Account,
+          Delete account) erases everything in it at once; backups holding it expire on their own
+          schedule, within 30 days.
         </p>
 
         <h2>Your rights</h2>

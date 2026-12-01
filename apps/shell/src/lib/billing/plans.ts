@@ -29,7 +29,7 @@ export const PLANS: Readonly<Record<PlanId, Plan>> = {
     name: "Free",
     storageBytes: 100 * MB,
     bridges: 1,
-    blurb: "Everything in the app, with room for years of text and one connected agent.",
+    blurb: "Everything in the app, with room for years of text and agents on one computer.",
   },
   paid: {
     id: "paid",
@@ -37,7 +37,7 @@ export const PLANS: Readonly<Record<PlanId, Plan>> = {
     storageBytes: 5 * GB,
     bridges: null,
     blurb:
-      "The same app, with fifty times the room, every agent you use, and trusted folders agents write to directly.",
+      "The same app, with fifty times the room, agents on every computer you use, and trusted folders agents write to directly.",
   },
 };
 

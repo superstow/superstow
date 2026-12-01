@@ -27,6 +27,12 @@ describe("plans", () => {
     expect(DURATIONS).toEqual(fixture.durations);
   });
 
+  // Settings > Plan shows the blurb: one bridge is one computer, not one app.
+  it("says the free plan's agents run on one computer", () => {
+    expect(PLANS.free.blurb).toMatch(/agents on one computer/);
+    expect(PLANS.paid.blurb).toMatch(/agents on every computer you use/);
+  });
+
   it("formats sizes and prices for people", () => {
     expect(formatBytes(512)).toBe("512 B");
     expect(formatBytes(1536)).toBe("1.5 KB");
