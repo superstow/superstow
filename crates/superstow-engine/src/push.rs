@@ -38,8 +38,11 @@ impl Engine {
         session_id: &str,
         input: PushSubscriptionInput,
     ) -> EngineResult<PushSubscriptionRow> {
-        webpush::check_endpoint(&input.endpoint)
-            .map_err(|e| EngineError::invalid_input(e.to_string()))?;
+        // Stored as parsed, so every spelling of one browser's address is one
+        // device: the one-device-one-account rule compares on it.
+        let endpoint = webpush::check_endpoint(&input.endpoint)
+            .map_err(|e| EngineError::invalid_input(e.to_string()))?
+            .to_string();
         if !webpush::is_subscription_key(&input.p256dh) {
             return Err(EngineError::invalid_input(
                 "keys.p256dh must be an uncompressed P-256 point, base64url",
@@ -61,7 +64,7 @@ impl Engine {
         let row = PushSubscriptionRow {
             session_id: session_id.to_string(),
             account_id: account_id.to_string(),
-            endpoint: input.endpoint,
+            endpoint,
             p256dh: input.p256dh,
             auth: input.auth,
             notify_waiting: input.waiting,

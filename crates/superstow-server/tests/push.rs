@@ -365,25 +365,49 @@ async fn a_subscription_the_server_should_not_post_to_is_refused() {
     assert_eq!(status(&h.app, &h.session).await["subscribed"], json!(false));
 }
 
+/// One browser's endpoint, however it is spelled, is one device: saved from
+/// another account's session it moves there.
 #[tokio::test]
 async fn an_endpoint_saved_from_another_accounts_session_moves_there() {
     let h = Harness::new().await;
-    h.subscribe(&h.session).await;
     let other = signup_as(&h.app, &"b".repeat(64)).await;
-    let (code, _) = send(
-        &h.app,
-        Method::PUT,
-        "/api/v1/push/subscription",
-        Auth::Session(&other.session),
-        Some(subscription(&h.session)),
-    )
-    .await;
-    assert_eq!(code, StatusCode::OK);
-    assert_eq!(status(&h.app, &h.session).await["subscribed"], json!(false));
-    assert_eq!(
-        status(&h.app, &other.session).await["subscribed"],
-        json!(true)
-    );
+    let endpoint = "https://fcm.googleapis.com/fcm/send/abc";
+    for spelling in [
+        endpoint,
+        "HTTPS://FCM.GoogleAPIs.com/fcm/send/abc",
+        "https://fcm.googleapis.com:443/fcm/send/abc",
+        "https://fcm.googleapis.com/fcm/./send/abc",
+    ] {
+        let mut body = subscription(&h.session);
+        body["endpoint"] = json!(endpoint);
+        send(
+            &h.app,
+            Method::PUT,
+            "/api/v1/push/subscription",
+            Auth::Session(&h.session),
+            Some(body.clone()),
+        )
+        .await;
+        body["endpoint"] = json!(spelling);
+        let (code, _) = send(
+            &h.app,
+            Method::PUT,
+            "/api/v1/push/subscription",
+            Auth::Session(&other.session),
+            Some(body),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{spelling}");
+        assert_eq!(
+            status(&h.app, &h.session).await["subscribed"],
+            json!(false),
+            "{spelling} left the first account subscribed too"
+        );
+        assert_eq!(
+            status(&h.app, &other.session).await["subscribed"],
+            json!(true)
+        );
+    }
 }
 
 #[tokio::test]
