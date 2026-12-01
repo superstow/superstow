@@ -2,8 +2,8 @@ import { render } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Proposal, WsEvent } from "@/lib/api/types";
 import {
-  _resetBridgeDirectoryForTests,
   type BridgeDirectory,
+  resetBridgeDirectory,
   useBridgeDirectory,
 } from "@/lib/bridges/directory";
 import { _resetMockBusForTests, publish } from "@/lib/realtime/bus";
@@ -13,7 +13,7 @@ import { seed } from "../../../support/fake-transport";
 beforeEach(() => {
   seed();
   _resetMockBusForTests();
-  _resetBridgeDirectoryForTests();
+  resetBridgeDirectory();
 });
 
 afterEach(() => {

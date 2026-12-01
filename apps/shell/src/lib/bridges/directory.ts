@@ -99,7 +99,8 @@ export function refreshBridgeDirectory(): Promise<boolean> {
   return directory.refresh();
 }
 
-/** Test seam: forget the shared state between suites. */
-export function _resetBridgeDirectoryForTests(): void {
+/** Forget the list and any read in flight: at the end of a session, and
+ *  between test suites. */
+export function resetBridgeDirectory(): void {
   directory.reset();
 }

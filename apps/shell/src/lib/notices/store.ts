@@ -1,8 +1,8 @@
 import { type Accessor, createSignal } from "solid-js";
 import type { WsEvent } from "@/lib/api/types";
 import {
-  _resetBridgeDirectoryForTests,
   refreshBridgeDirectory,
+  resetBridgeDirectory,
   useBridgeDirectory,
 } from "@/lib/bridges/directory";
 import { type Delivery, realtime } from "@/lib/realtime";
@@ -87,5 +87,5 @@ export function _resetNoticesForTests(): void {
   sequence = 0;
   setNotices([]);
   setEnabled(getNoticesEnabled());
-  _resetBridgeDirectoryForTests();
+  resetBridgeDirectory();
 }
