@@ -37,15 +37,21 @@ export function resetBillingSummary(): void {
   summary.reset();
 }
 
-/** The last request for the summary failed. */
-export const billingSummaryFailed: Accessor<boolean> = () => summary.error() !== undefined;
+/** No summary is held, and the last request for one failed. */
+export const billingSummaryUnavailable: Accessor<boolean> = () =>
+  summary.value() === undefined && summary.error() !== undefined;
 
 /**
  * The account's plan and usage, or undefined while loading or after a failed
- * request. Asked for when the calling component mounts, sharing a request
+ * request; with `keepLast`, the last summary that landed, through later
+ * failures. Asked for when the calling component mounts, sharing a request
  * already out. Never suspends: it is a plain signal, not a resource.
  */
-export function useBillingSummary(): Accessor<BillingSummary | undefined> {
+export function useBillingSummary(
+  opts: { readonly keepLast?: boolean } = {},
+): Accessor<BillingSummary | undefined> {
   summary.use();
-  return () => (billingSummaryFailed() ? undefined : summary.value());
+  return opts.keepLast
+    ? summary.value
+    : () => (summary.error() !== undefined ? undefined : summary.value());
 }

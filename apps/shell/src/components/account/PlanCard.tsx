@@ -11,7 +11,7 @@ import {
   PLANS,
   perMonth,
 } from "@/lib/billing/plans";
-import { billingSummaryFailed, useBillingSummary } from "@/lib/billing/use-billing-summary";
+import { billingSummaryUnavailable, useBillingSummary } from "@/lib/billing/use-billing-summary";
 import { shortDate } from "@/lib/format/datetime";
 import { formatMinorAmount } from "@/lib/format/money";
 import { transport } from "@/lib/transport";
@@ -27,13 +27,14 @@ export const PAID_THROUGH_BEFORE_KEY = "superstow.billing.before";
  */
 export function PlanCard() {
   // The shared summary, so an accept, an import or emptying the trash
-  // elsewhere in the app shows here too.
-  const loaded = useBillingSummary();
+  // elsewhere in the app shows here too. A later request that fails keeps the
+  // last one shown; only having none at all is an error.
+  const loaded = useBillingSummary({ keepLast: true });
   const [open, setOpen] = createSignal(false);
 
   return (
     <>
-      <Show when={billingSummaryFailed()}>
+      <Show when={billingSummaryUnavailable()}>
         <SettingsCard title="Plan">
           <SettingMessage tone="error">Couldn't load your plan.</SettingMessage>
         </SettingsCard>
