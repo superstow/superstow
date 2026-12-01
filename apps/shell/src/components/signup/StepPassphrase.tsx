@@ -4,7 +4,7 @@ import { AuthSubmit } from "@/components/auth/AuthSubmit";
 import { PassphraseStrengthMeter } from "@/components/auth/PassphraseStrengthMeter";
 import { Input } from "@/components/primitives/Input";
 import type { KdfParams } from "@/lib/api/types";
-import { ratePassphrase, STRENGTH_CHECK_FAILED } from "@/lib/auth/passphrase-strength";
+import { createPassphraseRating } from "@/lib/auth/passphrase-rating";
 import { computePassphraseHash, defaultKdfParams } from "@/lib/crypto";
 import { beginSession } from "@/lib/session";
 import type { SignupController } from "@/lib/signup/state";
@@ -32,18 +32,16 @@ export function StepPassphrase(props: Props) {
   // login hash was made from it, so its key must be wrapped under the same one.
   const [pending, setPending] = createSignal<PendingAccount | null>(null);
 
-  async function onPassphraseInput(value: string) {
+  const rate = createPassphraseRating({
+    current: () => state.passphrase,
+    onRated: (_value, level) => setState("strength", level),
+    error,
+    setError,
+  });
+
+  function onPassphraseInput(value: string) {
     setState("passphrase", value);
-    let level: Awaited<ReturnType<typeof ratePassphrase>>;
-    try {
-      level = await ratePassphrase(value);
-    } catch {
-      setError(STRENGTH_CHECK_FAILED);
-      return;
-    }
-    if (error() === STRENGTH_CHECK_FAILED) setError(null);
-    // A slower verdict for an older value must not overwrite a newer one.
-    if (state.passphrase === value) setState("strength", level);
+    void rate(value);
   }
 
   async function finishKeySetup(account: PendingAccount): Promise<void> {
@@ -150,7 +148,7 @@ export function StepPassphrase(props: Props) {
         <AuthPassphraseField
           id="signup-passphrase"
           value={state.passphrase}
-          onValue={(v) => void onPassphraseInput(v)}
+          onValue={(v) => onPassphraseInput(v)}
           visible={showPassphrase()}
           onToggleVisible={() => setShowPassphrase(!showPassphrase())}
           autocomplete="new-password"

@@ -1,5 +1,6 @@
 import { createEffect, createSignal, createUniqueId, type JSX, onCleanup, Show } from "solid-js";
 import { isDialogOpen } from "@/lib/keyboard/registry";
+import { dismissOnPressOutside } from "@/lib/ui/dismiss";
 import { iconButton } from "./icon-button";
 
 type InfoTipProps = {
@@ -57,16 +58,12 @@ export function InfoTip(props: InfoTipProps) {
 
   createEffect(() => {
     if (!open()) return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (e.target instanceof Node && root?.contains(e.target)) return;
-      setOpen(false);
-    };
-    document.addEventListener("pointerdown", onPointerDown, true);
+    dismissOnPressOutside(
+      () => [root],
+      () => setOpen(false),
+    );
     window.addEventListener("keydown", onKeyDown, true);
-    onCleanup(() => {
-      document.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("keydown", onKeyDown, true);
-    });
+    onCleanup(() => window.removeEventListener("keydown", onKeyDown, true));
   });
 
   return (

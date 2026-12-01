@@ -18,8 +18,8 @@ import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { NoteAccessLine } from "@/components/notes/NoteAccessLine";
 import { NoteProposals } from "@/components/notes/NoteProposals";
 import { NoteTitleField } from "@/components/notes/NoteTitleField";
+import { PaperNotice } from "@/components/notes/PaperNotice";
 import { Button } from "@/components/primitives/Button";
-import { Card } from "@/components/primitives/Card";
 import type { FolderSetting, Frontmatter, NoteStructure } from "@/lib/api/types";
 import { planNoteMoveRules } from "@/lib/folders/plan";
 import {
@@ -382,24 +382,18 @@ export function NoteReadView(props: Props) {
 
           <Match when={showTrashedNotice()}>
             <PaperGutter>
-              <Card elevation="flat" tone="warning" padding="md">
-                <h2 class="font-serif text-h3 text-fg">This note is in the trash.</h2>
-                <p class="font-sans text-body text-fg-secondary mt-2">
-                  Restore it from Trash in the sidebar to read or edit it again.
-                </p>
-              </Card>
+              <PaperNotice tone="warning" title="This note is in the trash.">
+                Restore it from Trash in the sidebar to read or edit it again.
+              </PaperNotice>
             </PaperGutter>
           </Match>
 
           <Match when={readError()?.kind === "not_found"}>
             <PaperGutter>
-              <Card elevation="flat" tone="warning" padding="md">
-                <h2 class="font-serif text-h3 text-fg">Note not found.</h2>
-                <p class="font-sans text-body text-fg-secondary mt-2">
-                  No note with id <code class="font-mono">{props.noteId}</code> exists, or it's been
-                  deleted.
-                </p>
-              </Card>
+              <PaperNotice tone="warning" title="Note not found.">
+                No note with id <code class="font-mono">{props.noteId}</code> exists, or it's been
+                deleted.
+              </PaperNotice>
             </PaperGutter>
           </Match>
 
@@ -422,15 +416,17 @@ export function NoteReadView(props: Props) {
 
           <Match when={readError()?.kind === "network"}>
             <PaperGutter>
-              <Card elevation="flat" tone="danger" padding="md">
-                <h2 class="font-serif text-h3 text-fg">Couldn't load this note.</h2>
-                <p class="font-sans text-body text-fg-secondary mt-2 mb-4">
-                  Check your connection and try again.
-                </p>
-                <Button variant="secondary" size="sm" onClick={() => refetch()}>
-                  Try again
-                </Button>
-              </Card>
+              <PaperNotice
+                tone="danger"
+                title="Couldn't load this note."
+                action={
+                  <Button variant="secondary" size="sm" onClick={() => refetch()}>
+                    Try again
+                  </Button>
+                }
+              >
+                Check your connection and try again.
+              </PaperNotice>
             </PaperGutter>
           </Match>
 

@@ -20,6 +20,7 @@ import { createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
 import { noteHref, useActiveNoteId } from "@/lib/routes";
 import { applyTheme, getOpenTabs } from "@/lib/theme";
 import { transport } from "@/lib/transport";
+import { createListNav } from "@/lib/ui/list-nav";
 
 /** Something the palette can do. */
 type Command = {
@@ -90,7 +91,6 @@ export function CommandPalette(props: {
   const [found, setFound] = createSignal<ReadonlyArray<NoteMetadata>>([]);
   // The last search could not read every note (the server failed or was too slow).
   const [incomplete, setIncomplete] = createSignal(false);
-  const [active, setActive] = createSignal(0);
   let input: HTMLInputElement | undefined;
 
   const byId = createMemo(() => new Map(store.allNotes().map((n) => [n.note_id, n])));
@@ -277,7 +277,9 @@ export function CommandPalette(props: {
       ? [...noteOptions(), ...commandOptions()]
       : [...commandOptions(), ...noteOptions()],
   );
-  createEffect(on([query, scope], () => setActive(0)));
+  const nav = createListNav(() => options().length);
+  const active = nav.active;
+  createEffect(on([query, scope], () => nav.reset()));
 
   function choose(option: Option | undefined) {
     if (!option) return;
@@ -286,16 +288,8 @@ export function CommandPalette(props: {
   }
 
   function onKeyDown(e: KeyboardEvent) {
-    const n = options().length;
+    if (nav.key(e)) return;
     switch (e.key) {
-      case "ArrowDown":
-        e.preventDefault();
-        if (n) setActive((active() + 1) % n);
-        break;
-      case "ArrowUp":
-        e.preventDefault();
-        if (n) setActive((active() - 1 + n) % n);
-        break;
       case "Enter":
         e.preventDefault();
         choose(options()[active()]);
@@ -339,7 +333,7 @@ export function CommandPalette(props: {
         tabIndex={-1}
         aria-selected={i() === active()}
         class="palette-option"
-        onMouseMove={() => setActive(i())}
+        onMouseMove={() => nav.pick(i())}
         onClick={() => choose(p.option)}
       >
         {p.children}

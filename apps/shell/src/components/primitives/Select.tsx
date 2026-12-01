@@ -1,5 +1,6 @@
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { Portal } from "solid-js/web";
+import { dismissOnPressOutside } from "@/lib/ui/dismiss";
 
 /** An option is either a bare string (value == label) or a {value,label} pair. */
 export type SelectOption = string | { readonly value: string; readonly label: string };
@@ -123,12 +124,6 @@ export function Select(props: Props) {
     // Enter and Space activate the focused button natively.
   }
 
-  function onPointerDownOutside(e: PointerEvent) {
-    if (!(e.target instanceof Node)) return;
-    if (listRef?.contains(e.target) || triggerRef?.contains(e.target)) return;
-    close(false);
-  }
-
   // A dropdown anchored to an element that has scrolled away is worse than
   // one that simply closed.
   function onWindowResize() {
@@ -136,11 +131,13 @@ export function Select(props: Props) {
   }
 
   onMount(() => {
-    document.addEventListener("pointerdown", onPointerDownOutside, true);
+    dismissOnPressOutside(
+      () => [listRef, triggerRef],
+      () => close(false),
+    );
     window.addEventListener("resize", onWindowResize);
   });
   onCleanup(() => {
-    document.removeEventListener("pointerdown", onPointerDownOutside, true);
     window.removeEventListener("resize", onWindowResize);
   });
 

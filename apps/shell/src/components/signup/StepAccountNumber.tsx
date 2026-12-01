@@ -3,6 +3,7 @@ import { AuthSubmit } from "@/components/auth/AuthSubmit";
 import { Button } from "@/components/primitives/Button";
 import { downloadRecoveryCard } from "@/lib/recovery-card";
 import type { SignupController } from "@/lib/signup/state";
+import { createCopy } from "@/lib/ui/copy";
 import { StepHeader } from "./StepHeader";
 
 type Props = {
@@ -11,20 +12,15 @@ type Props = {
 
 export function StepAccountNumber(props: Props) {
   const { state, markCopied, markDownloaded, step2CanAdvance, goTo } = props.controller;
-  const [copyFlashed, setCopyFlashed] = createSignal(false);
+  const { copied, copy } = createCopy();
+  const copyFlashed = () => copied() !== null;
   const [downloadFlashed, setDownloadFlashed] = createSignal(false);
 
   async function onCopy() {
     if (!state.accountNumber) return;
-    try {
-      await navigator.clipboard.writeText(state.accountNumber);
-      markCopied();
-      setCopyFlashed(true);
-      setTimeout(() => setCopyFlashed(false), 1500);
-    } catch {
-      // Clipboard API can fail in untrusted contexts; the user still has
-      // the visible account number to manually copy.
-    }
+    // The clipboard can refuse in an untrusted context; the account number
+    // stays on screen to copy by hand, and only a real copy counts.
+    if (await copy(state.accountNumber)) markCopied();
   }
 
   function onDownload() {
