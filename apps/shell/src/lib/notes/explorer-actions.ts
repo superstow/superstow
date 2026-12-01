@@ -1,0 +1,632 @@
+import { errorText } from "@/lib/api/errors";
+import type {
+  Access,
+  BillingSummary,
+  Folder,
+  FolderSetting,
+  NoteMetadata,
+  RuleKind,
+} from "@/lib/api/types";
+import { mayMarkTrusted } from "@/lib/billing/plans";
+import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
+import { moveNotice } from "@/lib/folders/access-levels";
+import {
+  fileUnfiledPaths,
+  folderMovePaths,
+  type MoveEffect,
+  planFolderMoveRules,
+  planNoteMoveRules,
+  type SamePathNarrowing,
+} from "@/lib/folders/plan";
+import { refreshFolderSettings } from "@/lib/folders/settings-store";
+import { type AccessRule, mayRead, resolveAccess, rulesFrom } from "@/lib/folders/sharing";
+import { displayNameFromPath, folderLabel, noteDisplayName } from "@/lib/notes/display-name";
+import { nameRefusal, noteAlreadyThere, takenPath } from "@/lib/notes/links";
+import {
+  copyPath,
+  isInSubtree,
+  isUnderPath,
+  leafName,
+  moveNotePath,
+  NAME_HAS_SEPARATOR,
+  parentFolder,
+  rewriteDescendantPath,
+  TakenPaths,
+  withAncestors,
+  withLeaf,
+} from "@/lib/notes/paths";
+import {
+  applyPathChanges,
+  clearNoteOverlays,
+  type NotesStore,
+  reconcileNotes,
+  refetchNotes,
+} from "@/lib/notes/store";
+import { purgeSteps } from "@/lib/notes/trash";
+import { type TrashItem, UNFILED } from "@/lib/notes/tree";
+import { pathError } from "@/lib/notes/validate";
+import { noteHref, WORKSPACE_HOME } from "@/lib/routes";
+import { transport } from "@/lib/transport";
+
+/** A row the explorer's menu, or its rename box, acts on. */
+export type MenuTarget =
+  | { kind: "note"; noteId: string; currentPath: string | null }
+  | { kind: "folder"; folderPath: string };
+
+/** What a drag is carrying. Also the move picker's subject. */
+export type Clipboard = { kind: "note"; noteId: string } | { kind: "folder"; folderPath: string };
+
+const UNFILED_IS_TAKEN = `"${UNFILED}" is used for notes with no folder. Pick another name.`;
+
+/** "1 note", "12 notes". */
+export function counted(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? "" : "s"}`;
+}
+
+/**
+ * What the explorer's writes read and touch: the notes and folders it shows,
+ * the access rules, where the person is, and the explorer state a write keeps
+ * in step (open folders, bookmarks). Accessors, so a write reads them as they
+ * are when it runs.
+ */
+export type ExplorerDeps = {
+  readonly store: Pick<NotesStore, "allNotes">;
+  readonly liveNotes: () => ReadonlyArray<NoteMetadata>;
+  readonly notesById: () => ReadonlyMap<string, NoteMetadata>;
+  readonly folderMarkers: () => ReadonlyArray<Folder>;
+  readonly refetchFolders: () => unknown;
+  /** The access rules held; empty before they first load. */
+  readonly folderRules: () => ReadonlyArray<FolderSetting>;
+  /** The same, but null until they first load. */
+  readonly loadedRules: () => ReadonlyArray<FolderSetting> | null;
+  readonly accessRules: () => ReadonlyArray<AccessRule>;
+  readonly billing: () => BillingSummary | undefined;
+  readonly activeNoteId: () => string | null;
+  readonly navigate: (to: string) => void;
+  /** Says what went wrong under the tree; null clears it. */
+  readonly setMutationError: (message: string | null) => void;
+  readonly moveToasts: { push(toast: { message: string; durationMs: number }): unknown };
+  readonly openFolder: (path: string) => void;
+  readonly revealFolder: (path: string | null) => void;
+  readonly moveOpenFolders: (from: string, to: string) => void;
+  readonly moveFolderBookmarks: (from: string, to: string) => void;
+};
+
+/**
+ * The explorer's writes: create, copy, rename, move, delete, restore, purge
+ * and agent access. Each refuses what it cannot do, says why through
+ * `setMutationError`, and keeps the tree current while the write is out.
+ */
+export function createExplorerActions(deps: ExplorerDeps) {
+  const {
+    store,
+    liveNotes,
+    notesById,
+    folderMarkers,
+    refetchFolders,
+    folderRules,
+    loadedRules,
+    accessRules,
+    billing,
+    activeNoteId,
+    navigate,
+    setMutationError,
+    moveToasts,
+    openFolder,
+    revealFolder,
+    moveOpenFolders,
+    moveFolderBookmarks,
+  } = deps;
+
+  /** Duplicate a note in place: same frontmatter and body, new name. */
+  async function duplicateNote(noteId: string) {
+    setMutationError(null);
+    const note = notesById().get(noteId);
+    if (!note) return;
+    try {
+      const snapshot = await transport.notes.readBody(noteId);
+      const taken = new TakenPaths(liveNotes().map((n) => n.path));
+      const created = await transport.notes.createNote({
+        body: snapshot?.body ?? "",
+        ...(note.path ? { path: copyPath(note.path, taken) } : {}),
+        frontmatter: note.frontmatter,
+      });
+      refetchNotes();
+      navigate(noteHref(created.note_id));
+    } catch (err) {
+      setMutationError(errorText(err, "Couldn't make a copy."));
+    }
+  }
+
+  /** Duplicate every note under a folder into a sibling copy of it. */
+  async function duplicateFolder(folderPath: string) {
+    setMutationError(null);
+    const under = liveNotes().filter((n) => isUnderPath(n.path, folderPath));
+    // A trashed folder still holds its name: restoring it would land on a copy.
+    const taken = new TakenPaths(
+      withAncestors([
+        ...folderMarkers().map((f) => f.folder_path),
+        ...liveNotes().flatMap((n) => (n.path ? [n.path] : [])),
+      ]),
+    );
+    const suffix = copyPath(folderPath, taken);
+    try {
+      await transport.folders.dirs.create(suffix);
+      for (const note of under) {
+        if (note.path === null) continue;
+        const snapshot = await transport.notes.readBody(note.note_id);
+        await transport.notes.createNote({
+          body: snapshot?.body ?? "",
+          path: `${suffix}${note.path.slice(folderPath.length)}`,
+          frontmatter: note.frontmatter,
+        });
+      }
+      refetchNotes();
+      void refetchFolders();
+    } catch (err) {
+      setMutationError(errorText(err, "Couldn't copy the folder."));
+    }
+  }
+
+  async function createFolder(parentPath: string | null, raw: string) {
+    const name = raw.trim();
+    if (name.length === 0) return; // empty/cancelled name creates nothing
+    const full = parentPath ? `${parentPath}/${name}` : name;
+    setMutationError(null);
+    const invalid = pathError(full);
+    if (invalid) {
+      setMutationError(invalid);
+      return;
+    }
+    try {
+      // Made by hand: where no rule covers it, it takes the default level. A
+      // copy, or a folder made to move into, holds what is already there.
+      await transport.folders.dirs.create(full, { stampDefault: true });
+      void refetchFolders();
+    } catch (err) {
+      setMutationError(errorText(err, "Couldn't create folder."));
+    }
+  }
+
+  // Unfiled is not a folder, so naming it makes one: its notes are filed there.
+  async function nameUnfiled(name: string) {
+    if (name === UNFILED) {
+      setMutationError(UNFILED_IS_TAKEN);
+      return;
+    }
+    const issue = pathError(name);
+    if (issue) {
+      setMutationError(issue);
+      return;
+    }
+    const taken = takenPathRefusal(fileUnfiledPaths(liveNotes(), name));
+    if (taken) {
+      setMutationError(taken);
+      return;
+    }
+    const held = mayRead(resolveAccess(name, accessRules(), "folder"));
+    await transport.folders.dirs.fileUnfiled(name);
+    openFolder(name);
+    refetchNotes();
+    void refetchFolders();
+    refreshFolderSettings();
+    if (held) {
+      moveToasts.push({
+        message: `These notes stayed private. They're now in "${name}", which agents can read.`,
+        durationMs: 8000,
+      });
+    }
+  }
+
+  // Why another note in the way refuses these moves, or null when none is.
+  function takenPathRefusal(moves: ReadonlyMap<string, string | null>): string | null {
+    const taken = takenPath(liveNotes(), moves);
+    return taken === null ? null : noteAlreadyThere(taken);
+  }
+
+  // Why a rename is refused before it starts, shown beside the box, which stays
+  // open: a name links can't reach, or one another note already has there.
+  // The other refusals are said under the tree, as the rename runs.
+  function renameRefusal(target: MenuTarget, leaf: string): string | null {
+    if (leaf.length === 0 || leaf.includes("/")) return null;
+    if (target.kind === "note") {
+      const path = withLeaf(target.currentPath, leaf);
+      if (path === target.currentPath) return null;
+      return nameRefusal(leaf) ?? takenPathRefusal(new Map([[target.noteId, path]]));
+    }
+    if (target.folderPath === UNFILED) {
+      return leaf === UNFILED ? null : takenPathRefusal(fileUnfiledPaths(liveNotes(), leaf));
+    }
+    const next = withLeaf(target.folderPath, leaf);
+    if (next === target.folderPath || next === UNFILED) return null;
+    return takenPathRefusal(folderMovePaths(liveNotes(), target.folderPath, next));
+  }
+
+  async function runRename(target: MenuTarget, leaf: string) {
+    setMutationError(null);
+    try {
+      if (leaf.length === 0) return;
+      if (leaf.includes("/")) {
+        setMutationError(NAME_HAS_SEPARATOR);
+        return;
+      }
+      if (target.kind === "folder") {
+        if (target.folderPath === UNFILED) {
+          await nameUnfiled(leaf);
+          return;
+        }
+        const next = withLeaf(target.folderPath, leaf);
+        if (next === UNFILED) {
+          setMutationError(UNFILED_IS_TAKEN);
+          return;
+        }
+        await relocateFolder(target.folderPath, next, parentFolder(next));
+        return;
+      }
+      const path = withLeaf(target.currentPath, leaf);
+      if (path === target.currentPath) return;
+      const invalid = pathError(path);
+      if (invalid) {
+        setMutationError(invalid);
+        return;
+      }
+      await transport.notes.updateMetadata(target.noteId, { path });
+      refetchNotes();
+    } catch (err) {
+      setMutationError(errorText(err, "Rename failed."));
+    }
+  }
+
+  /* ─── Drag-and-drop / paste-move (optimistic, flash-free) ─── */
+
+  // Move a single note onto a target folder (null = root → unfile). Optimistic
+  // via the metadata overlay so the row relocates instantly with no refetch;
+  // on failure the overlay is reverted and a reconcile refetch runs.
+  async function moveNote(noteId: string, targetFolder: string | null) {
+    const note = notesById().get(noteId);
+    if (!note) return;
+    // Unfiled means no path at all. Out of it, the note's name becomes its path.
+    const next =
+      targetFolder === UNFILED
+        ? null
+        : moveNotePath(note.path ?? noteDisplayName(note), targetFolder);
+    if (next === note.path) return; // already there
+    const move = planMove((rules) =>
+      planNoteMoveRules(rules, store.allNotes(), noteId, note.path, next),
+    );
+    if (move === undefined) return;
+    const invalid = pathError(next);
+    if (invalid) {
+      setMutationError(invalid);
+      return;
+    }
+    const taken = takenPathRefusal(new Map([[noteId, next]]));
+    if (taken) {
+      setMutationError(taken);
+      return;
+    }
+    // The links the move would break are rewritten with it, here as in the write.
+    const overlaid = applyPathChanges(
+      store.allNotes(),
+      new Map([
+        [noteId, { path: next, ...(next === null ? { unfiled_name: noteDisplayName(note) } : {}) }],
+      ]),
+      loadedRules() === null ? null : move.rules,
+    );
+    revealFolder(targetFolder);
+    try {
+      await transport.notes.updateMetadata(noteId, { path: next });
+      // No refetchNotes on success: the overlay stays until a fresh list of
+      // what was written lands, which keeps the move flash-free.
+      reconcileNotes(overlaid);
+      announceMove(move.effect, next ?? noteDisplayName(note), targetFolder);
+    } catch (err) {
+      clearNoteOverlays(overlaid);
+      refetchNotes();
+      setMutationError(errorText(err, "Move failed."));
+    }
+  }
+
+  // The rules a move would leave, as the write plans them, and what it would do
+  // to the item's level; undefined when it cannot be done (a folder and a note
+  // cannot hold a level on the same path).
+  function planMove(
+    plan: (rules: ReadonlyArray<FolderSetting>) => {
+      readonly rules: ReadonlyArray<FolderSetting>;
+      readonly effect: MoveEffect | null;
+    },
+  ) {
+    try {
+      return plan(folderRules());
+    } catch (err) {
+      setMutationError(errorText(err, "Move failed."));
+      return undefined;
+    }
+  }
+
+  // A move can change what agents may do with the item, so refresh the marks
+  // and say so. Trusted is not news when paid time has lapsed: changes still
+  // wait for review.
+  function announceMove(effect: MoveEffect | null, path: string, dest: string | null) {
+    refreshFolderSettings();
+    if (effect === null || (effect === "now-trusted" && !mayMarkTrusted(billing()))) return;
+    moveToasts.push({
+      message: moveNotice(
+        effect,
+        displayNameFromPath(path) ?? path,
+        dest === null ? null : folderLabel(dest),
+      ),
+      durationMs: 8000,
+    });
+  }
+
+  // Move a folder and all its descendant notes onto a target folder (null =
+  // root). Rewrites every descendant note's path prefix (optimistic per note),
+  // then moves the declared-folder marker via the non-cascading move endpoint
+  // (trash-delete would soft-cascade to the notes — wrong for a move). Guards
+  // against dropping into the folder's own subtree.
+  async function moveFolder(srcPath: string, targetFolder: string | null) {
+    if (targetFolder === UNFILED) {
+      setMutationError(`Only notes can go in "${UNFILED}".`);
+      return;
+    }
+    if (isInSubtree(srcPath, targetFolder)) {
+      setMutationError("Can't move a folder into its own subtree.");
+      return;
+    }
+    const newFolderPath =
+      targetFolder === null ? leafName(srcPath) : `${targetFolder}/${leafName(srcPath)}`;
+    await relocateFolder(srcPath, newFolderPath, targetFolder);
+  }
+
+  /** Move or rename a folder: its notes, open state and bookmark go with it. */
+  async function relocateFolder(
+    srcPath: string,
+    newFolderPath: string,
+    targetFolder: string | null,
+  ) {
+    if (newFolderPath === srcPath) return; // no-op
+    const invalid = pathError(newFolderPath);
+    if (invalid) {
+      setMutationError(invalid);
+      return;
+    }
+    const taken = takenPathRefusal(folderMovePaths(liveNotes(), srcPath, newFolderPath));
+    if (taken) {
+      setMutationError(taken);
+      return;
+    }
+    const move = planMove((rules) =>
+      planFolderMoveRules(rules, store.allNotes(), srcPath, newFolderPath),
+    );
+    if (move === undefined) return;
+    // Capture descendant moves BEFORE applying the overlay (liveNotes merges
+    // the overlay, so reading after would see the new paths).
+    const moves = liveNotes()
+      .filter((n) => isUnderPath(n.path, srcPath))
+      .map((n) => ({
+        noteId: n.note_id,
+        from: n.path,
+        to: rewriteDescendantPath(n.path, srcPath, newFolderPath),
+      }))
+      .filter((m) => m.to !== m.from);
+    const overlaid = applyPathChanges(
+      store.allNotes(),
+      new Map(moves.map((m) => [m.noteId, { path: m.to }])),
+      loadedRules() === null ? null : move.rules,
+    );
+    // Show it where it landed: a drop into a closed folder otherwise looks
+    // like the folder vanished.
+    moveOpenFolders(srcPath, newFolderPath);
+    revealFolder(targetFolder);
+    moveFolderBookmarks(srcPath, newFolderPath);
+    try {
+      // Atomic on the server: one transaction moves the marker AND rewrites
+      // every descendant note path — no partial-move window. The optimistic
+      // overlays above keep the tree current until a fresh list of what was
+      // written replaces them; refetchFolders reflects the moved marker
+      // (flash-free via folderMarkers).
+      await transport.folders.dirs.move(srcPath, newFolderPath);
+      reconcileNotes(overlaid);
+      void refetchFolders();
+      announceMove(move.effect, newFolderPath, targetFolder);
+    } catch (err) {
+      clearNoteOverlays(overlaid);
+      moveOpenFolders(newFolderPath, srcPath);
+      moveFolderBookmarks(newFolderPath, srcPath);
+      void refetchFolders();
+      setMutationError(errorText(err, "Move failed."));
+    }
+  }
+
+  // Resolve a drop event's source payload ("mvnote:<id>" / "mvfolder:<path>")
+  // or what dragstart recorded, then run the appropriate move. Shared by the native
+  // DnD drop handlers and the keyboard paste-move menu item.
+  async function resolveAndMove(source: Clipboard, targetFolder: string | null) {
+    if (source.kind === "note") {
+      await moveNote(source.noteId, targetFolder);
+    } else {
+      await moveFolder(source.folderPath, targetFolder);
+    }
+  }
+
+  // Leaving the user on a note that no longer exists is a stale editor over a
+  // deleted file: the body is still there to type into, and the next save
+  // targets a note in the trash. The workspace home is the honest destination
+  // (not `/`, which is the public site).
+  function leaveIfViewing(gone: (activeId: string) => boolean) {
+    const active = activeNoteId();
+    if (active && gone(active)) navigate(WORKSPACE_HOME);
+  }
+
+  async function commitDelete(noteId: string) {
+    setMutationError(null);
+    try {
+      await transport.notes.delete(noteId);
+      refetchNotes();
+      leaveIfViewing((active) => active === noteId);
+    } catch (err) {
+      setMutationError(errorText(err, "Delete failed."));
+    }
+  }
+
+  async function commitDeleteFolder(folderPath: string) {
+    setMutationError(null);
+    try {
+      await transport.folders.dirs.delete(folderPath);
+      // Read the open note's path BEFORE the refetch drops it from the store,
+      // or there is nothing left to compare against the deleted folder.
+      const activePath = activeNoteId()
+        ? (notesById().get(activeNoteId() as string)?.path ?? null)
+        : null;
+      refetchNotes();
+      void refetchFolders();
+      // Deleting a folder trashes the notes under it, so the open note can
+      // disappear without ever being the delete's target.
+      leaveIfViewing(() => isUnderPath(activePath, folderPath));
+    } catch (err) {
+      setMutationError(errorText(err, "Delete folder failed."));
+    }
+  }
+
+  /** Write a level, or clear the row's own rule with `null` so it inherits. */
+  async function writeAccess(key: string, kind: RuleKind, access: Access | null) {
+    setMutationError(null);
+    try {
+      await transport.folders.settings.set(key, access, kind);
+      refreshFolderSettings();
+    } catch (err) {
+      setMutationError(errorText(err, "Couldn't change what agents can do here."));
+    }
+  }
+
+  // True when any ancestor folder of `path` currently has a trashed marker —
+  // i.e. the note was deleted as part of a folder delete, not on its own.
+  function ancestorFolderTrashed(path: string | null): boolean {
+    const markers = folderMarkers();
+    for (let p = parentFolder(path); p != null; p = parentFolder(p)) {
+      if (markers.some((f) => f.folder_path === p && f.deleted_at !== null)) return true;
+    }
+    return false;
+  }
+
+  // A restore can hold notes private where the rules would now open them. Those
+  // holds are the private note rules it added in a place agents can read.
+  async function announceRestore(before: ReadonlyArray<FolderSetting>, scope: string) {
+    refreshFolderSettings();
+    const after = await transport.folders.settings.list();
+    const resolved = rulesFrom(after);
+    const had = new Set(before.map((r) => r.folder_path));
+    const held = after.filter(
+      (r) =>
+        r.kind === "file" &&
+        r.access === "private" &&
+        !had.has(r.folder_path) &&
+        isUnderPath(r.folder_path, scope) &&
+        mayRead(resolveAccess(parentFolder(r.folder_path), resolved, "folder")),
+    );
+    const [only] = held;
+    if (!only) return;
+    moveToasts.push({
+      message:
+        held.length === 1
+          ? moveNotice(
+              "stayed-private",
+              displayNameFromPath(only.folder_path) ?? only.folder_path,
+              displayNameFromPath(parentFolder(only.folder_path)),
+            )
+          : `${held.length} notes in "${folderLabel(scope)}" stayed private, though agents can read where they are.`,
+      durationMs: 8000,
+    });
+  }
+
+  // A folder and a note of one name that a restore left at the stricter of
+  // their levels: say which one gave way, and how to change it back.
+  function announceNarrowed(narrowed: ReadonlyArray<SamePathNarrowing> = []) {
+    for (const { path, effect } of narrowed) announceMove(effect, path, parentFolder(path));
+  }
+
+  async function restoreTrashNote(noteId: string) {
+    setMutationError(null);
+    try {
+      // If the note's folder was trashed too (deleted as part of a folder
+      // delete), restoring the note must NOT resurrect that folder — bring it
+      // back to Unfiled, keeping its name. A note trashed on its own (folder
+      // still live) restores into that folder unchanged.
+      // One write: a path another note took meanwhile gives the next free name.
+      const note = store.allNotes().find((n) => n.note_id === noteId);
+      const unfile = note?.path != null && ancestorFolderTrashed(note.path);
+      const rulesBefore = await transport.folders.settings.list();
+      const restored = await transport.notes.restore(noteId, { unfile });
+      const wanted = unfile && note?.path ? leafName(note.path) : (note?.path ?? null);
+      const finalPath = restored.path;
+      refetchNotes();
+      if (finalPath && wanted !== null && finalPath !== wanted) {
+        moveToasts.push({
+          message: `A note named "${displayNameFromPath(wanted) ?? wanted}" is already there, so it came back as "${displayNameFromPath(finalPath) ?? finalPath}".`,
+          durationMs: 8000,
+        });
+      }
+      if (finalPath) await announceRestore(rulesBefore, finalPath);
+      announceNarrowed(restored.narrowed);
+    } catch (err) {
+      setMutationError(errorText(err, "Restore failed."));
+    }
+  }
+
+  async function restoreTrashFolder(folderPath: string) {
+    setMutationError(null);
+    try {
+      const rulesBefore = await transport.folders.settings.list();
+      const restored = await transport.folders.dirs.restore(folderPath);
+      refetchNotes();
+      void refetchFolders();
+      await announceRestore(rulesBefore, folderPath);
+      announceNarrowed(restored.narrowed);
+    } catch (err) {
+      setMutationError(errorText(err, "Restore failed."));
+    }
+  }
+
+  // Delete bin rows for good: a folder takes the rows under it in one write,
+  // and a note goes on its own. A failure partway says how far it got. The bin
+  // is read again either way, so it shows what is left.
+  async function purgeRows(rows: ReadonlyArray<TrashItem>, failure: string) {
+    setMutationError(null);
+    let done = 0;
+    try {
+      for (const step of purgeSteps(rows)) {
+        if (step.kind === "note") await transport.notes.purge(step.noteId);
+        else await transport.folders.dirs.purge(step.path, { notes: step.notes });
+        done += step.count;
+      }
+    } catch (err) {
+      const left = rows.length - done;
+      setMutationError(
+        done > 0
+          ? `Deleted ${done} of ${counted(rows.length, "item")}, then it failed. ${left} ${left === 1 ? "is" : "are"} still in the trash.`
+          : errorText(err, failure),
+      );
+    } finally {
+      refetchNotes();
+      void refetchFolders();
+      // Whatever went before a failure is gone for good, so usage dropped.
+      refreshBillingSummary();
+    }
+  }
+
+  return {
+    duplicateNote,
+    duplicateFolder,
+    createFolder,
+    renameRefusal,
+    runRename,
+    resolveAndMove,
+    commitDelete,
+    commitDeleteFolder,
+    writeAccess,
+    restoreTrashNote,
+    restoreTrashFolder,
+    purgeRows,
+  };
+}
