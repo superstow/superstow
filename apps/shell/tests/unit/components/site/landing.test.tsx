@@ -68,6 +68,16 @@ describe("HeroDrum", () => {
 });
 
 describe("LandingStory", () => {
+  it("the hero's promise holds for trusted folders, where agents write without asking", () => {
+    renderRouted(LandingStory, "/");
+    const hero = screen.getByRole("region", { name: /A vault for you/ });
+    expect(
+      within(hero).getByText(
+        "One memory for all your AI tools. Your agents read only what you share, and ask before they write, unless you trust them to.",
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("the step buttons move the stage's demo to that step", async () => {
     renderRouted(LandingStory, "/");
     const steps = screen.getByRole("group", { name: "Show a step in the demo" });

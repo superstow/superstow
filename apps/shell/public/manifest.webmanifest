@@ -1,7 +1,7 @@
 {
   "name": "Superstow",
   "short_name": "Superstow",
-  "description": "A simple, end-to-end encrypted place for your notes, with agents that ask before they write.",
+  "description": "A simple, end-to-end encrypted place for your notes, with agents that ask before they write, unless you trust them to.",
   "id": "/welcome",
   "start_url": "/welcome",
   "scope": "/",
