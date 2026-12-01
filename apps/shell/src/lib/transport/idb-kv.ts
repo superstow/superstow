@@ -40,6 +40,9 @@ export function createIdbKv(dbName: string, storeName: string, blocked?: () => E
       return await new Promise<T>((resolve, reject) => {
         const transaction = db.transaction(storeName, mode);
         const req = run(transaction.objectStore(storeName));
+        // The request's own error first: the transaction's is still null when the
+        // request's error event fires, and is set only once the abort follows.
+        req.onerror = () => reject(req.error);
         transaction.oncomplete = () => resolve(req.result);
         transaction.onabort = () => reject(transaction.error);
         transaction.onerror = () => reject(transaction.error);
