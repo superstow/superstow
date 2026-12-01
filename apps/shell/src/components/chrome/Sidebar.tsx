@@ -170,7 +170,7 @@ export function Sidebar(props: Props) {
     onError: (err) => setMutationError(errorText(err, "Couldn't create note.")),
   });
   const createNote = (folderPath: string | null = null) =>
-    notes.createNote(folderPath, liveNotes());
+    transport.isUnlocked() ? notes.createNote(folderPath, liveNotes()) : undefined;
 
   // Inline folder creation: when set, an untitled row with a selected text
   // field renders as the first child of `parentPath` (or top of the live tree

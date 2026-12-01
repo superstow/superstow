@@ -10,7 +10,7 @@ import {
   onMount,
   Show,
 } from "solid-js";
-import { useCreateNote } from "@/components/chrome/use-create-note";
+import { sayNoteNotCreated, useCreateNote } from "@/components/chrome/use-create-note";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import type { NoteMetadata } from "@/lib/api/types";
 import { displayCombo } from "@/lib/keyboard/registry";
@@ -84,7 +84,7 @@ export function CommandPalette(props: {
   const navigate = useNavigate();
   const activeNoteId = useActiveNoteId();
   const store = createNotesStore();
-  const { createNote } = useCreateNote();
+  const { createNote } = useCreateNote({ onError: sayNoteNotCreated });
   onMount(() => enableNotesOnClient());
 
   const [query, setQuery] = createSignal("");

@@ -5,8 +5,9 @@
  */
 
 import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Sidebar } from "@/components/chrome/Sidebar";
+import { _resetNoteNotCreatedForTests } from "@/components/chrome/use-create-note";
 import { WorkspaceShell } from "@/components/chrome/WorkspaceShell";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { _resetPendingCountForTests } from "@/lib/proposals/pending-count";
@@ -129,6 +130,7 @@ describe("CommandPalette", () => {
   });
 
   it("says so when a new note cannot be made, as the top bar does", async () => {
+    onTestFinished(_resetNoteNotCreatedForTests);
     vi.spyOn(transport.notes, "createNote").mockRejectedValue(new Error("offline"));
     const history = renderShell();
     openWithKeys();
