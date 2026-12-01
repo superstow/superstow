@@ -472,11 +472,12 @@ async fn heads_returns_this_accounts_notes_and_skips_the_rest() {
     let token_a = signup_with_door(&app).await.session;
     let token_b = signup_with_door(&app).await.session;
     let first = create_note(&app, &token_a).await;
-    let second = create_note(&app, &token_a).await;
+    // Sealed under shared key v1, so its head carries a key other than 0.
+    let second = "note_shared_head";
+    note(&app, &token_a, second, "shared").await;
     let others = create_note(&app, &token_b).await;
-    let (first, second, others) = (
+    let (first, others) = (
         first["note_id"].as_str().unwrap(),
-        second["note_id"].as_str().unwrap(),
         others["note_id"].as_str().unwrap(),
     );
 
@@ -502,6 +503,14 @@ async fn heads_returns_this_accounts_notes_and_skips_the_rest() {
         .as_str()
         .unwrap()
         .starts_with("snap_"));
+    // Each head is answered exactly as the note's own read answers it, with
+    // the key it was sealed under.
+    assert_eq!(heads[1]["seal_key"], json!(1));
+    for head in heads.as_array().unwrap() {
+        let uri = format!("/api/v1/notes/{}", head["note_id"].as_str().unwrap());
+        let (status, one) = send(&app, Method::GET, &uri, Auth::Session(&token_a), None).await;
+        assert_eq!((status, &one), (StatusCode::OK, head));
+    }
 }
 
 #[tokio::test]

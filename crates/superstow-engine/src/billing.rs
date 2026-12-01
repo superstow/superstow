@@ -10,7 +10,7 @@
 //! The limits are also in `fixtures/plans.json`, which the web app's pricing
 //! table is tested against, so the two cannot quote differently.
 
-use superstow_core::stored_passphrase_hash;
+use superstow_crypto::stored_passphrase_hash;
 use superstow_db::{
     accounts,
     billing::{self, PaymentRow},
@@ -250,7 +250,7 @@ impl Engine {
         let inserted = billing::insert_payment(
             &mut *tx,
             &PaymentRow {
-                payment_id: format!("pay_{}", superstow_core::random_secret()),
+                payment_id: format!("pay_{}", superstow_crypto::random_secret()),
                 account_id: order.account_id.clone(),
                 provider: order.provider.to_string(),
                 provider_order_id: order.order_id.clone(),
@@ -301,7 +301,7 @@ impl Engine {
                     billing::insert_payment(
                         &mut *tx,
                         &PaymentRow {
-                            payment_id: format!("pay_{}", superstow_core::random_secret()),
+                            payment_id: format!("pay_{}", superstow_crypto::random_secret()),
                             account_id: account_id.clone(),
                             provider: refund.provider.to_string(),
                             provider_order_id: refund.order_id.clone(),
@@ -357,7 +357,7 @@ impl Engine {
         let account = accounts::get_by_id(&mut *tx, account_id)
             .await?
             .ok_or_else(|| EngineError::not_found("account not found"))?;
-        if !superstow_core::verify_passphrase_hash(
+        if !superstow_crypto::verify_passphrase_hash(
             &stored_passphrase_hash(passphrase_hash),
             &account.passphrase_hash,
         ) {
@@ -637,7 +637,6 @@ mod tests {
                     }),
                     note_id: None,
                 },
-                |_| serde_json::json!({}),
             )
             .await
             .unwrap();
@@ -645,9 +644,7 @@ mod tests {
 
         // Undo: the old head is back, and the proposal waits again.
         engine
-            .undo_proposal(USAGE_ACCOUNT, "p-accept", Default::default(), |_| {
-                serde_json::json!({})
-            })
+            .undo_proposal(USAGE_ACCOUNT, "p-accept", Default::default())
             .await
             .unwrap();
         assert_eq!(assert_usage_is_right(&engine, "undo").await, 2780);
@@ -985,7 +982,6 @@ mod tests {
                     }),
                     note_id: None,
                 },
-                |_| serde_json::json!({}),
             )
             .await
     }

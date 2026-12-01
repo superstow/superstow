@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use axum::{extract::State, http::StatusCode, Extension, Json};
 use serde::{Deserialize, Serialize};
-use superstow_core::webpush::{self, EndpointError};
+use superstow_crypto::webpush::{self, EndpointError};
 use superstow_engine::PushSubscriptionInput;
 
 use crate::auth::AuthContext;

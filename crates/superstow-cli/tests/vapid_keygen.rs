@@ -2,7 +2,7 @@
 
 use std::process::Command;
 
-use superstow_core::webpush::VapidKey;
+use superstow_crypto::webpush::VapidKey;
 
 #[test]
 fn keygen_prints_a_private_key_the_server_reads_and_its_public_key() {

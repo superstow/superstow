@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
+import { adForProposalMeta } from "@/lib/crypto/bridge";
 import {
   adForLocalPrefs,
   adForNoteMeta,
+  adForOpUnderProposal,
   adForProposal,
   adForSnapshot,
   adForVaultDoc,
+  adForWorkingCopy,
   decryptEnvelope,
   EnvelopeError,
   encryptEnvelope,
@@ -135,13 +138,21 @@ describe("envelope serialisation", () => {
 });
 
 describe("envelope AD constructors", () => {
+  const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+
   // The same bytes the Rust layout tests pin (`note_meta_ad_layout`,
-  // `vault_doc_ad_layout`). Nothing else would notice if one side drifted.
-  it("adForNoteMeta is the note id and the 0x0A tag", () => {
-    expect(Array.from(adForNoteMeta("note_0011"))).toEqual([
-      ...Array.from(utf8.encode("note_0011")),
-      0x0a,
-    ]);
+  // `op_under_proposal_ad_layout`, `proposal_meta_ad_layout`, and
+  // `vault_doc_ad_layout` below); the working copy and local prefs never leave
+  // the browser. Nothing else would notice if one side drifted.
+  it.each([
+    ["adForNoteMeta", "note_0011", adForNoteMeta, "6e6f74655f303031310a"],
+    ["adForOpUnderProposal", "prop-001", adForOpUnderProposal, "70726f702d30303102"],
+    ["adForWorkingCopy", "prop-001", adForWorkingCopy, "70726f702d30303107"],
+    ["adForWorkingCopy", "prop_\u00e9", adForWorkingCopy, "70726f705fc3a907"],
+    ["adForProposalMeta", "prop-001", adForProposalMeta, "70726f702d3030310d"],
+    ["adForLocalPrefs", "explorer", adForLocalPrefs, "6578706c6f7265720e"],
+  ])("%s(%j) is the UTF-8 id and its one tag byte", (_name, id, build, expected) => {
+    expect(hex(build(id))).toBe(expected);
   });
 
   it("adForVaultDoc is the document name, its version in four bytes, and the 0x0B tag", () => {
@@ -161,13 +172,6 @@ describe("envelope AD constructors", () => {
     }
   });
 
-  it("adForLocalPrefs is the name and the 0x0E tag", () => {
-    expect(Array.from(adForLocalPrefs("explorer"))).toEqual([
-      ...Array.from(utf8.encode("explorer")),
-      0x0e,
-    ]);
-  });
-
   it("a note's metadata cannot be opened as a document, or as another note's", () => {
     const key = makeKey();
     const sealed = encryptEnvelope(utf8.encode("{}"), key, adForNoteMeta("folders"));
@@ -177,8 +181,6 @@ describe("envelope AD constructors", () => {
 
   // The same vectors are pinned in Rust (`ad.rs`), so a wasm build that drifts
   // from the bridge's bytes fails here.
-  const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
-
   it("adForSnapshot length-prefixes each id under the snapshot tag", () => {
     expect(hex(adForSnapshot("ab", "cd"))).toBe("00026162000263640f");
     expect(hex(adForSnapshot("a", "bcd"))).toBe("00016100036263640f");

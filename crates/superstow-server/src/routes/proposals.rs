@@ -1,10 +1,8 @@
 //! Proposal review endpoints: list, accept, reject, dismiss, undo.
 //!
 //! The write handlers are thin adapters over [`superstow_engine::Engine`], which
-//! owns the resolve transactions and event emission. Each write handler supplies
-//! a closure that projects the resolved proposal row into the event payload (the
-//! wire `Proposal` shape stays a transport concern). `list` is a read and stays
-//! here, including its hint computation.
+//! owns the resolve transactions and event emission, the events' payloads
+//! included. `list` is a read and stays here, including its hint computation.
 
 use axum::{
     body::Bytes,
@@ -12,7 +10,7 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use superstow_db::{proposals::ProposalRow, ProposalStatus};
+use superstow_db::ProposalStatus;
 use superstow_engine::{
     ProposalAcceptInput, ProposalStatusFilter, ProposalUndoInput, ProposalWithTarget,
 };
@@ -21,16 +19,6 @@ use crate::auth::AuthContext;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::wire::{Proposal, ProposalHint, ProposalListQuery, ProposalRejectRequest};
-
-/// Build the `{ "type": <event_type>, "proposal": <Proposal> }` event payload
-/// the WS layer delivers. Passed to the engine so the wire DTO projection stays
-/// in the transport layer while the engine owns emission timing.
-fn proposal_event(event_type: &str, row: &ProposalRow) -> serde_json::Value {
-    serde_json::json!({
-        "type": event_type,
-        "proposal": Proposal::from(row),
-    })
-}
 
 fn proposal_with_hints(item: &ProposalWithTarget) -> Proposal {
     let row = &item.proposal;
@@ -109,9 +97,7 @@ pub async fn accept(
     state.engine.require_key_wrap(&ctx.account_id).await?;
     let updated = state
         .engine
-        .accept_proposal(&ctx.account_id, &proposal_id, input, |row| {
-            proposal_event("proposal.resolved", row)
-        })
+        .accept_proposal(&ctx.account_id, &proposal_id, input)
         .await?;
     Ok(Json(Proposal::from(&updated)))
 }
@@ -128,7 +114,6 @@ pub async fn reject(
             &ctx.account_id,
             &proposal_id,
             req.reason_ciphertext.as_deref(),
-            |row| proposal_event("proposal.resolved", row),
         )
         .await?;
     Ok(Json(Proposal::from(&updated)))
@@ -141,9 +126,7 @@ pub async fn dismiss(
 ) -> ApiResult<StatusCode> {
     state
         .engine
-        .dismiss_proposal(&ctx.account_id, &proposal_id, |row| {
-            proposal_event("proposal.resolved", row)
-        })
+        .dismiss_proposal(&ctx.account_id, &proposal_id)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -165,9 +148,7 @@ pub async fn undo(
     };
     let updated = state
         .engine
-        .undo_proposal(&ctx.account_id, &proposal_id, input, |row| {
-            proposal_event("proposal.created", row)
-        })
+        .undo_proposal(&ctx.account_id, &proposal_id, input)
         .await?;
     Ok(Json(Proposal::from(&updated)))
 }

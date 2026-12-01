@@ -12,13 +12,16 @@
 //! transport format. Reads are always account-scoped by the db layer; a row
 //! belonging to another account reads as absent, never as an error.
 
+use std::collections::{HashMap, HashSet};
+
 use serde_json::{json, Value};
-use superstow_core::{new_note_id, new_snapshot_id};
+use superstow_crypto::{new_note_id, new_snapshot_id};
 use superstow_db::{
+    bridges,
     history::{self, NoteHistory},
     notes::{self, NoteRow},
     ops::{self, OpRow},
-    snapshots::{self, SealedSnapshot, SnapshotRow},
+    snapshots::{self, HeadSize, SealedSnapshot, SnapshotRow},
     DbError,
 };
 
@@ -27,6 +30,54 @@ use crate::events::EventBatch;
 use crate::input::{NoteCreateInput, NotePatchInput};
 use crate::ops::{build_op_rows, validate_op_sizes, OpProvenance};
 use crate::{now_iso, validation, Engine};
+
+/// Whose rules a read of several heads follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadReader {
+    /// The account's own browser: any of its notes, as `get_head_snapshot`
+    /// reads one.
+    Account,
+    /// A bridge: a live shared or trusted note whose head is sealed under the
+    /// shared key, as `bridge_shared_head` reads one.
+    Bridge,
+}
+
+/// What [`Engine::read_heads`] read: the heads found, in the order asked, and
+/// the ids it did not get to because the bodies reached their budget first.
+#[derive(Debug)]
+pub struct TakenHeads {
+    pub heads: Vec<SealedSnapshot>,
+    pub remaining: Vec<String>,
+}
+
+/// Which of the heads `found` (by note id) a response takes: in the order of
+/// `note_ids`, each id once, until their sizes reach `budget`, with the ids
+/// after that point never looked at. A note not found costs nothing.
+fn take_within<'h>(
+    note_ids: &[String],
+    found: &HashMap<&str, &'h HeadSize>,
+    budget: usize,
+) -> (Vec<&'h HeadSize>, Vec<String>) {
+    let mut seen = HashSet::new();
+    let mut taken = Vec::new();
+    let mut bytes = 0;
+    let mut ids = note_ids.iter();
+    for note_id in ids.by_ref() {
+        if !seen.insert(note_id.as_str()) {
+            continue;
+        }
+        let Some(head) = found.get(note_id.as_str()) else {
+            continue;
+        };
+        bytes += usize::try_from(head.size).unwrap_or(0);
+        taken.push(*head);
+        if bytes >= budget {
+            break;
+        }
+    }
+    let remaining = ids.filter(|id| seen.insert(id.as_str())).cloned().collect();
+    (taken, remaining)
+}
 
 impl Engine {
     /// Create a note with its initial head snapshot and any initial ops, in one
@@ -294,6 +345,61 @@ impl Engine {
         note_id: &str,
     ) -> EngineResult<Option<SnapshotRow>> {
         Ok(snapshots::get_latest_for_note(&self.db, note_id, account_id).await?)
+    }
+
+    /// The heads of `note_ids` that `reader` may read, in the order asked,
+    /// each once however often it is asked for, with the key each was sealed
+    /// under. A note it may not read is left out exactly as a missing one is.
+    /// The heads stop once their sealed bodies reach `budget` bytes; then
+    /// `remaining` names the ids not yet looked at, and only those, so it says
+    /// nothing about whether any of them exists.
+    ///
+    /// Two statements in one read whatever the number of notes: the heads and
+    /// their sizes first, then the bodies of only those within the budget, so
+    /// a request for many large notes never holds more than about `budget`
+    /// of them in memory.
+    pub async fn read_heads(
+        &self,
+        account_id: &str,
+        note_ids: &[String],
+        reader: HeadReader,
+        budget: usize,
+    ) -> EngineResult<TakenHeads> {
+        let mut unique = HashSet::new();
+        let asked: Vec<&str> = note_ids
+            .iter()
+            .map(String::as_str)
+            .filter(|id| unique.insert(*id))
+            .collect();
+        if asked.is_empty() {
+            return Ok(TakenHeads {
+                heads: Vec::new(),
+                remaining: Vec::new(),
+            });
+        }
+        // A deferred transaction: both statements read the same state, so a
+        // body is the one of the head just found.
+        let mut tx = self.db.begin().await.map_err(DbError::from)?;
+        let found = match reader {
+            HeadReader::Account => snapshots::head_sizes(&mut tx, account_id, &asked).await?,
+            HeadReader::Bridge => bridges::shared_head_sizes(&mut tx, account_id, &asked).await?,
+        };
+        let by_note: HashMap<&str, &HeadSize> =
+            found.iter().map(|h| (h.note_id.as_str(), h)).collect();
+        let (taken, remaining) = take_within(note_ids, &by_note, budget);
+        let wanted: Vec<&str> = taken.iter().map(|h| h.snapshot_id.as_str()).collect();
+        let mut bodies: HashMap<String, SealedSnapshot> =
+            snapshots::sealed_by_ids(&mut tx, account_id, &wanted)
+                .await?
+                .into_iter()
+                .map(|s| (s.row.snapshot_id.clone(), s))
+                .collect();
+        tx.commit().await.map_err(DbError::from)?;
+        let heads = taken
+            .iter()
+            .filter_map(|h| bodies.remove(&h.snapshot_id))
+            .collect();
+        Ok(TakenHeads { heads, remaining })
     }
 
     /// The note's versions as History lists them, newest first: what the

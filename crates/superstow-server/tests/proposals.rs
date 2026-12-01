@@ -1233,3 +1233,51 @@ async fn accept_and_undo_announce_the_moved_head() {
         .collect();
     assert_eq!(heads, vec![json!("snap_accepted"), before]);
 }
+
+/// A proposal's events say which proposal changed and to what, and nothing
+/// else: its sealed body and reason stay out of the event ring, whoever acts.
+#[tokio::test]
+async fn proposal_events_carry_the_id_and_status_alone() {
+    let app = TestApp::new().await;
+    let Signup { session, account } = app.signup().await;
+    app.insert_pairing("pair_ev", &account).await;
+    for id in ["prop_ev_accept", "prop_ev_reject", "prop_ev_dismiss"] {
+        app.insert_proposal(id, &account, "pair_ev", None, ProposalStatus::Pending, None)
+            .await;
+    }
+    for (method, uri, body) in [
+        (
+            Method::POST,
+            "/api/v1/proposals/prop_ev_accept/accept",
+            Some(json!({})),
+        ),
+        (
+            Method::POST,
+            "/api/v1/proposals/prop_ev_reject/reject",
+            Some(json!({ "reason_ciphertext": "reason_enc" })),
+        ),
+        (Method::DELETE, "/api/v1/proposals/prop_ev_dismiss", None),
+        (Method::POST, "/api/v1/proposals/prop_ev_accept/undo", None),
+    ] {
+        let (status, got) = send(&app.router, method, uri, Auth::Session(&session), body).await;
+        assert!(status.is_success(), "{uri}: {status} {got}");
+    }
+
+    let events: Vec<Value> = superstow_db::events::drain_since(&app.pool, &account, 0)
+        .await
+        .unwrap()
+        .iter()
+        .map(|e| serde_json::from_str(&e.payload).unwrap())
+        .filter(|e: &Value| e["type"].as_str().unwrap().starts_with("proposal."))
+        .collect();
+    let event = |kind: &str, id: &str, status: &str| json!({ "type": kind, "proposal": { "proposal_id": id, "status": status } });
+    assert_eq!(
+        events,
+        vec![
+            event("proposal.resolved", "prop_ev_accept", "accepted"),
+            event("proposal.resolved", "prop_ev_reject", "rejected"),
+            event("proposal.resolved", "prop_ev_dismiss", "dismissed"),
+            event("proposal.created", "prop_ev_accept", "pending"),
+        ]
+    );
+}

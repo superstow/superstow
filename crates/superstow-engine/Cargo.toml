@@ -9,7 +9,7 @@ rust-version.workspace = true
 description = "Transport-agnostic domain layer over superstow-db, shared by the HTTP server and MCP."
 
 [dependencies]
-superstow-core = { version = "0.0.0", path = "../superstow-core" }
+superstow-crypto = { version = "0.0.0", path = "../superstow-crypto", features = ["webpush"] }
 superstow-db = { version = "0.0.0", path = "../superstow-db" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

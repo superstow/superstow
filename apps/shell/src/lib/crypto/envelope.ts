@@ -163,21 +163,21 @@ function isEnvelopeErrorCode(value: string): value is EnvelopeErrorCode {
 export const TAG_OP = 0x02;
 export const TAG_KEY_WRAP = 0x03; // the account's wrapped content key
 // TAG_PROPOSAL_V1   = 0x04;  retired with the unprefixed proposal AD; never reuse
-// TAG_MCP_WRAPPED   = 0x05;  a pairing's wrapped content key; minted in Rust
+// TAG_MCP_WRAPPED   = 0x05;  retired with a pairing's wrapped content key; never reuse
 // TAG_EMBEDDING     = 0x06;  retired with server-side embeddings; never reuse
 export const TAG_WORKING_COPY = 0x07;
-// TAG_SHARED_KEY_WRAP = 0x08;  a pairing's wrapped shared key; sealed in Rust
+// TAG_SHARED_KEY_WRAP = 0x08;  retired for the bridge wrap (0x0C); never reuse
 // TAG_RELAY_AT_REST   = 0x09;  retired with the hosted relay; never reuse
 export const TAG_NOTE_META = 0x0a;
 export const TAG_VAULT_DOC = 0x0b;
 // TAG_BRIDGE_WRAP   = 0x0c;  a bridge's wrapped shared key; `crypto/bridge.ts`
-// TAG_PROPOSAL_META = 0x0d;  a proposal's sealed metadata; `crypto/bridge.ts`
+export const TAG_PROPOSAL_META = 0x0d; // a proposal's sealed metadata; `crypto/bridge.ts`
 export const TAG_LOCAL_PREFS = 0x0e;
 // TAG_SNAPSHOT      = 0x0f;  a note snapshot; built in Rust, `adForSnapshot`
 // TAG_PROPOSAL      = 0x10;  a proposal body; built in Rust, `adForProposal`
 
 /** UTF-8(value) followed by one tag byte: the layout of every single-field AD. */
-function taggedAd(value: string, tag: number): Uint8Array {
+export function taggedAd(value: string, tag: number): Uint8Array {
   const bytes = textEncoder.encode(value);
   const out = new Uint8Array(bytes.length + 1);
   out.set(bytes, 0);
@@ -262,11 +262,7 @@ export function adForProposal(proposalId: string, pairingId: string): Uint8Array
  * must mirror this byte-for-byte when validating accept-with-edits.
  */
 export function adForOpUnderProposal(proposalId: string): Uint8Array {
-  const id = textEncoder.encode(proposalId);
-  const out = new Uint8Array(id.length + 1);
-  out.set(id, 0);
-  out[id.length] = TAG_OP;
-  return out;
+  return taggedAd(proposalId, TAG_OP);
 }
 
 /**
@@ -277,11 +273,7 @@ export function adForOpUnderProposal(proposalId: string): Uint8Array {
  * byte-for-byte.
  */
 export function adForKeyWrap(accountId: string): Uint8Array {
-  const id = textEncoder.encode(accountId);
-  const out = new Uint8Array(id.length + 1);
-  out.set(id, 0);
-  out[id.length] = TAG_KEY_WRAP;
-  return out;
+  return taggedAd(accountId, TAG_KEY_WRAP);
 }
 
 /**
@@ -296,9 +288,5 @@ export function adForKeyWrap(accountId: string): Uint8Array {
  * keep in sync.
  */
 export function adForWorkingCopy(proposalId: string): Uint8Array {
-  const id = textEncoder.encode(proposalId);
-  const out = new Uint8Array(id.length + 1);
-  out.set(id, 0);
-  out[id.length] = TAG_WORKING_COPY;
-  return out;
+  return taggedAd(proposalId, TAG_WORKING_COPY);
 }

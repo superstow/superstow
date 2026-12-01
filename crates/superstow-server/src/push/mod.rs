@@ -21,7 +21,7 @@ pub mod sender;
 use std::sync::Arc;
 use std::time::Duration;
 
-use superstow_core::webpush::VapidKey;
+use superstow_crypto::webpush::VapidKey;
 
 use crate::rate_limit::RateLimiter;
 

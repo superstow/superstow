@@ -2,13 +2,10 @@
 //! proposal in a single transaction covering its domain writes plus the durable
 //! event insert, then fans the event out live after commit.
 //!
-//! The emitted event embeds a transport-shaped proposal DTO, which the engine
-//! deliberately does not know about. Callers pass an `event_builder` closure
-//! that projects the resolved [`ProposalRow`] into the event payload; the engine
-//! owns *when* (in-tx, post-commit) and *whether* it fires, the caller owns the
-//! payload *shape*. The resolved row handed to the builder is constructed
-//! in-memory from the same values written to the row, so it is byte-identical to
-//! a re-read without the extra round-trip.
+//! The event names the proposal and its new status, and nothing else (see
+//! [`proposal_event`]): listeners re-read the queue. The resolved row each
+//! operation returns is constructed in-memory from the same values written to
+//! the row, so it is byte-identical to a re-read without the extra round-trip.
 
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -194,6 +191,29 @@ async fn note_updated(
         .await
 }
 
+/// A `proposal.created` or `proposal.resolved` event: which proposal, and its
+/// status now. Ids only: listeners re-read the queue. The proposal's contents
+/// are sealed, and the event ring is not the place to keep even those.
+/// `bridge_id` says a bridge did this, and which: the app's notices and the
+/// push notifications name it. A person's own accept, reject, dismiss or undo
+/// carries none.
+pub(crate) fn proposal_event(
+    event_type: &str,
+    bridge_id: Option<&str>,
+    proposal: &ProposalRow,
+) -> EngineResult<String> {
+    let mut event = serde_json::Map::new();
+    event.insert("type".into(), json!(event_type));
+    if let Some(bridge_id) = bridge_id {
+        event.insert("bridge_id".into(), json!(bridge_id));
+    }
+    event.insert(
+        "proposal".into(),
+        json!({ "proposal_id": proposal.proposal_id, "status": proposal.status }),
+    );
+    Ok(serde_json::to_string(&event)?)
+}
+
 /// The origin a proposal's agent leaves on a note it made: the same fields an
 /// accepted edit stamps on its op.
 fn origin_of(proposal: &ProposalRow) -> notes::NoteOrigin<'_> {
@@ -254,16 +274,12 @@ impl Engine {
     /// proposal, naming that note in `note_id` so the proposal's agent origin is
     /// recorded on it here, in the same transaction. Ops on a new-note proposal
     /// are therefore refused, and so is a `note_id` on an edit.
-    pub async fn accept_proposal<F>(
+    pub async fn accept_proposal(
         &self,
         account_id: &str,
         proposal_id: &str,
         input: ProposalAcceptInput,
-        event_builder: F,
-    ) -> EngineResult<ProposalRow>
-    where
-        F: FnOnce(&ProposalRow) -> Value,
-    {
+    ) -> EngineResult<ProposalRow> {
         let now = now_iso();
 
         // Everything — the pending re-check, the target-note conflict detection,
@@ -413,7 +429,7 @@ impl Engine {
         .await?;
 
         let updated = resolved_row(&proposal, ProposalStatus::Accepted, Some(now.clone()), None);
-        let payload_str = serde_json::to_string(&event_builder(&updated))?;
+        let payload_str = proposal_event("proposal.resolved", None, &updated)?;
         let mut events = EventBatch::default();
         events
             .record(&mut tx, account_id, "proposal.resolved", payload_str, &now)
@@ -435,62 +451,48 @@ impl Engine {
 
     /// Reject a pending proposal (optionally recording a sealed reason). Emits
     /// `proposal.resolved`.
-    pub async fn reject_proposal<F>(
+    pub async fn reject_proposal(
         &self,
         account_id: &str,
         proposal_id: &str,
         reason_ciphertext: Option<&str>,
-        event_builder: F,
-    ) -> EngineResult<ProposalRow>
-    where
-        F: FnOnce(&ProposalRow) -> Value,
-    {
+    ) -> EngineResult<ProposalRow> {
         self.resolve_pending(
             account_id,
             proposal_id,
             ProposalStatus::Rejected,
             reason_ciphertext,
             "proposal.resolved",
-            event_builder,
         )
         .await
     }
 
     /// Dismiss a pending proposal (no reason). Emits `proposal.resolved`.
-    pub async fn dismiss_proposal<F>(
+    pub async fn dismiss_proposal(
         &self,
         account_id: &str,
         proposal_id: &str,
-        event_builder: F,
-    ) -> EngineResult<ProposalRow>
-    where
-        F: FnOnce(&ProposalRow) -> Value,
-    {
+    ) -> EngineResult<ProposalRow> {
         self.resolve_pending(
             account_id,
             proposal_id,
             ProposalStatus::Dismissed,
             None,
             "proposal.resolved",
-            event_builder,
         )
         .await
     }
 
     /// Shared body for the single-write resolves (reject/dismiss): flip a pending
     /// proposal to `status` and emit its resolution event in one transaction.
-    async fn resolve_pending<F>(
+    async fn resolve_pending(
         &self,
         account_id: &str,
         proposal_id: &str,
         status: ProposalStatus,
         reason_ciphertext: Option<&str>,
         event_type: &str,
-        event_builder: F,
-    ) -> EngineResult<ProposalRow>
-    where
-        F: FnOnce(&ProposalRow) -> Value,
-    {
+    ) -> EngineResult<ProposalRow> {
         // Read under the write lock, so an accept cannot land between the
         // status check and the update.
         let mut tx = self.begin().await?;
@@ -520,7 +522,7 @@ impl Engine {
             Some(now.clone()),
             reason_ciphertext.map(str::to_string),
         );
-        let payload_str = serde_json::to_string(&event_builder(&updated))?;
+        let payload_str = proposal_event(event_type, None, &updated)?;
         let mut events = EventBatch::default();
         events
             .record(&mut tx, account_id, event_type, payload_str, &now)
@@ -537,16 +539,12 @@ impl Engine {
     /// now — delete it instead). Interactive accepts have a ten-second window.
     /// For a reviewed new note, `input.note_id` names the note its accept
     /// recorded an origin on, and the undo takes that origin off.
-    pub async fn undo_proposal<F>(
+    pub async fn undo_proposal(
         &self,
         account_id: &str,
         proposal_id: &str,
         input: ProposalUndoInput,
-        event_builder: F,
-    ) -> EngineResult<ProposalRow>
-    where
-        F: FnOnce(&ProposalRow) -> Value,
-    {
+    ) -> EngineResult<ProposalRow> {
         // Read under the write lock, so the status undo reverses is the one
         // it then guards on.
         let mut tx = self.begin().await?;
@@ -661,7 +659,7 @@ impl Engine {
         .await?;
 
         let updated = resolved_row(&proposal, ProposalStatus::Pending, None, None);
-        let payload_str = serde_json::to_string(&event_builder(&updated))?;
+        let payload_str = proposal_event("proposal.created", None, &updated)?;
         let mut events = EventBatch::default();
         events
             .record(&mut tx, account_id, "proposal.created", payload_str, &now)
@@ -781,7 +779,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use superstow_core::{new_note_id, new_proposal_id};
+    use superstow_crypto::{new_note_id, new_proposal_id};
     use superstow_db::{
         accounts::{self, AccountRow},
         pairings,
@@ -909,17 +907,14 @@ mod tests {
         insert_note(&engine, "note-r", EARLY).await;
         let id = insert_proposal(&engine, Some("note-r"), ProposalStatus::Pending, LATE).await;
         let input: ProposalAcceptInput = serde_json::from_value(serde_json::json!({})).unwrap();
-        engine
-            .accept_proposal(ACCOUNT, &id, input, |_| Value::Null)
-            .await
-            .unwrap();
+        engine.accept_proposal(ACCOUNT, &id, input).await.unwrap();
         let accepted = proposals::get_by_id(&engine.db, &id, ACCOUNT)
             .await
             .unwrap()
             .unwrap();
 
         let err = engine
-            .reject_proposal(ACCOUNT, &id, None, |_| Value::Null)
+            .reject_proposal(ACCOUNT, &id, None)
             .await
             .unwrap_err();
         assert!(
@@ -960,11 +955,7 @@ mod tests {
             .unwrap();
         let reject = {
             let (engine, id) = (engine.clone(), id.clone());
-            tokio::spawn(async move {
-                engine
-                    .reject_proposal(ACCOUNT, &id, None, |_| Value::Null)
-                    .await
-            })
+            tokio::spawn(async move { engine.reject_proposal(ACCOUNT, &id, None).await })
         };
         // Let the reject get as far as the write lock. If it is slower than
         // this it reads `accepted` anyway: the test can only get weaker.
@@ -1130,7 +1121,7 @@ mod tests {
         let id = insert_proposal(&engine, Some("note-c"), ProposalStatus::Pending, EARLY).await;
 
         let err = engine
-            .accept_proposal(ACCOUNT, &id, ProposalAcceptInput::default(), |_| json!({}))
+            .accept_proposal(ACCOUNT, &id, ProposalAcceptInput::default())
             .await
             .unwrap_err();
 
@@ -1162,7 +1153,7 @@ mod tests {
         .unwrap();
 
         engine
-            .undo_proposal(ACCOUNT, &id, Default::default(), |_| json!({}))
+            .undo_proposal(ACCOUNT, &id, Default::default())
             .await
             .unwrap();
 
@@ -1555,7 +1546,7 @@ mod tests {
         insert_made_note(&engine, ACCOUNT, "note-made", LATE, None).await;
 
         engine
-            .accept_proposal(ACCOUNT, &id, accept_naming("note-made"), |_| json!({}))
+            .accept_proposal(ACCOUNT, &id, accept_naming("note-made"))
             .await
             .unwrap();
 
@@ -1573,7 +1564,7 @@ mod tests {
         insert_made_note(&engine, ACCOUNT, "note-made", LATE, None).await;
 
         engine
-            .accept_proposal(ACCOUNT, &id, accept_naming("note-made"), |_| json!({}))
+            .accept_proposal(ACCOUNT, &id, accept_naming("note-made"))
             .await
             .unwrap();
 
@@ -1597,7 +1588,7 @@ mod tests {
         let id = insert_agent_proposal(&engine, EARLY).await;
 
         engine
-            .accept_proposal(ACCOUNT, &id, ProposalAcceptInput::default(), |_| json!({}))
+            .accept_proposal(ACCOUNT, &id, ProposalAcceptInput::default())
             .await
             .unwrap();
 
@@ -1638,7 +1629,7 @@ mod tests {
         ] {
             let id = insert_agent_proposal(&engine, middle).await;
             let refused = engine
-                .accept_proposal(ACCOUNT, &id, accept_naming(note_id), |_| json!({}))
+                .accept_proposal(ACCOUNT, &id, accept_naming(note_id))
                 .await;
             assert!(refused.is_err(), "{note_id}: accepted");
             assert_eq!(
@@ -1673,7 +1664,7 @@ mod tests {
             let id = insert_agent_proposal(&engine, EARLY).await;
 
             let refused = engine
-                .accept_proposal(ACCOUNT, &id, accept_naming(note_id), |_| json!({}))
+                .accept_proposal(ACCOUNT, &id, accept_naming(note_id))
                 .await;
 
             assert!(
@@ -1701,7 +1692,7 @@ mod tests {
         let id = insert_proposal(&engine, Some("note-e"), ProposalStatus::Pending, LATE).await;
 
         let refused = engine
-            .accept_proposal(ACCOUNT, &id, accept_naming("note-other"), |_| json!({}))
+            .accept_proposal(ACCOUNT, &id, accept_naming("note-other"))
             .await;
 
         assert!(refused.is_err());
@@ -1720,7 +1711,7 @@ mod tests {
         let id = insert_agent_proposal(&engine, EARLY).await;
         insert_made_note(&engine, ACCOUNT, "note-made", LATE, None).await;
         engine
-            .accept_proposal(ACCOUNT, &id, accept_naming("note-made"), |_| json!({}))
+            .accept_proposal(ACCOUNT, &id, accept_naming("note-made"))
             .await
             .unwrap();
 
@@ -1731,7 +1722,6 @@ mod tests {
                 ProposalUndoInput {
                     note_id: Some("note-made".into()),
                 },
-                |_| json!({}),
             )
             .await
             .unwrap();
@@ -1742,7 +1732,7 @@ mod tests {
         assert_eq!(status_of(&engine, &id).await, ProposalStatus::Pending);
 
         engine
-            .accept_proposal(ACCOUNT, &id, accept_naming("note-made"), |_| json!({}))
+            .accept_proposal(ACCOUNT, &id, accept_naming("note-made"))
             .await
             .unwrap();
         assert_eq!(
@@ -1757,7 +1747,7 @@ mod tests {
         let id = insert_agent_proposal(&engine, EARLY).await;
         insert_made_note(&engine, ACCOUNT, "note-made", LATE, None).await;
         engine
-            .accept_proposal(ACCOUNT, &id, ProposalAcceptInput::default(), |_| json!({}))
+            .accept_proposal(ACCOUNT, &id, ProposalAcceptInput::default())
             .await
             .unwrap();
         // Another agent note, recorded by the bridge's own write.
@@ -1770,7 +1760,6 @@ mod tests {
                 ProposalUndoInput {
                     note_id: Some("note-bridge".into()),
                 },
-                |_| json!({}),
             )
             .await
             .unwrap();

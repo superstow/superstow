@@ -15,7 +15,9 @@
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use sha2::{Digest, Sha256};
-use superstow_core::{bridge_wrap, generate_pairing_bearer, random_secret, verify_pairing_bearer};
+use superstow_crypto::{
+    bridge_wrap, generate_pairing_bearer, random_secret, verify_pairing_bearer,
+};
 use superstow_db::{
     bridges::{self, BridgeRequestRow, BridgeRow, SharedHeadRow},
     sealed::{self, SealedNoteRow},
@@ -25,6 +27,7 @@ use time::Duration;
 
 use crate::error::{EngineError, EngineResult};
 use crate::events::EventBatch;
+use crate::proposals::proposal_event;
 use crate::{now_iso, Engine};
 
 /// How long a request waits for approval.
@@ -381,19 +384,9 @@ impl Engine {
         account_id: &str,
         note_id: &str,
     ) -> EngineResult<SharedHeadRow> {
-        self.bridge_find_shared_head(account_id, note_id)
+        bridges::shared_head(&self.db, account_id, note_id)
             .await?
             .ok_or_else(|| EngineError::not_found("note not found"))
-    }
-
-    /// As `bridge_shared_head`, with a note the bridge may not read as `None`,
-    /// for a caller reading several that leaves such notes out.
-    pub async fn bridge_find_shared_head(
-        &self,
-        account_id: &str,
-        note_id: &str,
-    ) -> EngineResult<Option<SharedHeadRow>> {
-        Ok(bridges::shared_head(&self.db, account_id, note_id).await?)
     }
 
     /// The key version and sealed metadata of those of `proposal_ids` that are
@@ -739,15 +732,7 @@ impl Engine {
         } else {
             "proposal.created"
         };
-        // Ids only: listeners re-read the queue. The proposal's contents are
-        // sealed, and the event ring is not the place to keep even those.
-        // `bridge_id` says a bridge did this, and which: the app's notices
-        // name it. A person's own accept or undo carries none.
-        let payload = serde_json::to_string(&serde_json::json!({
-            "type": event_type,
-            "bridge_id": bridge.pairing_id,
-            "proposal": { "proposal_id": row.proposal_id, "status": row.status },
-        }))?;
+        let payload = proposal_event(event_type, Some(&bridge.pairing_id), &row)?;
         let mut events = EventBatch::default();
         events
             .record(&mut tx, account_id, event_type, payload, &now)

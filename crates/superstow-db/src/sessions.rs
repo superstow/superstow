@@ -1,5 +1,5 @@
 //! Session storage. `session_id` is the SHA-256 of the bearer token
-//! (`superstow-core::session_id_for`), never the token itself, so a copy of this
+//! (`superstow-crypto::session_id_for`), never the token itself, so a copy of this
 //! table holds no working session. Resolving a bearer is hash-then-get-by-PK.
 
 use serde::{Deserialize, Serialize};
