@@ -23,6 +23,7 @@ vi.mock("@/lib/transport", async (importOriginal) => {
 });
 
 const { PlanCard } = await import("@/components/account/PlanCard");
+const { refreshBillingSummary } = await import("@/lib/billing/use-billing-summary");
 
 describe("PlanCard", () => {
   it("shows the plan and usage, and sends the chosen duration to checkout", async () => {
@@ -62,5 +63,20 @@ describe("PlanCard", () => {
       expect(screen.getByText(/does not take payments, and limits nothing/)).toBeInTheDocument(),
     );
     expect(screen.queryByRole("button", { name: "Add time" })).toBeNull();
+  });
+
+  it("stays current after a write that changes usage, such as an accept", async () => {
+    summary = { ...summary, enabled: true, storage_used: 10 * 1024 * 1024 };
+    render(() => <PlanCard />);
+    await waitFor(() => expect(screen.getByText(/10 MB of 100 MB/)).toBeInTheDocument());
+    summary = { ...summary, storage_used: 12 * 1024 * 1024 };
+    refreshBillingSummary();
+    await waitFor(() => expect(screen.getByText(/12 MB of 100 MB/)).toBeInTheDocument());
+  });
+
+  it("says so when the plan cannot be read", async () => {
+    billing.summary.mockRejectedValueOnce(new Error("502"));
+    render(() => <PlanCard />);
+    expect(await screen.findByText("Couldn't load your plan.")).toBeInTheDocument();
   });
 });
