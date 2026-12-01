@@ -60,6 +60,7 @@ import {
   type FakeFolderSetting,
   type FakeNote,
   type FakeProposal,
+  type FakeVersion,
   mintId,
   nowIso,
   store,
@@ -144,13 +145,26 @@ function snapshotWire(note: FakeNote): DecryptedSnapshot {
   };
 }
 
-/** Overwrite a note body the way a write does: new snapshot, op++. */
+/** Overwrite a note body the way a write does: new snapshot, op++, and the
+ *  body it replaces kept in the note's history. */
 function writeBody(note: FakeNote, body: string): void {
+  note.versions ??= [];
+  note.versions.push({
+    snapshot_id: note.snapshot_id,
+    body: note.body,
+    created_at: note.updated_at,
+  });
   note.body = body;
   note.snapshot_id = `snap-${note.note_id}-${note.op_count + 2}`;
   note.op_count += 1;
   note.updated_at = nowIso();
   publish({ type: "note.updated", note_id: note.note_id, snapshot_id: note.snapshot_id });
+}
+
+/** A note's versions, newest first: its head, then what it replaced. */
+function noteVersions(note: FakeNote): FakeVersion[] {
+  const head = { snapshot_id: note.snapshot_id, body: note.body, created_at: note.updated_at };
+  return [head, ...(note.versions ?? []).slice().reverse()];
 }
 
 function proposalWire(proposal: FakeProposal): Proposal {
@@ -419,7 +433,7 @@ function setAccess(key: string, access: Access | null, kind: RuleKind): FakeFold
 }
 
 export function createFakeTransport(): Transport {
-  return {
+  const fake: Transport = {
     notes: {
       async list(opts) {
         requireUnlocked();
@@ -582,6 +596,34 @@ export function createFakeTransport(): Transport {
         }
         writeBody(note, String(input.body ?? ""));
         return snapshotWire(note);
+      },
+      // The note's history as a server without plans lists it, unless a test
+      // sets whose rule keeps it: the head first, then each body it replaced.
+      async history(noteId, opts) {
+        requireUnlocked();
+        const versions = noteVersions(liveNote(noteId))
+          .filter((v) => opts?.before === undefined || v.created_at < opts.before)
+          .map((v, i) => ({
+            snapshotId: v.snapshot_id,
+            bodyId: v.snapshot_id,
+            createdAt: v.created_at,
+            current: opts?.before === undefined && i === 0,
+            ...(v.author ? { author: v.author } : {}),
+          }));
+        return { versions, next: null, sessionGapMs: 600_000, kept: store.historyKept };
+      },
+      async readVersion(noteId, snapshotId) {
+        requireUnlocked();
+        const found = noteVersions(liveNote(noteId)).find((v) => v.snapshot_id === snapshotId);
+        return found ? found.body : notFound("version not found");
+      },
+      async restoreVersion(noteId, input) {
+        const body = await fake.notes.readVersion(noteId, input.snapshotId);
+        return fake.notes.patchBody(noteId, {
+          body,
+          previousSnapshotId: input.previousSnapshotId,
+          opCount: input.opCount,
+        });
       },
     },
 
@@ -814,6 +856,7 @@ export function createFakeTransport(): Transport {
     },
     isUnlocked: () => store.unlocked,
   };
+  return fake;
 }
 
 /** The singleton the app's `@/lib/transport` resolves to under the test runner. */

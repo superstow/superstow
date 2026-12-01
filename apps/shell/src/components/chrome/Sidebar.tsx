@@ -45,7 +45,7 @@ import {
 } from "@/lib/notes/tree";
 import { useOpenFolders } from "@/lib/notes/use-open-folders";
 import { realtime } from "@/lib/realtime";
-import { noteHref, useActiveNoteId } from "@/lib/routes";
+import { noteHistoryHref, noteHref, useActiveNoteId } from "@/lib/routes";
 import type { Bookmark } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 import { heldLatest, loadedLatest } from "@/lib/ui/held-latest";
@@ -599,6 +599,11 @@ export function Sidebar(props: Props) {
         label: "Make a copy",
         icon: "i-iconoir-copy",
         onSelect: () => void duplicateNote(target.noteId),
+      },
+      {
+        label: "History",
+        icon: "i-iconoir-clock-rotate-right",
+        onSelect: () => navigate(noteHistoryHref(target.noteId)),
       },
       {
         label: bookmarkKeys().has(`note:${target.noteId}`) ? "Remove bookmark" : "Bookmark",

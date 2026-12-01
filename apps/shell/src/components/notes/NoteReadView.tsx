@@ -1,4 +1,4 @@
-import { useLocation } from "@solidjs/router";
+import { useLocation, useSearchParams } from "@solidjs/router";
 import {
   createEffect,
   createMemo,
@@ -41,6 +41,7 @@ import {
   refetchNotes,
 } from "@/lib/notes/store";
 import { pathError } from "@/lib/notes/validate";
+import { HISTORY_PARAM } from "@/lib/routes";
 import {
   ApiErrorResponse,
   type DecryptedSnapshot,
@@ -50,6 +51,7 @@ import {
 import { EnvelopeError, type EnvelopeErrorCode } from "@/lib/transport/errors";
 import { loadedLatest } from "@/lib/ui/held-latest";
 import { NoteEditor } from "./NoteEditor";
+import { NoteHistoryPanel } from "./NoteHistoryPanel";
 import { NoteRightPane } from "./NoteRightPane";
 import { createNoteLinks, linkedHeading } from "./note-links";
 import { UnreadableNote } from "./UnreadableNote";
@@ -222,6 +224,12 @@ export function NoteReadView(props: Props) {
     if (resource.state === "ready" && metadata() && !trashed()) setEditorShownFor(props.noteId);
   });
   const showTrashedNotice = () => trashed() && editorShownFor() !== props.noteId;
+
+  // The note's history, beside it while the address asks for it (the palette
+  // and the explorer's menu link there), for a note that can be written.
+  const [search, setSearch] = useSearchParams();
+  const historyOpen = () => search[HISTORY_PARAM] !== undefined;
+  const closeHistory = () => setSearch({ [HISTORY_PARAM]: undefined });
 
   // Mono meta line under the title: `status · date`. Only the parts that
   // exist are shown; the separator dots sit between them.
@@ -499,6 +507,18 @@ export function NoteReadView(props: Props) {
           </Match>
         </Switch>
       </div>
+
+      <Show when={historyOpen() && !trashed() && resource.state === "ready" && resource()}>
+        {(data) => (
+          <NoteHistoryPanel
+            noteId={props.noteId}
+            current={liveSnapshot() ?? data()}
+            canRestore={allSaved()}
+            onRestored={() => void reloadInPlace()}
+            onClose={closeHistory}
+          />
+        )}
+      </Show>
 
       {/* The frontmatter is the shell's right column. */}
       <RightDrawerPortal>
