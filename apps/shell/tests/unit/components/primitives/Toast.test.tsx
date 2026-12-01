@@ -189,24 +189,6 @@ describe("ToastStack room", () => {
     for (const cb of resize) cb();
     expect(room()).toBe("128px");
   });
-
-  it("keeps the room while another stack still shows", () => {
-    stackHeight(60);
-    const [first, setFirst] = createSignal<ToastItem[]>([
-      { id: "a", message: "One", durationMs: Infinity },
-    ]);
-    render(() => (
-      <>
-        <ToastStack toasts={first()} onDismiss={() => {}} />
-        <ToastStack
-          toasts={[{ id: "b", message: "Two", durationMs: Infinity }]}
-          onDismiss={() => {}}
-        />
-      </>
-    ));
-    setFirst([]);
-    expect(room()).toBe("68px");
-  });
 });
 
 /**

@@ -1,6 +1,5 @@
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { Portal } from "solid-js/web";
-import { claimToastRoom } from "@/lib/ui/toast-room";
 
 /**
  * Single toast descriptor. The id is opaque to the renderer — callers
@@ -78,23 +77,31 @@ export function ToastStack(props: Props) {
 /** Space between a toast and whatever the page puts above it. */
 const TOAST_ROOM_GAP_PX = 8;
 
+/** Where the room the stack takes is published, on the root element. */
+const TOAST_ROOM_PROPERTY = "--toast-room";
+
 /**
  * Claim the room the stack takes, from its top edge to the screen's bottom,
  * for as long as it shows, so the page can keep its own controls out from
- * under it (see `lib/ui/toast-room`). Tracks the stack as toasts come and go.
+ * under it. Published as `--toast-room` on the root element and removed, not
+ * zeroed, when the stack goes: every reader falls back to `0px`, and an unset
+ * property leaves the root's inline style as it was. Tracks the stack as
+ * toasts come and go.
  */
 function leaveRoomFor(stack: HTMLElement) {
-  const claim = claimToastRoom();
+  const root = document.documentElement.style;
   const measure = () => {
     const offset = Number.parseFloat(getComputedStyle(stack).bottom) || 0;
-    claim.set(stack.getBoundingClientRect().height + offset + TOAST_ROOM_GAP_PX);
+    const room = stack.getBoundingClientRect().height + offset + TOAST_ROOM_GAP_PX;
+    if (room > 0) root.setProperty(TOAST_ROOM_PROPERTY, `${Math.ceil(room)}px`);
+    else root.removeProperty(TOAST_ROOM_PROPERTY);
   };
   measure();
   const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
   observer?.observe(stack);
   onCleanup(() => {
     observer?.disconnect();
-    claim.release();
+    root.removeProperty(TOAST_ROOM_PROPERTY);
   });
 }
 
