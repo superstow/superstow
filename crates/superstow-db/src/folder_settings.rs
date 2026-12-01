@@ -23,6 +23,8 @@
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
+use crate::types::Access;
+
 /// What a rule is attached to.
 ///
 /// The distinction is only about reach: a folder rule covers its subtree, a
@@ -54,39 +56,6 @@ impl From<String> for RuleKind {
             RuleKind::File
         } else {
             RuleKind::Folder
-        }
-    }
-}
-
-/// How far agents may go with what a rule covers. Ordered: each level grants
-/// everything the one below it does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Access {
-    Private,
-    Shared,
-    Trusted,
-}
-
-impl Access {
-    /// The stored spelling, matching the column's CHECK constraint.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Access::Private => "private",
-            Access::Shared => "shared",
-            Access::Trusted => "trusted",
-        }
-    }
-}
-
-impl From<String> for Access {
-    /// Anything unrecognised reads as private: a corrupted row must never
-    /// widen what agents can see.
-    fn from(raw: String) -> Self {
-        match raw.as_str() {
-            "shared" => Access::Shared,
-            "trusted" => Access::Trusted,
-            _ => Access::Private,
         }
     }
 }

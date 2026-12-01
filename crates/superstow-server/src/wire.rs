@@ -6,12 +6,12 @@ use serde::{Deserialize, Serialize};
 use superstow_db::{
     accounts::AccountRow,
     bridges::{BridgeRow, SharedHeadRow},
-    folder_settings::Access,
     ops::OpRow,
     proposals::ProposalRow,
     sealed::{DocName, SealedNoteRow},
     sessions::SessionRow,
     snapshots::SnapshotRow,
+    types::Access,
     AccountStatus, ProposalStatus,
 };
 

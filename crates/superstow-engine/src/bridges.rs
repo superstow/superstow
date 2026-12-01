@@ -502,11 +502,11 @@ impl Engine {
         input: BridgeProposalInput,
     ) -> EngineResult<BridgeProposalOutcome> {
         use superstow_db::{
-            folder_settings::Access,
             notes::{self, NoteRow},
             proposals::{self, ProposalRow},
             sealed::NoteChange,
             snapshots::{self, SnapshotRow},
+            types::Access,
             ProposalStatus,
         };
         let account_id = bridge.account_id.as_str();

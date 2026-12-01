@@ -14,9 +14,9 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Executor, FromRow, Sqlite, SqliteConnection};
 
 use crate::error::DbError;
-use crate::folder_settings::Access;
 use crate::pool::DbPool;
 use crate::sql::{bind_in, placeholders, MAX_IN_LIST};
+use crate::types::Access;
 
 /// A note as the web app sees it: ids, times and sealed bytes, never a path.
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]

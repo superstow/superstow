@@ -137,7 +137,7 @@ pub struct NoteCreateInput {
     /// The note's effective agent access level, computed in the browser from
     /// its folder's rules. Absent means private.
     #[serde(default)]
-    pub access: Option<superstow_db::folder_settings::Access>,
+    pub access: Option<superstow_db::types::Access>,
     /// The version of the sealed access rules `access` was computed from. When
     /// present it must be current, or the create is a conflict: a tab holding
     /// stale rules must not file a note at a level the rules no longer give.

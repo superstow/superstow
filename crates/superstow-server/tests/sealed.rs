@@ -417,8 +417,5 @@ fn the_client_request_fixtures_deserialise() {
     let create: superstow_engine::NoteCreateInput =
         serde_json::from_value(fixtures["note_create_request"].clone()).unwrap();
     assert!(create.meta.is_some());
-    assert_eq!(
-        create.access,
-        Some(superstow_db::folder_settings::Access::Shared)
-    );
+    assert_eq!(create.access, Some(superstow_db::types::Access::Shared));
 }
