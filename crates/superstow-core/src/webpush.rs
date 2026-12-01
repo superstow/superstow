@@ -201,10 +201,9 @@ const TAG_LEN: usize = 16;
 /// up to one byte less.
 pub const PADDED_RECORD: usize = 2048;
 
-/// RFC 8291 section 4: at most 3993 bytes of plaintext fit a push (4096 less
-/// the 86 byte header, the tag and the end byte).
-const MAX_PLAINTEXT: usize = 3993;
-const _: () = assert!(PADDED_RECORD - 1 <= MAX_PLAINTEXT);
+// RFC 8291 section 4: at most 3993 bytes of plaintext fit a push (4096 less
+// the 86 byte header, the tag and the end byte).
+const _: () = assert!(PADDED_RECORD - 1 <= 3993);
 
 /// `plaintext` encrypted for the browser whose subscription has key `p256dh`
 /// and secret `auth` (both base64url), padded to [`PADDED_RECORD`]: the
