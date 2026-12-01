@@ -54,15 +54,7 @@ impl Engine {
                 "keys.auth must be 16 bytes, base64url",
             ));
         }
-        let others =
-            push_subscriptions::count_for_account_except(&self.db, account_id, session_id).await?;
-        if others >= MAX_PUSH_SUBSCRIPTIONS {
-            return Err(EngineError::quota_exceeded(format!(
-                "notifications are on for {MAX_PUSH_SUBSCRIPTIONS} devices already; \
-                 turn them off on one first"
-            )));
-        }
-        push_subscriptions::save(
+        let saved = push_subscriptions::save(
             &self.db,
             &NewSubscription {
                 session_id,
@@ -74,8 +66,15 @@ impl Engine {
                 landed: input.landed,
                 created_at: &now_iso(),
             },
+            MAX_PUSH_SUBSCRIPTIONS,
         )
         .await?;
+        if !saved {
+            return Err(EngineError::quota_exceeded(format!(
+                "notifications are on for {MAX_PUSH_SUBSCRIPTIONS} devices already; \
+                 turn them off on one first"
+            )));
+        }
         push_subscriptions::get_for_session(&self.db, session_id)
             .await?
             .ok_or_else(|| EngineError::not_found("the subscription was not saved"))

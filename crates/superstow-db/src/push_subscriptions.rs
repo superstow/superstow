@@ -51,8 +51,28 @@ pub struct NewSubscription<'a> {
 /// A switch left out keeps the device's choice: from the row that held this
 /// endpoint, if it was the same account's (an unlock signs the device in
 /// afresh), or else from this session's own row. With neither it is on.
-pub async fn save(pool: &DbPool, new: &NewSubscription<'_>) -> Result<(), DbError> {
+///
+/// Refused, returning `false`, when the account already has `max_others`
+/// other devices: counted in the same transaction as the write, so two saves
+/// at once cannot both pass.
+pub async fn save(
+    pool: &DbPool,
+    new: &NewSubscription<'_>,
+    max_others: i64,
+) -> Result<bool, DbError> {
     let mut tx = crate::begin(pool).await?;
+    let others: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM push_subscriptions \
+         WHERE account_id = ? AND session_id != ? AND endpoint != ?",
+    )
+    .bind(new.account_id)
+    .bind(new.session_id)
+    .bind(new.endpoint)
+    .fetch_one(&mut *tx)
+    .await?;
+    if others >= max_others {
+        return Ok(false);
+    }
     let held: Option<(bool, bool)> = sqlx::query_as(
         "SELECT notify_waiting, notify_landed FROM push_subscriptions \
          WHERE account_id = ? AND (endpoint = ? OR session_id = ?) \
@@ -97,7 +117,7 @@ pub async fn save(pool: &DbPool, new: &NewSubscription<'_>) -> Result<(), DbErro
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(())
+    Ok(true)
 }
 
 /// The subscription a session holds, if any.
@@ -123,21 +143,6 @@ pub async fn list_for_account(
     )
     .bind(account_id)
     .fetch_all(pool)
-    .await?)
-}
-
-/// How many subscriptions an account has, leaving out `except_session`'s.
-pub async fn count_for_account_except(
-    pool: &DbPool,
-    account_id: &str,
-    except_session: &str,
-) -> Result<i64, DbError> {
-    Ok(sqlx::query_scalar(
-        "SELECT COUNT(*) FROM push_subscriptions WHERE account_id = ? AND session_id != ?",
-    )
-    .bind(account_id)
-    .bind(except_session)
-    .fetch_one(pool)
     .await?)
 }
 
@@ -246,6 +251,7 @@ mod tests {
                 landed: None,
                 created_at: "2026-12-01T00:00:00Z",
             },
+            20,
         )
         .await
         .unwrap();

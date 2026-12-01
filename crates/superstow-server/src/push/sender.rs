@@ -133,6 +133,9 @@ impl Slots {
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long one signed token is used for, at most.
 const TOKEN_REUSE: Duration = Duration::from_secs(3600);
+/// Push service hosts with a token kept. Hosts are few (one per region of each
+/// service), so past this something is off and the cache starts again.
+const MAX_TOKENS: usize = 64;
 /// How long a token is valid for, from when it is signed.
 const TOKEN_LIFETIME: Duration = Duration::from_secs(12 * 3600);
 
@@ -195,6 +198,12 @@ impl HttpSender {
             .saturating_add(TOKEN_LIFETIME)
             .as_secs();
         let header = self.key.authorization(origin, expires, &self.subject);
+        if tokens.len() >= MAX_TOKENS {
+            tokens.retain(|_, (_, made)| made.elapsed() < TOKEN_REUSE);
+            if tokens.len() >= MAX_TOKENS {
+                tokens.clear();
+            }
+        }
         tokens.insert(origin.to_string(), (header.clone(), Instant::now()));
         header
     }
