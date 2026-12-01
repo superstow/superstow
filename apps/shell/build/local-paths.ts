@@ -1,5 +1,4 @@
-import { readdir, readFile } from "node:fs/promises";
-import { join, relative, sep } from "node:path";
+import { outputFiles } from "./output-files";
 
 /**
  * Keeping the build machine's folders out of the published app.
@@ -50,17 +49,10 @@ export async function findLocalPaths(
     .filter((folder) => folder.length > 0)
     .map((folder) => Buffer.from(`${folder}/`));
   if (needles.length === 0) return [];
-  const entries = await readdir(publicDir, { recursive: true, withFileTypes: true });
-  const found: string[] = [];
-  for (const entry of entries) {
-    if (!entry.isFile()) continue;
-    const path = join(entry.parentPath, entry.name);
-    const bytes = await readFile(path);
-    if (needles.some((needle) => bytes.includes(needle))) {
-      found.push(relative(publicDir, path).split(sep).join("/"));
-    }
-  }
-  return found.sort();
+  return (await outputFiles(publicDir))
+    .filter((file) => needles.some((needle) => file.bytes.includes(needle)))
+    .map((file) => file.path)
+    .sort();
 }
 
 /** Throws, naming the files, if the static output holds any of `folders`. */

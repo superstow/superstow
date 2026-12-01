@@ -51,6 +51,18 @@ describe("NoteReadView", () => {
     expect((await transport.notes.readBody(host.note_id)).body).toBe("Before\n\n![[Plan]]");
   });
 
+  it("opens the note's history beside it from the address, and closes it again", async () => {
+    await unlockForTest();
+    const { history } = renderRouted(
+      () => <NoteReadView noteId="note-001" />,
+      "/notes/note-001?history=1",
+    );
+    expect(await screen.findByRole("complementary", { name: "History" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Close history" }));
+    await waitFor(() => expect(history.get()).toBe("/notes/note-001"));
+    expect(screen.queryByRole("complementary", { name: "History" })).toBeNull();
+  });
+
   it("shows the not-found state for an unknown note id", async () => {
     await unlockForTest();
     renderRouted(() => <NoteReadView noteId="note-does-not-exist" />);

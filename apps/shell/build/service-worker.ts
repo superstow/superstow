@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join, relative, sep } from "node:path";
+import { readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { outputFiles } from "./output-files";
 
 /**
  * Stamping the service worker with the build it belongs to.
@@ -38,11 +39,6 @@ export function stampWorker(source: string, id: string): string {
   return source.replaceAll(BUILD_ID_PLACEHOLDER, id);
 }
 
-async function listFiles(dir: string): Promise<string[]> {
-  const entries = await readdir(dir, { recursive: true, withFileTypes: true });
-  return entries.filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name));
-}
-
 /** Stamp `<publicDir>/sw.js` with a hash of everything else in `publicDir`.
  *  Run once the output is complete (after prerendering). Returns the id. */
 export async function stampServiceWorker(publicDir: string): Promise<string> {
@@ -51,14 +47,7 @@ export async function stampServiceWorker(publicDir: string): Promise<string> {
   // worker, and the server prefers those. It is small enough to send as is.
   const stale = [`${workerPath}.gz`, `${workerPath}.br`];
   await Promise.all(stale.map((path) => rm(path, { force: true })));
-  const files = await Promise.all(
-    (await listFiles(publicDir))
-      .filter((path) => path !== workerPath)
-      .map(async (path) => ({
-        path: relative(publicDir, path).split(sep).join("/"),
-        bytes: await readFile(path),
-      })),
-  );
+  const files = (await outputFiles(publicDir)).filter((file) => file.path !== WORKER);
   const id = buildIdFor(files);
   await writeFile(workerPath, stampWorker(await readFile(workerPath, "utf8"), id));
   return id;

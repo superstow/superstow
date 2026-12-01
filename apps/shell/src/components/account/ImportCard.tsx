@@ -13,6 +13,7 @@ import { ACCESS_LEVELS } from "@/lib/folders/access-levels";
 import {
   activeImport,
   clearFinishedImport,
+  type FinishedImport,
   finishedImport,
   type ImportSource,
   importRunning,
@@ -129,22 +130,14 @@ function skippedHidden(count: number): string {
 
 type Stage =
   | { kind: "resting" }
-  | {
-      kind: "preview";
-      plan: ImportPlan;
-      sourceName: string;
-      manifest: ExportManifest | null;
-      /** Markdown files left out for being in a hidden folder. */
-      hidden: number;
-    }
-  | {
-      kind: "result";
-      result: ImportResult;
-      hidden: number;
-      /** The vault locked under it, which is what stopped it. */
-      locked: boolean;
-    }
+  | ({ kind: "preview" } & ImportSource)
+  | ({ kind: "result" } & Omit<FinishedImport, "accountId">)
   | { kind: "error"; message: string };
+
+/** Just what an import is started from, out of a stage or a run. */
+function sourceOf({ plan, sourceName, manifest, hidden }: ImportSource): ImportSource {
+  return { plan, sourceName, manifest, hidden };
+}
 
 /**
  * Settings → Import. The owner path (warnings, never blocks; nothing rejected):
@@ -158,16 +151,13 @@ export function ImportCard() {
   // A card mounted mid-run shows that run.
   const running = activeImport();
   const [stage, setStage] = createSignal<Stage>(
-    running
-      ? {
-          kind: "preview",
-          plan: running.plan,
-          sourceName: running.sourceName,
-          manifest: running.manifest,
-          hidden: running.hidden,
-        }
-      : { kind: "resting" },
+    running ? { kind: "preview", ...sourceOf(running) } : { kind: "resting" },
   );
+  /** The stage, while it is the one of this kind. */
+  function stageOf<K extends Stage["kind"]>(kind: K): Extract<Stage, { kind: K }> | null {
+    const s = stage();
+    return s.kind === kind ? (s as Extract<Stage, { kind: K }>) : null;
+  }
   const busy = importRunning;
   // How far the serial apply has got. A real vault is around a thousand notes
   // and a minute of wall clock, and an import is the one operation where a user
@@ -273,9 +263,7 @@ export function ImportCard() {
         />
       </Show>
 
-      <Show
-        when={stage().kind === "preview" ? (stage() as Extract<Stage, { kind: "preview" }>) : null}
-      >
+      <Show when={stageOf("preview")}>
         {(s) => (
           <PreviewState
             plan={s().plan}
@@ -286,17 +274,12 @@ export function ImportCard() {
             progress={progress()}
             waiting={waiting()}
             onCancel={cancel}
-            onImport={() => {
-              const { plan, sourceName, manifest, hidden } = s();
-              void runImport({ plan, sourceName, manifest, hidden });
-            }}
+            onImport={() => void runImport(sourceOf(s()))}
           />
         )}
       </Show>
 
-      <Show
-        when={stage().kind === "result" ? (stage() as Extract<Stage, { kind: "result" }>) : null}
-      >
+      <Show when={stageOf("result")}>
         {(s) => (
           <ResultState
             result={s().result}
@@ -310,7 +293,7 @@ export function ImportCard() {
         )}
       </Show>
 
-      <Show when={stage().kind === "error" ? (stage() as Extract<Stage, { kind: "error" }>) : null}>
+      <Show when={stageOf("error")}>
         {(s) => (
           <div class="flex flex-col items-start gap-3">
             <SettingMessage tone="error">{s().message}</SettingMessage>
@@ -436,9 +419,8 @@ function PreviewState(props: {
     }
     return set.size;
   });
-  const needsLook = createMemo(
-    () => props.plan.warnings.filter((w) => w.kind === "unresolved_ref").length,
-  );
+  // Each link that did not resolve is a warning of its own.
+  const needsLook = () => props.plan.stats.refsDetected - props.plan.stats.refsResolvable;
   // Files the plan leaves out (a path or size the upload refuses), and the
   // notes it changes on the way in, listed before anything is sent.
   const notImported = createMemo(() => props.plan.warnings.filter(isSkipping));
@@ -447,7 +429,7 @@ function PreviewState(props: {
     props.plan.notes.flatMap((n) => n.keptAside.map((k) => ({ path: n.path, text: k.reason }))),
   );
   // Hidden-folder files plus any the plan leaves out.
-  const skipped = createMemo(() => props.hiddenSkipped + notImported().length);
+  const skipped = () => props.hiddenSkipped + props.plan.stats.notImported;
   // Notes the manifest names, by source path: the run matches them by id and
   // creates none of them, so they are not counted as to import. Matched
   // exactly as the run does.
@@ -456,7 +438,7 @@ function PreviewState(props: {
     const ids = manifestToImportMap(props.manifest);
     return new Set(props.plan.notes.filter((n) => ids.has(n.sourcePath)).map((n) => n.sourcePath));
   });
-  const toCreate = () => props.plan.notes.length - present().size;
+  const toCreate = () => props.plan.stats.total - present().size;
   // What the default level for new notes shares of the notes this run makes, in
   // the order it makes them. Not known, or nothing: no line.
   const [shares] = createResource(
@@ -488,7 +470,7 @@ function PreviewState(props: {
             class="font-mono text-[11px] text-fg-tertiary tabular-nums"
             data-testid="import-counts"
           >
-            {formatCount(props.plan.notes.length + skipped())} found, {formatCount(skipped())}{" "}
+            {formatCount(props.plan.stats.total + skipped())} found, {formatCount(skipped())}{" "}
             skipped
             <Show when={present().size > 0}>, {formatCount(present().size)} already present</Show>,{" "}
             {formatCount(toCreate())} to import
@@ -559,7 +541,7 @@ function PreviewState(props: {
         hiddenSkipped={props.hiddenSkipped}
         unresolvedRefs={needsLook()}
         complexNotes={props.plan.stats.complexNotes}
-        notImported={notImported().length}
+        notImported={props.plan.stats.notImported}
       />
 
       <Show when={props.progress}>

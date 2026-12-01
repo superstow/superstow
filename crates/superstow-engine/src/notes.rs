@@ -15,9 +15,10 @@
 use serde_json::{json, Value};
 use superstow_core::{new_note_id, new_snapshot_id};
 use superstow_db::{
+    history::{self, NoteHistory},
     notes::{self, NoteRow},
     ops::{self, OpRow},
-    snapshots::{self, SnapshotRow},
+    snapshots::{self, SealedSnapshot, SnapshotRow},
     DbError,
 };
 
@@ -296,6 +297,40 @@ impl Engine {
         note_id: &str,
     ) -> EngineResult<Option<SnapshotRow>> {
         Ok(snapshots::get_latest_for_note(&self.db, note_id, account_id).await?)
+    }
+
+    /// The note's versions as History lists them, newest first: what the
+    /// history rule keeps for the account's plan, or every version on a
+    /// server without plans. `None` for a note that is not the account's, or
+    /// is in the trash.
+    pub async fn note_history(
+        &self,
+        account_id: &str,
+        note_id: &str,
+    ) -> EngineResult<Option<NoteHistory>> {
+        let retention = self
+            .plan_limits
+            .then_some(&crate::billing::HISTORY_RETENTION);
+        Ok(history::list_versions(
+            &self.db,
+            account_id,
+            note_id,
+            retention,
+            time::OffsetDateTime::now_utc(),
+        )
+        .await?)
+    }
+
+    /// One version of a live note, sealed, with the key it was sealed under,
+    /// as History opens it. `None` when the note is not the account's, is in
+    /// the trash, or has no such snapshot.
+    pub async fn get_note_version(
+        &self,
+        account_id: &str,
+        note_id: &str,
+        snapshot_id: &str,
+    ) -> EngineResult<Option<SealedSnapshot>> {
+        Ok(snapshots::get_for_note(&self.db, account_id, note_id, snapshot_id).await?)
     }
 
     /// Ops for a note strictly newer than `since`, ascending. Pass `""` for the

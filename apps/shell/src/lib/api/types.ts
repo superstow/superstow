@@ -250,6 +250,33 @@ export type NoteSnapshot = {
   readonly created_at: string;
 };
 
+/** One version of a note in its history. Re-seals of one text are one version. */
+export type NoteVersionRecord = {
+  /** The snapshot it opens from. */
+  readonly snapshot_id: string;
+  /** Which text it is: every re-seal of it shares this id. */
+  readonly body_id: string;
+  /** When the text was stored. */
+  readonly created_at: string;
+  /** The text the note holds now. */
+  readonly current: boolean;
+  /** The agent whose accepted edit wrote it, when one did. */
+  readonly author?: AgentProvenance;
+};
+
+/** One page of a note's history, newest first. */
+export type NoteVersionsPage = {
+  readonly versions: ReadonlyArray<NoteVersionRecord>;
+  /** Pass as `before` for the next page; absent on the last. */
+  readonly next?: string;
+  /** Saves less than this many seconds apart are one editing session. */
+  readonly session_gap_seconds: number;
+  /** Whose rule keeps these versions; absent where nothing is removed. */
+  readonly kept_by?: "free" | "paid";
+  /** How many days back that rule keeps versions. */
+  readonly kept_days?: number;
+};
+
 export type Op = {
   readonly op_id: string;
   readonly note_id: string;

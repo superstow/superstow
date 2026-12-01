@@ -15,9 +15,10 @@ import {
 } from "@/lib/crypto";
 import { decodeRulesDoc, encodeRules, VaultDocError } from "@/lib/folders/vault-docs";
 import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
+import { createMemoryKv } from "@/lib/transport/idb-kv";
 import type { Transport } from "@/lib/transport/types";
 import { type FakeServer, installFakeServer } from "./fake-server";
-import { contentKey, TEST_KDF as KDF, memoryDeviceBackend, unlockedHttpTransport } from "./harness";
+import { contentKey, TEST_KDF as KDF, TEST_SECRET, unlockedHttpTransport } from "./harness";
 
 describe("the rules document's default level", () => {
   it("reads a document without the field as private", () => {
@@ -47,7 +48,7 @@ describe("the default level in the web transport", () => {
   const open: Transport[] = [];
 
   async function tab(): Promise<Transport> {
-    const t = await unlockedHttpTransport({ deviceBackend: memoryDeviceBackend(record) });
+    const t = await unlockedHttpTransport({ deviceBackend: createMemoryKv(record) });
     open.push(t);
     return t;
   }
@@ -209,6 +210,26 @@ describe("the default level in the web transport", () => {
       await other.notes.createNote({ body: "x", path: "b", stampDefault: true });
       expect(await rules()).toHaveLength(2);
       expect(held(lapsed.note_id)).toEqual({ access: "private", shared: false });
+    });
+
+    // An unlock starts a new session, over an open one too: the plan it read is
+    // not reused, so time that lapsed meanwhile stamps nothing.
+    it.each([
+      [
+        "after a lock",
+        (t: Transport) => {
+          t.lock();
+          return t.unlock(TEST_SECRET);
+        },
+      ],
+      ["over the open session", (t: Transport) => t.unlock(TEST_SECRET)],
+    ])("reads the plan again on an unlock %s", async (_when, unlockAgain) => {
+      await transport.notes.createNote({ body: "x", path: "a", stampDefault: true });
+      server.setPlan("free");
+      await unlockAgain(transport);
+      const lapsed = await transport.notes.createNote({ body: "y", path: "b", stampDefault: true });
+      expect(held(lapsed.note_id)).toEqual({ access: "private", shared: false });
+      expect(await rules()).not.toContainEqual(["b", "file", "shared"]);
     });
 
     it("stamps on a server without plans", async () => {

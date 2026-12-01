@@ -21,6 +21,7 @@ import type { ApiErrorCode } from "@/lib/api/errors";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type {
   Access,
+  Folder,
   FolderSetting,
   Frontmatter,
   NoteMetadata,
@@ -29,7 +30,20 @@ import type {
 } from "@/lib/api/types";
 import { WrongPassphraseError } from "@/lib/crypto/key-wrap";
 import { occupiedBy, previewStamps } from "@/lib/folders/default-stamp";
-import type { AccessRule } from "@/lib/folders/sharing";
+import {
+  declareFolder,
+  PlanError,
+  type PlanNote,
+  planFileUnfiled,
+  planFolderMove,
+  planFolderPurge,
+  planFolderPurgeNotes,
+  planFolderRestore,
+  planFolderTrash,
+  planNoteMoveRules,
+  planNotesRestore,
+} from "@/lib/folders/plan";
+import { type AccessRule, resolveAccess, rulesFrom } from "@/lib/folders/sharing";
 import {
   freePath,
   type LinkSource,
@@ -46,7 +60,7 @@ import { relinkText } from "@/lib/notes/text-links";
 import { applyFrontmatterChanges } from "@/lib/proposals/frontmatter-changes";
 import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import { publish } from "@/lib/realtime/bus";
-import { TransportLockedError } from "@/lib/transport/errors";
+import { planErrorResponse, TransportLockedError } from "@/lib/transport/errors";
 import { createLocalSealer } from "@/lib/transport/local-sealer";
 import type {
   CreateNoteInput,
@@ -60,6 +74,7 @@ import {
   type FakeFolderSetting,
   type FakeNote,
   type FakeProposal,
+  type FakeVersion,
   mintId,
   nowIso,
   store,
@@ -79,7 +94,6 @@ function fail(
 }
 
 const notFound = (message: string): never => fail(404, "not_found", message);
-const invalidInput = (message: string): never => fail(400, "invalid_input", message);
 const conflict = (message: string, details?: Record<string, unknown>): never =>
   fail(409, "conflict", message, details);
 /** A conflict the web transport's own planner refuses, in words it wrote for
@@ -144,13 +158,26 @@ function snapshotWire(note: FakeNote): DecryptedSnapshot {
   };
 }
 
-/** Overwrite a note body the way a write does: new snapshot, op++. */
+/** Overwrite a note body the way a write does: new snapshot, op++, and the
+ *  body it replaces kept in the note's history. */
 function writeBody(note: FakeNote, body: string): void {
+  note.versions ??= [];
+  note.versions.push({
+    snapshot_id: note.snapshot_id,
+    body: note.body,
+    created_at: note.updated_at,
+  });
   note.body = body;
   note.snapshot_id = `snap-${note.note_id}-${note.op_count + 2}`;
   note.op_count += 1;
   note.updated_at = nowIso();
   publish({ type: "note.updated", note_id: note.note_id, snapshot_id: note.snapshot_id });
+}
+
+/** A note's versions, newest first: its head, then what it replaced. */
+function noteVersions(note: FakeNote): FakeVersion[] {
+  const head = { snapshot_id: note.snapshot_id, body: note.body, created_at: note.updated_at };
+  return [head, ...(note.versions ?? []).slice().reverse()];
 }
 
 function proposalWire(proposal: FakeProposal): Proposal {
@@ -190,25 +217,38 @@ function resolveProposal(proposal: FakeProposal, status: FakeProposal["status"])
   return wire;
 }
 
-/** Whether `path` is `prefix` or sits under it. */
-const isUnder = (path: string | null, prefix: string) =>
-  path === prefix || (path?.startsWith(`${prefix}/`) ?? false);
+/** The notes as the folder planner sees them. */
+function planNotes(): PlanNote[] {
+  return [...store.notes.values()].map((n) => ({
+    note_id: n.note_id,
+    path: n.path,
+    deleted_at: n.deleted_at,
+    ...(n.unfiled_name ? { unfiled_name: n.unfiled_name } : {}),
+  }));
+}
 
-/**
- * Move or drop the rule for a note whose path changed.
- *
- * Mirrors the server's cascade, including the conflict rule: a rule already at
- * the destination was written about that location deliberately and wins, and
- * the source row goes either way so no rule is left pointing at a vacated path.
- * Unfiling drops the rule outright -- an unfiled note has no key to hang one on.
- */
-function moveFileRule(from: string | null, to: string | null): void {
-  if (from === null || from === to) return;
-  const rule = store.folderSettings.get(from);
-  if (rule === undefined || rule.kind !== "file") return;
-  store.folderSettings.delete(from);
-  if (to !== null && !store.folderSettings.has(to)) {
-    store.folderSettings.set(to, { ...rule, folder_path: to });
+const storedFolders = (): Folder[] => [...store.folders.values()];
+const storedRules = (): FolderSetting[] => [...store.folderSettings.values()];
+
+/** Put a plan's folders in the store, in place: a suite may hold the map. */
+function writeFolders(folders: ReadonlyArray<Folder>): void {
+  store.folders.clear();
+  for (const f of folders) store.folders.set(f.folder_path, { ...f });
+}
+
+/** Put a plan's rules in the store, in place. */
+function writeRules(rules: ReadonlyArray<FolderSetting>): void {
+  store.folderSettings.clear();
+  for (const r of rules) store.folderSettings.set(r.folder_path, { ...r });
+}
+
+/** Run a planner from `lib/folders/plan`, as the web transport does, and refuse
+ *  what it refuses the way the web transport does. */
+function planned<T>(plan: () => T): T {
+  try {
+    return plan();
+  } catch (err) {
+    throw err instanceof PlanError ? planErrorResponse(err) : err;
   }
 }
 
@@ -365,43 +405,6 @@ function keepingLinks<T>(change: () => T): T {
   return result;
 }
 
-function moveFolder(from: string, to: string) {
-  if (to.startsWith(`${from}/`)) {
-    invalidInput("cannot move a folder into its own subtree");
-  }
-  // Occupied destination: a live marker or a live note already at it.
-  const target = store.folders.get(to);
-  const occupiedByNote = [...store.notes.values()].some(
-    (n) => n.deleted_at === null && isUnder(n.path, to),
-  );
-  if ((target && target.deleted_at === null) || occupiedByNote) {
-    planConflict("a folder with that name already exists there");
-  }
-  // The move is atomic: every note, marker and rule under the prefix is
-  // rewritten together. The source marker need not exist.
-  const rewrite = (path: string | null): string | null => {
-    if (path === from) return to;
-    if (path?.startsWith(`${from}/`)) return to + path.slice(from.length);
-    return path;
-  };
-  for (const note of store.notes.values()) note.path = rewrite(note.path);
-  for (const [key, folder] of store.folders) {
-    const next = rewrite(key) as string;
-    if (next !== key) {
-      store.folders.delete(key);
-      store.folders.set(next, { ...folder, folder_path: next });
-    }
-  }
-  for (const [key, setting] of store.folderSettings) {
-    const next = rewrite(key) as string;
-    if (next !== key) {
-      store.folderSettings.delete(key);
-      store.folderSettings.set(next, { ...setting, folder_path: next });
-    }
-  }
-  return { folder_path: to, deleted_at: null };
-}
-
 function setAccess(key: string, access: Access | null, kind: RuleKind): FakeFolderSetting | null {
   const existing = store.folderSettings.get(key);
   // A note and a folder can share a path; one never rewrites or clears the
@@ -418,8 +421,19 @@ function setAccess(key: string, access: Access | null, kind: RuleKind): FakeFold
   return setting;
 }
 
+/** The bodies of these notes, the live ones. */
+function texts(noteIds: ReadonlyArray<string>) {
+  requireUnlocked();
+  const bodies = new Map<string, string>();
+  for (const noteId of noteIds) {
+    const n = store.notes.get(noteId);
+    if (n && n.deleted_at === null) bodies.set(noteId, n.body);
+  }
+  return { bodies, complete: true };
+}
+
 export function createFakeTransport(): Transport {
-  return {
+  const fake: Transport = {
     notes: {
       async list(opts) {
         requireUnlocked();
@@ -428,15 +442,8 @@ export function createFakeTransport(): Transport {
           .map(noteWire);
       },
       prepareSearch() {},
-      async textsForLinks(noteIds) {
-        requireUnlocked();
-        const bodies = new Map<string, string>();
-        for (const noteId of noteIds) {
-          const n = store.notes.get(noteId);
-          if (n && n.deleted_at === null) bodies.set(noteId, n.body);
-        }
-        return { bodies, complete: true };
-      },
+      textsForLinks: async (noteIds) => texts(noteIds),
+      readBodies: async (noteIds) => texts(noteIds),
       async search(query, limit = 20) {
         const q = query.trim().toLowerCase();
         if (q === "") return { notes: [], complete: true };
@@ -472,12 +479,17 @@ export function createFakeTransport(): Transport {
         if ("path" in input) {
           keepingLinks(() => {
             const from = note.path;
+            const { rules } = planNoteMoveRules(
+              storedRules(),
+              planNotes(),
+              noteId,
+              from,
+              input.path ?? null,
+            );
             note.path = input.path ?? null;
             if (note.path === null && from) note.unfiled_name = from.split("/").pop();
             else if (note.path !== null) delete note.unfiled_name;
-            // A note's own sharing rule is keyed on its path, so a path change
-            // has to carry it. Left behind, a withheld note would be re-exposed.
-            moveFileRule(from, input.path ?? null);
+            writeRules(rules);
           });
         }
         if (input.structure !== undefined) note.structure = input.structure;
@@ -583,6 +595,34 @@ export function createFakeTransport(): Transport {
         writeBody(note, String(input.body ?? ""));
         return snapshotWire(note);
       },
+      // The note's history as a server without plans lists it, unless a test
+      // sets whose rule keeps it: the head first, then each body it replaced.
+      async history(noteId, opts) {
+        requireUnlocked();
+        const versions = noteVersions(liveNote(noteId))
+          .filter((v) => opts?.before === undefined || v.created_at < opts.before)
+          .map((v, i) => ({
+            snapshotId: v.snapshot_id,
+            bodyId: v.snapshot_id,
+            createdAt: v.created_at,
+            current: opts?.before === undefined && i === 0,
+            ...(v.author ? { author: v.author } : {}),
+          }));
+        return { versions, next: null, sessionGapMs: 600_000, kept: store.historyKept };
+      },
+      async readVersion(noteId, snapshotId) {
+        requireUnlocked();
+        const found = noteVersions(liveNote(noteId)).find((v) => v.snapshot_id === snapshotId);
+        return found ? found.body : notFound("version not found");
+      },
+      async restoreVersion(noteId, input) {
+        const body = await fake.notes.readVersion(noteId, input.snapshotId);
+        return fake.notes.patchBody(noteId, {
+          body,
+          previousSnapshotId: input.previousSnapshotId,
+          opCount: input.opCount,
+        });
+      },
     },
 
     proposals: {
@@ -643,71 +683,98 @@ export function createFakeTransport(): Transport {
         },
         async create(folderPath) {
           requireUnlocked();
-          const existing = store.folders.get(folderPath);
-          if (existing && existing.deleted_at === null) planConflict("folder already exists");
-          const folder = { folder_path: folderPath, deleted_at: null };
-          store.folders.set(folderPath, folder);
-          return folder;
+          writeFolders(planned(() => declareFolder(storedFolders(), folderPath)));
+          return { folder_path: folderPath, deleted_at: null };
         },
         async delete(folderPath) {
           requireUnlocked();
-          // Trashing an undeclared folder declares it trashed. Never not_found.
-          const folder = store.folders.get(folderPath) ?? {
-            folder_path: folderPath,
-            deleted_at: null,
-          };
-          folder.deleted_at = nowIso();
-          store.folders.set(folderPath, folder);
-          // Notes under the prefix go to the trash with the folder.
-          for (const note of store.notes.values()) {
-            if (isUnder(note.path, folderPath) && note.deleted_at === null) {
-              note.deleted_at = folder.deleted_at;
-            }
+          const now = nowIso();
+          const plan = planned(() =>
+            planFolderTrash(planNotes(), storedFolders(), storedRules(), folderPath, now),
+          );
+          const before = rulesFrom(storedRules());
+          for (const noteId of plan.trashNotes) {
+            const note = store.notes.get(noteId);
+            if (!note) continue;
+            note.deleted_at = now;
+            // What the web transport keeps: the level on the note's row, and its
+            // own rule's in its sealed metadata.
+            note.trashed_level = resolveAccess(note.path, before);
+            const own = plan.noteLevels.get(noteId);
+            if (own) note.trashed_access = own;
           }
+          writeFolders(plan.folders);
+          writeRules(plan.rules);
         },
         async restore(folderPath) {
           requireUnlocked();
-          const folder = store.folders.get(folderPath);
-          if (!folder || folder.deleted_at === null) return notFound("folder not found");
-          folder.deleted_at = null;
+          const plan = planned(() =>
+            planFolderRestore(planNotes(), storedFolders(), storedRules(), folderPath),
+          );
+          const coming = plan.restoreNotes.flatMap((noteId) => {
+            const note = store.notes.get(noteId);
+            return note ? [note] : [];
+          });
+          const notes = planNotesRestore(
+            plan.rules,
+            planNotes(),
+            coming.map((n) => ({
+              note_id: n.note_id,
+              path: n.path,
+              // One trashed on its own kept no level here: it comes back at the
+              // level the rules give it.
+              before: n.trashed_level ?? resolveAccess(n.path, rulesFrom(plan.rules)),
+              ...(n.trashed_access ? { own: n.trashed_access } : {}),
+            })),
+          );
           keepingLinks(() => {
-            for (const note of store.notes.values()) {
-              if (isUnder(note.path, folderPath)) note.deleted_at = null;
+            for (const note of coming) {
+              note.deleted_at = null;
+              delete note.trashed_level;
+              delete note.trashed_access;
             }
           });
-          return folder;
+          writeFolders(plan.folders);
+          writeRules(notes.rules);
+          return { folder_path: folderPath, deleted_at: null };
         },
         async move(from, to) {
           requireUnlocked();
-          return keepingLinks(() => moveFolder(from, to));
+          const plan = planned(() =>
+            planFolderMove(planNotes(), storedFolders(), storedRules(), from, to),
+          );
+          keepingLinks(() => {
+            for (const [noteId, path] of plan.notePaths) {
+              const note = store.notes.get(noteId);
+              if (note) note.path = path;
+            }
+          });
+          writeFolders(plan.folders);
+          writeRules(plan.rules);
+          return { folder_path: to, deleted_at: null };
         },
         async fileUnfiled(folderPath) {
           requireUnlocked();
+          const plan = planned(() =>
+            planFileUnfiled(planNotes(), storedFolders(), storedRules(), folderPath),
+          );
           keepingLinks(() => {
-            for (const note of store.notes.values()) {
-              if (note.deleted_at === null && !note.path) {
-                note.path = `${folderPath}/${note.unfiled_name ?? `Note ${note.note_id.slice(-4)}`}`;
-                delete note.unfiled_name;
-              }
+            for (const [noteId, path] of plan.notePaths) {
+              const note = store.notes.get(noteId);
+              if (!note) continue;
+              note.path = path;
+              delete note.unfiled_name;
             }
           });
-          const folder = { folder_path: folderPath, deleted_at: null };
-          store.folders.set(folderPath, folder);
-          return folder;
+          writeFolders(plan.folders);
+          writeRules(plan.rules);
+          return { folder_path: folderPath, deleted_at: null };
         },
         async purge(folderPath, opts) {
           requireUnlocked();
-          // Only a trashed marker can be purged. The trashed markers and notes
-          // at or under it go with it (only the listed notes, given a list).
-          const folder = store.folders.get(folderPath);
-          if (!folder || folder.deleted_at === null) return notFound("folder not found");
-          for (const [path, f] of store.folders) {
-            if (f.deleted_at !== null && isUnder(path, folderPath)) store.folders.delete(path);
-          }
-          const told = opts?.notes ? new Set(opts.notes) : null;
-          for (const [noteId, note] of store.notes) {
-            if (note.deleted_at === null || !isUnder(note.path, folderPath)) continue;
-            if (told && !told.has(noteId)) continue;
+          const folders = planned(() => planFolderPurge(storedFolders(), folderPath));
+          writeFolders(folders);
+          for (const noteId of planFolderPurgeNotes(planNotes(), folderPath, opts?.notes)) {
             store.notes.delete(noteId);
             publish({ type: "note.updated", note_id: noteId });
           }
@@ -865,6 +932,7 @@ export function createFakeTransport(): Transport {
     },
     isUnlocked: () => store.unlocked,
   };
+  return fake;
 }
 
 /** The singleton the app's `@/lib/transport` resolves to under the test runner. */

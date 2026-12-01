@@ -1,6 +1,7 @@
 /**
  * The notes gateway: list, search, and every change to a note's metadata or
- * place. Its body calls live with the body cache (`note-bodies.ts`).
+ * place. Its body calls live with the body cache (`note-bodies.ts`), and its
+ * history calls in `note-history.ts`.
  */
 
 import { isApiStatus } from "@/lib/api/errors";
@@ -19,6 +20,7 @@ import type { NoteMeta } from "@/lib/notes/sealed-meta";
 import { rankNotes, searchTerms } from "@/lib/notes/search";
 import type { KeySession, SealedVault, SessionState } from "./context";
 import type { NoteBodies } from "./note-bodies";
+import type { NoteHistory } from "./note-history";
 import {
   linkSources,
   type NoteWrites,
@@ -36,6 +38,7 @@ interface NotesContext {
   readonly state: Pick<SessionState, "warming">;
   readonly bodies: NoteBodies;
   readonly writes: NoteWrites;
+  readonly history: NoteHistory;
 }
 
 export function createNotesGateway({
@@ -44,6 +47,7 @@ export function createNotesGateway({
   state,
   bodies,
   writes,
+  history,
 }: NotesContext): Transport["notes"] {
   const { requireKey } = session;
   const { generation, cached, loadBodies, warm, readBody, patchBody } = bodies;
@@ -58,6 +62,20 @@ export function createNotesGateway({
     createHeld,
     purgePlan,
   } = writes;
+
+  /** The bodies of these notes, read at the heads the vault last listed. */
+  async function texts(noteIds: ReadonlyArray<string>): Promise<NoteTexts> {
+    requireKey();
+    const gen = generation();
+    await state.warming?.catch(() => undefined);
+    const complete = await loadBodies(noteIds, gen);
+    const bodies = new Map<string, string>();
+    for (const noteId of noteIds) {
+      const body = cached(noteId)?.snap?.body;
+      if (body !== undefined) bodies.set(noteId, body);
+    }
+    return { bodies, complete };
+  }
 
   const notes = {
     list: (opts?: { include_deleted?: boolean }) => vault.listNotes(opts),
@@ -87,17 +105,24 @@ export function createNotesGateway({
       void warm().catch(() => undefined);
     },
 
-    async textsForLinks(noteIds: ReadonlyArray<string>): Promise<NoteTexts> {
+    textsForLinks: texts,
+
+    async readBodies(noteIds: ReadonlyArray<string>): Promise<NoteTexts> {
       requireKey();
-      const gen = generation();
-      await state.warming?.catch(() => undefined);
-      const complete = await loadBodies(noteIds, gen);
-      const bodies = new Map<string, string>();
-      for (const noteId of noteIds) {
-        const body = cached(noteId)?.snap?.body;
-        if (body !== undefined) bodies.set(noteId, body);
-      }
-      return { bodies, complete };
+      // The heads as they are now: a body cached at an older one is read again.
+      await vault.listNotes();
+      const first = await texts(noteIds);
+      // A note saved elsewhere after that list came back at a newer head than the
+      // list names, and is not served at the old one. Listed again, the body just
+      // read is the current one: once, so a note saved over and over still ends.
+      const moved = noteIds.filter((id) => vault.headOf(id) !== null && cached(id) === undefined);
+      if (moved.length === 0) return first;
+      await vault.listNotes();
+      const again = await texts(moved);
+      return {
+        bodies: new Map([...first.bodies, ...again.bodies]),
+        complete: first.complete && again.complete,
+      };
     },
 
     updateMetadata: updateMeta,
@@ -268,6 +293,7 @@ export function createNotesGateway({
     },
 
     patchBody,
+    ...history,
   } satisfies Transport["notes"];
 
   return notes;

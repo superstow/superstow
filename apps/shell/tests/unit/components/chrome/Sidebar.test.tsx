@@ -129,6 +129,12 @@ describe("Sidebar", () => {
     await waitFor(() => expect(history.get()).toBe("/notes/note-002"));
   });
 
+  it("opens a note's history from its menu", async () => {
+    const { history } = await renderSidebar({ showing: "mock-layer" });
+    await chooseRowMenu("mock-layer", "History");
+    await waitFor(() => expect(history.get()).toBe("/notes/note-002?history=1"));
+  });
+
   it("marks the row matching the current /notes/[id] as active", async () => {
     await renderSidebar({ at: "/notes/note-002", showing: "mock-layer" });
     expect(rowButton("mock-layer").getAttribute("data-active")).toBe("");
@@ -1146,7 +1152,12 @@ describe("Sidebar", () => {
   });
 
   it("keeps a folder's bookmark pointing at it through a rename", async () => {
-    applyBookmarks([{ kind: "folder", folderPath: "decisions" }]);
+    await transport.folders.dirs.create("decisions/inner");
+    applyExpandedFolders(new Set());
+    applyBookmarks([
+      { kind: "folder", folderPath: "decisions" },
+      { kind: "folder", folderPath: "decisions/inner" },
+    ]);
     await renderSidebar();
     const row = await waitFor(() => screen.getByTestId("bookmark-folder:decisions"));
     expect(row).toBeInTheDocument();
@@ -1162,6 +1173,16 @@ describe("Sidebar", () => {
     fireEvent.keyDown(input, { key: "Enter" });
 
     await waitFor(() => expect(screen.getByTestId("bookmark-folder:choices")).toBeInTheDocument());
+    // Opening a nested folder's bookmark opens it and every folder above it.
+    const treeRow = (name: string) =>
+      tree
+        .getAllByText(name)
+        .map((el) => el.closest("button"))
+        .find((b) => b?.hasAttribute("aria-expanded"));
+    expect(treeRow("choices")).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(screen.getByTestId("bookmark-folder:choices/inner"));
+    await waitFor(() => expect(treeRow("choices")).toHaveAttribute("aria-expanded", "true"));
+    expect(treeRow("inner")).toHaveAttribute("aria-expanded", "true");
     applyBookmarks([]);
   });
 

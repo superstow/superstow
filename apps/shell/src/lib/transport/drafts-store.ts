@@ -46,86 +46,15 @@
  * says "draft"; those two strings deliberately do not.
  */
 
+import { createIdbKv, createMemoryKv, type Kv } from "./idb-kv";
+
 /* ───────────────────────────── backend ───────────────────────────── */
 
 /** Minimal string key/value backend. */
-export interface DraftBackend {
-  get(key: string): Promise<string | undefined>;
-  set(key: string, value: string): Promise<void>;
-  delete(key: string): Promise<void>;
-}
+export type DraftBackend = Kv;
 
 const DB_NAME = "superstow";
 const STORE_NAME = "review-working-copies";
-
-function createMemoryBackend(): DraftBackend {
-  const store = new Map<string, string>();
-  return {
-    get: (k) => Promise.resolve(store.get(k)),
-    set: (k, v) => {
-      store.set(k, v);
-      return Promise.resolve();
-    },
-    delete: (k) => {
-      store.delete(k);
-      return Promise.resolve();
-    },
-  };
-}
-
-function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 1);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME);
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-}
-
-function createIdbBackend(): DraftBackend {
-  /**
-   * Run one request in its own transaction and resolve only once the
-   * transaction *commits* (`oncomplete`), not merely when the request
-   * succeeds — a `readwrite` request's `onsuccess` fires before commit,
-   * so resolving there could report a write as durable that a later
-   * abort (e.g. quota at commit time) silently dropped. Resolving on
-   * commit keeps the "survives a crash" guarantee honest.
-   */
-  async function tx<T>(
-    mode: IDBTransactionMode,
-    run: (store: IDBObjectStore) => IDBRequest<T>,
-  ): Promise<T> {
-    const db = await openDb();
-    try {
-      return await new Promise<T>((resolve, reject) => {
-        const transaction = db.transaction(STORE_NAME, mode);
-        let result: T;
-        const req = run(transaction.objectStore(STORE_NAME));
-        req.onsuccess = () => {
-          result = req.result;
-        };
-        req.onerror = () => reject(req.error);
-        transaction.oncomplete = () => resolve(result);
-        transaction.onabort = () => reject(transaction.error);
-        transaction.onerror = () => reject(transaction.error);
-      });
-    } finally {
-      db.close();
-    }
-  }
-  return {
-    get: (k) => tx("readonly", (s) => s.get(k) as IDBRequest<string | undefined>),
-    set: async (k, v) => {
-      await tx("readwrite", (s) => s.put(v, k));
-    },
-    delete: async (k) => {
-      await tx("readwrite", (s) => s.delete(k));
-    },
-  };
-}
 
 let backend: DraftBackend | null = null;
 
@@ -135,7 +64,8 @@ let backend: DraftBackend | null = null;
  */
 export function getDraftBackend(): DraftBackend {
   if (!backend) {
-    backend = typeof indexedDB !== "undefined" ? createIdbBackend() : createMemoryBackend();
+    backend =
+      typeof indexedDB !== "undefined" ? createIdbKv(DB_NAME, STORE_NAME) : createMemoryKv();
   }
   return backend;
 }

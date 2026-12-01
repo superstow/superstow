@@ -31,6 +31,7 @@ import { type FakeServer, installFakeServer } from "./fake-server";
 import {
   TEST_ACCOUNT as ACCOUNT,
   contentKey,
+  intercept,
   TEST_KDF as KDF,
   makeHttpTransport as makeTransport,
   TEST_PASSPHRASE as PASSPHRASE,
@@ -774,6 +775,53 @@ describe("HttpTransport", () => {
       // The realtime event refreshes the list; the note's version moved.
       await transport.notes.list();
       expect((await transport.notes.readBody(note.note_id)).body).toBe("theirs");
+    });
+
+    // Another device saves a note this tab read, before the export starts, or one
+    // it has not read, while the export reads: after its list and before its
+    // request for the bodies.
+    it.each([
+      "before the export",
+      "while the export reads",
+    ] as const)("reads the bodies for an export together, each as it is now: saved %s", async (when) => {
+      const mine = await transport.notes.createNote({ body: "mine" });
+      const kept = await transport.notes.createNote({ body: "kept" });
+      if (when === "before the export") await transport.notes.readBody(mine.note_id);
+
+      const other = makeTransport();
+      await other.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
+      await other.notes.list();
+      const theirs = await other.notes.readBody(mine.note_id);
+      const save = () =>
+        other.notes.patchBody(mine.note_id, {
+          body: "theirs",
+          opCount: theirs.opCount,
+          previousSnapshotId: theirs.snapshotId,
+        });
+      if (when === "before the export") await save();
+      else {
+        let armed = true;
+        intercept(async (method, path) => {
+          if (armed && method === "POST" && path === "/notes/heads") {
+            armed = false;
+            await save();
+          }
+          return null;
+        });
+      }
+
+      const before = server.calls.length;
+      const { bodies } = await transport.notes.readBodies([mine.note_id, kept.note_id]);
+      other.lock();
+      expect(Object.fromEntries(bodies)).toEqual({
+        [mine.note_id]: "theirs",
+        [kept.note_id]: "kept",
+      });
+      // Not one request per note.
+      const reads = server.calls
+        .slice(before)
+        .filter((c) => c.method === "GET" && c.path.startsWith("/notes/"));
+      expect(reads).toEqual([]);
     });
 
     it("reads a note fresh after an undo moved its head back", async () => {

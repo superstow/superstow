@@ -12,12 +12,12 @@ import { adForNoteMeta, adForSnapshot, encryptEnvelope, sharedKeyFor } from "@/l
 import { encodeMeta } from "@/lib/notes/sealed-meta";
 import { forgetUnsavedEdits } from "@/lib/notes/unsaved-edits";
 import { transport } from "@/lib/transport";
+import { createMemoryKv } from "@/lib/transport/idb-kv";
 import type { DecryptedSnapshot, Transport } from "@/lib/transport/types";
 import { type FakeServer, installFakeServer } from "../../lib/transport/fake-server";
 import {
   contentKey,
   TEST_KDF as KDF,
-  memoryDeviceBackend,
   unlockedHttpTransport as webTab,
 } from "../../lib/transport/harness";
 
@@ -200,7 +200,7 @@ describe("Keep mine on a note the server says was shared behind its back", () =>
 
   beforeEach(async () => {
     server = installFakeServer(KDF);
-    tab = await webTab({ deviceBackend: memoryDeviceBackend(new Map()) });
+    tab = await webTab({ deviceBackend: createMemoryKv(new Map()) });
     vi.spyOn(transport.notes, "patchBody").mockImplementation((id, input) =>
       tab.notes.patchBody(id, input),
     );
@@ -274,7 +274,7 @@ describe("Keep mine on a note re-sealed under the shared key since it was opened
 
   function device(index: number): Promise<Transport> {
     const data = records[index] as Map<string, string>;
-    return webTab({ deviceBackend: memoryDeviceBackend(data) });
+    return webTab({ deviceBackend: createMemoryKv(data) });
   }
 
   beforeEach(async () => {

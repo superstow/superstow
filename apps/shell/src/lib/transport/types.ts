@@ -14,6 +14,7 @@
 import type {
   Access,
   Account,
+  AgentProvenance,
   AuthLoginParamsResponse,
   AuthLoginRequest,
   AuthLoginResponse,
@@ -124,6 +125,44 @@ export interface PatchBodyInput {
    *  unsaved edit put back. Text typed on a head read under the content key is
    *  not sealed under a shared key. */
   readonly typedOn?: string;
+  /** The key an earlier version's text was sealed under, when the text is that
+   *  version put back. Text only ever sealed under the content key is not
+   *  sealed under a shared key either. */
+  readonly restoredFrom?: number;
+}
+
+/** One version of a note in its history. Re-seals of one text are one version. */
+export interface NoteVersion {
+  /** The snapshot it opens from. */
+  readonly snapshotId: string;
+  /** Which text it is: every re-seal of it shares this id. */
+  readonly bodyId: string;
+  /** When the text was stored, as the server stamps times. */
+  readonly createdAt: string;
+  /** The text the note holds now. */
+  readonly current: boolean;
+  /** The agent whose accepted edit wrote it, when one did. */
+  readonly author?: AgentProvenance;
+}
+
+/** One page of a note's history, newest first. */
+export interface NoteHistoryPage {
+  readonly versions: ReadonlyArray<NoteVersion>;
+  /** Where the next page starts, or null on the last. */
+  readonly next: string | null;
+  /** Saves less than this many milliseconds apart are one editing session. */
+  readonly sessionGapMs: number;
+  /** The plan whose rule keeps these versions, and how many days back it
+   *  reaches; null where nothing is removed. */
+  readonly kept: { readonly by: "free" | "paid"; readonly days: number } | null;
+}
+
+/** What putting an earlier version back needs: the version, and the head it
+ *  goes on top of, as a save names it. */
+export interface RestoreVersionInput {
+  readonly snapshotId: string;
+  readonly previousSnapshotId: string;
+  readonly opCount: number;
 }
 
 /** Result of reading a proposal body: the plaintext, or the failure code so
@@ -204,10 +243,27 @@ export interface NotesGateway {
    * and the notes are not listed again for it.
    */
   textsForLinks(noteIds: ReadonlyArray<string>): Promise<NoteTexts>;
+  /**
+   * The text of these notes as it is now, for an export: the notes are listed
+   * again first, then every body not already read at its current head is
+   * fetched, a hundred to a request. A note that is a placeholder or will not
+   * open is left out of `bodies`.
+   */
+  readBodies(noteIds: ReadonlyArray<string>): Promise<NoteTexts>;
   createNote(input: CreateNoteInput): Promise<NoteMetadata>;
   /** Write `body` as the new head. Refuses, as a conflict, a base that is no
    *  longer the head. */
   patchBody(noteId: string, input: PatchBodyInput): Promise<DecryptedSnapshot>;
+  /** One page of the note's versions, newest first: what the server keeps for
+   *  the account's plan. Ids and times only; `readVersion` opens one. */
+  history(noteId: string, opts?: { readonly before?: string }): Promise<NoteHistoryPage>;
+  /** An earlier version's text, opened in the browser with the key it was
+   *  sealed under. Throws `EnvelopeError` when it will not open. */
+  readVersion(noteId: string, snapshotId: string): Promise<string>;
+  /** Write an earlier version's text as the note's new head: a save like any
+   *  other, through the same checks, so nothing is removed and the version
+   *  restored over stays in the history. */
+  restoreVersion(noteId: string, input: RestoreVersionInput): Promise<DecryptedSnapshot>;
 }
 
 /** A note an earlier try at accepting a proposal made, still in the notes after

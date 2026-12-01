@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * The public site's build refuses to ship without saying who runs it, where
  * the data lives and how to reach them. Other builds need none of it.
@@ -9,7 +10,6 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   missingSiteSettings,
-  parseEnvFile,
   productionEnv,
   REQUIRED_FOR_PUBLIC_SITE,
   SOURCE_SETTING,
@@ -49,17 +49,6 @@ describe("missingSiteSettings", () => {
     expect(missingSiteSettings({ SUPERSTOW_PUBLIC_SITE: "1", ...rest }, true)).toEqual([
       "VITE_SOURCE_URL",
     ]);
-  });
-});
-
-describe("parseEnvFile", () => {
-  it("reads keys and values, drops quotes, skips comments and blanks", () => {
-    expect(parseEnvFile("# note\n\nA=1\nB=\"two words\"\nC='x (y, z)'\n  D = spaced  \n")).toEqual({
-      A: "1",
-      B: "two words",
-      C: "x (y, z)",
-      D: "spaced",
-    });
   });
 });
 
