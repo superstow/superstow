@@ -23,6 +23,9 @@ export function createHold(start: () => () => void): () => void {
   };
 }
 
+/** Where the read a reader asked for on mount stands. */
+export type MountRead = "reading" | "landed" | "failed";
+
 /** One read of the server, shared by every component that shows it. */
 export interface SharedQuery<T> {
   /** The last value read; undefined until one lands, and after a reset. */
@@ -34,14 +37,16 @@ export interface SharedQuery<T> {
    *  mount: by default sharing a read already out; `fresh`, a read sent after
    *  the mount (for a surface that acts on what it shows); `none`, no read,
    *  for a caller that reads for itself as it is created (a mount under a
-   *  pending Suspense comes later, and would read twice). True once the mount
-   *  read has landed or failed, and at once for `none`. */
-  use(opts?: { readonly read?: "shared" | "fresh" | "none" }): Accessor<boolean>;
+   *  pending Suspense comes later, and would read twice). Says how that read
+   *  went: a reader that acts on what it shows must not take a value an older
+   *  read left for its own. `none` counts as landed. */
+  use(opts?: { readonly read?: "shared" | "fresh" | "none" }): Accessor<MountRead>;
   /** Read, sharing a read already out: for a reader that wants what is there,
-   *  not news of a change. */
-  load(): Promise<void>;
-  /** Read again, and resolve once a read sent after this call has landed. */
-  refresh(): Promise<void>;
+   *  not news of a change. True if the read landed, false if it failed. */
+  load(): Promise<boolean>;
+  /** Read again, and resolve once a read sent after this call has landed
+   *  (true) or failed (false). */
+  refresh(): Promise<boolean>;
   /** The server has news: read again. Never shares a read already sent, even
    *  one sent in this same tick, since that one may predate the news. */
   invalidate(): void;
@@ -76,20 +81,22 @@ export function createSharedQuery<T>(
   let held = false;
   // Bumped by a reset: a read sent before it lands nowhere.
   let epoch = 0;
-  let inFlight: Promise<void> | null = null;
+  let inFlight: Promise<boolean> | null = null;
 
-  const runFor = (at: number) => (): Promise<void> => {
-    if (at !== epoch) return Promise.resolve();
+  const runFor = (at: number) => (): Promise<boolean> => {
+    if (at !== epoch) return Promise.resolve(false);
     const run = (async () => {
       try {
         const next = await read();
-        if (at !== epoch) return;
+        if (at !== epoch) return false;
         batch(() => {
           setValue(() => next);
           setError(undefined);
         });
+        return true;
       } catch (err) {
         if (at === epoch) setError(() => err);
+        return false;
       }
     })().finally(() => {
       if (inFlight === run) inFlight = null;
@@ -105,17 +112,19 @@ export function createSharedQuery<T>(
     use: (useOpts) => {
       hold();
       const mode = useOpts?.read ?? "shared";
-      const [settled, setSettled] = createSignal(mode === "none");
+      const [mountRead, setMountRead] = createSignal<MountRead>(
+        mode === "none" ? "landed" : "reading",
+      );
       if (mode !== "none") {
         onMount(() => {
           const read = mode === "fresh" ? query.refresh() : query.load();
-          void read.then(() => setSettled(true));
+          void read.then((landed) => setMountRead(landed ? "landed" : "failed"));
         });
       }
-      return settled;
+      return mountRead;
     },
-    load: () => (held ? (inFlight ?? fresh()) : Promise.resolve()),
-    refresh: () => (held ? fresh() : Promise.resolve()),
+    load: () => (held ? (inFlight ?? fresh()) : Promise.resolve(false)),
+    refresh: () => (held ? fresh() : Promise.resolve(false)),
     invalidate: () => {
       // After the microtask that closes this tick's read to joiners.
       queueMicrotask(() => void query.refresh());

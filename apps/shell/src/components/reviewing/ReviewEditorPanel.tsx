@@ -91,10 +91,12 @@ async function loadForReview(proposalId: string, bridges: BridgeDirectory): Prom
   if (!transport.isUnlocked()) return { kind: "unauthorized" };
   // Fresh: a read sent before the editor opened may still hold one settled
   // just now.
-  await Promise.all([pendingProposals.refresh(), loadBridgeDirectory()]);
+  // Without the bridges it does not load: a bridge missing from a list that
+  // never arrived is not one that was disconnected.
+  const [read, named] = await Promise.all([pendingProposals.refresh(), loadBridgeDirectory()]);
   const listed = pendingProposals.value();
-  const failed = pendingProposals.error();
-  if (failed !== undefined || listed === undefined) {
+  if (!read || !named || listed === undefined) {
+    const failed = !read ? pendingProposals.error() : bridges.error();
     if (failed instanceof ApiErrorResponse && failed.code === "not_authenticated") {
       return { kind: "unauthorized" };
     }

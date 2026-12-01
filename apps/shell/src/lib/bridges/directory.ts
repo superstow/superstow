@@ -2,7 +2,7 @@ import type { Accessor } from "solid-js";
 import type { Bridge } from "@/lib/api/types";
 import { realtime } from "@/lib/realtime";
 import { transport } from "@/lib/transport";
-import { createSharedQuery } from "@/lib/ui/shared-query";
+import { createSharedQuery, type MountRead } from "@/lib/ui/shared-query";
 
 /**
  * The account's bridges, to name who proposed what, wrote which note, or did
@@ -58,8 +58,12 @@ export interface BridgeDirectory {
   readonly bridges: Accessor<ReadonlyArray<Bridge>>;
   /** Whether a list is held, or why not: still loading, or the read failed. */
   readonly state: Accessor<"loading" | "failed" | "ready">;
-  /** True once the read this reader asked for on mount has landed or failed. */
+  /** How the read this reader asked for on mount went. */
+  readonly mountRead: Accessor<MountRead>;
+  /** True once that read has landed or failed. */
   readonly settled: Accessor<boolean>;
+  /** Why the last read failed; undefined once one lands. */
+  readonly error: Accessor<unknown>;
   /** A bridge by id, connected or not. */
   readonly find: (bridgeId: string) => Bridge | undefined;
   /** A bridge's name, or null while it is not known. */
@@ -79,17 +83,19 @@ const nameOf = (bridgeId: string) => find(bridgeId)?.label ?? null;
 /** The directory, kept while the calling component is mounted, and read on
  *  mount unless the caller reads it itself (`read: "none"`). */
 export function useBridgeDirectory(opts?: { readonly read?: "shared" | "none" }): BridgeDirectory {
-  const settled = directory.use(opts);
-  return { bridges, state, settled, find, nameOf };
+  const mountRead = directory.use(opts);
+  const settled = () => mountRead() !== "reading";
+  return { bridges, state, mountRead, settled, error: directory.error, find, nameOf };
 }
 
-/** Read the list, sharing a read already out. */
-export function loadBridgeDirectory(): Promise<void> {
+/** Read the list, sharing a read already out. True if it landed. */
+export function loadBridgeDirectory(): Promise<boolean> {
   return directory.load();
 }
 
-/** Read the list again, say after a bridge may have been renamed. */
-export function refreshBridgeDirectory(): Promise<void> {
+/** Read the list again, say after a bridge may have been renamed. True if it
+ *  landed. */
+export function refreshBridgeDirectory(): Promise<boolean> {
   return directory.refresh();
 }
 

@@ -67,13 +67,14 @@ const UNDO_TIMEOUT_MS = 10_000;
 export const HISTORY_LIMIT = 200;
 
 /** The resolved proposals History lists, opened and named. The bridges are
- *  read alongside, and a failure to read them only costs their names. */
+ *  read alongside; without them the list does not load. */
 async function loadHistory(bridges: BridgeDirectory): Promise<LoadResult> {
   try {
-    const [proposals] = await Promise.all([
+    const [proposals, named] = await Promise.all([
       transport.proposals.list("resolved"),
       loadBridgeDirectory(),
     ]);
+    if (!named) throw bridges.error() ?? new Error("The bridges did not load.");
     return await projectProposals(proposals, bridges.bridges());
   } catch (err) {
     throw loadErrorOf(err);
@@ -588,14 +589,15 @@ export function ReviewingPanel(props: Props) {
 
   // `.latest` throws on an errored resource, and the queue below does not depend
   // on this list: failing to read it must not take the queue down with it.
-  const landedItems = () => (landed.error ? [] : (landed.latest ?? []));
+  // Only once this page has the bridges: a note is named by the one that filed it.
+  const landedItems = () => (landed.error || !pending?.named() ? [] : (landed.latest ?? []));
   /** The bridge that filed a landed note, by its name now. */
   const filedBy = (note: NoteMetadata) =>
     bridges.nameOf(note.origin?.pairing_id ?? "") ?? UNKNOWN_BRIDGE;
 
   const loadError = createMemo<LoadError | null>(() => {
     if (pending) {
-      const err = pendingProposals.error();
+      const err = pending.failure();
       return err === undefined ? null : loadErrorOf(err);
     }
     // Solid hands a thrown string back wrapped in an Error, as its message.

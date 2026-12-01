@@ -74,8 +74,8 @@ describe("createSharedQuery", () => {
     const read = vi.fn(async () => 1);
     const query = createSharedQuery(read);
     render(() => {
-      const settled = query.use({ read: "none" });
-      expect(settled()).toBe(true);
+      const mountRead = query.use({ read: "none" });
+      expect(mountRead()).toBe("landed");
       return null;
     });
     await settle();
@@ -150,6 +150,24 @@ describe("createSharedQuery", () => {
     void query.refresh();
     answers[2]?.resolve({ n: 2 });
     await vi.waitFor(() => expect(query.value()).toEqual({ n: 2 }));
+  });
+
+  it("tells each reader how its own mount read went, and each caller how its read went", async () => {
+    const { read, answers } = heldReads<number>();
+    const query = createSharedQuery(read);
+    const reads: Array<() => string> = [];
+    render(() => {
+      reads.push(query.use());
+      return null;
+    });
+    expect(reads[0]?.()).toBe("reading");
+    answers[0]?.reject(new Error("502"));
+    await vi.waitFor(() => expect(reads[0]?.()).toBe("failed"));
+    const again = query.refresh();
+    answers[1]?.resolve(1);
+    expect(await again).toBe(true);
+    // A landed read later does not rewrite how the mount read went.
+    expect(reads[0]?.()).toBe("failed");
   });
 
   it("watches only while something reads it", async () => {
