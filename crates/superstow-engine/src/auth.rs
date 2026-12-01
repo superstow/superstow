@@ -834,7 +834,8 @@ mod tests {
         )
         .await
         .expect("the owner's known device signs in");
-        // And the device keeps its cookie: nothing new to set.
+        // Nothing to set again: the cookie was recorded moments ago, and is
+        // renewed at most once a day.
         assert_eq!(
             e.remember_device(&acct.account_id, Some(&device))
                 .await
