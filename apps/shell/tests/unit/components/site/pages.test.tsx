@@ -79,7 +79,8 @@ describe("public pages", () => {
     const works = screen.getByTestId("works-with");
     expect(works).toHaveTextContent(/Chat apps\s*Claude Desktop\./);
     expect(works).toHaveTextContent(/Claude Code, Codex, Grok Build, OpenCode, and Cursor\./);
-    expect(works).toHaveTextContent(/one-click Claude Desktop extension is in progress/);
+    expect(works).toHaveTextContent(/one-click Claude Desktop extension is planned\./);
+    expect(works).not.toHaveTextContent(/in progress/);
     expect(within(works).getByRole("link", { name: "why not" })).toHaveAttribute(
       "href",
       "/security#web-browser",

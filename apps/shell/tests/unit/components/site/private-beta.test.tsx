@@ -233,6 +233,9 @@ describe("while the bridge is not on npm", () => {
     await renderSite("Landing");
     expect(screen.getAllByText(/claude mcp add superstow/).length).toBeGreaterThan(0);
     expect(screen.getByTestId("connect-agent-snippet")).toBeInTheDocument();
-    expect(screen.getByTestId("works-with")).toHaveTextContent(/One line in a terminal/);
+    const works = screen.getByTestId("works-with");
+    expect(works).toHaveTextContent(/One line in a terminal/);
+    expect(works).toHaveTextContent(/one-click Claude Desktop extension is planned\./);
+    expect(works).not.toHaveTextContent(/in progress/);
   });
 });
