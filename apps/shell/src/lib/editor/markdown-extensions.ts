@@ -6,6 +6,7 @@ import {
 } from "prosemirror-markdown";
 import { Fragment, Mark, type Node as PMNode } from "prosemirror-model";
 import { TableMap } from "prosemirror-tables";
+import { wikilinkEnd } from "./link-syntax";
 import { oneLine, schema } from "./schema";
 
 /// A formula or comment can span a soft break in a paragraph, and keeps it when
@@ -690,16 +691,8 @@ if (!md.__mvExtended) {
       return false;
     }
     const contentStart = inner + 2;
-    let end = -1;
-    for (let i = contentStart; i < src.length - 1; i++) {
-      const c = src.charCodeAt(i);
-      if (c === 0x0a) return false; // a wikilink doesn't span lines
-      if (c === 0x5d && src.charCodeAt(i + 1) === 0x5d) {
-        end = i;
-        break;
-      }
-    }
-    if (end === -1 || end === contentStart) return false;
+    const end = wikilinkEnd(src, contentStart, src.length);
+    if (end === -1) return false;
     if (!silent) {
       const token = state.push(embed ? "embed" : "wikilink", "", 0);
       token.content = src.slice(contentStart, end);

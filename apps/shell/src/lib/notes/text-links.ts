@@ -3,7 +3,7 @@ import { defaultMarkdownParser } from "prosemirror-markdown";
 // editor reads them, by the same rule.
 import "@/lib/editor/markdown-extensions";
 import { lineStarts } from "@/lib/editor/line-starts";
-import { linkEnd } from "@/lib/editor/link-syntax";
+import { wikilinkEnd } from "@/lib/editor/link-syntax";
 
 /**
  * Links in a note's text, as the editor reads them: a `wikilink` token from
@@ -153,7 +153,7 @@ function scan(
       i = close === -1 ? run : close + ticks.length;
     } else if (body.startsWith("[[", i) || body.startsWith("![[", i)) {
       const open = body.charCodeAt(i) === 0x21 ? i + 1 : i;
-      const end = linkEnd(body, open + 2, to);
+      const end = wikilinkEnd(body, open + 2, to);
       if (end === -1) {
         i = open + 1;
         continue;

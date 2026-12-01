@@ -70,6 +70,27 @@ describe("textLinks", () => {
     expect(links.every((l) => l.at !== null)).toBe(true);
   });
 
+  // The text scan pins a link only where it reads the same links as the
+  // tokenizer, so a pinned link is one both readers agree on.
+  it.each([
+    ["a bracket inside", "[[a]b]] [[a[b]]", ["a]b", "a[b"]],
+    ["brackets just inside", "[[[a]]] [[[[a]]", ["[a", "[[a"]],
+    [
+      "a pipe, a heading and a block",
+      "[[a|b]] [[a#h]] [[a#^blk]] [[#h]] [[^b]]",
+      ["a|b", "a#h", "a#^blk", "#h", "^b"],
+    ],
+    ["escapes", "\\[[a]] \\\\[[b]] [[c\\]] [[d]]]]", ["b", "c\\", "d"]],
+    ["a line break inside", "[[a\nb]] [[a\r\nb]]\n\n[[a\rb]]", []],
+    ["unclosed or empty", "[[a\n\n[[a]\n\n[[]] [[b]]", ["b"]],
+  ])("reads %s as the tokenizer does, and pins each link", (_label, body, expected) => {
+    const links = textLinks(body);
+    expect(links.map((l) => l.inner)).toEqual(expected);
+    for (const { inner, at } of links) {
+      expect(at && body.slice(at.start, at.end)).toBe(`[[${inner}]]`);
+    }
+  });
+
   it("finds nothing in a body with no links, cheaply", () => {
     expect(textLinks("just text\n\nmore")).toEqual([]);
     expect(textLinks("")).toEqual([]);
