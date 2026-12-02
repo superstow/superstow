@@ -105,6 +105,10 @@ describe("diffLines", () => {
       "one b\ntwo b\nthree b",
       [["a"], ["a"], ["b"], ["b"], null],
     ],
+    ["only spaces, beside a word", "a b", "a  b", [[" "], ["  "]]],
+    ["only spaces, with no word to share", "--- ", "---", [[" "], []]],
+    ["only spaces, on a blank line", "   \nz", "\nz", [["   "], []]],
+    ["only spaces, joining two words", "a b", "ab", [["a b"], ["ab"]]],
     ["lines that share no words", "Alpha beta.", "- Gamma delta.", [null, null]],
   ])("marks the changed words of paired lines: %s", (_name, before, after, expected) => {
     expect(marks(diffLines(before, after))).toEqual(expected);

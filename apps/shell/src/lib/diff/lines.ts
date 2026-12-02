@@ -65,10 +65,15 @@ function splitLines(text: string): ReadonlyArray<string> {
 }
 
 /** What changed between a removed line and the line that replaces it, or null
- *  when they share no word and the marks would cover both whole. */
+ *  when they share no word and the marks would cover both whole. A pair that
+ *  differs only in spaces is always marked, or the two would look the same. */
 function pairWords(removed: string, added: string): ReadonlyArray<InlineSegment> | null {
   const segments = diffInline(removed, added);
-  return segments.some((s) => s.kind === "equal" && /[\p{L}\p{N}]/u.test(s.text)) ? segments : null;
+  const bare = (text: string) => text.replace(/\s+/g, "");
+  return bare(removed) === bare(added) ||
+    segments.some((s) => s.kind === "equal" && /[\p{L}\p{N}]/u.test(s.text))
+    ? segments
+    : null;
 }
 
 /** A block replaced, line by line: a line the same in both at its place in the
