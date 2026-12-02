@@ -2,6 +2,8 @@ import type { JSX } from "solid-js";
 
 type Props = {
   readonly children: JSX.Element;
+  /** Receives the scrolling element. */
+  readonly ref?: (el: HTMLDivElement) => void;
   /** A click anywhere in the region, which runs to the bottom of the window. */
   readonly onClick?: (event: MouseEvent & { currentTarget: HTMLDivElement }) => void;
 };
@@ -17,6 +19,7 @@ export function DocumentScroll(props: Props) {
     // biome-ignore lint/a11y/useKeyWithClickEvents: the text itself is the keyboard path.
     // biome-ignore lint/a11y/noStaticElementInteractions: the region is not a control; it passes the click on.
     <div
+      ref={(el) => props.ref?.(el)}
       data-component="document-scroll"
       class="flex-1 min-h-0 overflow-y-auto px-2 sm:px-8 pt-2 pb-12"
       onClick={(event) => props.onClick?.(event)}
