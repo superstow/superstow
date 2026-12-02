@@ -161,6 +161,32 @@ describe.each(["superstow-dark", "superstow-light"])("%s clears WCAG AA", (theme
     }
   });
 
+  it("diff signs are legible on the canvas and on their rows, and so is the rows' text", () => {
+    const colour = (token: string, over: Rgb) => resolveColour(tokens[token] as string, over);
+    const atLeast = (token: string, on: string, bg: Rgb, minimum: number) => {
+      const ratio = contrast(colour(token, bg), bg);
+      expect(
+        Number(ratio.toFixed(2)),
+        `${theme}: ${token} on ${on} is ${ratio.toFixed(2)}:1, needs ${minimum}:1`,
+      ).toBeGreaterThanOrEqual(minimum);
+    };
+    for (const surface of SURFACES) {
+      const canvas = parseHex(tokens[surface] as string);
+      // The text of a row: added lines in the primary ink, removed in the secondary.
+      for (const [sign, ink] of [
+        ["--color-diff-add", "--t1"],
+        ["--color-diff-remove", "--t2"],
+      ] as const) {
+        const band = colour(`${sign}-soft`, canvas);
+        atLeast(sign, surface, canvas, 4.5);
+        atLeast(sign, `${sign}-soft over ${surface}`, band, 4.5);
+        atLeast(ink, `${sign}-soft over ${surface}`, band, 4.5);
+        atLeast(ink, `${sign}-strong over ${surface}`, colour(`${sign}-strong`, band), 4.5);
+        atLeast("--t3", `${sign}-soft over ${surface}`, band, 3);
+      }
+    }
+  });
+
   it("text on an accent fill is legible", () => {
     for (const token of ["--accent", "--accent-hi"]) {
       const bg = parseHex(tokens[token] as string);

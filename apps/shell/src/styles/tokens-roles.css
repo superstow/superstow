@@ -5,8 +5,8 @@
  * supplies the palette (--base, --skin, --raised, --t1 to --t4, --hair,
  * --accent, --accent-hi, --accent-ink, --on-accent, --glow, --warn) and the
  * roles whose values differ between themes: --hairline-1, --hairline-3, the
- * accent tints, --color-warning-soft, the shadows, the app frame, the ink
- * washes and color-scheme. The dark theme also writes into `:root`, as the
+ * accent tints, --color-warning-soft, the --color-diff-* tones, the shadows,
+ * the app frame, the ink washes and color-scheme. The dark theme also writes into `:root`, as the
  * fallback before any data-theme is set.
  *
  * The roles below read the same on every theme, so they are aliased once,
@@ -38,7 +38,8 @@
   --color-accent: var(--accent);
 
   /* ── Status ────────────────────────────────────────────────────
-     Achromatic except warning. A state that is not a warning is carried
+     Achromatic except warning (and the diff's own tones, which are not a
+     status). A state that is not a warning is carried
      by label and placement, not by colour. */
   --color-danger: var(--t1);
   --color-danger-soft: var(--hair);
