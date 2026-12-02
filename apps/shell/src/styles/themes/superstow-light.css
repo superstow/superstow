@@ -15,8 +15,9 @@
  * the ink at an opacity, so the greys agree with the text rather than
  * fighting it.
  *
- * The sand accent and the --warn red are the two chromatic tones; both are
- * darkened where they carry text so they stay legible on paper. Contrast is
+ * The sand accent, the --warn red and the diff's green and red are the
+ * chromatic tones; all are darkened where they carry text or a sign so they
+ * stay legible on paper. Contrast is
  * enforced by test (tests/unit/styles/theme-contrast), not by eye.
  */
 
@@ -64,6 +65,16 @@
 
   /* Status: the warning tint */
   --color-warning-soft: rgba(164, 73, 61, 0.12);
+
+  /* Diff: a muted green and red, darker than dark's so the signs stay legible
+     on paper. The plain tone colours the + and - signs, the soft one is a
+     row's band, the strong one marks the changed words. */
+  --color-diff-add: #3f6f48;
+  --color-diff-add-soft: rgba(63, 111, 72, 0.09);
+  --color-diff-add-strong: rgba(63, 111, 72, 0.24);
+  --color-diff-remove: #98483f;
+  --color-diff-remove-soft: rgba(152, 72, 63, 0.07);
+  --color-diff-remove-strong: rgba(152, 72, 63, 0.2);
 
   /* Elevation: shadows in the ink hue rather than neutral black, so a
      raised surface reads as lifted off THIS canvas. */
