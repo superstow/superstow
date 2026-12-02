@@ -29,9 +29,9 @@ async function heldLocks(): Promise<ReadonlySet<string | undefined>> {
   return new Set(locks?.held?.map((lock) => lock.name));
 }
 
-function deleteDraft(noteId: string, id: string): void {
+function deleteDraft(noteId: string, id: string): Promise<void> {
   // Best effort: one left behind is dropped when the note opens with its text.
-  transport.noteDrafts.delete(noteId, id).catch(() => undefined);
+  return transport.noteDrafts.delete(noteId, id).catch(() => undefined);
 }
 
 export type UnsavedText = Pick<NoteDraft, "body" | "baseSnapshotId" | "typedPrivate">;
@@ -69,7 +69,7 @@ export function createNoteDraftKeeper(
   function deleteTakenOver(ids: ReadonlyArray<string>) {
     for (const old of ids) {
       takenOver.delete(old);
-      deleteDraft(noteId, old);
+      void deleteDraft(noteId, old);
     }
   }
 
@@ -78,7 +78,7 @@ export function createNoteDraftKeeper(
       const held = new Promise<void>((resolve) => {
         releaseLock = resolve;
       });
-      navigator.locks?.request(lockName(id), { mode: "shared" }, () => held).catch(() => undefined);
+      navigator.locks?.request(lockName(id), () => held).catch(() => undefined);
     }
     if (releaseWarning) return;
     releaseWarning = holdLeaveWarning();
@@ -155,11 +155,15 @@ export function createNoteDraftKeeper(
     /** Nothing is unsaved: it was saved, or thrown away. */
     clear() {
       disarm();
-      if (written) deleteDraft(noteId, id);
+      if (written) {
+        const deleted = deleteDraft(noteId, id);
+        lastWrite = lastWrite.then(() => deleted);
+      }
       written = false;
       deleteTakenOver([...takenOver]);
     },
-    /** The editor is done with. What is written stays, for the note's next open. */
+    /** The editor is done with. What is written stays, for the note's next open, or
+     *  the page it is open in now: let go of once the store has it. */
     release() {
       flush();
       disarm();
@@ -182,21 +186,35 @@ export function createDraftOffers(noteId: string, noteBody: () => string) {
   const [drafts, setDrafts] = createSignal<ReadonlyArray<NoteDraft>>([]);
   /// Taken or discarded: never offered, even by a load still running.
   const answered = new Set<string>();
-  let closed = false;
+  const closing = new AbortController();
+  /// Drafts still held, each asked after once.
+  const awaited = new Set<string>();
+
+  /** Look again once whoever holds it lets go: closed, or its page gone. */
+  function awaitHolder(draftId: string) {
+    if (awaited.has(draftId)) return;
+    awaited.add(draftId);
+    navigator.locks
+      .request(lockName(draftId), { signal: closing.signal }, () => undefined)
+      .then(() => {
+        awaited.delete(draftId);
+        return load();
+      })
+      .catch(() => undefined);
+  }
 
   async function load() {
     const listed = await transport.noteDrafts.list(noteId);
-    if (listed.length === 0) return;
     const held = await heldLocks();
-    if (closed) return;
-    setDrafts(listed.filter((draft) => !answered.has(draft.id) && !held.has(lockName(draft.id))));
+    if (closing.signal.aborted) return;
+    const isHeld = (draft: NoteDraft) => held.has(lockName(draft.id));
+    setDrafts(listed.filter((draft) => !answered.has(draft.id) && !isHeld(draft)));
+    for (const draft of listed) if (isHeld(draft)) awaitHolder(draft.id);
   }
 
   // Storage that cannot be read offers nothing.
   onMount(() => void load().catch(() => undefined));
-  onCleanup(() => {
-    closed = true;
-  });
+  onCleanup(() => closing.abort());
 
   /** Stop offering it. */
   function take(draftId: string) {
@@ -206,7 +224,7 @@ export function createDraftOffers(noteId: string, noteBody: () => string) {
 
   function discard(draftId: string) {
     take(draftId);
-    deleteDraft(noteId, draftId);
+    void deleteDraft(noteId, draftId);
   }
 
   const saved = createMemo(() => drafts().find((draft) => draft.body === noteBody()));

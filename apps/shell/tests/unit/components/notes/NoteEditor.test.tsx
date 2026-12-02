@@ -1341,15 +1341,25 @@ describe("NoteEditor", () => {
       expect(await keptHere()).toEqual([]);
     });
 
-    it("is not offered by a page while another still has it open", async () => {
+    it("is not offered while an editor still holds it, and is once that lets go", async () => {
       patchSpy.mockImplementation(never);
-      render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
+      const holder = render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
       typeInEditor(" here");
       await vi.advanceTimersByTimeAsync(1500);
       const opened = render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
       await settle();
       expect(await keptHere()).toHaveLength(1);
       expect(opened.queryAllByTestId("editor-draft")).toEqual([]);
+
+      // Closed with its save hanging, over a lock, it is let go only as that is
+      // given up on.
+      holder.unmount();
+      forgetUnsavedEdits();
+      await settle();
+      expect(opened.queryAllByTestId("editor-draft")).toEqual([]);
+      await vi.advanceTimersByTimeAsync(SAVE_STALL_MS);
+      await settle();
+      expect(opened.getByTestId("editor-draft")).toBeInTheDocument();
     });
 
     it("meets the conflict card when a retried save has landed here since", async () => {

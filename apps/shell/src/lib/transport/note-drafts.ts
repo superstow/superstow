@@ -138,6 +138,8 @@ export function createNoteDraftsGateway({
     async list(noteId) {
       const contentKey = getKey();
       if (!contentKey) return [];
+      // What was asked for before this is part of the answer.
+      await queue;
       const keys = await store().keys(notePrefix(noteId));
       const drafts = await Promise.all(keys.map((key) => open(noteId, key, contentKey)));
       return drafts.filter((draft) => draft !== null).sort((a, b) => b.updatedAt - a.updatedAt);
