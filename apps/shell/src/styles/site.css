@@ -81,9 +81,9 @@
 
    Wide screens: the flow is the left column and the stage stays in view on
    the right. Narrower: no stage; every block in the flow is at least a screen
-   tall, sticks under the header, and the next one slides up over it. A swipe
-   always moves the page, by as much as the finger moved: no snapping, and no
-   preview's note scrolls on its own. */
+   tall, sticks under the header, and the next one slides up over it. A touch
+   swipe moves the page, by as much as the finger moved: no snapping, and on a
+   touch screen no preview's note scrolls on its own. */
 .landing-story__stage {
   display: none;
 }
@@ -138,20 +138,30 @@
   .story-screen + .story-screen {
     box-shadow: 0 -28px 56px var(--drawer-shadow);
   }
-  /* A preview is exactly a screen: the app fills it. On a short screen it is
-     taller, so the demo's buttons are never cut off, and sticks by its bottom
-     edge instead, so the page scrolls to all of it first. */
+  /* A preview is a screen: the app fills it. It is never shorter than its
+     header, the demo's bars and the proposal's buttons need, so none of the
+     buttons is cut off in the layout it starts with. */
   .story-preview {
-    --preview-min: 38.5rem;
-    top: min(3.5rem, calc(100svh - var(--preview-min)));
-    height: max(calc(100svh - 3.5rem), var(--preview-min));
+    height: max(calc(100svh - 3.5rem), 38.5rem);
     min-height: 0;
     padding: 0.625rem;
   }
-  /* A swipe that starts on the note would scroll the note, not the page.
-     Hidden rather than clip: focus can still bring a button into view. */
+}
+/* On a touch screen a swipe that starts on the note would scroll the note,
+   not the page, so there the note does not scroll. Hidden rather than clip:
+   focus can still bring a button into view. */
+@media (max-width: 1023px) and (pointer: coarse) {
   .story-preview [data-component="document-scroll"] {
     overflow-y: hidden;
+  }
+}
+/* On a screen too short for a preview (its 38.5rem and the header's 3.5rem),
+   the preview scrolls with the page: stuck, its end would stay covered by
+   the next screen. */
+@media (max-width: 1023px) and (max-height: 671px) {
+  .story-preview {
+    position: relative;
+    top: auto;
   }
 }
 @media (min-width: 640px) and (max-width: 1023px) {
