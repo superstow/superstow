@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { adForProposalMeta } from "@/lib/crypto/bridge";
 import {
   adForLocalPrefs,
+  adForNoteDraft,
   adForNoteMeta,
   adForOpUnderProposal,
   adForProposal,
@@ -142,14 +143,15 @@ describe("envelope AD constructors", () => {
 
   // The same bytes the Rust layout tests pin (`note_meta_ad_layout`,
   // `op_under_proposal_ad_layout`, `proposal_meta_ad_layout`, and
-  // `vault_doc_ad_layout` below); the working copy and local prefs never leave
-  // the browser. Nothing else would notice if one side drifted.
+  // `vault_doc_ad_layout` below); the working copy, note draft and local prefs
+  // never leave the browser. Nothing else would notice if one side drifted.
   it.each([
     ["adForNoteMeta", "note_0011", adForNoteMeta, "6e6f74655f303031310a"],
     ["adForOpUnderProposal", "prop-001", adForOpUnderProposal, "70726f702d30303102"],
     ["adForWorkingCopy", "prop-001", adForWorkingCopy, "70726f702d30303107"],
     ["adForWorkingCopy", "prop_\u00e9", adForWorkingCopy, "70726f705fc3a907"],
     ["adForProposalMeta", "prop-001", adForProposalMeta, "70726f702d3030310d"],
+    ["adForNoteDraft", "note_\u00e9", adForNoteDraft, "6e6f74655fc3a911"],
     ["adForLocalPrefs", "explorer", adForLocalPrefs, "6578706c6f7265720e"],
   ])("%s(%j) is the UTF-8 id and its one tag byte", (_name, id, build, expected) => {
     expect(hex(build(id))).toBe(expected);

@@ -175,6 +175,7 @@ export const TAG_PROPOSAL_META = 0x0d; // a proposal's sealed metadata; `crypto/
 export const TAG_LOCAL_PREFS = 0x0e;
 // TAG_SNAPSHOT      = 0x0f;  a note snapshot; built in Rust, `adForSnapshot`
 // TAG_PROPOSAL      = 0x10;  a proposal body; built in Rust, `adForProposal`
+export const TAG_NOTE_DRAFT = 0x11;
 
 /** UTF-8(value) followed by one tag byte: the layout of every single-field AD. */
 export function taggedAd(value: string, tag: number): Uint8Array {
@@ -289,4 +290,16 @@ export function adForKeyWrap(accountId: string): Uint8Array {
  */
 export function adForWorkingCopy(proposalId: string): Uint8Array {
   return taggedAd(proposalId, TAG_WORKING_COPY);
+}
+
+/**
+ * AD for a note's unsaved text kept in this browser's own storage. Binds it to
+ * its note, under a tag of its own, so it never opens as another note's, as a
+ * review working copy or as the note itself, nor any of those as it.
+ *
+ * Encoding: UTF-8(note_id) ‖ 0x11. This blob never reaches the server, so there
+ * is no Rust mirror; Rust only reserves the tag.
+ */
+export function adForNoteDraft(noteId: string): Uint8Array {
+  return taggedAd(noteId, TAG_NOTE_DRAFT);
 }

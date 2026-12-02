@@ -41,6 +41,10 @@ const TAG_PROPOSAL_META: u8 = 0x0D;
 const TAG_LOCAL_PREFS: u8 = 0x0E;
 const TAG_SNAPSHOT: u8 = 0x0F;
 const TAG_PROPOSAL: u8 = 0x10;
+/// A note's unsaved text sealed in the browser's own storage, in `envelope.ts`.
+/// Like 0x0E it never reaches Rust; reserved here so it is not reused.
+#[cfg_attr(not(test), allow(dead_code))]
+const TAG_NOTE_DRAFT: u8 = 0x11;
 
 /// Append `u16_be(len) || bytes`. An id longer than 0xFFFF bytes saturates its
 /// length, which is unreachable rather than ambiguous: the AD is then longer
@@ -234,6 +238,7 @@ mod tests {
             TAG_LOCAL_PREFS,
             TAG_SNAPSHOT,
             TAG_PROPOSAL,
+            TAG_NOTE_DRAFT,
         ];
         let mut seen = tags.to_vec();
         seen.sort_unstable();
