@@ -549,6 +549,9 @@ export function createFakeTransport(): Transport {
         requireUnlocked();
         if (!store.notes.has(noteId)) notFound("note not found");
       },
+      isPrivateHere: (noteId) =>
+        resolveAccess(store.notes.get(noteId)?.path ?? null, rulesFrom(storedRules())) ===
+        "private",
       async readBody(noteId) {
         requireUnlocked();
         return snapshotWire(liveNote(noteId));
@@ -677,6 +680,7 @@ export function createFakeTransport(): Transport {
       getKey: () => (store.unlocked ? LOCAL_PREFS_KEY : null),
       headKey: () => undefined,
       sawHead: () => undefined,
+      syncRecord: async () => undefined,
       // Looked up per call: a seed makes the store anew.
       backend: {
         get: (key) => store.noteDrafts.get(key),

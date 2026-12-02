@@ -8,12 +8,14 @@ import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoteEditor } from "@/components/notes/NoteEditor";
+import { NetworkError } from "@/lib/api/client";
 import { adForNoteMeta, adForSnapshot, encryptEnvelope, sharedKeyFor } from "@/lib/crypto";
 import { encodeMeta } from "@/lib/notes/sealed-meta";
 import { forgetUnsavedEdits } from "@/lib/notes/unsaved-edits";
 import { transport } from "@/lib/transport";
 import { createMemoryKv } from "@/lib/transport/idb-kv";
 import type { DecryptedSnapshot, Transport } from "@/lib/transport/types";
+import { installLockQueue } from "../../../support/web-locks";
 import { type FakeServer, installFakeServer } from "../../lib/transport/fake-server";
 import {
   contentKey,
@@ -68,6 +70,9 @@ describe("Keep mine on the web", () => {
     vi.spyOn(transport.notes, "readBody").mockImplementation((id, opts) =>
       mine.notes.readBody(id, opts),
     );
+    vi.spyOn(transport.notes, "isPrivateHere").mockImplementation((id) =>
+      mine.notes.isPrivateHere(id),
+    );
   });
 
   afterEach(() => {
@@ -96,6 +101,7 @@ describe("Keep mine on the web", () => {
       id: "gone",
       body: "Hello mine",
       baseSnapshotId: typedOn.snapshotId,
+      typedPrivate: mine.notes.isPrivateHere(noteId),
       updatedAt: Date.now(),
     });
     mine.lock();
@@ -416,5 +422,221 @@ describe("Keep mine on a note re-sealed under the shared key since it was opened
     await keepMineAndWait();
 
     expect(sharedSeals()).toEqual([]);
+  });
+});
+
+/**
+ * Text put back is saved by a page that did not see it typed, so what was true of
+ * the note as it was typed has to come with it. The server and a connected bridge
+ * can show the note as shared again: none of that text may then go under the
+ * shared key, whatever head its editor was open on.
+ */
+describe("text typed while its note was private, put back on a note shown as shared", () => {
+  const records = [new Map<string, string>(), new Map<string, string>()];
+  let drafts = createMemoryKv();
+  let server: FakeServer;
+  let mine: Transport;
+  let noteId: string;
+
+  const page = (device = 0) =>
+    webTab({
+      deviceBackend: createMemoryKv(records[device] as Map<string, string>),
+      draftBackend: drafts,
+    });
+
+  beforeEach(async () => {
+    for (const r of records) r.clear();
+    drafts = createMemoryKv();
+    server = installFakeServer(KDF);
+    mine = await page();
+    online();
+    vi.spyOn(transport.notes, "readBody").mockImplementation((id, opts) =>
+      mine.notes.readBody(id, opts),
+    );
+    vi.spyOn(transport.notes, "isPrivateHere").mockImplementation((id) =>
+      mine.notes.isPrivateHere(id),
+    );
+    vi.spyOn(transport.noteDrafts, "save").mockImplementation((d) => mine.noteDrafts.save(d));
+    vi.spyOn(transport.noteDrafts, "list").mockImplementation((id) => mine.noteDrafts.list(id));
+    vi.spyOn(transport.noteDrafts, "delete").mockImplementation((id, d) =>
+      mine.noteDrafts.delete(id, d),
+    );
+    await mine.folders.settings.set("work", "shared");
+    noteId = (await mine.notes.createNote({ body: "Hello", path: "work/a" })).note_id;
+    await mine.notes.list();
+  });
+
+  afterEach(() => {
+    mine.lock();
+    vi.restoreAllMocks();
+    forgetUnsavedEdits();
+  });
+
+  function online() {
+    vi.spyOn(transport.notes, "patchBody").mockImplementation((id, input) =>
+      mine.notes.patchBody(id, input),
+    );
+  }
+
+  function offline() {
+    vi.spyOn(transport.notes, "patchBody").mockRejectedValue(
+      new NetworkError("/notes", new TypeError("Failed to fetch")),
+    );
+  }
+
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  async function open() {
+    const opened = await mine.notes.readBody(noteId, { fresh: true, opened: true });
+    return render(() => <NoteEditor initialSnapshot={opened} onConflictReload={vi.fn()} />);
+  }
+
+  async function reload() {
+    document.body.replaceChildren();
+    forgetUnsavedEdits();
+    installLockQueue();
+    mine = await page();
+    await mine.notes.list();
+  }
+
+  /** The note's own head, by id, under the shared key, in a folder that is shared. */
+  async function showAsShared() {
+    const key = sharedKeyFor(await contentKey(server), 1);
+    const row = server.notes.get(noteId);
+    if (!row) throw new Error("no row");
+    const { snapshot_id, op_count } = row.snapshot;
+    row.meta = encryptEnvelope(
+      encodeMeta({ path: "work/a", frontmatter: {}, structure: null }),
+      key,
+      adForNoteMeta(noteId),
+    );
+    row.seal_key = 1;
+    row.access = "shared";
+    row.snapshot = {
+      snapshot_id,
+      payload: encryptEnvelope(
+        new TextEncoder().encode("forged"),
+        key,
+        adForSnapshot(noteId, snapshot_id),
+      ),
+      op_count,
+      seal_key: 1,
+    };
+    await mine.notes.list();
+    server.calls.length = 0;
+  }
+
+  const sharedSeals = () =>
+    server.calls
+      .filter((c) => c.method === "PATCH")
+      .map((c) => (c.body?.snapshot as { seal_key?: number } | undefined)?.seal_key ?? 0)
+      .filter((k) => k > 0);
+
+  async function putBack(button: string) {
+    fireEvent.click(await screen.findByRole("button", { name: button }));
+    expect(await screen.findByTestId("editor-refused", undefined, SAVE_WAIT)).toHaveTextContent(
+      /typed while the note was private/,
+    );
+    expect(editorText()).toContain("SECRET");
+    expect(sharedSeals()).toEqual([]);
+  }
+
+  // Each on a page that still has the shared head open.
+  const madePrivate = [
+    {
+      where: "in this tab",
+      move: async () => {
+        await mine.notes.updateMetadata(noteId, { path: "own/a" });
+        offline();
+      },
+    },
+    {
+      where: "in another tab, which this one has not heard",
+      move: async () => {
+        const other = await page();
+        await other.notes.updateMetadata(noteId, { path: "own/a" });
+        other.lock();
+        offline();
+      },
+    },
+    {
+      where: "on another device, and Keep mine chosen over it",
+      move: async () => {
+        const other = await page(1);
+        await other.notes.list();
+        await other.notes.updateMetadata(noteId, { path: "own/a" });
+        other.lock();
+        await mine.notes.list();
+        typeInEditor(" mine");
+        await screen.findByText(/still here, unsaved/i, undefined, SAVE_WAIT);
+        offline();
+        fireEvent.click(screen.getByRole("button", { name: /keep mine/i }));
+        await pause(50);
+      },
+    },
+  ];
+
+  it.each(madePrivate)("made private $where: restored, typed on and restored again", async ({
+    move,
+  }) => {
+    await open();
+    await move();
+    typeInEditor(" SECRET");
+    // Long enough for its save to fail here too: no page is left to send one.
+    await pause(1800);
+
+    await reload();
+    await showAsShared();
+    online();
+    await open();
+    await putBack("Restore");
+
+    typeInEditor(" more");
+    await pause(700);
+    await reload();
+    await open();
+    await putBack("Restore");
+    expect(editorText()).toContain("more");
+  });
+
+  it.each(madePrivate)("made private $where: kept by the closed editor", async ({ move }) => {
+    const editor = await open();
+    await move();
+    typeInEditor(" SECRET");
+    await pause(700);
+    editor.unmount();
+    await pause(100);
+
+    await showAsShared();
+    online();
+    await open();
+    await putBack("Put it back");
+  });
+
+  it("queued in a closed editor behind a save that lands late", async () => {
+    await mine.notes.updateMetadata(noteId, { path: "own/a" });
+    await mine.notes.list();
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    vi.spyOn(transport.notes, "patchBody").mockImplementationOnce(async (id, input) => {
+      const landed = await mine.notes.patchBody(id, input);
+      await answered;
+      return landed;
+    });
+    const editor = await open();
+    typeInEditor(" first");
+    await pause(1800);
+    typeInEditor(" SECRET");
+    await pause(50);
+    editor.unmount();
+    await showAsShared();
+    await open();
+
+    answer();
+    await pause(200);
+    expect(sharedSeals()).toEqual([]);
+    await putBack("Put it back");
   });
 });

@@ -33,18 +33,26 @@ function deleteDraft(noteId: string, id: string): void {
   transport.noteDrafts.delete(noteId, id).catch(() => undefined);
 }
 
-export type UnsavedText = Pick<NoteDraft, "body" | "baseSnapshotId">;
+export type UnsavedText = Pick<NoteDraft, "body" | "baseSnapshotId" | "typedPrivate">;
 
 export type NoteDraftKeeper = ReturnType<typeof createNoteDraftKeeper>;
 
-/** Keeps the text `unsaved` gives, while there is any. */
-export function createNoteDraftKeeper(noteId: string, unsaved: () => UnsavedText | null) {
+/**
+ * Keeps the text `unsaved` gives, while there is any. `turnedPrivate` looks at the
+ * note again: true when that text has only now to be recorded as typed in private.
+ */
+export function createNoteDraftKeeper(
+  noteId: string,
+  unsaved: () => UnsavedText | null,
+  turnedPrivate: () => boolean,
+) {
   const id = crypto.randomUUID();
   let timer: ReturnType<typeof setTimeout> | null = null;
   /// Changed since the last copy, and when that began.
   let changedAt: number | null = null;
   let cost = 0;
   let written = false;
+  let lastWrite: Promise<void> = Promise.resolve();
   /// Older copies this editor has taken over: deleted once its own is on the device.
   const takenOver = new Set<string>();
   let releaseWarning: (() => void) | null = null;
@@ -94,7 +102,7 @@ export function createNoteDraftKeeper(noteId: string, unsaved: () => UnsavedText
   /** Write what is unsaved now, if it has changed. Sealed before this returns. */
   function flush() {
     clearTimer();
-    if (changedAt === null) return;
+    if (!turnedPrivate() && changedAt === null) return;
     const started = performance.now();
     const text = unsaved();
     if (!text) return;
@@ -103,13 +111,24 @@ export function createNoteDraftKeeper(noteId: string, unsaved: () => UnsavedText
     const replaced = [...takenOver];
     const kept = transport.noteDrafts.save({ noteId, id, ...text, updatedAt: Date.now() });
     cost = performance.now() - started;
-    kept.then(
-      () => deleteTakenOver(replaced),
+    lastWrite = kept.then(
+      () => {
+        deleteTakenOver(replaced);
+        // Writing it read what other tabs did: the note may be private since before
+        // this was typed.
+        flushIfPrivate();
+      },
       () => {
         // Tried again with a later change, or as the page is left.
         changedAt ??= performance.now();
       },
     );
+  }
+
+  function flushIfPrivate() {
+    if (!turnedPrivate()) return;
+    changedAt ??= performance.now();
+    flush();
   }
 
   return {
@@ -140,7 +159,13 @@ export function createNoteDraftKeeper(noteId: string, unsaved: () => UnsavedText
     release() {
       flush();
       disarm();
-      releaseLock?.();
+      void (async () => {
+        for (let last: unknown = null; last !== lastWrite; ) {
+          last = lastWrite;
+          await lastWrite;
+        }
+        releaseLock?.();
+      })();
     },
   };
 }
@@ -159,17 +184,8 @@ export function createDraftOffers(noteId: string, noteBody: () => string) {
     const listed = await transport.noteDrafts.list(noteId);
     if (listed.length === 0) return;
     const held = await heldLocks();
-    const seen = new Set<string>();
-    const left = listed.filter((draft) => {
-      if (answered.has(draft.id) || held.has(lockName(draft.id))) return false;
-      if (!seen.has(draft.body)) {
-        seen.add(draft.body);
-        return true;
-      }
-      deleteDraft(noteId, draft.id);
-      return false;
-    });
-    if (!closed) setDrafts(left);
+    if (closed) return;
+    setDrafts(listed.filter((draft) => !answered.has(draft.id) && !held.has(lockName(draft.id))));
   }
 
   // Storage that cannot be read offers nothing.

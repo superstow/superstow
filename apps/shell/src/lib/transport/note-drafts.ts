@@ -6,10 +6,11 @@
  * One record per editor, not per note: two tabs, or a page that left text behind
  * and the page opened after it, each keep their own.
  *
- * A record also holds, sealed with the text, the key this page saw its base head
- * under. `patchBody` refuses text typed on a head read under the content key for a
- * note shared since (`PatchBodyInput.typedOn`), and after a reload it knows that
- * only from here: without it, a server could serve the same head again under a
+ * A record also holds, sealed with the text, what `patchBody` refuses to share by:
+ * the key this page saw its base head under, and whether any of the text was typed
+ * while the note was private, which the head does not say (the note can move, or a
+ * later head land, under an editor that keeps the text). After a reload they are
+ * known only from here: without them, a server could serve the note again under a
  * shared key and private typing put back would be sealed to agents.
  */
 
@@ -20,7 +21,7 @@ import type { NoteDraft, NoteDraftsGateway } from "./types";
 
 const textDecoder = new TextDecoder();
 
-type SealedFields = Pick<NoteDraft, "body" | "baseSnapshotId" | "updatedAt"> & {
+type SealedFields = Pick<NoteDraft, "body" | "baseSnapshotId" | "typedPrivate" | "updatedAt"> & {
   /** The lowest key the base head was seen under; 0 is the content key. */
   readonly baseKey: number;
 };
@@ -32,6 +33,8 @@ export interface NoteDraftsConfig {
   headKey(snapshotId: string): number | undefined;
   /** A head this device saw under `key`, before a reload. */
   sawHead(snapshotId: string, key: number): void;
+  /** Reads what this device's other tabs know into this page. Never rejects. */
+  syncRecord(): Promise<void>;
   /** Storage substrate, resolved per call (see `drafts.ts`). */
   backend?: DraftBackend;
 }
@@ -40,13 +43,15 @@ const notePrefix = (noteId: string) => `note-draft:${noteId}:`;
 const recordKey = (noteId: string, id: string) => `${notePrefix(noteId)}${id}`;
 
 function parseFields(plain: Uint8Array): SealedFields | null {
-  const { body, baseSnapshotId, updatedAt, baseKey } = JSON.parse(
+  const { body, baseSnapshotId, typedPrivate, updatedAt, baseKey } = JSON.parse(
     textDecoder.decode(plain),
   ) as Partial<SealedFields>;
   if (typeof body !== "string" || typeof baseSnapshotId !== "string") return null;
   return {
     body,
     baseSnapshotId,
+    // Private unless it says otherwise.
+    typedPrivate: typedPrivate !== false,
     updatedAt: typeof updatedAt === "number" ? updatedAt : 0,
     baseKey: typeof baseKey === "number" ? baseKey : 0,
   };
@@ -56,6 +61,7 @@ export function createNoteDraftsGateway({
   getKey,
   headKey,
   sawHead,
+  syncRecord,
   backend,
 }: NoteDraftsConfig): NoteDraftsGateway & {
   /** Delete every draft of notes deleted for good. Best effort, and needs no key. */
@@ -112,22 +118,21 @@ export function createNoteDraftsGateway({
       return null;
     }
     sawHead(fields.baseSnapshotId, fields.baseKey);
-    const { body, baseSnapshotId, updatedAt } = fields;
-    return { noteId, id: key.slice(notePrefix(noteId).length), body, baseSnapshotId, updatedAt };
+    const { baseKey, ...rest } = fields;
+    return { noteId, id: key.slice(notePrefix(noteId).length), ...rest };
   }
 
   return {
-    async save({ noteId, id, body, baseSnapshotId, updatedAt }): Promise<void> {
+    async save({ noteId, id, ...draft }): Promise<void> {
       const key = getKey();
       if (!key) throw new TransportLockedError();
       const fields: SealedFields = {
-        body,
-        baseSnapshotId,
-        updatedAt,
-        baseKey: headKey(baseSnapshotId) ?? 0,
+        ...draft,
+        baseKey: headKey(draft.baseSnapshotId) ?? 0,
       };
       const envelope = encryptEnvelope(JSON.stringify(fields), key, adForNoteDraft(noteId));
       await write(recordKey(noteId, id), envelope);
+      await syncRecord();
     },
 
     async list(noteId) {

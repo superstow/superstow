@@ -258,6 +258,8 @@ export function createNotesGateway({
 
     readBody,
 
+    isPrivateHere: vault.gate.isPrivate,
+
     async createNote(input: CreateNoteInput): Promise<NoteMetadata> {
       // One request: the note, its sealed path and the level the rules give it
       // land together, so it is never briefly unfiled or briefly mis-shared. The

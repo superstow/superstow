@@ -125,6 +125,9 @@ export interface PatchBodyInput {
    *  unsaved edit put back. Text typed on a head read under the content key is
    *  not sealed under a shared key. */
   readonly typedOn?: string;
+  /** Some of that text was typed while this device had the note as private. It is
+   *  not sealed under a shared key either, whichever head it was typed on. */
+  readonly typedPrivate?: boolean;
   /** The key an earlier version's text was sealed under, when the text is that
    *  version put back. Text only ever sealed under the content key is not
    *  sealed under a shared key either. */
@@ -251,6 +254,9 @@ export interface NotesGateway {
    */
   readBodies(noteIds: ReadonlyArray<string>): Promise<NoteTexts>;
   createNote(input: CreateNoteInput): Promise<NoteMetadata>;
+  /** Whether the note is private as far as this device knows now, which is what
+   *  text typed into it now is. At once, for each keystroke. */
+  isPrivateHere(noteId: string): boolean;
   /** Write `body` as the new head. Refuses, as a conflict, a base that is no
    *  longer the head. */
   patchBody(noteId: string, input: PatchBodyInput): Promise<DecryptedSnapshot>;
@@ -413,6 +419,8 @@ export interface NoteDraft {
   readonly body: string;
   /** The snapshot it was typed over. */
   readonly baseSnapshotId: string;
+  /** Some of it was typed while the note was private (`isPrivateHere`). */
+  readonly typedPrivate: boolean;
   /** Epoch ms when it was kept. */
   readonly updatedAt: number;
 }
@@ -426,7 +434,9 @@ export interface NoteDraft {
  */
 export interface NoteDraftsGateway {
   /** Keep a draft. Sealed at once, before anything is awaited, so one asked for
-   *  just before a lock is still kept. Throws `TransportLockedError` when locked. */
+   *  just before a lock is still kept. Throws `TransportLockedError` when locked.
+   *  Then reads the device record, so when this resolves `isPrivateHere` also knows
+   *  what another tab did with the note. */
   save(draft: NoteDraft): Promise<void>;
   /** The note's drafts, newest first. Empty when locked, which leaves them. */
   list(noteId: string): Promise<ReadonlyArray<NoteDraft>>;

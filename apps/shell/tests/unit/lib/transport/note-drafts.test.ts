@@ -37,6 +37,7 @@ describe("unsaved note text on this device", () => {
     id: "editor-1",
     body: TEXT,
     baseSnapshotId: "snap-1",
+    typedPrivate: false,
     updatedAt: 1,
     ...over,
   });

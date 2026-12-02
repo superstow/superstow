@@ -303,12 +303,10 @@ export function createNoteBodies({ api, vault, session, state }: NoteBodiesConte
     }
     // Typed where this page saw the note private: opening it since, on a head a
     // server and a bridge can make, does not hand that text to agents.
-    if (
-      input.typedOn !== undefined &&
-      under.ok &&
-      under.key > 0 &&
-      (headKeys.get(input.typedOn) ?? 0) === 0
-    ) {
+    const typedPrivate =
+      input.typedPrivate === true ||
+      (input.typedOn !== undefined && (headKeys.get(input.typedOn) ?? 0) === 0);
+    if (typedPrivate && under.ok && under.key > 0) {
       throw personRefusal(TYPED_PRIVATE_MESSAGE);
     }
     // Nor does putting back a version only ever sealed under the content key.

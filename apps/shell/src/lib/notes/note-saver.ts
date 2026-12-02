@@ -88,6 +88,10 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
   /// The head the unsaved text was typed over, while any is unsaved. Keep mine
   /// moves the save's base but not this: the text is not theirs until it lands.
   let typedOver: string | null = null;
+  /// Some of the unsaved text was typed while this device had the note as private.
+  /// No head says that: the note can move under an editor that keeps the text. Only
+  /// ever set until the text lands, and kept with it wherever it is kept.
+  let typedPrivate = false;
   /// One body save on the wire at a time: a second one would carry the same
   /// base and be refused as a conflict with this editor's own save. A save
   /// asked for meanwhile waits here and goes out when the first returns.
@@ -121,15 +125,30 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
   /// Why the last save was refused, when the refusal says what to do about it.
   const [refusal, setRefusal] = createSignal<string | null>(null);
 
-  const draft = createNoteDraftKeeper(props.initialSnapshot.noteId, () =>
-    typedOver !== null && lastDoc !== null
-      ? { body: spliceMarkdown(lastDoc, sourceMap).markdown, baseSnapshotId: typedOver }
-      : null,
+  /// Look at the note's privacy for the unsaved text. True when that just set it.
+  function turnedPrivate(): boolean {
+    if (typedOver === null || typedPrivate) return false;
+    typedPrivate = transport.notes.isPrivateHere(props.initialSnapshot.noteId);
+    return typedPrivate;
+  }
+
+  const draft = createNoteDraftKeeper(
+    props.initialSnapshot.noteId,
+    () =>
+      typedOver !== null && lastDoc !== null
+        ? {
+            body: spliceMarkdown(lastDoc, sourceMap).markdown,
+            baseSnapshotId: typedOver,
+            typedPrivate,
+          }
+        : null,
+    turnedPrivate,
   );
 
   /// Nothing is unsaved: it was saved, or thrown away.
   function nothingUnsaved() {
     typedOver = null;
+    typedPrivate = false;
     lostSave = null;
     draft.clear();
   }
@@ -207,6 +226,10 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
           previousSnapshotId: baseSnapshotId,
           opCount: currentOpCount + 1,
           ...(typedOn !== undefined ? { typedOn } : {}),
+          // Not from the editor the person is typing in, which the gate answers for:
+          // text put back, and what a closed editor still sends, can outlast the
+          // note's being opened again, which ends the gate's private mark.
+          ...(typedOn !== undefined || unmounted ? { typedPrivate } : {}),
         }),
       );
     } catch (err) {
@@ -230,6 +253,8 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
           return saveOnce();
         }
       }
+      // The save read what other tabs did before it was sent.
+      if (turnedPrivate()) draft.changed();
       if (unmounted) {
         // No editor is left to show this failure. Keep the newest text so
         // reopening the note can offer it back.
@@ -237,6 +262,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
           markdown: spliceMarkdown(lastDoc ?? doc, sourceMap).markdown,
           // Text put back keeps the head it was typed on.
           baseSnapshotId: typedOn ?? baseSnapshotId,
+          typedPrivate,
           draftId: draft.id,
         });
         return false;
@@ -440,6 +466,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     pendingDoc = doc;
     lastDoc = doc;
     typedOver ??= currentSnapshotId;
+    turnedPrivate();
     draft.changed();
     setState("dirty");
     scheduleSave();
@@ -478,6 +505,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     replaceDoc(edit.markdown);
     typedOn = edit.baseSnapshotId;
     typedOver = edit.baseSnapshotId;
+    typedPrivate ||= edit.typedPrivate !== false;
     if (edit.draftId !== undefined) draft.takeOver(edit.draftId);
   }
 
@@ -489,6 +517,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     replaceDoc(left.body);
     typedOn = left.baseSnapshotId;
     typedOver = left.baseSnapshotId;
+    typedPrivate ||= left.typedPrivate;
     moveBase({ snapshotId: left.baseSnapshotId, opCount: currentOpCount });
     draft.flush();
     void flushSave();
