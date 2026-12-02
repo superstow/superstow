@@ -94,8 +94,10 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
   /// No head says that: the note can move under an editor that keeps the text. Only
   /// ever set until the text lands, and kept with it wherever it is kept.
   let typedPrivate = false;
-  /// The person typed, or chose to save, since a save last went out. Not set by what
-  /// this app does on its own: a retry once back online, a lock, a link rewritten.
+  /// The person typed, or chose to save, and that is what the next save answers. Used
+  /// up by the save that goes out, by one that fails, by having nothing to send, and
+  /// by a version from elsewhere over it: after those they have to act again. Not set
+  /// by what this app does on its own: a lock, a link rewritten, a retry.
   let attended = false;
   /// One body save on the wire at a time: a second one would carry the same
   /// base and be refused as a conflict with this editor's own save. A save
@@ -154,6 +156,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
   function nothingUnsaved() {
     typedOver = null;
     typedPrivate = false;
+    attended = false;
     lostSave = null;
     draft.clear();
   }
@@ -180,14 +183,15 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
       return inFlight;
     }
     inFlight = (async () => {
+      let ok = false;
       try {
-        let ok = true;
         do {
           saveAgain = false;
           ok = await saveOnce();
         } while (ok && saveAgain && pendingDoc);
       } finally {
         inFlight = null;
+        if (!ok || !pendingDoc) attended = false;
         // A closed editor stays registered until its last save settles, so a
         // lock still waits for it.
         if (unmounted) settled();
@@ -233,13 +237,13 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
           opCount: currentOpCount + 1,
           ...(typedOn !== undefined ? { typedOn } : {}),
           // Refused under a shared key where it is set. Sent with text put back, with
-          // what a closed editor still sends, and with a save nobody asked for since
-          // the last one. Not with a save the person made by typing, Mod-S, Try again
-          // or Keep mine, so that sharing the note on purpose and going on saves it.
-          // Those are left to the gate, which keeps a note last seen private on the
-          // content key only while its mark stands: the note being opened as shared,
-          // in this tab or (by the device record) another, ends it, and such a save
-          // then sends the whole text under the shared key.
+          // what a closed editor still sends, and with a save that answers nothing the
+          // person did (`attended`), a retry always. Not with a save the person made by
+          // typing, Mod-S, Try again or Keep mine, so that sharing the note on purpose
+          // and going on saves it. Those are left to the gate, which keeps a note last
+          // seen private on the content key only while its mark stands: the note being
+          // opened as shared, in this tab or (by the device record) another, ends it,
+          // and such a save then sends the whole text under the shared key.
           ...(typedOn !== undefined || unmounted || !byHand ? { typedPrivate } : {}),
         }),
       );
@@ -303,7 +307,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
         unreachable = true;
         setState("error");
         // Back online before this one failed: no other event is coming.
-        if (cameOnline) scheduleSave();
+        if (cameOnline) scheduleSave(retryByItself);
         return false;
       }
       if (err instanceof EnvelopeError) {
@@ -472,10 +476,16 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     return flushSave();
   }
 
-  function scheduleSave() {
+  /// Send a failed save again with nobody asking.
+  function retryByItself(): Promise<void> {
+    attended = false;
+    return flushSave();
+  }
+
+  function scheduleSave(save: () => Promise<void> = flushSave) {
     clearDebounce();
     debounceTimer = setTimeout(() => {
-      void flushSave();
+      void save();
     }, SAVE_DEBOUNCE_MS);
   }
 
@@ -504,7 +514,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
 
   function onOnline() {
     if (inFlight) cameOnline = true;
-    else if (unreachable && state() === "error") void flushSave();
+    else if (unreachable && state() === "error") void retryByItself();
   }
 
   /// The note's text for the editor to open on. From then on a lock waits for
@@ -603,6 +613,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     if (pendingDoc !== null || (state() === "conflict" && lastDoc !== null)) {
       clearDebounce();
       pendingDoc = null;
+      attended = false;
       // Keep mine saves on top of the version that raised the card. A card
       // for a sharing change stays as it is: only opening the note again
       // can save into it.

@@ -9,6 +9,7 @@ import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoteEditor } from "@/components/notes/NoteEditor";
 import { NetworkError } from "@/lib/api/client";
+import { ApiErrorResponse } from "@/lib/api/errors";
 import { adForNoteMeta, adForSnapshot, encryptEnvelope, sharedKeyFor } from "@/lib/crypto";
 import { relinkOpenEditor } from "@/lib/notes/open-editors";
 import { encodeMeta } from "@/lib/notes/sealed-meta";
@@ -683,26 +684,114 @@ describe("text typed while its note was private, put back on a note shown as sha
     await putBack("Put it back");
   });
 
-  // Another tab opened it as shared, which ends the private mark in the record the
-  // two share. The person does nothing in this one.
-  it.each([
-    { by: "back online", act: () => window.dispatchEvent(new Event("online")) },
-    { by: "a lock", act: () => flushOpenEditors() },
-    { by: "a link in it rewritten", act: () => relinkOpenEditor(noteId, () => "renamed") },
-  ])("sent by nobody's hand, from the editor it was typed in: $by", async ({ act }) => {
-    await mine.notes.updateMetadata(noteId, { path: "own/a" });
-    await mine.notes.list();
+  /** Type at the end of the note's last line, which keeps the link above it. */
+  function typeOn(text: string) {
+    const line = [...document.querySelectorAll("[contenteditable] p")].at(-1);
+    (line?.firstChild as Text).data += text;
+  }
+
+  /** The editor over a note with a link in it, and a way to bring it a newer head. */
+  async function openLinked() {
     const head = await mine.notes.readBody(noteId, { fresh: true });
     await mine.notes.patchBody(noteId, {
       body: "See [[old]].\n\nHello",
       previousSnapshotId: head.snapshotId,
       opCount: head.opCount + 1,
     });
-    await open();
-    offline();
-    const line = [...document.querySelectorAll("p")].find((p) => p.textContent === "Hello");
-    (line?.firstChild as Text).data = "Hello SECRET";
+    const opened = await mine.notes.readBody(noteId, { fresh: true, opened: true });
+    const [snap, setSnap] = createSignal<DecryptedSnapshot>(opened);
+    render(() => <NoteEditor initialSnapshot={snap()} onConflictReload={vi.fn()} />);
+    return () => setSnap({ ...opened, snapshotId: "snap-elsewhere" });
+  }
+
+  /** Type SECRET, the end of it while a save is out that then fails with `error`. */
+  async function typeThroughFailingSave(error: Error) {
+    let fail = () => {};
+    vi.mocked(transport.notes.patchBody).mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          fail = () => reject(error);
+        }),
+    );
+    typeOn(" SEC");
     await pause(1800);
+    typeOn("RET");
+    await pause(1800);
+    fail();
+    await pause(50);
+  }
+
+  async function typeOffline() {
+    offline();
+    typeOn(" SECRET");
+    await pause(1800);
+  }
+  const unreachable = () => new NetworkError("/notes", new TypeError("Failed to fetch"));
+  const moved = () => new ApiErrorResponse(409, { code: "conflict", message: "moved" });
+
+  async function typeIntoConflict() {
+    vi.spyOn(transport.notes, "patchBody").mockRejectedValue(moved());
+    typeOn(" SECRET");
+    await pause(1800);
+  }
+  const goOnline = () => window.dispatchEvent(new Event("online"));
+  const relink = () => relinkOpenEditor(noteId, () => "renamed");
+
+  // What the person did last, and what this app then does on its own.
+  const byNobody = [
+    { typed: "offline", by: "back online", type: typeOffline, act: goOnline },
+    { typed: "offline", by: "a lock", type: typeOffline, act: flushOpenEditors },
+    { typed: "offline", by: "a link rewritten", type: typeOffline, act: relink },
+    {
+      typed: "while a save was out that then lost its connection",
+      by: "back online",
+      type: () => typeThroughFailingSave(unreachable()),
+      act: goOnline,
+    },
+    {
+      typed: "while a save was out that then lost its connection",
+      by: "a lock",
+      type: () => typeThroughFailingSave(unreachable()),
+      act: flushOpenEditors,
+    },
+    {
+      typed: "while a save was out that then met a conflict",
+      by: "a lock",
+      type: () => typeThroughFailingSave(moved()),
+      act: flushOpenEditors,
+    },
+    {
+      typed: "just before a version from elsewhere",
+      by: "a link rewritten",
+      type: async (bringNewer: () => void) => {
+        typeOn(" SECRET");
+        await pause(500);
+        bringNewer();
+        await pause(50);
+      },
+      act: relink,
+    },
+    { typed: "into a conflict", by: "a link rewritten", type: typeIntoConflict, act: relink },
+    {
+      typed: "into a conflict, then Mod-S with nothing left to send",
+      by: "a link rewritten",
+      type: async () => {
+        await typeIntoConflict();
+        const editable = document.querySelector("[contenteditable]") as HTMLElement;
+        fireEvent.keyDown(editable, { key: "s", code: "KeyS", keyCode: 83, ctrlKey: true });
+        await pause(50);
+      },
+      act: relink,
+    },
+  ];
+
+  // Another tab opened it as shared, which ends the private mark in the record the
+  // two share. The person does nothing more in this one.
+  it.each(byNobody)("typed $typed, sent by nobody's hand: $by", async ({ type, act }) => {
+    await mine.notes.updateMetadata(noteId, { path: "own/a" });
+    await mine.notes.list();
+    const bringNewer = await openLinked();
+    await type(bringNewer);
 
     await showAsShared();
     const other = await page();
@@ -726,11 +815,24 @@ describe("text typed while its note was private, put back on a note shown as sha
     act();
     await pause(1800);
     expect(sharedSeals()).toEqual([]);
-    expect(screen.getByTestId("editor-refused")).toHaveTextContent(
-      /typed while the note was private/,
-    );
+    const refused = screen.getByTestId("editor-refused");
+    expect(refused).toHaveTextContent(/typed while the note was private/);
     expect(editorText()).toContain("SECRET");
     expect(await mine.noteDrafts.list(noteId)).toHaveLength(1);
+  });
+
+  it.each(byNobody)("a note never private is saved all the same: typed $typed, $by", async ({
+    type,
+    act,
+  }) => {
+    const bringNewer = await openLinked();
+    await type(bringNewer);
+    online();
+    act();
+    await pause(1800);
+    expect(screen.queryByTestId("editor-refused")).toBeNull();
+    expect(await headBody(mine, noteId)).toContain("SECRET");
+    expect(server.notes.get(noteId)?.snapshot.seal_key).toBe(1);
   });
 
   it("is saved all the same once the person shares the note here and goes on", async () => {
