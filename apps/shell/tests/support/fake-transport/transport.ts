@@ -435,6 +435,20 @@ function texts(noteIds: ReadonlyArray<string>) {
 }
 
 export function createFakeTransport(): Transport {
+  const noteDrafts = createNoteDraftsGateway({
+    getKey: () => (store.unlocked ? LOCAL_PREFS_KEY : null),
+    headKey: () => undefined,
+    sawHead: () => undefined,
+    syncRecord: async () => undefined,
+    // Looked up per call: a seed makes the store anew.
+    backend: {
+      get: (key) => store.noteDrafts.get(key),
+      set: (key, value) => store.noteDrafts.set(key, value),
+      delete: (key) => store.noteDrafts.delete(key),
+      keys: (prefix) => store.noteDrafts.keys(prefix),
+    },
+  });
+
   const fake: Transport = {
     notes: {
       async list(opts) {
@@ -542,6 +556,7 @@ export function createFakeTransport(): Transport {
       async purge(noteId) {
         requireUnlocked();
         if (!store.notes.delete(noteId)) notFound("note not found");
+        void noteDrafts.forget([noteId]);
         publish({ type: "note.updated", note_id: noteId });
       },
       // Notes here are never filed by a bridge, so none is ever held.
@@ -676,19 +691,7 @@ export function createFakeTransport(): Transport {
       },
     },
 
-    noteDrafts: createNoteDraftsGateway({
-      getKey: () => (store.unlocked ? LOCAL_PREFS_KEY : null),
-      headKey: () => undefined,
-      sawHead: () => undefined,
-      syncRecord: async () => undefined,
-      // Looked up per call: a seed makes the store anew.
-      backend: {
-        get: (key) => store.noteDrafts.get(key),
-        set: (key, value) => store.noteDrafts.set(key, value),
-        delete: (key) => store.noteDrafts.delete(key),
-        keys: (prefix) => store.noteDrafts.keys(prefix),
-      },
-    }),
+    noteDrafts,
 
     folders: {
       dirs: {
@@ -791,10 +794,12 @@ export function createFakeTransport(): Transport {
           requireUnlocked();
           const folders = planned(() => planFolderPurge(storedFolders(), folderPath));
           writeFolders(folders);
-          for (const noteId of planFolderPurgeNotes(planNotes(), folderPath, opts?.notes)) {
+          const purged = planFolderPurgeNotes(planNotes(), folderPath, opts?.notes);
+          for (const noteId of purged) {
             store.notes.delete(noteId);
             publish({ type: "note.updated", note_id: noteId });
           }
+          void noteDrafts.forget(purged);
         },
       },
       settings: {
