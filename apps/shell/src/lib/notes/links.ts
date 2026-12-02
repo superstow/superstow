@@ -71,6 +71,14 @@ export function parseLink(value: unknown): Link | null {
   return target ? { target, heading, shown } : null;
 }
 
+/** `value` as an embed, a link with `!` in front, or null when it is not
+ *  exactly one. Only a rewrite reads these: an embed is not a link. */
+function parseEmbed(value: unknown): Link | null {
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  return text.startsWith("![[") ? parseLink(text.slice(1)) : null;
+}
+
 /** A target as it is matched: no surrounding space, trailing slash or `.md`,
  *  and at most one leading slash, which is kept as the top-level anchor. */
 function cleanTarget(raw: string): string {
@@ -480,7 +488,8 @@ function exposesPrivate(
  * no target could reach are left alone. So is a link from a note agents can
  * read to a private note that only its path would reach: the path would tell
  * them where it is, so the link keeps its old text, even if that now points
- * elsewhere or nowhere. Keyed by note id; only notes that change are in it.
+ * elsewhere or nowhere. An embed is rewritten as a link is, keeping its `!`.
+ * Keyed by note id; only notes that change are in it.
  */
 export function planLinkRewrites(
   before: ReadonlyArray<LinkSource>,
@@ -494,11 +503,12 @@ export function planLinkRewrites(
   for (const note of after) {
     if (note.deleted_at !== null) continue;
     const prior = beforeById.get(note.note_id);
-    if (!prior || frontmatterLinks(note.frontmatter).length === 0) continue;
+    if (!prior) continue;
     const next = mapStrings(note.frontmatter, (value) => {
-      const link = parseLink(value);
+      const embed = parseEmbed(value);
+      const link = embed ?? parseLink(value);
       const next = link && relinkTarget(link, prior.path, note.path, was, now, rules);
-      return link && next !== null ? formatLink(next, link) : value;
+      return link && next !== null ? `${embed ? "!" : ""}${formatLink(next, link)}` : value;
     });
     if (next) out.set(note.note_id, next);
   }
@@ -549,10 +559,10 @@ export type LinkMove = {
 
 /**
  * `planLinkRewrites` for the links in notes' text: for a note as it is after
- * `move`, how to rewrite each link written in it, by the same rules as a
- * frontmatter link (a heading and shown text are kept, and a private note's
- * path is never written into a note agents can read). Null for a note no
- * link of which could need it: trashed, or new since.
+ * `move`, how to rewrite each link or embed written in it, by the same rules
+ * as a frontmatter link (a heading and shown text are kept, and a private
+ * note's path is never written into a note agents can read). Null for a note
+ * no link of which could need it: trashed, or new since.
  */
 export function textRelinker(move: LinkMove): (note: LinkNote) => Relink | null {
   const was = linkIndex(move.before);
