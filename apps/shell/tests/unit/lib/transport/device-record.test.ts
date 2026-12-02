@@ -2,10 +2,12 @@
  * The device record, end to end on the fake server: what the gate must not
  * forget has to hold after a reload and in a second tab. A "reload" is a new
  * transport on the same record, which is all a page keeps. A second tab is two
- * transports on one record at once.
+ * transports on one record at once. Another device is a transport on a record of
+ * its own. The merge, the sealed form and IndexedDB are in
+ * `device-record-store.test.ts`.
  */
 
-import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApiClient } from "@/lib/api/client";
 import type { Proposal } from "@/lib/api/types";
 import {
@@ -23,7 +25,6 @@ import { PlanError } from "@/lib/folders/plan";
 import { encodeFolders, encodeRules, VaultDocError } from "@/lib/folders/vault-docs";
 import { encodeMeta } from "@/lib/notes/sealed-meta";
 import {
-  type DeviceRecord,
   decodeRecord,
   deviceRecordName,
   encodeRecord,
@@ -46,23 +47,26 @@ import {
 
 type Store = {
   readonly data: Map<string, string>;
-  readonly writes: string[];
   get(key: string): Promise<string | undefined>;
   set(key: string, value: string): Promise<void>;
   delete(key: string): Promise<void>;
 };
+type NoteRef = { readonly note_id: string };
+type Read = Awaited<ReturnType<Transport["notes"]["readBody"]>>;
+type Doc = { payload: string; version: number };
+type DocName = "bridges" | "access_rules" | "folders" | "shared_rules";
+const DOC_NAMES: ReadonlyArray<DocName> = ["bridges", "access_rules", "folders", "shared_rules"];
+
+const FORGED_HEAD = "snap_forged";
 
 /** What IndexedDB is to a page: outlives it, and is shared with its other tabs. */
 function createMemoryStore(): Store {
   const data = new Map<string, string>();
-  const writes: string[] = [];
   return {
     data,
-    writes,
     get: (k) => Promise.resolve(data.get(k)),
     set: (k, v) => {
       data.set(k, v);
-      writes.push(k);
       return Promise.resolve();
     },
     delete: (k) => {
@@ -72,14 +76,44 @@ function createMemoryStore(): Store {
   };
 }
 
+/** Resolves once something, such as a request held back, is let go. */
+function latch() {
+  let release: () => void = () => undefined;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { released, release: () => release() };
+}
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const bytes = (text: string) => new TextEncoder().encode(text);
+const opened = (sealed: string, key: Uint8Array, ad: Uint8Array) =>
+  new TextDecoder().decode(decryptEnvelope(sealed, key, ad));
 const down = () => json(503, { code: "unavailable", message: "down" });
+/** A refusal in this app's own words, which the editor may show. */
+const forPerson = (message: RegExp) => ({
+  message: expect.stringMatching(message),
+  forPerson: true,
+});
 
 const isDelete = (method: string, path: string) =>
   method === "DELETE" && /\/bridges\/[^/]+$/.test(path);
 const isBatch = (method: string, path: string) =>
   method === "POST" && path.endsWith("/notes/batch");
+const isRotation = (method: string, path: string, body: unknown) =>
+  isBatch(method, path) && Boolean((body as { rotation?: unknown }).rotation);
+/** The documents a batch carried. */
+const docsIn = (body: unknown) =>
+  ((body as { docs?: Array<{ name: string }> } | null)?.docs ?? []).map((d) => d.name);
 
-const proposal = (id: string, target: string): Proposal =>
+/** Every rotation fails until the returned function is called. */
+const refuseRotations = () =>
+  intercept((method, path, body) => (isRotation(method, path, body) ? down() : null));
+
+/** The AD documents were sealed under before the version was bound. */
+const adForVaultDocUnbound = (name: string) => bytes(`${name}\x0b`);
+
+const proposal = (id: string, target: string | null): Proposal =>
   ({
     proposal_id: id,
     pairing_id: "pair_x",
@@ -90,21 +124,97 @@ const proposal = (id: string, target: string): Proposal =>
     created_at: "2026-10-10T00:00:00Z",
   }) as unknown as Proposal;
 
+/** The note's head, off the server. `byPerson`: they opened it. */
+const read = (t: Transport, note: NoteRef, byPerson = false) =>
+  t.notes.readBody(note.note_id, { fresh: true, opened: byPerson });
+
+/** A save of `note` on top of what was `seen`. */
+const save = (t: Transport, note: NoteRef, seen: Read, body = "after", typedOn?: string) =>
+  t.notes.patchBody(note.note_id, {
+    body,
+    opCount: seen.opCount,
+    previousSnapshotId: seen.snapshotId,
+    ...(typedOn === undefined ? {} : { typedOn }),
+  });
+
+const folderNames = async (t: Transport) =>
+  (await t.folders.dirs.list()).map((f) => f.folder_path).sort();
+const ruleNames = async (t: Transport) =>
+  (await t.folders.settings.list()).map((r) => r.folder_path).sort();
+const listedNote = async (t: Transport, noteId: string) =>
+  (await t.notes.list()).find((n) => n.note_id === noteId);
+
+/** Fake time, for a store that hangs. Put back after each test. */
+const fakeClock = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+
+/** Runs the clock until `done`, past one deadline of the record and no further.
+ *  WebCrypto and argon2id run on their own clock: time counts from when the store
+ *  is first `asked`. */
+async function runClock(asked: () => boolean, done: () => boolean) {
+  const turn = () => new Promise((r) => setImmediate(r));
+  for (let i = 0; i < 100000 && !asked(); i++) await turn();
+  for (let i = 0; i < 7 && !done(); i++) {
+    await vi.advanceTimersByTimeAsync(1000);
+    for (let j = 0; j < 50 && !done(); j++) await turn();
+  }
+  expect(done()).toBe(true);
+}
+
 describe("the device record", () => {
   let server: FakeServer;
   let store: Store;
-  const open: Transport[] = [];
+  let accountKey: Promise<Uint8Array> | null;
+  const pages: Transport[] = [];
 
   /** A page of this browser: every page on one store is the same device. */
   async function page(on: Store | null = store): Promise<Transport> {
     const t = makeHttpTransport({ deviceBackend: on });
     await t.unlock(SECRET);
-    open.push(t);
+    pages.push(t);
     return t;
   }
+  const otherDevice = () => page(createMemoryStore());
 
   const approve = (t: Transport, fill: number, id: string) => approveBridge(server, t, fill, id);
-  const contentKey = () => contentKeyOn(server);
+
+  /** Derived once a test: argon2id is slow. */
+  function contentKey() {
+    accountKey ??= contentKeyOn(server);
+    return accountKey;
+  }
+  const sharedKey = async (version: number) => sharedKeyFor(await contentKey(), version);
+
+  /** A vault of its own, where the account unlocked can change under it. */
+  function bareVault(fill: number, accountId: string) {
+    let key = new Uint8Array(32).fill(fill);
+    let account = accountId;
+    const vault = createSealedVault({
+      api: createApiClient(),
+      getKey: () => key,
+      getAccountId: () => account,
+      deviceBackend: store,
+    });
+    /** A lock, and another account's unlock. */
+    const become = (nextFill: number, next: string) => {
+      vault.clear();
+      key = new Uint8Array(32).fill(nextFill);
+      account = next;
+    };
+    return { vault, become };
+  }
+
+  /** A vault document as the server holds it, to serve again later. */
+  const held = (name: DocName): Doc => ({ ...(server.docs.get(name) as Doc) });
+  const versionOf = (name: DocName) => server.docs.get(name)?.version ?? 0;
+  const serve = (name: DocName, doc: Doc | null) =>
+    doc ? server.docs.set(name, doc) : server.docs.delete(name);
+
+  function rowOf(note: NoteRef) {
+    const row = server.notes.get(note.note_id);
+    if (!row) throw new Error("no row");
+    return row;
+  }
+  const serverBridge = (id: string) => server.bridges.find((b) => b.bridge_id === id);
 
   /** Everything the server holds, to put back later as a backup restore would. */
   function backup() {
@@ -121,6 +231,32 @@ describe("the device record", () => {
       for (const [k, v] of notes) server.notes.set(k, v);
       server.bridges.splice(0, server.bridges.length, ...bridges);
       server.setSharedKeyVersion(version);
+    };
+  }
+
+  /** The server and a connected bridge list the note under shared key 1, at `path`. */
+  async function forgeRow(note: NoteRef, path = "work/a") {
+    const row = rowOf(note);
+    row.meta = encryptEnvelope(
+      encodeMeta({ path, frontmatter: {}, structure: null }),
+      await sharedKey(1),
+      adForNoteMeta(note.note_id),
+    );
+    row.seal_key = 1;
+    row.access = "shared";
+  }
+
+  /** And its head, with text of the bridge's. */
+  async function forgeHead(note: NoteRef, snapshotId = FORGED_HEAD) {
+    rowOf(note).snapshot = {
+      snapshot_id: snapshotId,
+      payload: encryptEnvelope(
+        bytes("forged"),
+        await sharedKey(1),
+        adForSnapshot(note.note_id, snapshotId),
+      ),
+      op_count: 0,
+      seal_key: 1,
     };
   }
 
@@ -143,7 +279,7 @@ describe("the device record", () => {
     return out;
   }
 
-  /** The wraps a batch carried, for this bridge. */
+  /** The shared key versions wrapped for this bridge, in the batches sent. */
   const wrapsFor = (bridgeId: string) =>
     server.calls.flatMap(({ path, body }) => {
       if (path !== "/notes/batch") return [];
@@ -155,249 +291,427 @@ describe("the device record", () => {
         .map(() => rotation?.shared_key_version);
     });
 
+  const changesSent = () => server.calls.filter((c) => c.method !== "GET" && c.method !== "HEAD");
+  const accepts = () => server.calls.filter((c) => /\/accept$/.test(c.path));
+
+  /** `work` is shared, with a note in it. */
+  async function sharedNote() {
+    const t = await page();
+    await t.folders.settings.set("work", "shared");
+    const note = await t.notes.createNote({ body: "x", path: "work/a" });
+    return { t, note };
+  }
+
   beforeEach(() => {
     server = installFakeServer(KDF);
     server.requireExactBridges();
     store = createMemoryStore();
+    accountKey = null;
   });
   afterEach(() => {
-    for (const t of open.splice(0)) t.lock();
+    vi.useRealTimers();
+    for (const t of pages.splice(0)) t.lock();
     vi.restoreAllMocks();
   });
 
-  describe("a shared key rolled back, across a reload", () => {
-    /** Two bridges, one disconnected and the key moved on: then the server goes
-     *  back to before that, whole, and the page reloads. */
-    async function rolledBack() {
-      const t = await page();
-      await t.folders.settings.set("work", "shared");
-      await t.notes.createNote({ body: "x", path: "work/a" });
-      const keep = await approve(t, 0x11, "breq_keep");
-      const gone = await approve(t, 0x12, "breq_gone");
+  describe("a server put back to before a Disconnect", () => {
+    it.each([
+      { where: "after a reload", first: "shared" },
+      { where: "in a tab that never saw the key move", first: "shared" },
+      { where: "in the session that saw the key move", first: "private" },
+    ] as const)("$where, sharing is refused and private work goes on", async ({ where, first }) => {
+      const { t: before, note } = await sharedNote();
+      await before.folders.settings.set("other", "shared");
+      const mine = await before.notes.createNote({ body: "p", path: "own/a" });
+      const gone = await approve(before, 0x12, "breq_gone");
       const restore = backup();
-      await t.bridges.revoke(gone.bridge_id);
+      const otherTab = await page();
+      await otherTab.notes.list();
+      await before.bridges.revoke(gone.bridge_id);
       expect(server.sharedKeyVersion()).toBe(2);
-      t.lock();
+      const sawItMove = where === "in the session that saw the key move";
+      const seen = sawItMove ? await read(before, note) : null;
       restore();
-      server.calls.length = 0;
-      return { keep, gone };
-    }
-
-    it("a new shared note is refused, with nothing under the key the bridge holds", async () => {
-      await rolledBack();
-      const t = await page();
-      await expect(t.notes.createNote({ body: "new", path: "work/new" })).rejects.toThrow(
-        /older shared key/,
-      );
-      expect(sharedSeals()).toEqual([]);
-    });
-
-    it("O1: private work goes on while it is refused", async () => {
-      await rolledBack();
-      const t = await page();
-      const made = await t.notes.createNote({ body: "mine", path: "private/x" });
-      expect(server.notes.get(made.note_id)?.seal_key).toBe(0);
-      await t.notes.updateMetadata(made.note_id, { path: "private/y" });
-      expect((await t.notes.list()).find((n) => n.note_id === made.note_id)?.path).toBe(
-        "private/y",
-      );
-      await t.folders.dirs.create("private");
-      await t.folders.dirs.move("private", "elsewhere");
-      expect((await t.notes.list()).find((n) => n.note_id === made.note_id)?.path).toBe(
-        "elsewhere/y",
-      );
-      await t.notes.delete(made.note_id);
-      await t.notes.purge(made.note_id);
-      expect(server.notes.has(made.note_id)).toBe(false);
-      expect(sharedSeals()).toEqual([]);
-    });
-  });
-
-  describe("O1 in the session that saw it: tests that used to pin the refusal", () => {
-    it("a private rename, trash, restore and purge run with the server behind", async () => {
-      const t = await page();
-      await t.folders.settings.set("work", "shared");
-      await t.notes.createNote({ body: "s", path: "work/a" });
-      const mine = await t.notes.createNote({ body: "p", path: "own/a" });
-      const gone = await approve(t, 0x21, "breq_gone");
-      const restore = backup();
-      await t.bridges.revoke(gone.bridge_id);
-      restore();
+      let t = sawItMove ? before : otherTab;
+      if (where === "after a reload") {
+        before.lock();
+        otherTab.lock();
+        t = await page();
+      }
       server.calls.length = 0;
 
-      await t.notes.updateMetadata(mine.note_id, { path: "own/b" });
-      await t.notes.delete(mine.note_id);
-      await t.notes.restore(mine.note_id);
-      await t.notes.purge(mine.note_id);
-      expect(server.notes.has(mine.note_id)).toBe(false);
-      expect(sharedSeals()).toEqual([]);
-    });
+      const sharingIsRefused = async () => {
+        await expect(t.notes.createNote({ body: "new", path: "work/new" })).rejects.toThrow(
+          /older shared key/,
+        );
+        await t.folders.settings.list();
+        const on = seen ?? (await read(t, note));
+        await expect(save(t, note, on)).rejects.toMatchObject(forPerson(/Re-secure sharing/));
+        // Refused inside a sharing write, by the gate, not by the save's own check.
+        await expect(t.folders.settings.set("more", "shared")).rejects.toMatchObject(
+          forPerson(/Re-secure sharing/),
+        );
+        // A rule taken off is a sharing edit too: the rules served may be a replay.
+        for (const level of [null, "private"] as const) {
+          await expect(t.folders.settings.set("work", level)).rejects.toThrow(/Re-secure sharing/);
+        }
+        await expect(approve(t, 0x23, "breq_new")).rejects.toThrow(/Re-secure sharing/);
+        expect(server.bridges.some((b) => b.label === "breq_new")).toBe(false);
+        expect(sharedSeals()).toEqual([]);
+      };
+      const privateWorkGoesOn = async () => {
+        await t.notes.updateMetadata(mine.note_id, { path: "own/b" });
+        await t.notes.delete(mine.note_id);
+        await t.notes.restore(mine.note_id);
+        await t.notes.purge(mine.note_id);
+        expect(server.notes.has(mine.note_id)).toBe(false);
 
-    it("taking a rule off is a sharing edit: refused while the rules may be a replay", async () => {
-      const t = await page();
-      await t.folders.settings.set("work", "shared");
-      await t.folders.settings.set("other", "shared");
-      const gone = await approve(t, 0x24, "breq_gone");
-      const restore = backup();
-      await t.bridges.revoke(gone.bridge_id);
-      restore();
-      await t.folders.settings.list();
-      await expect(t.folders.settings.set("work", null)).rejects.toThrow(/Re-secure sharing/);
-      await expect(t.folders.settings.set("work", "private")).rejects.toThrow(/Re-secure sharing/);
+        const made = await t.notes.createNote({ body: "mine", path: "private/x" });
+        expect(rowOf(made).seal_key).toBe(0);
+        await t.notes.updateMetadata(made.note_id, { path: "private/y" });
+        expect((await listedNote(t, made.note_id))?.path).toBe("private/y");
+        await t.folders.dirs.create("private");
+        await t.folders.dirs.move("private", "elsewhere");
+        expect((await listedNote(t, made.note_id))?.path).toBe("elsewhere/y");
+        await t.notes.delete(made.note_id);
+        await t.notes.purge(made.note_id);
+        expect(server.notes.has(made.note_id)).toBe(false);
+        expect(sharedSeals()).toEqual([]);
+      };
+      const steps = [sharingIsRefused, privateWorkGoesOn];
+      if (first === "private") steps.reverse();
+      for (const step of steps) await step();
     });
 
     it("a save reads again before it refuses, so a server back on its feet costs nothing", async () => {
-      const t = await page();
-      await t.folders.settings.set("work", "shared");
-      const note = await t.notes.createNote({ body: "s", path: "work/a" });
+      const { t, note } = await sharedNote();
       const gone = await approve(t, 0x25, "breq_gone");
       await t.bridges.revoke(gone.bridge_id);
-      const read = await t.notes.readBody(note.note_id, { fresh: true });
+      const seen = await read(t, note);
       const now = server.sharedKeyVersion();
       server.setSharedKeyVersion(now - 1);
       await t.folders.settings.list();
       server.setSharedKeyVersion(now);
-      await t.notes.patchBody(note.note_id, {
-        body: "after",
-        opCount: read.opCount,
-        previousSnapshotId: read.snapshotId,
-      });
-      expect(server.notes.get(note.note_id)?.snapshot.seal_key).toBe(now);
+      await save(t, note, seen);
+      expect(rowOf(note).snapshot.seal_key).toBe(now);
     });
 
-    it("a shared save, a share, and an approve stay refused, and say what to do", async () => {
+    it("while refused, a folder move sends no rules", async () => {
       const t = await page();
+      await t.folders.dirs.create("x");
       await t.folders.settings.set("work", "shared");
-      const note = await t.notes.createNote({ body: "s", path: "work/a" });
-      const gone = await approve(t, 0x22, "breq_gone");
-      const restore = backup();
-      await t.bridges.revoke(gone.bridge_id);
-      const read = await t.notes.readBody(note.note_id, { fresh: true });
-      restore();
-      // Reading the documents is what shows it. A save with no read since is sealed
-      // under the floor, which no revoked bridge holds, and the server refuses it.
-      await t.folders.settings.list();
+      await approve(t, 0xac, "breq_y");
+      const old = held("bridges");
+      await t.folders.settings.set("more", "shared");
+      await approve(t, 0xad, "breq_z");
+      await t.bridges.sharingBlocked();
+      serve("bridges", old);
+      expect(await t.bridges.sharingBlocked()).toBe("older_key");
       server.calls.length = 0;
+      await t.folders.dirs.move("x", "y");
+      const batches = server.calls.filter(({ path }) => path === "/notes/batch");
+      expect(batches.flatMap(({ body }) => docsIn(body))).toEqual(["folders"]);
+    });
 
+    it("while refused, an edit that leaves a shared note where it is does not take it private", async () => {
+      const { t, note } = await sharedNote();
+      await approve(t, 0xb6, "breq_1");
+      await t.bridges.sharingBlocked();
+      serve("access_rules", null);
+      expect(await t.bridges.sharingBlocked()).toBe("older_key");
       await expect(
-        t.notes.patchBody(note.note_id, {
-          body: "after",
-          opCount: read.opCount,
-          previousSnapshotId: read.snapshotId,
-        }),
-      ).rejects.toMatchObject({
-        message: expect.stringMatching(/Re-secure sharing/),
-        forPerson: true,
-      });
-      // Refused inside a sharing write, by the gate, not by the save's own check.
-      await expect(t.folders.settings.set("more", "shared")).rejects.toMatchObject({
-        message: expect.stringMatching(/Re-secure sharing/),
-        forPerson: true,
-      });
-      await expect(approve(t, 0x23, "breq_new")).rejects.toThrow(/Re-secure sharing/);
-      expect(sharedSeals()).toEqual([]);
-      expect(server.bridges.some((b) => b.label === "breq_new")).toBe(false);
+        t.notes.updateMetadata(note.note_id, { frontmatter: { a: "1" } }),
+      ).rejects.toThrow(/older shared key/);
+      expect(rowOf(note)).toMatchObject({ access: "shared", seal_key: 1 });
     });
   });
 
-  describe("sharing rules replayed, across a reload", () => {
-    async function replayed() {
+  describe("vault documents replayed, hidden or damaged", () => {
+    it("each of the four blocks sharing while it is hidden or older, and no longer", async () => {
       const t = await page();
-      await t.folders.settings.set("work", "shared");
-      const note = await t.notes.createNote({ body: "x", path: "work/a" });
-      const rules = {
-        ...(server.docs.get("access_rules") as { payload: string; version: number }),
+      const change = async (n: number) => {
+        await t.folders.dirs.create(`dir${n}`);
+        await t.folders.settings.set(`rule${n}`, "shared");
+        await approve(t, 0xa0 + n, `breq_${n}`);
       };
-      const sharedRules = {
-        ...(server.docs.get("shared_rules") as { payload: string; version: number }),
-      };
-      await t.folders.settings.set("work", "private");
-      expect(server.notes.get(note.note_id)?.seal_key).toBe(0);
-      t.lock();
-      return { note, rules, sharedRules };
-    }
+      await change(1);
+      const old = new Map(DOC_NAMES.map((name) => [name, held(name)]));
+      await change(2);
+      expect(await t.bridges.sharingBlocked()).toBeNull();
+      for (const name of DOC_NAMES) {
+        const now = held(name);
+        for (const [how, served] of [
+          ["hidden", null],
+          ["older", old.get(name) as Doc],
+        ] as const) {
+          serve(name, served);
+          expect(await t.bridges.sharingBlocked(), `${name} ${how}`).toBe("older_key");
+          serve(name, now);
+          expect(await t.bridges.sharingBlocked(), `${name} back after ${how}`).toBeNull();
+        }
+      }
+    });
 
-    it("the note stays private, a new note there is refused, and a sharing edit is refused", async () => {
-      const { note, rules, sharedRules } = await replayed();
-      server.docs.set("access_rules", rules);
-      server.docs.set("shared_rules", sharedRules);
+    it.each([
+      { how: "at their own number", newNumber: false, says: /Re-secure sharing/ },
+      { how: "under the newest number", newNumber: true, says: /would not open/ },
+    ])("after a reload, older rules served $how share nothing again", async ({
+      newNumber,
+      says,
+    }) => {
+      const { t: before, note } = await sharedNote();
+      const old = (["access_rules", "shared_rules"] as const).map(
+        (name) => [name, held(name)] as const,
+      );
+      await before.folders.settings.set("work", "private");
+      expect(rowOf(note).seal_key).toBe(0);
+      before.lock();
+      const now = versionOf("access_rules");
+      for (const [name, doc] of old) serve(name, newNumber ? { ...doc, version: now } : doc);
       server.calls.length = 0;
       const t = await page();
-      await t.notes.list();
-      await vi.waitFor(() => expect(server.notes.get(note.note_id)?.seal_key).toBe(0));
+      if (!newNumber) {
+        await t.notes.list();
+        await vi.waitFor(() => expect(rowOf(note).seal_key).toBe(0));
+      }
 
-      await expect(t.notes.createNote({ body: "new", path: "work/new" })).rejects.toThrow(
-        /Re-secure sharing/,
-      );
-      await expect(t.folders.settings.set("work", "trusted")).rejects.toThrow(/Re-secure sharing/);
+      await expect(t.notes.createNote({ body: "new", path: "work/new" })).rejects.toThrow(says);
+      await expect(t.folders.settings.set("work", "trusted")).rejects.toThrow(says);
+      expect(rowOf(note).seal_key).toBe(0);
       expect(sharedSeals()).toEqual([]);
     });
 
-    it("the bound version: the old document under a newer number will not open", async () => {
-      const { rules, sharedRules } = await replayed();
-      const now = server.docs.get("access_rules")?.version ?? 0;
-      server.docs.set("access_rules", { ...rules, version: now });
-      server.docs.set("shared_rules", { ...sharedRules, version: now });
+    it("a document that will not open blocks a shared save, and Settings says so", async () => {
+      const { t, note } = await sharedNote();
+      const spare = await t.notes.createNote({ body: "y", path: "own/a" });
+      const seen = await read(t, note);
+      const old = held("access_rules");
+      await t.folders.settings.set("more", "shared");
+      serve("access_rules", { ...old, version: versionOf("access_rules") });
+      // A write that reduces sharing reads leniently, and goes on.
+      await t.notes.delete(spare.note_id);
+      expect(await t.bridges.sharingBlocked()).toBe("older_key");
       server.calls.length = 0;
-      const t = await page();
-      await expect(t.notes.createNote({ body: "new", path: "work/new" })).rejects.toThrow();
+      await expect(save(t, note, seen)).rejects.toThrow(/Re-secure sharing/);
       expect(sharedSeals()).toEqual([]);
+    });
+
+    it("a read with a document that will not open does not end a refusal", async () => {
+      const { t, note } = await sharedNote();
+      const spare = await t.notes.createNote({ body: "y", path: "own/a" });
+      const seen = await read(t, note);
+      const old = server.docs.has("folders") ? held("folders") : null;
+      await t.folders.dirs.create("a");
+      await t.folders.dirs.create("b");
+      await t.folders.dirs.list();
+      serve("folders", old);
+      expect(await t.bridges.sharingBlocked()).toBe("older_key");
+      // The same document, now junk under a number at its mark.
+      serve("folders", { payload: "bm90IGFuIGVudmVsb3Bl", version: 2 });
+      await t.notes.delete(spare.note_id);
+      server.calls.length = 0;
+      // The document's own refusal says Re-secure sharing too.
+      await expect(save(t, note, seen)).rejects.toThrow(/older shared key/);
+      expect(sharedSeals()).toEqual([]);
+    });
+
+    it("a batch's answer naming another version than it was bound to raises no mark", async () => {
+      const t = await page();
+      await t.folders.dirs.create("a");
+      await t.folders.dirs.list();
+      const honest = intercept(async (method, path, _body, send) => {
+        if (!isBatch(method, path)) return null;
+        const body = (await (await send()).json()) as { docs: Doc[] };
+        return json(200, { ...body, docs: body.docs.map((d) => ({ ...d, version: 500 })) });
+      });
+      await t.folders.dirs.create("b");
+      honest();
+      expect(await t.bridges.sharingBlocked()).toBeNull();
+    });
+
+    it("a batch answered after another account unlocked marks nothing for that account", async () => {
+      const { vault, become } = bareVault(1, "ACCOUNT-A");
+      const rule = (access: "shared" | "private") => ({
+        rules: [{ folder_path: "a-secret-folder", access, kind: "folder" as const }],
+      });
+      await vault.openRecord();
+      await vault.mutate(() => rule("shared"));
+      await vault.mutate(() => rule("private"));
+      const { released, release } = latch();
+      intercept(async (method, path) => {
+        if (isBatch(method, path)) await released;
+        return null;
+      });
+      const running = vault.mutate(() => rule("shared"));
+      await wait(30);
+      become(2, "ACCOUNT-B");
+      await vault.openRecord();
+      release();
+      await running.catch(() => undefined);
+      await wait(10);
+      expect(vault.gate.docMark("access_rules")).toBe(0);
+      expect(vault.gate.recordedRules().at).toBe(0);
+    });
+
+    it("a number a bridge sealed the rules for bridges at does not become a mark", async () => {
+      const t = await page();
+      await t.folders.settings.set("work", "shared");
+      await t.bridges.sharingBlocked();
+      t.lock();
+      const honest = held("shared_rules");
+      const version = 4_000_000_000;
+      serve("shared_rules", {
+        payload: encryptEnvelope(
+          encodeRules([]),
+          await sharedKey(1),
+          adForVaultDoc("shared_rules", version),
+        ),
+        version,
+      });
+      const during = await page();
+      await during.bridges.sharingBlocked();
+      during.lock();
+      serve("shared_rules", honest);
+      const after = await page();
+      expect(await after.bridges.sharingBlocked()).toBeNull();
+      expect(await after.notes.createNote({ body: "n", path: "work/n" })).toBeTruthy();
+    });
+  });
+
+  describe("a write over a replayed document does not launder it", () => {
+    /** Another device disconnects C and its rotation is refused. This one then sees the
+     *  document that still names C, one version below its mark, with C listed again. */
+    async function replayNamingC() {
+      const { t } = await sharedNote();
+      const c = await approve(t, 0xb1, "breq_c");
+      const e = await approve(t, 0xb2, "breq_e");
+      const f = await approve(t, 0xb3, "breq_f");
+      const k = await approve(t, 0xb4, "breq_k");
+      const named = held("bridges");
+      const other = await otherDevice();
+      await other.notes.list();
+      const allowRotations = refuseRotations();
+      await other.bridges.revoke(c.bridge_id).catch(() => undefined);
+      allowRotations();
+      await t.bridges.sharingBlocked();
+      serve("bridges", named);
+      const row = serverBridge(c.bridge_id);
+      if (row) row.revoked_at = null;
+      expect(await t.bridges.sharingBlocked()).toBe("older_key");
+      server.calls.length = 0;
+      return { t, c, e, f, k };
+    }
+
+    /** The next batch with the pins lands, and the answer does not say so. */
+    function answerPinWrite(how: "another version" | "an error" | "nothing") {
+      let armed = true;
+      intercept(async (method, path, body, send) => {
+        if (!armed || !isBatch(method, path) || !docsIn(body).includes("bridges")) return null;
+        const res = await send();
+        if (res.status !== 200) return res;
+        armed = false;
+        if (how === "an error") return down();
+        if (how === "nothing") throw new TypeError("network");
+        const answer = (await res.json()) as { docs: Doc[] };
+        return json(200, {
+          ...answer,
+          docs: answer.docs.map((d) => ({ ...d, version: d.version + 1000 })),
+        });
+      });
+    }
+
+    it.each([
+      "what landed",
+      "another version",
+      "an error",
+      "nothing",
+    ] as const)("a Disconnect's pin write, answered with %s", async (how) => {
+      const { t, c, e } = await replayNamingC();
+      if (how !== "what landed") answerPinWrite(how);
+      for (let i = 0; i < 2; i++) {
+        await t.bridges.revoke(e.bridge_id).catch(() => undefined);
+        expect(wrapsFor(c.bridge_id)).toEqual([]);
+        if (how === "what landed") expect(await t.bridges.sharingBlocked()).toBe("older_key");
+      }
+      expect(await t.bridges.sharingBlocked()).toBe("older_key");
+    });
+
+    it("a private folder write", async () => {
+      const t = await page();
+      await t.folders.dirs.create("a");
+      const old = held("folders");
+      await t.folders.dirs.create("b");
+      await t.folders.dirs.list();
+      serve("folders", old);
+      expect(await t.bridges.sharingBlocked()).toBe("older_key");
+      await t.folders.dirs.create("c");
+      expect(await t.bridges.sharingBlocked()).toBe("older_key");
+    });
+
+    it("the mark past it is on the record before the batch goes", async () => {
+      const { t, e } = await replayNamingC();
+      let answer: string | null | undefined;
+      intercept(async (method, path, _body, send) => {
+        if (answer !== undefined || !isBatch(method, path)) return null;
+        answer = null;
+        const landed = await send();
+        const other = await page();
+        answer = await other.bridges.sharingBlocked();
+        return landed;
+      });
+      await t.bridges.revoke(e.bridge_id).catch(() => undefined);
+      expect(answer).toBe("older_key");
+    });
+
+    it("the record's pins stay, so Re-secure does not offer the bridge it names", async () => {
+      const { t, c, e, f, k } = await replayNamingC();
+      await t.bridges.revoke(e.bridge_id).catch(() => undefined);
+      await t.bridges.revoke(f.bridge_id).catch(() => undefined);
+      const choices = await t.bridges.resecureChoices();
+      expect(choices.find((x) => x.bridge_id === c.bridge_id)?.pinned).toBe(false);
+      expect(choices.find((x) => x.bridge_id === k.bridge_id)?.pinned).toBe(true);
+      server.calls.length = 0;
+      await t.bridges.resecure(choices.filter((x) => x.pinned).map((x) => x.bridge_id));
+      expect(wrapsFor(c.bridge_id)).toEqual([]);
+      expect(wrapsFor(k.bridge_id)).toEqual([2]);
     });
   });
 
   describe("a Disconnect that did not land", () => {
-    async function notLanded(pinWriteToo = false) {
-      const t = await page();
-      await t.folders.settings.set("work", "shared");
-      const note = await t.notes.createNote({ body: "x", path: "work/a" });
-      const gone = await approve(t, 0x31, "breq_gone");
-      const kept = await approve(t, 0x32, "breq_kept");
-      let on = true;
-      intercept((method, path) => {
-        if (on && isDelete(method, path)) return down();
-        if (on && pinWriteToo && isBatch(method, path)) return down();
-        return null;
-      });
-      await expect(t.bridges.revoke(gone.bridge_id)).rejects.toThrow(/Disconnect it again/);
-      on = false;
-      t.lock();
-      server.calls.length = 0;
-      return { note, gone, kept };
-    }
-
-    it("after a reload, a shared save is refused, with no wrap and no seal", async () => {
-      const { note, gone } = await notLanded();
-      const t = await page();
-      const read = await t.notes.readBody(note.note_id, { fresh: true });
-      await expect(
-        t.notes.patchBody(note.note_id, {
-          body: "after",
-          opCount: read.opCount,
-          previousSnapshotId: read.snapshotId,
-        }),
-      ).rejects.toMatchObject({
-        message: expect.stringMatching(/Disconnect it again/),
-        forPerson: true,
-      });
-      expect(sharedSeals()).toEqual([]);
-      expect(wrapsFor(gone.bridge_id)).toEqual([]);
-    });
-
-    it("after a reload, a new shared note is refused, and the row says not confirmed", async () => {
-      const { gone } = await notLanded();
-      const t = await page();
-      await expect(t.notes.createNote({ body: "new", path: "work/new" })).rejects.toThrow(
-        /Disconnect it again/,
+    it.each([
+      { what: "a shared save", pinWriteToo: false, where: "after a reload" },
+      { what: "a new shared note", pinWriteToo: false, where: "after a reload" },
+      { what: "a new shared note", pinWriteToo: true, where: "after a reload" },
+      { what: "a shared save", pinWriteToo: false, where: "in another tab" },
+    ])("$where, $what is refused until it lands (its pin write refused too: $pinWriteToo)", async ({
+      what,
+      pinWriteToo,
+      where,
+    }) => {
+      const { t: before, note } = await sharedNote();
+      const gone = await approve(before, 0x31, "breq_gone");
+      const kept = await approve(before, 0x32, "breq_kept");
+      const otherTab = where === "in another tab" ? await page() : null;
+      const readThere = otherTab && (await read(otherTab, note));
+      const landsAgain = intercept((method, path) =>
+        isDelete(method, path) || (pinWriteToo && isBatch(method, path)) ? down() : null,
       );
-      expect(sharedSeals()).toEqual([]);
-      const row = (await t.bridges.list()).find((b) => b.bridge_id === gone.bridge_id);
-      expect(row).toMatchObject({ revoke_unconfirmed: true });
-    });
+      await expect(before.bridges.revoke(gone.bridge_id)).rejects.toThrow(/Disconnect it again/);
+      landsAgain();
+      if (!otherTab) before.lock();
+      server.calls.length = 0;
 
-    it("refused pin write and refused DELETE, a reload, a rotation owed: no wrap for that key", async () => {
-      const { gone, kept } = await notLanded(true);
-      const t = await page();
-      await expect(t.notes.createNote({ body: "new", path: "work/new" })).rejects.toThrow();
+      const t = otherTab ?? (await page());
+      const shared =
+        what === "a shared save"
+          ? save(t, note, readThere ?? (await read(t, note)))
+          : t.notes.createNote({ body: "new", path: "work/new" });
+      await expect(shared).rejects.toMatchObject(forPerson(/Disconnect it again/));
+      expect(sharedSeals()).toEqual([]);
+      if (!pinWriteToo) {
+        const row = (await t.bridges.list()).find((b) => b.bridge_id === gone.bridge_id);
+        expect(row).toMatchObject({ revoke_unconfirmed: true });
+      }
       expect(wrapsFor(gone.bridge_id)).toEqual([]);
       // A retry that lands pays the rotation, for the bridge that stayed only.
       await t.bridges.revoke(gone.bridge_id);
@@ -405,268 +719,179 @@ describe("the device record", () => {
       expect(wrapsFor(kept.bridge_id)).toEqual([2]);
     });
 
-    it("in another tab: its shared save is refused too", async () => {
-      const a = await page();
-      await a.folders.settings.set("work", "shared");
-      const note = await a.notes.createNote({ body: "x", path: "work/a" });
-      const gone = await approve(a, 0x33, "breq_gone");
-      const b = await page();
-      const read = await b.notes.readBody(note.note_id, { fresh: true });
-      intercept((method, path) => (isDelete(method, path) ? down() : null));
-      await expect(a.bridges.revoke(gone.bridge_id)).rejects.toThrow(/Disconnect it again/);
-      server.calls.length = 0;
-      await expect(
-        b.notes.patchBody(note.note_id, {
-          body: "after",
-          opCount: read.opCount,
-          previousSnapshotId: read.snapshotId,
-        }),
-      ).rejects.toThrow(/Disconnect it again/);
-      expect(sharedSeals()).toEqual([]);
-    });
-
-    it("the record is written before the DELETE is sent", async () => {
+    it("is on the record before its first request of any kind, and before the DELETE", async () => {
       const t = await page();
       await t.folders.settings.set("work", "shared");
       const gone = await approve(t, 0x34, "breq_gone");
-      const before: unknown[] = [];
-      const spy = globalThis.fetch as unknown as MockInstance<typeof fetch>;
-      const inner = spy.getMockImplementation();
-      spy.mockImplementation(async (input, init) => {
-        if ((init?.method ?? "GET") === "DELETE") {
-          // A page opened at this very moment already knows.
-          const other = await page();
-          before.push(other.bridges.list());
-          before[0] = await before[0];
-        }
-        return (inner as typeof fetch)(input, init);
+      const pending: Record<string, boolean | undefined> = {};
+      let checking = false;
+      intercept(async (method) => {
+        const at = method === "DELETE" ? "DELETE" : "first";
+        if (checking || at in pending) return null;
+        checking = true;
+        // A page opened at this very moment already knows.
+        const rows = await (await page()).bridges.list();
+        pending[at] = rows.find((b) => b.bridge_id === gone.bridge_id)?.revoke_unconfirmed;
+        checking = false;
+        return null;
       });
       await t.bridges.revoke(gone.bridge_id);
-      expect(
-        (before[0] as Array<{ bridge_id: string; revoke_unconfirmed?: boolean }>).find(
-          (b) => b.bridge_id === gone.bridge_id,
-        ),
-      ).toMatchObject({ revoke_unconfirmed: true });
+      expect(pending).toEqual({ first: true, DELETE: true });
+    });
+
+    it.each([
+      { tab: "a tab that knows of both", clicks: 2 },
+      { tab: "a tab that knows of the first alone", clicks: 1 },
+    ])("a landing does not end a later click: pending after the first lands in $tab", ({
+      clicks,
+    }) => {
+      const g = createSealGate({ getAccountId: () => "A" });
+      const owner = g.owner();
+      owner.revoke("a");
+      owner.revoke("a");
+      owner.absorb({
+        ...owner.record(),
+        revoked: new Map([
+          ["a", { clicked: clicks, asked: clicks, landed: 1, refused: false, taken: false }],
+        ]),
+      });
+      expect(g.owner().pendingRevokes().includes("a")).toBe(true);
     });
   });
 
-  describe("a rotation owed, after a reload", () => {
-    it("a save pays the rotation first: nothing goes under the old key", async () => {
-      const t = await page();
-      await t.folders.settings.set("work", "shared");
-      const note = await t.notes.createNote({ body: "x", path: "work/a" });
-      const gone = await approve(t, 0x41, "breq_gone");
-      const kept = await approve(t, 0x42, "breq_kept");
-      let on = true;
-      intercept((method, path, body) => {
-        if (on && isBatch(method, path) && (body as { rotation?: unknown }).rotation) return down();
-        return null;
-      });
-      await expect(t.bridges.revoke(gone.bridge_id)).rejects.toThrow();
-      on = false;
-      t.lock();
+  describe("a rotation owed", () => {
+    it.each([
+      "after a reload",
+      "in another tab",
+    ])("%s, a save pays it first: nothing goes under the old key", async (where) => {
+      const { t: before, note } = await sharedNote();
+      const gone = await approve(before, 0x41, "breq_gone");
+      const kept = await approve(before, 0x42, "breq_kept");
+      const otherTab = where === "in another tab" ? await page() : null;
+      const seen = otherTab ? await read(otherTab, note) : null;
+      const allowRotations = refuseRotations();
+      await expect(before.bridges.revoke(gone.bridge_id)).rejects.toThrow();
+      if (!otherTab) {
+        allowRotations();
+        before.lock();
+      }
       server.calls.length = 0;
 
-      const after = await page();
-      const read = await after.notes.readBody(note.note_id, { fresh: true });
-      await after.notes
-        .patchBody(note.note_id, {
-          body: "after",
-          opCount: read.opCount,
-          previousSnapshotId: read.snapshotId,
-        })
-        .catch(() => undefined);
+      const t = otherTab ?? (await page());
+      if (otherTab && seen) {
+        // Its first save, with the rotation still refused.
+        await save(t, note, seen).catch(() => undefined);
+        expect(sharedSeals().filter((s) => s === "patch:1")).toEqual([]);
+        allowRotations();
+        server.calls.length = 0;
+      }
+      await save(t, note, seen ?? (await read(t, note))).catch(() => undefined);
       expect(sharedSeals().filter((s) => s === "patch:1")).toEqual([]);
       expect(server.sharedKeyVersion()).toBe(2);
       expect(wrapsFor(gone.bridge_id)).toEqual([]);
       expect(wrapsFor(kept.bridge_id)).toEqual([2]);
     });
 
-    it("another tab learns of it before its next save", async () => {
-      const a = await page();
-      await a.folders.settings.set("work", "shared");
-      const note = await a.notes.createNote({ body: "x", path: "work/a" });
-      const gone = await approve(a, 0x43, "breq_gone");
-      const b = await page();
-      const read = await b.notes.readBody(note.note_id, { fresh: true });
-      intercept((method, path, body) =>
-        isBatch(method, path) && (body as { rotation?: unknown }).rotation ? down() : null,
-      );
-      await expect(a.bridges.revoke(gone.bridge_id)).rejects.toThrow();
-      server.calls.length = 0;
-      await b.notes
-        .patchBody(note.note_id, {
-          body: "after",
-          opCount: read.opCount,
-          previousSnapshotId: read.snapshotId,
-        })
-        .catch(() => undefined);
-      expect(sharedSeals().filter((s) => s === "patch:1")).toEqual([]);
-    });
-  });
-
-  describe("two tabs on one record", () => {
-    it("a tab that never saw the rotation refuses the rollback, by the other tab's floor", async () => {
-      const a = await page();
-      await a.folders.settings.set("work", "shared");
-      await a.notes.createNote({ body: "x", path: "work/a" });
-      const gone = await approve(a, 0x51, "breq_gone");
-      const restore = backup();
-      const b = await page();
-      await b.notes.list();
-      await a.bridges.revoke(gone.bridge_id);
-      restore();
-      server.calls.length = 0;
-      await expect(b.notes.createNote({ body: "new", path: "work/new" })).rejects.toThrow(
-        /older shared key/,
-      );
-      expect(sharedSeals()).toEqual([]);
-    });
-
-    it("a quarantine one tab makes holds in the other", async () => {
-      const a = await page();
-      await a.folders.settings.set("work", "shared");
-      const note = await a.notes.createNote({ body: "x", path: "work/a" });
-      const b = await page();
-      await b.notes.list();
-      const read = await b.notes.readBody(note.note_id, { fresh: true });
-      const row = server.notes.get(note.note_id);
-      const head = row?.snapshot.payload as string;
-      if (row) row.snapshot.payload = "junk";
-      await a.folders.settings.set("work", "private");
-      if (row) row.snapshot.payload = head;
-      server.calls.length = 0;
-      await expect(
-        b.notes.patchBody(note.note_id, {
-          body: "after",
-          opCount: read.opCount,
-          previousSnapshotId: read.snapshotId,
-        }),
-      ).rejects.toThrow(/could not be opened/);
-      expect(sharedSeals()).toEqual([]);
-    });
-  });
-
-  describe("quarantine after a lock and a reload", () => {
-    async function quarantined() {
+    it.each([
+      1, 2, 3, 4, 5, 6,
+    ])("no rotation goes on a record read that has just failed: read %i", async (failAt) => {
       const t = await page();
       await t.folders.settings.set("work", "shared");
-      const note = await t.notes.createNote({ body: "x", path: "work/a" });
-      const row = server.notes.get(note.note_id);
-      const head = row?.snapshot.payload as string;
-      if (row) row.snapshot.payload = "junk";
-      await t.folders.settings.set("work", "private");
-      if (row) row.snapshot.payload = head;
-      expect(server.notes.get(note.note_id)?.seal_key).toBe(1);
-      return { t, note };
-    }
-
-    it("a reload does not end it", async () => {
-      const { t, note } = await quarantined();
-      t.lock();
-      server.calls.length = 0;
-      const after = await page();
-      await after.notes.list();
-      const read = await after.notes.readBody(note.note_id, { fresh: true });
-      await expect(
-        after.notes.patchBody(note.note_id, {
-          body: "after",
-          opCount: read.opCount,
-          previousSnapshotId: read.snapshotId,
-        }),
-      ).rejects.toThrow(/could not be opened/);
-      expect(sharedSeals()).toEqual([]);
-    });
-
-    it("the rule the person sets that decides it ends it, across a reload", async () => {
-      const { t, note } = await quarantined();
-      await t.folders.settings.set("work", "shared");
-      t.lock();
-      const after = await page();
-      await after.notes.list();
-      const read = await after.notes.readBody(note.note_id, { fresh: true });
-      await after.notes.patchBody(note.note_id, {
-        body: "after",
-        opCount: read.opCount,
-        previousSnapshotId: read.snapshotId,
+      await approve(t, 0xa6, "breq_keep");
+      const gone = await approve(t, 0xa7, "breq_gone");
+      await t.notes.list();
+      const realGet = store.get;
+      let reads = 0;
+      let armed = false;
+      let lastFailed = false;
+      let wentOnFailure = false;
+      store.get = (k) => {
+        lastFailed = armed && ++reads === failAt;
+        return lastFailed ? Promise.reject(new Error("gone")) : realGet(k);
+      };
+      intercept((method, path, body) => {
+        if (method === "DELETE") armed = true;
+        if (isRotation(method, path, body) && lastFailed) wentOnFailure = true;
+        return null;
       });
-      expect(server.notes.get(note.note_id)?.snapshot.seal_key).toBe(1);
+      await t.bridges.revoke(gone.bridge_id).catch(() => undefined);
+      expect(wentOnFailure).toBe(false);
     });
+  });
 
-    it("a lock does not end it", async () => {
-      const { t, note } = await quarantined();
-      t.lock();
-      await t.unlock(SECRET);
-      await t.notes.list();
+  describe("a note quarantined because its head would not open", () => {
+    it.each([
+      "a reload",
+      "a lock",
+      "another tab",
+    ])("%s does not end it, and the person's rule that decides it does", async (after) => {
+      const { t: first, note } = await sharedNote();
+      const otherTab = after === "another tab" ? await page() : null;
+      if (otherTab) await otherTab.notes.list();
+      const seen = otherTab ? await read(otherTab, note) : null;
+      const row = rowOf(note);
+      const head = row.snapshot.payload;
+      row.snapshot.payload = "junk";
+      await first.folders.settings.set("work", "private");
+      row.snapshot.payload = head;
+      expect(rowOf(note).seal_key).toBe(1);
+
+      if (!otherTab) first.lock();
+      if (after === "a lock") await first.unlock(SECRET);
+      const t = otherTab ?? (after === "a lock" ? first : await page());
+      if (!otherTab) await t.notes.list();
       server.calls.length = 0;
-      const read = await t.notes.readBody(note.note_id, { fresh: true });
-      await expect(
-        t.notes.patchBody(note.note_id, {
-          body: "after",
-          opCount: read.opCount,
-          previousSnapshotId: read.snapshotId,
-        }),
-      ).rejects.toThrow(/could not be opened/);
+      await expect(save(t, note, seen ?? (await read(t, note)))).rejects.toThrow(
+        /could not be opened/,
+      );
       expect(sharedSeals()).toEqual([]);
+
+      await t.folders.settings.set("work", "shared");
+      t.lock();
+      const later = await page();
+      await later.notes.list();
+      await save(later, note, await read(later, note));
+      expect(rowOf(note).snapshot.seal_key).toBe(1);
     });
   });
 
-  describe("an accept after another device shared the note's folder", () => {
-    it("lands under the shared key with no re-open", async () => {
-      const t = await page();
-      const note = await t.notes.createNote({ body: "x", path: "work/a" });
-      await t.notes.list();
-      await t.notes.readBody(note.note_id, { fresh: true });
-
-      // Another device, on its own record.
-      const other = await page(createMemoryStore());
-      await other.folders.settings.set("work", "shared");
-      expect(server.notes.get(note.note_id)?.seal_key).toBe(1);
-
-      server.acceptsFor(note.note_id);
-      await t.proposals.accept({
-        proposal: proposal("prop_1", note.note_id),
-        body: "accepted",
-      } as never);
-      expect(server.notes.get(note.note_id)?.snapshot.seal_key).toBe(1);
-      const key = sharedKeyFor(await contentKey(), 1);
-      const stored = server.notes.get(note.note_id)?.snapshot;
-      expect(
-        new TextDecoder().decode(
-          decryptEnvelope(
-            stored?.payload as string,
-            key,
-            adForSnapshot(note.note_id, stored?.snapshot_id as string),
-          ),
-        ),
-      ).toBe("accepted");
-    });
-  });
-
-  describe("a connected bridge and the server, for a note seen this page", () => {
-    /** Metadata sealed under the shared key a connected bridge holds, for a note
-     *  this page saw under the content key. The rules do not share it. */
+  describe("a note last seen private, listed under a shared key a connected bridge holds", () => {
+    /** The rules share nothing here, and this page has not read the note's text. */
     async function forged(t: Transport) {
       const note = await t.notes.createNote({ body: "secret", path: "own/a" });
       await t.notes.list();
-      const key = sharedKeyFor(await contentKey(), 1);
-      const row = server.notes.get(note.note_id);
-      if (!row) throw new Error("no row");
-      row.meta = encryptEnvelope(
-        encodeMeta({ path: "work/a", frontmatter: {}, structure: null }),
-        key,
-        adForNoteMeta(note.note_id),
-      );
-      row.seal_key = 1;
-      row.access = "shared";
+      await forgeRow(note);
       await t.notes.list();
       server.calls.length = 0;
       return note;
     }
 
-    it("an accept does not go under the shared key", async () => {
-      const t = await page();
+    /** The note is open in the editor, and then its row and its head are forged. */
+    async function openThenForged(t: Transport) {
+      // Shared, or a list's access check would take the forged row back.
+      await t.folders.settings.set("work", "shared");
+      const note = await t.notes.createNote({ body: "secret", path: "own/a" });
+      await t.notes.list();
+      const seen = await read(t, note);
+      await forgeRow(note);
+      await forgeHead(note);
+      await t.notes.list();
+      server.calls.length = 0;
+      return { note, seen };
+    }
+
+    it.each([
+      "in the page that saw it",
+      "after a reload",
+    ])("%s, an accept does not go under the shared key", async (where) => {
+      let t = await page();
       const note = await forged(t);
+      if (where === "after a reload") {
+        t.lock();
+        t = await page();
+        await t.notes.list();
+        server.calls.length = 0;
+      }
       server.acceptsFor(note.note_id);
       await expect(
         t.proposals.accept({
@@ -675,10 +900,10 @@ describe("the device record", () => {
         } as never),
       ).rejects.toThrow(/sharing changed/);
       expect(sharedSeals()).toEqual([]);
-      const sent = server.calls
-        .filter(({ path }) => path.endsWith("/accept"))
-        .map(({ body }) => (body?.materialized_snapshot as { seal_key: number }).seal_key);
-      expect(sent.every((k) => k === 0)).toBe(true);
+      const keys = accepts().map(
+        ({ body }) => (body?.materialized_snapshot as { seal_key: number }).seal_key,
+      );
+      expect(keys.every((k) => k === 0)).toBe(true);
     });
 
     it("a rename's metadata does not go on top of a key the rules do not vouch for", async () => {
@@ -696,130 +921,7 @@ describe("the device record", () => {
       const t = await page();
       const note = await forged(t);
       await t.notes.updateMetadata(note.note_id, { path: "own/b" });
-      expect(server.notes.get(note.note_id)).toMatchObject({ seal_key: 0, access: "private" });
-      expect(sharedSeals()).toEqual([]);
-    });
-
-    it("opening it ends the private mark: the person read what bridges can read", async () => {
-      const t = await page();
-      const note = await forged(t);
-      // The head as well, under the shared key: what the person sees is that text.
-      const key = sharedKeyFor(await contentKey(), 1);
-      const row = server.notes.get(note.note_id);
-      if (!row) throw new Error("no row");
-      row.snapshot = {
-        snapshot_id: "snap_forged",
-        payload: encryptEnvelope(
-          new TextEncoder().encode("forged"),
-          key,
-          adForSnapshot(note.note_id, "snap_forged"),
-        ),
-        op_count: 0,
-        seal_key: 1,
-      };
-      const read = await t.notes.readBody(note.note_id, { fresh: true, opened: true });
-      expect(read.body).toBe("forged");
-      await t.notes.patchBody(note.note_id, {
-        body: "edit",
-        opCount: read.opCount,
-        previousSnapshotId: read.snapshotId,
-      });
-      expect(sharedSeals()).toEqual(["patch:1"]);
-    });
-
-    it("an unsaved edit put back after opening it is not sealed under its key", async () => {
-      const t = await page();
-      const note = await forged(t);
-      // The text was typed on the head this page read under the content key.
-      const typedOn = (await t.notes.readBody(note.note_id, { fresh: true })).snapshotId;
-      const key = sharedKeyFor(await contentKey(), 1);
-      const row = server.notes.get(note.note_id);
-      if (!row) throw new Error("no row");
-      row.snapshot = {
-        snapshot_id: "snap_forged",
-        payload: encryptEnvelope(
-          new TextEncoder().encode("forged"),
-          key,
-          adForSnapshot(note.note_id, "snap_forged"),
-        ),
-        op_count: 0,
-        seal_key: 1,
-      };
-      const read = await t.notes.readBody(note.note_id, { fresh: true, opened: true });
-      server.calls.length = 0;
-
-      await expect(
-        t.notes.patchBody(note.note_id, {
-          body: "typed while it was private",
-          opCount: read.opCount,
-          previousSnapshotId: read.snapshotId,
-          typedOn,
-        }),
-      ).rejects.toMatchObject({
-        message: expect.stringMatching(/typed while the note was private/),
-      });
-      expect(sharedSeals()).toEqual([]);
-
-      // Text typed on what the person read there goes on as before.
-      await t.notes.patchBody(note.note_id, {
-        body: "typed on what bridges can read",
-        opCount: read.opCount,
-        previousSnapshotId: read.snapshotId,
-        typedOn: read.snapshotId,
-      });
-      expect(sharedSeals()).toEqual(["patch:1"]);
-    });
-
-    it("a head read under the content key and served again under a shared key stays private", async () => {
-      const t = await page();
-      const note = await forged(t);
-      const typedOn = (await t.notes.readBody(note.note_id, { fresh: true })).snapshotId;
-      // The same head, by id, now under the shared key: the lower key it was read
-      // under is the one the typing saw.
-      const key = sharedKeyFor(await contentKey(), 1);
-      const row = server.notes.get(note.note_id);
-      if (!row) throw new Error("no row");
-      row.snapshot = {
-        snapshot_id: typedOn,
-        payload: encryptEnvelope(
-          new TextEncoder().encode("forged"),
-          key,
-          adForSnapshot(note.note_id, typedOn),
-        ),
-        op_count: 0,
-        seal_key: 1,
-      };
-      const read = await t.notes.readBody(note.note_id, { fresh: true, opened: true });
-      expect(read.snapshotId).toBe(typedOn);
-      server.calls.length = 0;
-
-      await expect(
-        t.notes.patchBody(note.note_id, {
-          body: "typed while it was private",
-          opCount: read.opCount,
-          previousSnapshotId: read.snapshotId,
-          typedOn,
-        }),
-      ).rejects.toMatchObject({
-        message: expect.stringMatching(/typed while the note was private/),
-      });
-      expect(sharedSeals()).toEqual([]);
-    });
-
-    it("the same after a reload", async () => {
-      const t = await page();
-      const note = await forged(t);
-      t.lock();
-      const after = await page();
-      await after.notes.list();
-      server.calls.length = 0;
-      server.acceptsFor(note.note_id);
-      await expect(
-        after.proposals.accept({
-          proposal: proposal("prop_1", note.note_id),
-          body: "private edit",
-        } as never),
-      ).rejects.toThrow(/sharing changed/);
+      expect(rowOf(note)).toMatchObject({ seal_key: 0, access: "private" });
       expect(sharedSeals()).toEqual([]);
     });
 
@@ -830,90 +932,296 @@ describe("the device record", () => {
       const note = await forged(t);
       await expect(t.bridges.revoke(gone.bridge_id)).rejects.toThrow();
       expect(sharedSeals().filter((s) => s.startsWith("reseal"))).toEqual([]);
-      expect(server.notes.get(note.note_id)?.snapshot.seal_key).toBe(0);
+      expect(rowOf(note).snapshot.seal_key).toBe(0);
+    });
+
+    it.each<{
+      readonly what: string;
+      readonly run: (t: Transport, note: NoteRef, bridgeId: string) => Promise<unknown>;
+    }>([
+      {
+        what: "a search warm-up reading its head",
+        run: async (t) => {
+          t.notes.prepareSearch();
+          await vi.waitFor(() =>
+            expect(server.calls.some(({ path }) => path === "/notes/heads")).toBe(true),
+          );
+          await vi.waitFor(async () => {
+            await wait(5);
+            expect((await t.notes.search("forged")).notes).toHaveLength(1);
+          });
+        },
+      },
+      {
+        what: "a read not to open it, as an export",
+        run: (t, note) => t.notes.readBody(note.note_id, { fresh: true }),
+      },
+      {
+        what: "a rotation moving the forged row",
+        run: async (t, note, bridgeId) => {
+          await t.bridges.revoke(bridgeId);
+          expect(rowOf(note).seal_key).toBe(2);
+          await t.notes.list();
+        },
+      },
+    ])("$what does not end the private mark", async ({ run }) => {
+      const t = await page();
+      const gone = await approve(t, 0x91, "breq_gone");
+      const { note, seen } = await openThenForged(t);
+      await run(t, note, gone.bridge_id);
+      server.calls.length = 0;
+      await save(t, note, seen, "my private text").catch(() => undefined);
+      expect(sharedSeals()).toEqual([]);
+    });
+
+    it.each([
+      { what: "in a page that never read it", unread: true, warm: false },
+      { what: "read as private before", unread: false, warm: false },
+      { what: "already cached by a warm-up", unread: false, warm: true },
+    ])("the person opening the forged head, $what, ends the private mark, and that is what they see", async ({
+      unread,
+      warm,
+    }) => {
+      const t = await page();
+      const note = unread ? await forged(t) : (await openThenForged(t)).note;
+      if (unread) await forgeHead(note);
+      if (warm) await t.notes.search("forged");
+      const seen = await t.notes.readBody(note.note_id, { fresh: !warm, opened: true });
+      expect(seen.body).toBe("forged");
+      await save(t, note, seen, "edit");
+      expect(sharedSeals()).toEqual(["patch:1"]);
+    });
+
+    it.each([
+      "another head",
+      "the same head",
+    ])("text typed while it was private is not sealed under its key after opening %s there", async (which) => {
+      const t = await page();
+      const note = await forged(t);
+      // Typed on the head this page read under the content key.
+      const typedOn = (await read(t, note)).snapshotId as string;
+      const servedAs = which === "the same head" ? typedOn : FORGED_HEAD;
+      await forgeHead(note, servedAs);
+      const seen = await read(t, note, true);
+      expect(seen.snapshotId).toBe(servedAs);
+      server.calls.length = 0;
+
+      await expect(
+        save(t, note, seen, "typed while it was private", typedOn),
+      ).rejects.toMatchObject({
+        message: expect.stringMatching(/typed while the note was private/),
+      });
+      expect(sharedSeals()).toEqual([]);
+
+      // Text typed on what the person read there goes on as before.
+      if (which === "another head") {
+        await save(t, note, seen, "typed on what bridges can read", servedAs);
+        expect(sharedSeals()).toEqual(["patch:1"]);
+      }
+    });
+
+    it("a warm-up does not make a text read under key 0 pass as read under the shared key", async () => {
+      const t = await page();
+      const note = await t.notes.createNote({ body: "private", path: "a/n" });
+      await t.notes.list();
+      const oldMeta = rowOf(note).meta;
+      await t.notes.updateMetadata(note.note_id, { path: "own/n" });
+      await t.folders.settings.set("a", "shared");
+      await t.notes.list();
+      const seen = await read(t, note, true);
+      // One old row, under the content key, in a folder shared since.
+      rowOf(note).meta = oldMeta;
+      await t.notes.list();
+      // Then the row and head a connected bridge sealed.
+      await forgeRow(note, "a/z");
+      await forgeHead(note);
+      await t.notes.list();
+      await t.notes.search("forged");
+      server.calls.length = 0;
+      await save(t, note, { ...seen, opCount: seen.opCount + 1 }, "typed").catch(() => undefined);
+      expect(sharedSeals()).toEqual([]);
+    });
+
+    it("an accept after another device shared the note's folder lands under the shared key with no re-open", async () => {
+      const t = await page();
+      const note = await t.notes.createNote({ body: "x", path: "work/a" });
+      await t.notes.list();
+      await read(t, note);
+      await (await otherDevice()).folders.settings.set("work", "shared");
+      expect(rowOf(note).seal_key).toBe(1);
+
+      server.acceptsFor(note.note_id);
+      await t.proposals.accept({
+        proposal: proposal("prop_1", note.note_id),
+        body: "accepted",
+      } as never);
+      const stored = rowOf(note).snapshot;
+      expect(stored.seal_key).toBe(1);
+      expect(
+        opened(
+          stored.payload as string,
+          await sharedKey(1),
+          adForSnapshot(note.note_id, stored.snapshot_id as string),
+        ),
+      ).toBe("accepted");
+    });
+
+    it("a folder move does not leave behind a note it may not write, and says so", async () => {
+      const here = await page();
+      await here.folders.dirs.create("share");
+      await here.folders.settings.set("share", "shared");
+      const n = await here.notes.createNote({ body: "mine", path: "own/n" });
+      await here.notes.list();
+      const other = await otherDevice();
+      await other.notes.list();
+      // A move alone keeps a private note private, so it is shared first.
+      await other.folders.settings.set("own/n", "shared", "file");
+      await other.notes.updateMetadata(n.note_id, { path: "share/n" });
+      await here.notes.list();
+      await expect(here.folders.dirs.move("share", "share2")).rejects.toThrow(/Open it, then/);
+      expect(await here.folders.settings.list()).toContainEqual(
+        expect.objectContaining({ folder_path: "share", access: "shared" }),
+      );
+      await read(here, n, true);
+      await here.folders.dirs.move("share", "share2");
+      expect((await listedNote(here, n.note_id))?.path).toBe("share2/n");
     });
   });
 
-  describe("no record: IndexedDB unavailable", () => {
-    it("shared writes are refused, with what to do. Private work goes on", async () => {
-      const t = await page(null);
-      await expect(t.folders.settings.set("work", "shared")).rejects.toMatchObject({
-        message: expect.stringMatching(/browser storage/),
-        forPerson: true,
-      });
-      const made = await t.notes.createNote({ body: "mine", path: "own/a" });
-      expect(server.notes.get(made.note_id)?.seal_key).toBe(0);
-      await t.notes.updateMetadata(made.note_id, { path: "own/b" });
+  describe("a device that cannot keep its record", () => {
+    it.each<{ readonly what: string; readonly backend: () => Store | null }>([
+      { what: "with no browser storage", backend: () => null },
+      {
+        what: "whose storage takes no write",
+        backend: () => ({
+          ...createMemoryStore(),
+          set: () => Promise.reject(new Error("quota")),
+        }),
+      },
+    ])("$what: shared writes are refused and private work goes on", async ({ backend }) => {
+      const { t: a, note } = await sharedNote();
+      const gone = await approve(a, 0x72, "breq_gone");
+      // A page each, since none of them keeps a record: what one did helps no other.
+      const device = () => page(backend());
+      const listed = async () => {
+        const t = await device();
+        await t.notes.list();
+        return t;
+      };
+      server.calls.length = 0;
+
+      const t = await device();
+      await expect(t.folders.settings.set("more", "shared")).rejects.toMatchObject(
+        forPerson(/browser storage/),
+      );
+      const made = await t.notes.createNote({ body: "mine", path: "own/z" });
+      expect(rowOf(made).seal_key).toBe(0);
+      await t.notes.updateMetadata(made.note_id, { path: "own/z2" });
       await t.notes.delete(made.note_id);
       await expect(approve(t, 0x71, "breq_x")).rejects.toThrow(/browser storage/);
-      expect(server.bridges).toEqual([]);
-      expect(sharedSeals()).toEqual([]);
-    });
+      expect(server.bridges.map((b) => b.bridge_id)).toEqual([gone.bridge_id]);
 
-    it("a shared save on a note another page shared is refused, never under memory alone", async () => {
-      const a = await page();
-      await a.folders.settings.set("work", "shared");
-      const note = await a.notes.createNote({ body: "x", path: "work/a" });
-      const t = await page(null);
-      await t.notes.list();
-      const read = await t.notes.readBody(note.note_id, { fresh: true });
-      server.calls.length = 0;
-      await expect(
-        t.notes.patchBody(note.note_id, {
-          body: "after",
-          opCount: read.opCount,
-          previousSnapshotId: read.snapshotId,
-        }),
-      ).rejects.toMatchObject({
-        message: expect.stringMatching(/browser storage/),
-        forPerson: true,
-      });
-      expect(sharedSeals()).toEqual([]);
-    });
+      const working = await device();
+      for (const path of ["own/a", "own/b", "own/c"]) {
+        await expect(working.notes.createNote({ body: "mine", path })).resolves.toBeTruthy();
+        expect(working.isUnlocked()).toBe(true);
+      }
+      await expect(working.bridges.sharingBlocked()).resolves.toBe("no_record");
 
-    it("a Disconnect still goes, and nothing is wrapped", async () => {
-      const a = await page();
-      await a.folders.settings.set("work", "shared");
-      const gone = await approve(a, 0x72, "breq_gone");
-      const t = await page(null);
-      await t.notes.list();
-      server.calls.length = 0;
-      await expect(t.bridges.revoke(gone.bridge_id)).rejects.toThrow(/browser storage/);
-      expect(server.bridges.find((b) => b.bridge_id === gone.bridge_id)?.revoked_at).not.toBeNull();
+      // Another page shared this note: never under memory alone.
+      const saving = await listed();
+      const seen = await read(saving, note);
+      await expect(save(saving, note, seen)).rejects.toMatchObject(forPerson(/browser storage/));
+      expect(sharedSeals()).toEqual([]);
+
+      await expect((await listed()).bridges.resecure([])).rejects.toThrow(/browser storage/);
+      expect(server.sharedKeyVersion()).toBe(1);
+
+      // A Disconnect still goes, and nothing is wrapped.
+      const leaving = await listed();
+      await expect(leaving.bridges.revoke(gone.bridge_id)).rejects.toThrow(/browser storage/);
+      expect(serverBridge(gone.bridge_id)?.revoked_at).not.toBeNull();
       expect(wrapsFor(gone.bridge_id)).toEqual([]);
     });
 
     it("a store that starts refusing writes refuses shared writes from then on", async () => {
-      const failing: Store = { ...createMemoryStore() };
-      const t = await page(failing);
+      const t = await page();
       await t.folders.settings.set("work", "shared");
-      failing.set = () => Promise.reject(new Error("quota"));
+      store.set = () => Promise.reject(new Error("quota"));
       server.calls.length = 0;
       await expect(t.notes.createNote({ body: "n", path: "work/n" })).resolves.toBeTruthy();
-      const gone = await approve(t, 0x73, "breq_gone").catch(() => null);
-      expect(gone).toBeNull();
+      expect(await approve(t, 0x73, "breq_gone").catch(() => null)).toBeNull();
       expect(sharedSeals().filter((s) => s.startsWith("reseal"))).toEqual([]);
+    });
+
+    it("a store that hangs is asked once in a while, and a rename does not wait on each", async () => {
+      fakeClock();
+      const t = await page();
+      const mine = await t.notes.createNote({ body: "p", path: "own/a" });
+      let asked = 0;
+      store.get = () => {
+        asked += 1;
+        return new Promise(() => undefined);
+      };
+      let done = false;
+      void t.notes.updateMetadata(mine.note_id, { path: "own/b" }).then(
+        () => {
+          done = true;
+        },
+        () => undefined,
+      );
+      await runClock(
+        () => asked > 0,
+        () => done,
+      );
+      expect(asked).toBe(1);
+    });
+
+    it("one account's hung store does not leave the next account unrefused", async () => {
+      const realGet = store.get;
+      const { vault, become } = bareVault(1, "ACCOUNT-A");
+      let asked = false;
+      store.get = () => {
+        asked = true;
+        return new Promise(() => undefined);
+      };
+      fakeClock();
+      let done = false;
+      void vault.openRecord().then(() => {
+        done = true;
+      });
+      await runClock(
+        () => asked,
+        () => done,
+      );
+      expect(vault.gate.blocked()?.code).toBe("no_record");
+      // B's own store answers, inside A's quiet time. Its lock is its own record's.
+      store.get = realGet;
+      become(2, "ACCOUNT-B");
+      const { vault: seeded } = bareVault(2, "ACCOUNT-B");
+      seeded.gate.owner().revoke("pair_b");
+      await seeded.syncRecord();
+      await vault.openRecord();
+      expect(vault.gate.owner().pendingRevokes().includes("pair_b")).toBe(true);
     });
   });
 
   describe("Re-secure sharing", () => {
     it("moves past the mark in one step, wraps for the bridges kept, and re-pins from the record", async () => {
-      const t = await page();
-      await t.folders.settings.set("work", "shared");
-      const note = await t.notes.createNote({ body: "x", path: "work/a" });
-      const keep = await approve(t, 0x81, "breq_keep");
-      const gone = await approve(t, 0x82, "breq_gone");
+      const { t: before, note } = await sharedNote();
+      const keep = await approve(before, 0x81, "breq_keep");
+      const gone = await approve(before, 0x82, "breq_gone");
       const restore = backup();
-      await t.bridges.revoke(gone.bridge_id);
-      await t.folders.settings.set("more", "shared");
-      const rulesFloor = server.docs.get("access_rules")?.version ?? 0;
-      t.lock();
+      await before.bridges.revoke(gone.bridge_id);
+      await before.folders.settings.set("more", "shared");
+      const rulesFloor = versionOf("access_rules");
+      before.lock();
       restore();
       server.calls.length = 0;
 
-      const after = await page();
-      await after.notes.list();
-      await after.bridges.resecure([keep.bridge_id]);
+      const t = await page();
+      await t.notes.list();
+      await t.bridges.resecure([keep.bridge_id]);
 
       // Past this device's mark of 2: one step, so nothing went under a key the
       // disconnected bridge holds.
@@ -921,40 +1229,28 @@ describe("the device record", () => {
       expect(sharedSeals().filter((s) => s !== "reseal:3")).toEqual([]);
       expect(wrapsFor(keep.bridge_id)).toEqual([3]);
       expect(wrapsFor(gone.bridge_id)).toEqual([]);
-      expect(server.notes.get(note.note_id)?.seal_key).toBe(3);
-      expect(server.bridges.find((b) => b.bridge_id === gone.bridge_id)?.revoked_at).not.toBeNull();
+      expect(rowOf(note).seal_key).toBe(3);
+      expect(serverBridge(gone.bridge_id)?.revoked_at).not.toBeNull();
       // The rules the device last held, above its mark, not the ones served.
-      expect(server.docs.get("access_rules")?.version).toBeGreaterThan(rulesFloor);
-      expect(await after.folders.settings.list()).toContainEqual(
+      expect(versionOf("access_rules")).toBeGreaterThan(rulesFloor);
+      expect(await t.folders.settings.list()).toContainEqual(
         expect.objectContaining({ folder_path: "more", access: "shared" }),
       );
       // Shared work runs again.
-      const made = await after.notes.createNote({ body: "new", path: "work/new" });
-      expect(server.notes.get(made.note_id)?.seal_key).toBe(3);
-    });
-
-    it("a page after it reads the new state with no refusal", async () => {
-      const t = await page();
-      await t.folders.settings.set("work", "shared");
-      const keep = await approve(t, 0x83, "breq_keep");
-      await t.bridges.resecure([keep.bridge_id]);
-      expect(server.sharedKeyVersion()).toBe(2);
-      t.lock();
-      const after = await page();
-      expect(await after.notes.createNote({ body: "n", path: "work/n" })).toBeTruthy();
+      const made = await t.notes.createNote({ body: "new", path: "work/new" });
+      expect(rowOf(made).seal_key).toBe(3);
     });
 
     it("a bridge not kept is disconnected first, and a Disconnect that fails stops it", async () => {
       const t = await page();
       await t.folders.settings.set("work", "shared");
       const keep = await approve(t, 0x84, "breq_keep");
-      const drop = await approve(t, 0x85, "breq_drop");
+      await approve(t, 0x85, "breq_drop");
       intercept((method, path) => (isDelete(method, path) ? down() : null));
       server.calls.length = 0;
       await expect(t.bridges.resecure([keep.bridge_id])).rejects.toThrow(/Disconnect it again/);
       expect(wrapsFor(keep.bridge_id)).toEqual([]);
       expect(server.sharedKeyVersion()).toBe(1);
-      expect(drop.bridge_id).toBeTruthy();
     });
 
     it("a row with no pin on this device cannot be kept", async () => {
@@ -964,296 +1260,95 @@ describe("the device record", () => {
       server.injectBridge(bridgeKey(0x87).b64);
       await t.bridges.resecure([keep.bridge_id, "pair_injected"]);
       expect(wrapsFor("pair_injected")).toEqual([]);
-      expect(
-        server.bridges.find((b) => b.bridge_id === "pair_injected")?.revoked_at,
-      ).not.toBeNull();
+      expect(serverBridge("pair_injected")?.revoked_at).not.toBeNull();
     });
-  });
 
-  describe("a server that forges, replays, hides or stalls", () => {
-    /** The note on key 0, open in the editor; the server and a connected bridge then
-     *  list its row and its head under key 1. */
-    async function openThenForged(t: Transport) {
-      // Shared, or a list's access check would take the forged row back.
+    it("does not raise a private note on its record's old rule", async () => {
+      const first = await page();
+      await first.folders.settings.set("zzz", "shared");
+      const oldRules = held("access_rules");
+      await first.folders.settings.set("work", "shared");
+      const bridge = await approve(first, 0x94, "breq_b");
+      const note = await first.notes.createNote({ body: "text", path: "work/a" });
+      await first.notes.list();
+      first.lock();
+      const other = await otherDevice();
+      await other.notes.list();
+      await other.folders.settings.set("work", "private");
+      expect(rowOf(note).seal_key).toBe(0);
+      other.lock();
+      serve("access_rules", oldRules);
+      const t = await page();
+      await t.notes.list();
+      await t.bridges.resecure([bridge.bridge_id]);
+      expect(rowOf(note)).toMatchObject({ seal_key: 0, access: "private" });
+    });
+
+    const asItWas = (old: Doc) => old;
+    const renumbered = (old: Doc, now: number) => ({ ...old, version: now });
+    const numberedAbove = (old: Doc, now: number) => ({ ...old, version: now + 10 });
+    const hidden = () => null;
+    it.each<{
+      readonly what: string;
+      readonly doc: DocName | null;
+      readonly as: (old: Doc, now: number) => Doc | null;
+      /** This page reads what is served before it re-secures. */
+      readonly seen: boolean;
+    }>([
+      { what: "older bridges, own number", doc: "bridges", as: asItWas, seen: true },
+      { what: "older bridges, newest number", doc: "bridges", as: renumbered, seen: false },
+      { what: "bridges hidden", doc: "bridges", as: hidden, seen: false },
+      { what: "older rules, own number", doc: "access_rules", as: asItWas, seen: true },
+      { what: "older rules, newest number", doc: "access_rules", as: renumbered, seen: false },
+      { what: "older folders, own number", doc: "folders", as: asItWas, seen: false },
+      { what: "older folders, newest number", doc: "folders", as: renumbered, seen: false },
+      { what: "older folders, above the mark", doc: "folders", as: numberedAbove, seen: false },
+      { what: "notes out of date on this page", doc: null, as: asItWas, seen: false },
+    ])("strands no kept bridge, rule or folder: $what", async ({ doc, as, seen }) => {
+      const t = await page();
+      await t.folders.dirs.create("declared");
       await t.folders.settings.set("work", "shared");
-      const note = await t.notes.createNote({ body: "secret", path: "own/a" });
-      await t.notes.list();
-      const read = await t.notes.readBody(note.note_id, { fresh: true });
-      const key = sharedKeyFor(await contentKey(), 1);
-      const row = server.notes.get(note.note_id);
-      if (!row) throw new Error("no row");
-      row.meta = encryptEnvelope(
-        encodeMeta({ path: "work/a", frontmatter: {}, structure: null }),
-        key,
-        adForNoteMeta(note.note_id),
-      );
-      row.seal_key = 1;
-      row.access = "shared";
-      row.snapshot = {
-        snapshot_id: "snap_forged",
-        payload: encryptEnvelope(
-          new TextEncoder().encode("forged"),
-          key,
-          adForSnapshot(note.note_id, "snap_forged"),
-        ),
-        op_count: 0,
-        seal_key: 1,
-      };
-      await t.notes.list();
-      server.calls.length = 0;
-      return { note, read };
-    }
-
-    it("a search warm-up reading the forged head does not end the private mark", async () => {
-      const t = await page();
-      const { note, read } = await openThenForged(t);
-      t.notes.prepareSearch();
-      await vi.waitFor(() =>
-        expect(server.calls.some(({ path }) => path === "/notes/heads")).toBe(true),
-      );
-      await vi.waitFor(async () => {
-        await new Promise((r) => setTimeout(r, 5));
-        expect((await t.notes.search("forged")).notes).toHaveLength(1);
-      });
-      server.calls.length = 0;
-      await t.notes
-        .patchBody(note.note_id, {
-          body: "my private text",
-          opCount: read.opCount,
-          previousSnapshotId: read.snapshotId,
-        })
-        .catch(() => undefined);
-      expect(sharedSeals()).toEqual([]);
-    });
-
-    it("a read of a forged head for anything but opening it, as an export does, does not end the private mark either", async () => {
-      const t = await page();
-      const { note, read } = await openThenForged(t);
-      await t.notes.readBody(note.note_id, { fresh: true });
-      server.calls.length = 0;
-      await t.notes
-        .patchBody(note.note_id, {
-          body: "my private text",
-          opCount: read.opCount,
-          previousSnapshotId: read.snapshotId,
-        })
-        .catch(() => undefined);
-      expect(sharedSeals()).toEqual([]);
-    });
-
-    it("the person opening a forged head ends the private mark, and that is what they then see", async () => {
-      const t = await page();
-      const { note } = await openThenForged(t);
-      const read = await t.notes.readBody(note.note_id, { fresh: true, opened: true });
-      expect(read.body).toBe("forged");
-      await t.notes.patchBody(note.note_id, {
-        body: "edit",
-        opCount: read.opCount,
-        previousSnapshotId: read.snapshotId,
-      });
-      expect(sharedSeals()).toEqual(["patch:1"]);
-    });
-
-    it("opening a forged head a warm-up already cached still ends the private mark", async () => {
-      const t = await page();
-      const { note } = await openThenForged(t);
-      await t.notes.search("forged");
-      const read = await t.notes.readBody(note.note_id, { opened: true });
-      expect(read.body).toBe("forged");
-      await t.notes.patchBody(note.note_id, {
-        body: "edit",
-        opCount: read.opCount,
-        previousSnapshotId: read.snapshotId,
-      });
-      expect(sharedSeals()).toEqual(["patch:1"]);
-    });
-
-    it("a rotation moving the forged row does not end the private mark", async () => {
-      const t = await page();
-      const gone = await approve(t, 0x91, "breq_gone");
-      const { note, read } = await openThenForged(t);
-      await t.bridges.revoke(gone.bridge_id);
-      expect(server.notes.get(note.note_id)?.seal_key).toBe(2);
-      await t.notes.list();
-      server.calls.length = 0;
-      await t.notes
-        .patchBody(note.note_id, {
-          body: "my private text",
-          opCount: read.opCount,
-          previousSnapshotId: read.snapshotId,
-        })
-        .catch(() => undefined);
-      expect(sharedSeals()).toEqual([]);
-    });
-
-    it("a Disconnect's pin write over a replayed document does not end the refusal", async () => {
-      const d1 = await page();
-      await d1.folders.settings.set("work", "shared");
-      const c = await approve(d1, 0x92, "breq_c");
-      const e = await approve(d1, 0x93, "breq_e");
-      await d1.notes.createNote({ body: "shared", path: "work/a" });
-      const named = { ...(server.docs.get("bridges") as { payload: string; version: number }) };
-      const d2 = await page(createMemoryStore());
-      await d2.notes.list();
-      // Device 2's pin write and DELETE land, and its rotation is refused.
-      let refusing = true;
-      intercept((method, path, body) =>
-        refusing && isBatch(method, path) && (body as { rotation?: unknown }).rotation
-          ? down()
-          : null,
-      );
-      await d2.bridges.revoke(c.bridge_id).catch(() => undefined);
-      refusing = false;
-      await d1.bridges.sharingBlocked();
-      // Device 1 is shown the document that still names C, with C listed again.
-      server.docs.set("bridges", named);
-      const row = server.bridges.find((b) => b.bridge_id === c.bridge_id);
-      if (row) row.revoked_at = null;
-      expect(await d1.bridges.sharingBlocked()).toBe("older_key");
-      server.calls.length = 0;
-      await d1.bridges.revoke(e.bridge_id).catch(() => undefined);
-      expect(wrapsFor(c.bridge_id)).toEqual([]);
-      expect(await d1.bridges.sharingBlocked()).toBe("older_key");
-    });
-
-    it("a private folder write over a replayed document does not end the refusal", async () => {
-      const t = await page();
-      await t.folders.dirs.create("a");
-      const old = { ...(server.docs.get("folders") as { payload: string; version: number }) };
-      await t.folders.dirs.create("b");
-      await t.folders.dirs.list();
-      server.docs.set("folders", old);
-      expect(await t.bridges.sharingBlocked()).toBe("older_key");
-      await t.folders.dirs.create("c");
-      expect(await t.bridges.sharingBlocked()).toBe("older_key");
-    });
-
-    it("Re-secure does not raise a private note on its record's old rule", async () => {
-      const d1 = await page();
-      await d1.folders.settings.set("zzz", "shared");
-      const oldRules = {
-        ...(server.docs.get("access_rules") as { payload: string; version: number }),
-      };
-      await d1.folders.settings.set("work", "shared");
-      const bridge = await approve(d1, 0x94, "breq_b");
-      const note = await d1.notes.createNote({ body: "text", path: "work/a" });
-      await d1.notes.list();
-      d1.lock();
-      const d2 = await page(createMemoryStore());
-      await d2.notes.list();
-      await d2.folders.settings.set("work", "private");
-      expect(server.notes.get(note.note_id)?.seal_key).toBe(0);
-      d2.lock();
-      server.docs.set("access_rules", oldRules);
-      const again = await page();
-      await again.notes.list();
-      await again.bridges.resecure([bridge.bridge_id]);
-      expect(server.notes.get(note.note_id)).toMatchObject({ seal_key: 0, access: "private" });
-    });
-
-    describe("Re-secure does not strand a kept bridge, the rules or the folders", () => {
-      async function ready() {
-        const t = await page();
-        await t.folders.dirs.create("declared");
-        await t.folders.settings.set("work", "shared");
-        const note = await t.notes.createNote({ body: "x", path: "work/a" });
-        const keep = await approve(t, 0x95, "breq_keep");
-        await t.bridges.sharingBlocked();
-        return { t, note, keep };
-      }
-      /** The document as it was, before this and the next write. */
-      const held = (name: string) => ({
-        ...(server.docs.get(name) as { payload: string; version: number }),
-      });
-      const works = async (t: Transport, note: { note_id: string }, version: number) => {
-        expect(server.notes.get(note.note_id)?.seal_key).toBe(version);
-        expect(await t.bridges.sharingBlocked()).toBeNull();
-        const made = await t.notes.createNote({ body: "n", path: "work/after" });
-        expect(server.notes.get(made.note_id)?.seal_key).toBe(version);
-      };
-
-      it("a bridges document replayed at its own number, a kept bridge stays", async () => {
-        const { t, note, keep } = await ready();
-        const old = held("bridges");
-        await approve(t, 0x96, "breq_more");
-        server.docs.set("bridges", old);
-        await t.bridges.sharingBlocked();
-        const more = server.bridges.find((b) => b.label === "breq_more");
-        await t.bridges.resecure([keep.bridge_id, more?.bridge_id as string]);
-        expect(wrapsFor(keep.bridge_id)).toEqual([2]);
-        expect(wrapsFor(more?.bridge_id as string)).toEqual([2]);
-        await works(t, note, 2);
-      });
-
-      it("a bridges document hidden, a kept bridge stays", async () => {
-        const { t, note, keep } = await ready();
-        server.docs.delete("bridges");
-        await t.bridges.resecure([keep.bridge_id]);
-        expect(wrapsFor(keep.bridge_id)).toEqual([2]);
-        await works(t, note, 2);
-      });
-
-      it("a bridges document under a newer number, a kept bridge stays", async () => {
-        const { t, note, keep } = await ready();
-        const old = held("bridges");
-        await approve(t, 0x97, "breq_more");
-        const more = server.bridges.find((b) => b.label === "breq_more");
-        const now = server.docs.get("bridges")?.version ?? 0;
-        server.docs.set("bridges", { ...old, version: now });
-        await t.bridges.resecure([keep.bridge_id, more?.bridge_id as string]);
-        expect(wrapsFor(keep.bridge_id)).toEqual([2]);
-        await works(t, note, 2);
-      });
-
-      it("the rules under a newer number", async () => {
-        const { t, note, keep } = await ready();
-        const old = held("access_rules");
+      const note = await t.notes.createNote({ body: "x", path: "work/a" });
+      const kept = [await approve(t, 0x95, "breq_keep")];
+      const folders = ["declared"];
+      const rules = ["work"];
+      await t.bridges.sharingBlocked();
+      const old = doc && held(doc);
+      // Its own write last, and no read after it: any other request here reads the
+      // documents, which would record what the write itself must.
+      if (doc === "folders") {
+        await t.folders.dirs.create("later");
+        folders.push("later");
+      } else if (doc === "access_rules") {
         await t.folders.settings.set("more", "shared");
-        const now = server.docs.get("access_rules")?.version ?? 0;
-        server.docs.set("access_rules", { ...old, version: now });
-        await t.bridges.resecure([keep.bridge_id]);
-        await works(t, note, 2);
-        expect(await t.folders.settings.list()).toContainEqual(
-          expect.objectContaining({ folder_path: "more", access: "shared" }),
-        );
-      });
+        rules.unshift("more");
+      } else if (doc === "bridges") {
+        kept.push(await approve(t, 0x96, "breq_more"));
+      }
+      if (doc && old) serve(doc, as(old, versionOf(doc)));
+      else server.bumpVersion(note.note_id);
+      if (seen) await t.bridges.sharingBlocked();
+      const keptIds = kept.map((b) => b.bridge_id);
 
-      it("the folders under a newer number: written back from the record", async () => {
-        const { t, note, keep } = await ready();
-        const old = held("folders");
-        await t.folders.dirs.create("later");
-        const now = server.docs.get("folders")?.version ?? 0;
-        server.docs.set("folders", { ...old, version: now });
-        await t.bridges.resecure([keep.bridge_id]);
-        await works(t, note, 2);
-        expect((await t.folders.dirs.list()).map((f) => f.folder_path).sort()).toEqual([
-          "declared",
-          "later",
-        ]);
-      });
+      await t.bridges.resecure(keptIds);
 
-      it("the folders replayed at their own number: written back from the record", async () => {
-        const { t, note, keep } = await ready();
-        const old = held("folders");
-        await t.folders.dirs.create("later");
-        server.docs.set("folders", old);
-        await t.bridges.resecure([keep.bridge_id]);
-        await works(t, note, 2);
-        expect((await t.folders.dirs.list()).map((f) => f.folder_path).sort()).toEqual([
-          "declared",
-          "later",
-        ]);
-      });
-
-      it("a page whose notes are stale reads them again", async () => {
-        const { t, note, keep } = await ready();
-        server.bumpVersion(note.note_id);
-        await t.bridges.resecure([keep.bridge_id]);
-        await works(t, note, 2);
-      });
+      for (const id of keptIds) expect(wrapsFor(id)).toEqual([2]);
+      expect(rowOf(note).seal_key).toBe(2);
+      // In the page that did it, and after a reload.
+      for (const when of ["now", "reloaded"]) {
+        const on = when === "now" ? t : await page();
+        expect(await on.bridges.sharingBlocked()).toBeNull();
+        const made = await on.notes.createNote({ body: "n", path: `work/${when}` });
+        expect(rowOf(made).seal_key).toBe(2);
+        expect(await ruleNames(on)).toEqual(rules);
+        expect(await folderNames(on)).toEqual(folders);
+        const pinned = (await on.bridges.resecureChoices()).filter((c) => c.pinned);
+        expect(pinned.map((c) => c.bridge_id)).toEqual(keptIds);
+        on.lock();
+      }
     });
 
-    it("a server cannot spend the version space, and the floor stays until it lands", async () => {
+    it("does not follow a number far ahead, of the shared key or a document, and lands once it is gone", async () => {
       const t = await page();
       await t.folders.settings.set("work", "shared");
       const keep = await approve(t, 0xa1, "breq_keep");
@@ -1261,6 +1356,12 @@ describe("the device record", () => {
       server.setSharedKeyVersion(0xfffffffe);
       await expect(t.bridges.resecure([keep.bridge_id])).rejects.toThrow(/far ahead/);
       server.setSharedKeyVersion(1);
+
+      serve("folders", { payload: "junk", version: 900000 });
+      await expect(t.bridges.resecure([keep.bridge_id])).rejects.toThrow(/far ahead/);
+      expect(versionOf("folders")).toBe(900000);
+      serve("folders", null);
+
       await t.bridges.resecure([keep.bridge_id]);
       expect(server.sharedKeyVersion()).toBe(2);
     });
@@ -1271,664 +1372,58 @@ describe("the device record", () => {
       const keep = await approve(t, 0xa2, "breq_keep");
       await t.bridges.sharingBlocked();
       server.setSharedKeyVersion(50);
-      intercept((method, path, body) =>
-        isBatch(method, path) && (body as { rotation?: unknown }).rotation ? down() : null,
-      );
+      refuseRotations();
       await expect(t.bridges.resecure([keep.bridge_id])).rejects.toThrow();
       server.setSharedKeyVersion(1);
       t.lock();
       // Back to its real number: nothing about 50 was kept.
-      const spy = globalThis.fetch as unknown as MockInstance<typeof fetch>;
-      const inner = spy.getMockImplementation() as typeof fetch;
-      expect(inner).toBeTruthy();
       const after = await page();
       expect(await after.bridges.sharingBlocked()).toBeNull();
     });
 
-    it("Re-secure will not write a document at a number far above its mark", async () => {
-      const t = await page();
-      await t.folders.settings.set("work", "shared");
-      const keep = await approve(t, 0xa3, "breq_keep");
-      await t.bridges.sharingBlocked();
-      const doc = server.docs.get("folders");
-      server.docs.set("folders", { payload: doc?.payload ?? "junk", version: 900000 });
-      await expect(t.bridges.resecure([keep.bridge_id])).rejects.toThrow(/far ahead/);
-      expect(server.docs.get("folders")?.version).toBe(900000);
-    });
-
-    it("a batch answered after another account unlocked marks nothing for that account", async () => {
-      let key = new Uint8Array(32).fill(1);
-      let account = "ACCOUNT-A";
-      const api = createApiClient();
-      const vault = createSealedVault({
-        api,
-        getKey: () => key,
-        getAccountId: () => account,
-        deviceBackend: createMemoryStore(),
-      });
-      const rule = (access: "shared" | "private") => ({
-        rules: [{ folder_path: "a-secret-folder", access, kind: "folder" as const }],
-      });
-      await vault.openRecord();
-      await vault.mutate(() => rule("shared"));
-      await vault.mutate(() => rule("private"));
-      let release: () => void = () => undefined;
-      const held = new Promise<void>((r) => {
-        release = r;
-      });
-      const spy = globalThis.fetch as unknown as MockInstance<typeof fetch>;
-      const inner = spy.getMockImplementation() as typeof fetch;
-      spy.mockImplementation(async (input, init) => {
-        if (new URL(String(input)).pathname.endsWith("/notes/batch")) await held;
-        return inner(input, init);
-      });
-      const running = vault.mutate(() => rule("shared"));
-      await new Promise((r) => setTimeout(r, 30));
-      vault.clear();
-      key = new Uint8Array(32).fill(2);
-      account = "ACCOUNT-B";
-      await vault.openRecord();
-      release();
-      await running.catch(() => undefined);
-      await new Promise((r) => setTimeout(r, 10));
-      expect(vault.gate.docMark("access_rules")).toBe(0);
-      expect(vault.gate.recordedRules().at).toBe(0);
-    });
-
-    it("a document that will not open blocks a shared save, and Settings says so", async () => {
-      const t = await page();
-      await t.folders.settings.set("work", "shared");
-      const note = await t.notes.createNote({ body: "x", path: "work/a" });
-      const spare = await t.notes.createNote({ body: "y", path: "own/a" });
-      const read = await t.notes.readBody(note.note_id, { fresh: true });
-      const old = { ...(server.docs.get("access_rules") as { payload: string; version: number }) };
-      await t.folders.settings.set("more", "shared");
-      const now = server.docs.get("access_rules")?.version ?? 0;
-      server.docs.set("access_rules", { ...old, version: now });
-      // A write that reduces sharing reads leniently, and goes on.
-      await t.notes.delete(spare.note_id);
-      expect(await t.bridges.sharingBlocked()).toBe("older_key");
-      server.calls.length = 0;
-      await expect(
-        t.notes.patchBody(note.note_id, {
-          body: "after",
-          opCount: read.opCount,
-          previousSnapshotId: read.snapshotId,
-        }),
-      ).rejects.toThrow(/Re-secure sharing/);
-      expect(sharedSeals()).toEqual([]);
-    });
-
-    it("a read with a document that will not open does not end a refusal", async () => {
-      const t = await page();
-      await t.folders.settings.set("work", "shared");
-      const note = await t.notes.createNote({ body: "x", path: "work/a" });
-      const spare = await t.notes.createNote({ body: "y", path: "own/a" });
-      const read = await t.notes.readBody(note.note_id, { fresh: true });
-      const old = { ...(server.docs.get("folders") ?? { payload: "", version: 0 }) };
-      await t.folders.dirs.create("a");
-      await t.folders.dirs.create("b");
-      await t.folders.dirs.list();
-      if (old.version > 0) server.docs.set("folders", old);
-      else server.docs.delete("folders");
-      expect(await t.bridges.sharingBlocked()).toBe("older_key");
-      // The same document, now junk under a number at its mark.
-      const mark = 2;
-      server.docs.set("folders", { payload: "bm90IGFuIGVudmVsb3Bl", version: mark });
-      await t.notes.delete(spare.note_id);
-      server.calls.length = 0;
-      await expect(
-        t.notes.patchBody(note.note_id, {
-          body: "after",
-          opCount: read.opCount,
-          previousSnapshotId: read.snapshotId,
-        }),
-      ).rejects.toThrow(/Re-secure sharing/);
-      expect(sharedSeals()).toEqual([]);
-    });
-
-    it("a save during Re-secure is still refused while the server is behind", async () => {
-      const t = await page();
-      await t.folders.settings.set("work", "shared");
-      const note = await t.notes.createNote({ body: "x", path: "work/a" });
+    it("a save during it is still refused while the server is behind", async () => {
+      const { t, note } = await sharedNote();
       const keep = await approve(t, 0xa5, "breq_keep");
-      const read = await t.notes.readBody(note.note_id, { fresh: true });
-      const old = { ...(server.docs.get("access_rules") as { payload: string; version: number }) };
+      const seen = await read(t, note);
+      const old = held("access_rules");
       await t.folders.settings.set("more", "shared");
-      server.docs.set("access_rules", old);
+      serve("access_rules", old);
       await t.bridges.sharingBlocked();
-      let during: unknown = null;
-      const spy = globalThis.fetch as unknown as MockInstance<typeof fetch>;
-      const inner = spy.getMockImplementation() as typeof fetch;
-      spy.mockImplementation(async (input, init) => {
-        const path = new URL(String(input)).pathname;
-        if (during === null && path.endsWith("/bridges") && (init?.method ?? "GET") === "GET") {
-          during = "asked";
-          spy.mockImplementation(inner);
-          during = await t.notes
-            .patchBody(note.note_id, {
-              body: "during",
-              opCount: read.opCount,
-              previousSnapshotId: read.snapshotId,
-            })
-            .then(
-              () => "landed",
-              (err: Error) => err.message,
-            );
-        }
-        return inner(input, init);
+      let during: string | null = null;
+      const stop = intercept(async (method, path) => {
+        if (during !== null || method !== "GET" || !path.endsWith("/bridges")) return null;
+        during = "asked";
+        stop();
+        during = await save(t, note, seen, "during").then(
+          () => "landed",
+          (err: Error) => err.message,
+        );
+        return null;
       });
       await t.bridges.resecure([keep.bridge_id]);
-      expect(String(during)).toMatch(/Re-secure sharing/);
+      expect(during).toMatch(/Re-secure sharing/);
     });
 
-    it("no rotation goes on a record read that has just failed", async () => {
-      for (const failAt of [1, 2, 3, 4, 5, 6]) {
-        server = installFakeServer(KDF);
-        server.requireExactBridges();
-        const failing = createMemoryStore();
-        const t = await page(failing);
-        await t.folders.settings.set("work", "shared");
-        await approve(t, 0xa6, "breq_keep");
-        const gone = await approve(t, 0xa7, "breq_gone");
-        await t.notes.list();
-        const realGet = failing.get;
-        let reads = 0;
-        let armed = false;
-        let lastFailed = false;
-        let wentOnFailure = false;
-        failing.get = (k) => {
-          if (armed && ++reads === failAt) {
-            lastFailed = true;
-            return Promise.reject(new Error("gone"));
-          }
-          lastFailed = false;
-          return realGet(k);
-        };
-        intercept((method, path, body) => {
-          if (method === "DELETE") armed = true;
-          if (isBatch(method, path) && (body as { rotation?: unknown }).rotation && lastFailed) {
-            wentOnFailure = true;
-          }
-          return null;
-        });
-        await t.bridges.revoke(gone.bridge_id).catch(() => undefined);
-        expect(wentOnFailure).toBe(false);
-        t.lock();
-        vi.restoreAllMocks();
-      }
-    });
-
-    it("a store that hangs is asked once in a while, and a rename does not wait on each", async () => {
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-      try {
-        const hung: Store = createMemoryStore();
-        const t = await page(hung);
-        const mine = await t.notes.createNote({ body: "p", path: "own/a" });
-        let asked = 0;
-        hung.get = () => {
-          asked += 1;
-          return new Promise(() => undefined);
-        };
-        const renamed = t.notes.updateMetadata(mine.note_id, { path: "own/b" });
-        let done = false;
-        void renamed.then(
-          () => {
-            done = true;
-          },
-          () => undefined,
-        );
-        // The record's name comes from WebCrypto, on its own clock. Time counts from the
-        // moment the store is asked.
-        for (let i = 0; i < 100000 && asked === 0; i++) {
-          await new Promise((r) => setImmediate(r));
-        }
-        for (let i = 0; i < 7 && !done; i++) {
-          await vi.advanceTimersByTimeAsync(1000);
-          for (let j = 0; j < 50 && !done; j++) await new Promise((r) => setImmediate(r));
-        }
-        expect(done).toBe(true);
-        expect(asked).toBe(1);
-      } finally {
-        vi.useRealTimers();
-      }
-    });
-
-    it("a Disconnect's record is written before its first request of any kind", async () => {
-      const t = await page();
-      await t.folders.settings.set("work", "shared");
-      const gone = await approve(t, 0xa8, "breq_gone");
-      const seen: Array<{ method: string; pending: boolean }> = [];
-      const spy = globalThis.fetch as unknown as MockInstance<typeof fetch>;
-      const inner = spy.getMockImplementation() as typeof fetch;
-      let checking = false;
-      spy.mockImplementation(async (input, init) => {
-        if (!checking) {
-          checking = true;
-          const other = await page();
-          const rows = await other.bridges.list();
-          seen.push({
-            method: init?.method ?? "GET",
-            pending: rows.find((b) => b.bridge_id === gone.bridge_id)?.revoke_unconfirmed === true,
-          });
-        }
-        return inner(input, init);
-      });
-      await t.bridges.revoke(gone.bridge_id).catch(() => undefined);
-      expect(seen[0]?.pending).toBe(true);
-    });
-
-    describe("what the suites did not protect", () => {
-      it("a hidden document counts as version 0, for each of the four", async () => {
-        for (const name of ["bridges", "access_rules", "folders", "shared_rules"]) {
-          server = installFakeServer(KDF);
-          store = createMemoryStore();
-          const t = await page();
-          await t.folders.dirs.create("a");
-          await t.folders.settings.set("work", "shared");
-          await approve(t, 0xa9, "breq_x");
-          await t.bridges.sharingBlocked();
-          server.docs.delete(name);
-          expect(await t.bridges.sharingBlocked()).toBe("older_key");
-          t.lock();
-        }
-      });
-
-      it("the rules for bridges below their mark count too", async () => {
-        const t = await page();
-        await t.folders.settings.set("work", "shared");
-        const old = {
-          ...(server.docs.get("shared_rules") as { payload: string; version: number }),
-        };
-        await t.folders.settings.set("more", "shared");
-        await t.bridges.sharingBlocked();
-        server.docs.set("shared_rules", old);
-        expect(await t.bridges.sharingBlocked()).toBe("older_key");
-      });
-
-      it("Re-secure re-pins from the record, not from what is served", async () => {
-        const t = await page();
-        await t.folders.settings.set("work", "shared");
-        const keep = await approve(t, 0xaa, "breq_keep");
-        const old = { ...(server.docs.get("bridges") as { payload: string; version: number }) };
-        const more = await approve(t, 0xab, "breq_more");
-        await t.bridges.sharingBlocked();
-        server.docs.set("bridges", old);
-        await t.bridges.sharingBlocked();
-        await t.bridges.resecure([keep.bridge_id, more.bridge_id]);
-        expect(wrapsFor(more.bridge_id)).toEqual([2]);
-        t.lock();
-        const after = await page();
-        const pinned = await after.bridges.resecureChoices();
-        expect(pinned.find((c) => c.bridge_id === more.bridge_id)?.pinned).toBe(true);
-      });
-
-      it("Re-secure does not run with no record", async () => {
-        const a = await page();
-        await a.folders.settings.set("work", "shared");
-        const t = await page(null);
-        await t.notes.list();
-        server.calls.length = 0;
-        await expect(t.bridges.resecure([])).rejects.toThrow(/browser storage/);
-        expect(server.sharedKeyVersion()).toBe(1);
-      });
-
-      it("a batch's answer naming another version than it was bound to raises no mark", async () => {
-        const t = await page();
-        await t.folders.dirs.create("a");
-        await t.folders.dirs.list();
-        const spy = globalThis.fetch as unknown as MockInstance<typeof fetch>;
-        const inner = spy.getMockImplementation() as typeof fetch;
-        spy.mockImplementationOnce(async (input, init) => inner(input, init));
-        spy.mockImplementation(async (input, init) => {
-          const res = await inner(input, init);
-          if (!new URL(String(input)).pathname.endsWith("/notes/batch")) return res;
-          const body = (await res.json()) as { docs: Array<{ name: string; version: number }> };
-          return json(200, { ...body, docs: body.docs.map((d) => ({ ...d, version: 500 })) });
-        });
-        await t.folders.dirs.create("b");
-        spy.mockImplementation(inner);
-        expect(await t.bridges.sharingBlocked()).toBeNull();
-      });
-
-      it("a refused read's rules are not what Re-secure writes back", async () => {
-        const t = await page();
-        await t.folders.settings.set("work", "shared");
-        const old = {
-          ...(server.docs.get("access_rules") as { payload: string; version: number }),
-        };
-        await t.folders.settings.set("more", "shared");
-        await t.bridges.sharingBlocked();
-        server.docs.set("access_rules", old);
-        await t.bridges.sharingBlocked();
-        await t.bridges.resecure([]);
-        expect((await t.folders.settings.list()).map((r) => r.folder_path).sort()).toEqual([
-          "more",
-          "work",
-        ]);
-      });
-
-      it("while refused, a folder move sends no rules", async () => {
-        const t = await page();
-        await t.folders.dirs.create("x");
-        await t.folders.settings.set("work", "shared");
-        await approve(t, 0xac, "breq_y");
-        const restoreTo = {
-          ...(server.docs.get("bridges") as { payload: string; version: number }),
-        };
-        await t.folders.settings.set("more", "shared");
-        const gone = await approve(t, 0xad, "breq_z");
-        await t.bridges.sharingBlocked();
-        server.docs.set("bridges", restoreTo);
-        expect(gone.bridge_id).toBeTruthy();
-        expect(await t.bridges.sharingBlocked()).toBe("older_key");
-        server.calls.length = 0;
-        await t.folders.dirs.move("x", "y");
-        const batches = server.calls.filter(({ path }) => path === "/notes/batch");
-        const docs = batches.flatMap(({ body }) =>
-          ((body?.docs as Array<{ name: string }> | undefined) ?? []).map((d) => d.name),
-        );
-        expect(docs).toEqual(["folders"]);
-      });
-
-      it("a landing does not end a later click: another tab's Disconnect stays pending", () => {
-        const g = createSealGate({ getAccountId: () => "A" });
-        const owner = g.owner();
-        owner.revoke("a");
-        owner.revoke("a");
-        owner.absorb({
-          ...owner.record(),
-          revoked: new Map([
-            ["a", { clicked: 2, asked: 2, landed: 1, refused: false, taken: false }],
-          ]),
-        });
-        expect(g.owner().pendingRevokes().includes("a")).toBe(true);
-      });
-    });
-  });
-
-  describe("more replays, lost answers and stalls", () => {
-    /** Device 2 disconnects C and its rotation is refused. Device 1 then sees the
-     *  document that still names C, one version below its mark, with C listed again. */
-    async function replayNamingC() {
-      const d1 = await page();
-      await d1.folders.settings.set("work", "shared");
-      const c = await approve(d1, 0xb1, "breq_c");
-      const e = await approve(d1, 0xb2, "breq_e");
-      const f = await approve(d1, 0xb3, "breq_f");
-      const k = await approve(d1, 0xb4, "breq_k");
-      await d1.notes.createNote({ body: "shared", path: "work/a" });
-      const named = { ...(server.docs.get("bridges") as { payload: string; version: number }) };
-      const d2 = await page(createMemoryStore());
-      await d2.notes.list();
-      let refusing = true;
-      intercept((method, path, body) =>
-        refusing && isBatch(method, path) && (body as { rotation?: unknown }).rotation
-          ? down()
-          : null,
-      );
-      await d2.bridges.revoke(c.bridge_id).catch(() => undefined);
-      refusing = false;
-      await d1.bridges.sharingBlocked();
-      server.docs.set("bridges", named);
-      const row = server.bridges.find((b) => b.bridge_id === c.bridge_id);
-      if (row) row.revoked_at = null;
-      expect(await d1.bridges.sharingBlocked()).toBe("older_key");
-      server.calls.length = 0;
-      return { d1, c, e, f, k };
-    }
-
-    /** The write lands, and the answer does not say so. */
-    function answerStored(how: "misreport" | "503" | "none") {
-      const spy = globalThis.fetch as unknown as MockInstance<typeof fetch>;
-      const inner = spy.getMockImplementation() as typeof fetch;
-      let armed = true;
-      spy.mockImplementation(async (input, init) => {
-        const res = await inner(input, init);
-        if (!armed || !new URL(String(input)).pathname.endsWith("/notes/batch")) return res;
-        const sent = JSON.parse(String(init?.body)) as { docs?: Array<{ name: string }> };
-        if (!sent.docs?.some((d) => d.name === "bridges") || res.status !== 200) return res;
-        armed = false;
-        if (how === "503") return down();
-        if (how === "none") throw new TypeError("network");
-        const body = (await res.json()) as { docs: Array<{ name: string; version: number }> };
-        return json(200, {
-          ...body,
-          docs: body.docs.map((d) => ({ ...d, version: d.version + 1000 })),
-        });
-      });
-    }
-
-    for (const how of ["misreport", "503", "none"] as const) {
-      it(`a pin write over a replay whose answer is ${how} launders nothing`, async () => {
-        const { d1, c, e } = await replayNamingC();
-        answerStored(how);
-        await d1.bridges.revoke(e.bridge_id).catch(() => undefined);
-        expect(wrapsFor(c.bridge_id)).toEqual([]);
-        await d1.bridges.revoke(e.bridge_id).catch(() => undefined);
-        expect(wrapsFor(c.bridge_id)).toEqual([]);
-        expect(await d1.bridges.sharingBlocked()).toBe("older_key");
-      });
-    }
-
-    it("the mark for a write over a replay is on the record before the batch goes", async () => {
-      const { d1, e } = await replayNamingC();
-      const spy = globalThis.fetch as unknown as MockInstance<typeof fetch>;
-      const inner = spy.getMockImplementation() as typeof fetch;
-      let answer: string | null | undefined;
-      spy.mockImplementation(async (input, init) => {
-        const path = new URL(String(input)).pathname;
-        if (answer === undefined && path.endsWith("/notes/batch")) {
-          answer = null;
-          const landed = await inner(input, init);
-          const other = await page();
-          answer = await other.bridges.sharingBlocked();
-          return landed;
-        }
-        return inner(input, init);
-      });
-      await d1.bridges.revoke(e.bridge_id).catch(() => undefined);
-      expect(answer).toBe("older_key");
-    });
-
-    it("writes over a replay leave the record's pins, so Re-secure does not offer C", async () => {
-      const { d1, c, e, f, k } = await replayNamingC();
-      await d1.bridges.revoke(e.bridge_id).catch(() => undefined);
-      await d1.bridges.revoke(f.bridge_id).catch(() => undefined);
-      const choices = await d1.bridges.resecureChoices();
-      expect(choices.find((x) => x.bridge_id === c.bridge_id)?.pinned).toBe(false);
-      expect(choices.find((x) => x.bridge_id === k.bridge_id)?.pinned).toBe(true);
-      server.calls.length = 0;
-      await d1.bridges.resecure(choices.filter((x) => x.pinned).map((x) => x.bridge_id));
-      expect(wrapsFor(c.bridge_id)).toEqual([]);
-      expect(wrapsFor(k.bridge_id)).toEqual([2]);
-    });
-
-    it("a warm-up does not make a text read under key 0 pass as read under the shared key", async () => {
-      const t = await page();
-      const note = await t.notes.createNote({ body: "private", path: "a/n" });
-      await t.notes.list();
-      const old = {
-        ...(server.notes.get(note.note_id) as NonNullable<ReturnType<typeof server.notes.get>>),
-      };
-      await t.notes.updateMetadata(note.note_id, { path: "own/n" });
-      await t.folders.settings.set("a", "shared");
-      await t.notes.list();
-      const read = await t.notes.readBody(note.note_id, { fresh: true, opened: true });
-      const row = server.notes.get(note.note_id);
-      if (!row) throw new Error("no row");
-      // One old row, under the content key, in a folder shared since.
-      row.meta = old.meta;
-      await t.notes.list();
-      // Then the row and head a connected bridge sealed.
-      const key = sharedKeyFor(await contentKey(), 1);
-      row.meta = encryptEnvelope(
-        encodeMeta({ path: "a/z", frontmatter: {}, structure: null }),
-        key,
-        adForNoteMeta(note.note_id),
-      );
-      row.seal_key = 1;
-      row.access = "shared";
-      row.snapshot = {
-        snapshot_id: "snap_forged",
-        payload: encryptEnvelope(
-          new TextEncoder().encode("the bridge's head"),
-          key,
-          adForSnapshot(note.note_id, "snap_forged"),
-        ),
-        op_count: 0,
-        seal_key: 1,
-      };
-      await t.notes.list();
-      await t.notes.search("bridge");
-      server.calls.length = 0;
-      await t.notes
-        .patchBody(note.note_id, {
-          body: "typed",
-          opCount: read.opCount + 1,
-          previousSnapshotId: read.snapshotId,
-        })
-        .catch(() => undefined);
-      expect(sharedSeals()).toEqual([]);
-    });
-
-    it("a number a bridge sealed the rules for bridges at does not become a mark", async () => {
-      const t = await page();
-      await t.folders.settings.set("work", "shared");
-      await t.bridges.sharingBlocked();
-      t.lock();
-      const honest = {
-        ...(server.docs.get("shared_rules") as { payload: string; version: number }),
-      };
-      const key = sharedKeyFor(await contentKey(), 1);
-      server.docs.set("shared_rules", {
-        payload: encryptEnvelope(
-          encodeRules([]),
-          key,
-          adForVaultDoc("shared_rules", 4_000_000_000),
-        ),
-        version: 4_000_000_000,
-      });
-      const during = await page();
-      await during.bridges.sharingBlocked();
-      during.lock();
-      server.docs.set("shared_rules", honest);
-      const after = await page();
-      expect(await after.bridges.sharingBlocked()).toBeNull();
-      expect(await after.notes.createNote({ body: "n", path: "work/n" })).toBeTruthy();
-    });
-
-    it("the folders replayed at a number above the mark are written over", async () => {
-      const t = await page();
-      await t.folders.dirs.create("declared");
-      await t.folders.settings.set("work", "shared");
-      const keep = await approve(t, 0xb5, "breq_keep");
-      const old = { ...(server.docs.get("folders") as { payload: string; version: number }) };
-      await t.folders.dirs.create("later");
-      const now = server.docs.get("folders")?.version ?? 0;
-      await t.bridges.sharingBlocked();
-      server.docs.set("folders", { ...old, version: now + 10 });
-      await t.bridges.resecure([keep.bridge_id]);
-      expect(await t.bridges.sharingBlocked()).toBeNull();
-      t.lock();
-      const after = await page();
-      expect(await after.bridges.sharingBlocked()).toBeNull();
-      expect((await after.folders.dirs.list()).map((f) => f.folder_path).sort()).toEqual([
-        "declared",
-        "later",
-      ]);
-    });
-
-    it("a folder move does not leave behind a note it may not write, and says so", async () => {
-      const here = await page();
-      await here.folders.dirs.create("share");
-      await here.folders.settings.set("share", "shared");
-      const n = await here.notes.createNote({ body: "mine", path: "own/n" });
-      await here.notes.list();
-      const other = await page(createMemoryStore());
-      await other.notes.list();
-      // A move alone keeps a private note private, so it is shared first.
-      await other.folders.settings.set("own/n", "shared", "file");
-      await other.notes.updateMetadata(n.note_id, { path: "share/n" });
-      await here.notes.list();
-      await expect(here.folders.dirs.move("share", "share2")).rejects.toThrow(/Open it, then/);
-      expect(await here.folders.settings.list()).toContainEqual(
-        expect.objectContaining({ folder_path: "share", access: "shared" }),
-      );
-      await here.notes.readBody(n.note_id, { fresh: true, opened: true });
-      await here.folders.dirs.move("share", "share2");
-      expect((await here.notes.list()).find((x) => x.note_id === n.note_id)?.path).toBe("share2/n");
-    });
-
-    it("one account's hung store does not leave the next account unrefused", async () => {
-      const hanging: Store = createMemoryStore();
-      const realGet = hanging.get;
-      const api = createApiClient();
-      let key = new Uint8Array(32).fill(1);
-      let account = "ACCOUNT-A";
-      const vault = createSealedVault({
-        api,
-        getKey: () => key,
-        getAccountId: () => account,
-        deviceBackend: hanging,
-      });
-      hanging.get = () => new Promise(() => undefined);
-      await vault.openRecord();
-      expect(vault.gate.blocked()?.code).toBe("no_record");
-      // B's own store answers, inside A's quiet time. Its lock is its own record's.
-      hanging.get = realGet;
-      vault.clear();
-      key = new Uint8Array(32).fill(2);
-      account = "ACCOUNT-B";
-      const seeded = createSealedVault({
-        api,
-        getKey: () => key,
-        getAccountId: () => account,
-        deviceBackend: hanging,
-      });
-      seeded.gate.owner().revoke("pair_b");
-      await seeded.syncRecord();
-      await vault.openRecord();
-      expect(vault.gate.owner().pendingRevokes().includes("pair_b")).toBe(true);
-    }, 15000);
-
-    it("while refused, an edit that leaves a shared note where it is does not take it private", async () => {
-      const t = await page();
-      await t.folders.settings.set("work", "shared");
-      await approve(t, 0xb6, "breq_1");
-      const note = await t.notes.createNote({ body: "shared", path: "work/a" });
-      await t.bridges.sharingBlocked();
-      server.docs.delete("access_rules");
-      expect(await t.bridges.sharingBlocked()).toBe("older_key");
-      await expect(
-        t.notes.updateMetadata(note.note_id, { frontmatter: { a: "1" } }),
-      ).rejects.toThrow(/older shared key/);
-      expect(server.notes.get(note.note_id)).toMatchObject({ access: "shared", seal_key: 1 });
-    });
-
-    it("Re-secure's document writes stop when a pass moves nothing", async () => {
+    it("its document writes stop when a pass moves nothing", async () => {
       const t = await page();
       await t.folders.settings.set("work", "shared");
       await t.folders.settings.set("w2", "shared");
-      const old = { ...(server.docs.get("shared_rules") as { payload: string; version: number }) };
+      const old = held("shared_rules");
       await t.folders.settings.set("w3", "shared");
       await t.folders.settings.set("w4", "shared");
       const b = await approve(t, 0xb7, "breq_1");
       await t.notes.createNote({ body: "s", path: "work/a" });
       await t.bridges.sharingBlocked();
-      server.docs.set("shared_rules", old);
+      serve("shared_rules", old);
       expect(await t.bridges.sharingBlocked()).toBe("older_key");
-      const tab2 = await page();
+      const otherTab = await page();
       let batches = 0;
-      let clicked = false;
-      let click: Promise<unknown> = Promise.resolve();
+      let click: Promise<unknown> | null = null;
       intercept((method, path, body) => {
-        if (isBatch(method, path)) {
-          batches += 1;
-          if (!clicked && !(body as { rotation?: unknown }).rotation) {
-            clicked = true;
-            click = tab2.bridges.revoke(b.bridge_id).catch(() => undefined);
-          }
+        if (!isBatch(method, path)) return null;
+        batches += 1;
+        if (!isRotation(method, path, body)) {
+          click ??= otherTab.bridges.revoke(b.bridge_id).catch(() => undefined);
         }
         return null;
       });
@@ -1939,165 +1434,144 @@ describe("the device record", () => {
   });
 
   describe("old documents, from before the version was bound", () => {
-    async function oldVault() {
-      const key = await contentKey();
-      const seal = (name: string, bytes: Uint8Array, under = key) =>
-        encryptEnvelope(bytes, under, adForVaultDocUnbound(name));
-      const rules = [{ folder_path: "work", access: "shared", kind: "folder" }] as const;
-      server.docs.set("folders", {
-        payload: seal("folders", encodeFolders([{ folder_path: "work", deleted_at: null }])),
-        version: 4,
-      });
-      server.docs.set("access_rules", {
-        payload: seal("access_rules", encodeRules(rules)),
-        version: 7,
-      });
-      server.docs.set("shared_rules", {
-        payload: seal("shared_rules", encodeRules(rules), sharedKeyFor(key, 1)),
-        version: 7,
-      });
-    }
+    const rules = [{ folder_path: "work", access: "shared", kind: "folder" }] as const;
 
-    it("are refused, not opened, on a device with no mark, and nothing is written over them", async () => {
+    /** The server holds the old documents, and a page opens on a device that has a
+     *  record with a bound copy, or on one that has none. */
+    async function oldVault(recorded: boolean) {
       const first = await page();
+      if (recorded) {
+        await first.folders.dirs.create("work");
+        await first.folders.settings.set("work", "shared");
+      }
       first.lock();
-      await oldVault();
+      const key = await contentKey();
+      const seal = (name: DocName, plain: Uint8Array, version: number, under = key) =>
+        serve(name, {
+          payload: encryptEnvelope(plain, under, adForVaultDocUnbound(name)),
+          version,
+        });
+      seal("folders", encodeFolders([{ folder_path: "work", deleted_at: null }]), 4);
+      seal("access_rules", encodeRules(rules), 7);
+      seal("shared_rules", encodeRules(rules), 7, sharedKeyFor(key, 1));
       const before = JSON.stringify([...server.docs]);
       server.calls.length = 0;
-      const fresh = createMemoryStore();
-      const t = await page(fresh);
+      return { t: recorded ? await page() : await otherDevice(), before };
+    }
+    const devices = [
+      { what: "a device with no record", recorded: false },
+      { what: "one whose record has a bound copy", recorded: true },
+    ];
+
+    it.each(devices)("on $what are refused, and nothing is written over them", async ({
+      recorded,
+    }) => {
+      const { t, before } = await oldVault(recorded);
       await expect(t.folders.settings.list()).rejects.toThrow();
       await expect(t.folders.dirs.list()).rejects.toThrow();
-      // Notes are not documents: a private note still lists and saves.
+      // Notes are not documents: they still list.
       await t.notes.list();
-      await new Promise((r) => setTimeout(r, 20));
+      await wait(20);
       expect(JSON.stringify([...server.docs])).toBe(before);
       expect(server.calls.filter((c) => isBatch(c.method, c.path))).toEqual([]);
     });
 
-    it("are refused on a device that has seen a bound copy", async () => {
-      const first = await page();
-      await first.folders.settings.set("work", "shared");
-      first.lock();
-      await oldVault();
-      const t = await page();
-      await expect(t.folders.settings.list()).rejects.toThrow();
-    });
-
-    it("are sealed again by Re-secure sharing, from what this device's record holds", async () => {
-      const first = await page();
-      await first.folders.dirs.create("work");
-      await first.folders.settings.set("work", "shared");
-      first.lock();
-      await oldVault();
-      const t = await page();
+    it.each(devices)("on $what, Re-secure sharing seals what its record holds", async ({
+      recorded,
+    }) => {
+      const { t } = await oldVault(recorded);
       await t.bridges.resecure([]);
-      const key = await contentKey();
-      const rules = server.docs.get("access_rules");
-      const plain = decryptEnvelope(
-        rules?.payload as string,
-        key,
-        adForVaultDoc("access_rules", rules?.version as number),
-      );
-      expect(new TextDecoder().decode(plain)).toContain('"work"');
-      expect(await t.folders.settings.list()).toEqual([
-        { folder_path: "work", access: "shared", kind: "folder" },
-      ]);
-    });
-
-    it("on a device with no record, Re-secure sharing starts them again, empty", async () => {
-      const first = await page();
-      first.lock();
-      await oldVault();
-      const t = await page(createMemoryStore());
-      await t.bridges.resecure([]);
-      expect(await t.folders.settings.list()).toEqual([]);
-      expect(await t.folders.dirs.list()).toEqual([]);
+      if (recorded) {
+        const { payload, version } = held("access_rules");
+        const ad = adForVaultDoc("access_rules", version);
+        expect(opened(payload, await contentKey(), ad)).toContain('"work"');
+      }
+      expect(await t.folders.settings.list()).toEqual(recorded ? rules : []);
+      expect(await folderNames(t)).toEqual(recorded ? ["work"] : []);
     });
   });
 
+  const recordName = async () => deviceRecordName(await contentKey(), SECRET.accountId);
+  const recordAd = () => adForLocalPrefs(`device-record\0${SECRET.accountId}`);
+  /** The record as stored. */
+  async function storedText() {
+    const raw = store.data.get(await recordName());
+    if (raw === undefined) throw new Error("no record");
+    return opened(raw, await contentKey(), recordAd());
+  }
+  const stored = async () => decodeRecord(await storedText());
+  /** Rewrites it as a tab on the build before wrote it: the same, with no epoch. */
+  async function stripEpoch() {
+    const name = await recordName();
+    const plain = bytes(encodeRecord(await stored()));
+    store.data.set(name, encryptEnvelope(plain, await contentKey(), recordAd()));
+    return name;
+  }
+  /** A record with a Disconnect, a floor and a note in it, which a Forget must lose. */
+  async function everythingToForget(t: Transport) {
+    await t.folders.settings.set("work", "shared");
+    const c = await approve(t, 0x11, "breq_c");
+    await t.notes.createNote({ body: "x", path: "own/x" });
+    await t.notes.list();
+    await t.bridges.revoke(c.bridge_id);
+    expect(await stored()).toMatchObject({ floor: 2, revoked: { size: 1 } });
+  }
+
   describe("forgetting this device", () => {
-    /** The record as stored. */
-    async function stored(on: Store = store) {
-      const key = await contentKey();
-      const raw = on.data.get(await deviceRecordName(key, SECRET.accountId));
-      if (!raw) return null;
-      const ad = adForLocalPrefs(`device-record\0${SECRET.accountId}`);
-      return decodeRecord(new TextDecoder().decode(decryptEnvelope(raw, key, ad)));
-    }
-
-    async function everythingToForget(a: Transport) {
-      await a.folders.settings.set("work", "shared");
-      const c = await approve(a, 0x11, "breq_c");
-      await a.notes.createNote({ body: "x", path: "own/x" });
-      await a.notes.list();
-      await a.bridges.revoke(c.bridge_id);
-    }
-
-    it("a tab open throughout does not put it back once there is a new record", async () => {
+    it.each([
+      { tab: "open throughout", locked: false, newRecord: false },
+      { tab: "open throughout", locked: false, newRecord: true },
+      { tab: "locked at the time", locked: true, newRecord: true },
+    ])("a tab $tab locks and does not put it back (a new record first: $newRecord)", async ({
+      locked,
+      newRecord,
+    }) => {
       const a = await page();
       const b = await page();
       await everythingToForget(a);
       await b.folders.settings.list();
       await b.notes.list();
-      expect((await stored())?.floor).toBe(2);
+      if (locked) b.lock();
       await a.forgetDevice();
+      // Told at once: no read, no write and no click in b.
+      await vi.waitFor(() => expect(b.isUnlocked()).toBe(false));
       expect(store.data.size).toBe(0);
-      const server2 = await page();
-      await server2.notes.list();
-      const fresh = await stored();
+      if (newRecord) {
+        const c = await page();
+        await c.notes.list();
+        expect((await stored()).revoked.size).toBe(0);
+        c.lock();
+      }
       await b.folders.settings.list().catch(() => undefined);
       expect(b.isUnlocked()).toBe(false);
-      const after = await stored();
-      expect(after?.revoked.size).toBe(fresh?.revoked.size);
-      expect(after?.revoked.size).toBe(0);
-    });
-
-    it("a tab locked at the time, unlocking after a new record, does not put it back", async () => {
-      const a = await page();
-      const b = await page();
-      await everythingToForget(a);
-      await b.folders.settings.list();
-      await b.notes.list();
-      b.lock();
-      await a.forgetDevice();
-      await a.unlock(SECRET);
-      await a.notes.list();
-      a.lock();
       await b.unlock(SECRET);
       await b.notes.list();
       expect(b.isUnlocked()).toBe(true);
-      expect((await stored())?.revoked.size).toBe(0);
+      expect((await stored()).revoked.size).toBe(0);
     });
 
-    it("what a write has in hand when the person forgets does not land after it", async () => {
-      for (const tabs of [1, 2]) {
-        const a = await page();
-        const b = tabs === 1 ? a : await page();
-        let release = () => undefined as void;
-        const held = new Promise<void>((resolve) => {
-          release = resolve;
-        });
-        const set = store.set;
-        let holding = false;
-        store.set = async (k, v) => {
-          holding = true;
-          await held;
-          return set(k, v);
-        };
-        const writing = b.folders.settings.set("work", "shared").catch(() => undefined);
-        await vi.waitFor(() => expect(holding).toBe(true));
-        const forgetting = a.forgetDevice();
-        await new Promise((r) => setTimeout(r, 20));
-        release();
-        await forgetting;
-        store.set = set;
-        await writing;
-        expect(store.data.size).toBe(0);
-        store.data.clear();
-        a.lock();
-        b.lock();
-      }
+    it.each([
+      1, 2,
+    ])("what a write has in hand when the person forgets does not land after it: %i tab(s)", async (tabs) => {
+      const a = await page();
+      const b = tabs === 1 ? a : await page();
+      const { released, release } = latch();
+      const set = store.set;
+      let holding = false;
+      store.set = async (k, v) => {
+        holding = true;
+        await released;
+        return set(k, v);
+      };
+      const writing = b.folders.settings.set("work", "shared").catch(() => undefined);
+      await vi.waitFor(() => expect(holding).toBe(true));
+      const forgetting = a.forgetDevice();
+      await wait(20);
+      release();
+      await forgetting;
+      store.set = set;
+      await writing;
+      expect(store.data.size).toBe(0);
     });
 
     it("a Disconnect answered as an unlock finds it forgotten does not bring it back", async () => {
@@ -2109,24 +1583,14 @@ describe("the device record", () => {
       const old = await approve(a, 2, "old");
       await a.bridges.revoke(old.bridge_id);
       await b.folders.settings.list();
-      let release = () => undefined as void;
-      const held = new Promise<void>((resolve) => {
-        release = resolve;
-      });
+      const { released, release } = latch();
       let holding = false;
-      let armed = true;
-      const spy = globalThis.fetch as unknown as MockInstance<typeof fetch>;
-      const inner = spy.getMockImplementation() as typeof fetch;
-      spy.mockImplementation(async (input, init) => {
-        const { pathname } = new URL(String(input));
-        if (armed && init?.method === "DELETE" && pathname.includes(desk.bridge_id)) {
-          armed = false;
-          holding = true;
-          const res = await inner(input, init);
-          await held;
-          return res;
-        }
-        return inner(input, init);
+      intercept(async (method, path, _body, send) => {
+        if (holding || method !== "DELETE" || !path.includes(desk.bridge_id)) return null;
+        holding = true;
+        const res = await send();
+        await released;
+        return res;
       });
       const going = b.bridges.revoke(desk.bridge_id).catch(() => undefined);
       await vi.waitFor(() => expect(holding).toBe(true));
@@ -2141,129 +1605,84 @@ describe("the device record", () => {
         if (once) {
           once = false;
           release();
-          await new Promise((r) => setTimeout(r, 30));
+          await wait(30);
         }
         return get(k);
       };
       await b.unlock(SECRET);
-      await new Promise((r) => setTimeout(r, 200));
+      await wait(200);
       store.get = get;
       await going;
-      expect((await stored())?.revoked.size).toBe(0);
+      expect((await stored()).revoked.size).toBe(0);
     });
 
-    /** The epoch of the record as stored. */
-    async function storedEpoch() {
-      const key = await contentKey();
-      const raw = store.data.get(await deviceRecordName(key, SECRET.accountId));
-      if (!raw) throw new Error("no record");
-      const ad = adForLocalPrefs(`device-record\0${SECRET.accountId}`);
-      return recordEpoch(new TextDecoder().decode(decryptEnvelope(raw, key, ad)));
-    }
+    it.each([
+      { how: "told by another tab", told: true },
+      { how: "finding it evicted at a read", told: false },
+    ])("a tab with a listener, $how, saves what is open first and writes nothing to the record", async ({
+      told,
+    }) => {
+      const a = await page();
+      const b = await page();
+      await everythingToForget(a);
+      await b.folders.settings.list();
+      const note = await b.notes.createNote({ body: "typing", path: "own/y" });
+      const seen = await b.notes.readBody(note.note_id);
+      const lockLikeTheRail = vi.fn();
+      b.onForgottenElsewhere(lockLikeTheRail);
+      if (told) {
+        await a.forgetDevice();
+        await vi.waitFor(() => expect(lockLikeTheRail).toHaveBeenCalledTimes(1));
+      } else {
+        store.data.clear();
+        await b.folders.settings.list().catch(() => undefined);
+        expect(lockLikeTheRail).toHaveBeenCalledTimes(1);
+      }
+      // Still open for the flush, which lands, and nothing goes back into the store.
+      expect(b.isUnlocked()).toBe(true);
+      await save(b, note, { ...seen, opCount: seen.opCount + 1 }, "typing, saved");
+      expect(b.isUnlocked()).toBe(true);
+      expect(store.data.size).toBe(0);
+      // Locked at once when told, with what the save left to write still waiting.
+      if (!told) {
+        await b.folders.settings.list().catch(() => undefined);
+        expect(lockLikeTheRail).toHaveBeenCalledTimes(1);
+        expect(store.data.size).toBe(0);
+      }
+      b.lock();
+      // The lock forgot its copy: the next unlock starts a new record, not the old one.
+      await b.unlock(SECRET);
+      expect((await read(b, note)).body).toBe("typing, saved");
+      await b.notes.list();
+      expect(b.isUnlocked()).toBe(true);
+      expect((await stored()).revoked.size).toBe(0);
+    });
 
-    /** Say on the channel Forget uses what this browser's other tabs hear. */
+    /** Says on the channel Forget uses what this browser's other tabs hear. */
     async function tellTabs(message: unknown) {
       const channel = new BroadcastChannel("superstow-device-record");
       channel.postMessage(message);
       channel.close();
-      await new Promise((r) => setTimeout(r, 50));
+      await wait(50);
     }
-
-    it("the other tab is told at once and locks, with no click, keeping nothing", async () => {
-      const a = await page();
-      const b = await page();
-      await everythingToForget(a);
-      await b.folders.settings.list();
-      await b.notes.list();
-      await a.forgetDevice();
-      // No read, no write, no click in b.
-      await vi.waitFor(() => expect(b.isUnlocked()).toBe(false));
-      expect(store.data.size).toBe(0);
-      // Its copy went with the lock: a new unlock starts on a new record, not the old one.
-      await b.unlock(SECRET);
-      await b.notes.list();
-      expect(b.isUnlocked()).toBe(true);
-      expect((await stored())?.revoked.size).toBe(0);
-    });
-
-    it("a tab with a listener saves what is open first, and writes nothing to the record", async () => {
-      const a = await page();
-      const b = await page();
-      await everythingToForget(a);
-      const note = await b.notes.createNote({ body: "typing", path: "own/y" });
-      const read = await b.notes.readBody(note.note_id);
-      const lockLikeTheRail = vi.fn();
-      b.onForgottenElsewhere(lockLikeTheRail);
-      await a.forgetDevice();
-      await vi.waitFor(() => expect(lockLikeTheRail).toHaveBeenCalledTimes(1));
-      // Still open for the flush, which lands.
-      expect(b.isUnlocked()).toBe(true);
-      await b.notes.patchBody(note.note_id, {
-        body: "typing, saved",
-        previousSnapshotId: read.snapshotId,
-        opCount: read.opCount + 1,
-      });
-      expect(b.isUnlocked()).toBe(true);
-      expect(store.data.size).toBe(0);
-      b.lock();
-      await b.unlock(SECRET);
-      expect((await b.notes.readBody(note.note_id, { fresh: true })).body).toBe("typing, saved");
-      await b.notes.list();
-      expect(b.isUnlocked()).toBe(true);
-      expect((await stored())?.revoked.size).toBe(0);
-    });
-
-    it("a record found gone at a read saves what is open first, as a Forget heard does", async () => {
-      const a = await page();
-      const b = await page();
-      await everythingToForget(a);
-      await b.folders.settings.list();
-      const note = await b.notes.createNote({ body: "typing", path: "own/y" });
-      const read = await b.notes.readBody(note.note_id);
-      const lockLikeTheRail = vi.fn();
-      b.onForgottenElsewhere(lockLikeTheRail);
-      // Gone with no word from another tab: the browser evicted it, or site data was cleared.
-      store.data.clear();
-      await b.folders.settings.list().catch(() => undefined);
-      expect(lockLikeTheRail).toHaveBeenCalledTimes(1);
-      // Still open for the flush, which lands, and nothing goes back into the store.
-      expect(b.isUnlocked()).toBe(true);
-      await b.notes.patchBody(note.note_id, {
-        body: "typing, saved",
-        previousSnapshotId: read.snapshotId,
-        opCount: read.opCount + 1,
-      });
-      await b.folders.settings.list().catch(() => undefined);
-      expect(lockLikeTheRail).toHaveBeenCalledTimes(1);
-      expect(store.data.size).toBe(0);
-      b.lock();
-      // The lock forgot its copy: the next unlock starts a new record, not the old one.
-      await b.unlock(SECRET);
-      expect((await b.notes.readBody(note.note_id, { fresh: true })).body).toBe("typing, saved");
-      await b.notes.list();
-      expect(b.isUnlocked()).toBe(true);
-      expect((await stored())?.revoked.size).toBe(0);
-    });
 
     it("heard with nothing to save first, as mid-unlock, it forgets its copy at once", async () => {
       const t = await page();
       await t.notes.createNote({ body: "x", path: "own/x" });
       const key = await contentKey();
-      const account = SECRET.accountId;
-      const name = await deviceRecordName(key, account);
-      const epoch = await storedEpoch();
+      const message = { forgotten: await recordName(), epoch: recordEpoch(await storedText()) };
       for (const flushes of [false, true]) {
         const onRecordGone = vi.fn();
         const vault = createSealedVault({
           api: createApiClient(),
           getKey: () => key,
-          getAccountId: () => account,
+          getAccountId: () => SECRET.accountId,
           deviceBackend: store,
           onRecordGone,
           onForgottenElsewhere: () => flushes,
         });
         await vault.openRecord();
-        await tellTabs({ forgotten: name, epoch });
+        await tellTabs(message);
         // With a flush to come, it waits for the lock; with none, it is gone now.
         expect(onRecordGone).toHaveBeenCalledTimes(flushes ? 0 : 1);
         vault.clear();
@@ -2275,14 +1694,13 @@ describe("the device record", () => {
       await b.notes.createNote({ body: "x", path: "own/x" });
       const heard = vi.fn();
       b.onForgottenElsewhere(heard);
-      const key = await contentKey();
-      const mine = await deviceRecordName(key, SECRET.accountId);
-      const epoch = await storedEpoch();
-      await tellTabs({ forgotten: await deviceRecordName(key, "ACRN-OTHER-0002"), epoch: null });
-      await tellTabs({
-        forgotten: await deviceRecordName(new Uint8Array(32), SECRET.accountId),
-        epoch: null,
-      });
+      const mine = await recordName();
+      const epoch = recordEpoch(await storedText());
+      const notItsOwn = [
+        await deviceRecordName(await contentKey(), "ACRN-OTHER-0002"),
+        await deviceRecordName(new Uint8Array(32), SECRET.accountId),
+      ];
+      for (const forgotten of notItsOwn) await tellTabs({ forgotten, epoch: null });
       await tellTabs({ forgotten: mine, epoch: "an-epoch-this-tab-is-not-on" });
       await tellTabs({ forgotten: 7, epoch: null });
       await tellTabs("forget");
@@ -2291,208 +1709,6 @@ describe("the device record", () => {
       // The real one does, so the cases above were heard and turned down.
       await tellTabs({ forgotten: mine, epoch });
       expect(heard).toHaveBeenCalledTimes(1);
-    });
-
-    it("a record with no epoch, from a tab on the build before, locks nothing", async () => {
-      const a = await page();
-      await a.notes.createNote({ body: "x", path: "own/x" });
-      const key = await contentKey();
-      const name = await deviceRecordName(key, SECRET.accountId);
-      const ad = adForLocalPrefs(`device-record\0${SECRET.accountId}`);
-      const was = await stored();
-      store.data.set(
-        name,
-        encryptEnvelope(new TextEncoder().encode(encodeRecord(was as DeviceRecord)), key, ad),
-      );
-      await a.folders.settings.list();
-      expect(a.isUnlocked()).toBe(true);
-    });
-
-    it("two tabs on a record with no epoch agree on one, so a write by either locks neither", async () => {
-      const a = await page();
-      await a.notes.createNote({ body: "x", path: "own/x" });
-      const key = await contentKey();
-      const name = await deviceRecordName(key, SECRET.accountId);
-      const ad = adForLocalPrefs(`device-record\0${SECRET.accountId}`);
-      const was = await stored();
-      store.data.set(
-        name,
-        encryptEnvelope(new TextEncoder().encode(encodeRecord(was as DeviceRecord)), key, ad),
-      );
-      await a.folders.settings.list();
-      const b = await page();
-      await b.folders.settings.list();
-      await b.folders.settings.set("work", "shared");
-      expect(b.isUnlocked()).toBe(true);
-      await a.folders.settings.list();
-      expect(a.isUnlocked()).toBe(true);
-    });
-
-    /** The record as a tab on the build before wrote it: the same, with no epoch. */
-    async function withNoEpoch() {
-      const key = await contentKey();
-      const name = await deviceRecordName(key, SECRET.accountId);
-      const ad = adForLocalPrefs(`device-record\0${SECRET.accountId}`);
-      const was = await stored();
-      store.data.set(
-        name,
-        encryptEnvelope(new TextEncoder().encode(encodeRecord(was as DeviceRecord)), key, ad),
-      );
-      return name;
-    }
-
-    it("a record with no epoch on a store whose writes hang still lets sharing run", async () => {
-      const a = await page();
-      await a.notes.createNote({ body: "x", path: "own/x" });
-      a.lock();
-      await withNoEpoch();
-      let asked = 0;
-      store.set = () => {
-        asked += 1;
-        return new Promise(() => undefined);
-      };
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-      try {
-        let b: Transport | undefined;
-        void page().then((t) => {
-          b = t;
-        });
-        // WebCrypto and argon2id run on their own clock: time counts from the stamp.
-        for (let i = 0; i < 100000 && asked === 0; i++) {
-          await new Promise((r) => setImmediate(r));
-        }
-        for (let i = 0; i < 7 && !b; i++) {
-          await vi.advanceTimersByTimeAsync(1000);
-          for (let j = 0; j < 50 && !b; j++) await new Promise((r) => setImmediate(r));
-        }
-        if (!b) throw new Error("the unlock did not finish");
-        expect(asked).toBe(1);
-        await expect(b.bridges.sharingBlocked()).resolves.toBeNull();
-      } finally {
-        vi.useRealTimers();
-      }
-    });
-
-    it("a Disconnect in the quiet after a hung stamp refuses sharing until it is written", async () => {
-      const a = await page();
-      await a.folders.settings.set("work", "shared");
-      const gone = await approve(a, 0x21, "breq_gone");
-      await withNoEpoch();
-      const realSet = store.set;
-      let asked = 0;
-      let answer = () => undefined as unknown;
-      store.set = (k, v) => {
-        asked += 1;
-        if (asked > 1) return realSet(k, v);
-        return new Promise<void>((r) => {
-          answer = () => realSet(k, v).then(r);
-        });
-      };
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-      try {
-        let done = false;
-        void a.folders.settings.list().finally(() => {
-          done = true;
-        });
-        for (let i = 0; i < 100000 && asked === 0; i++) {
-          await new Promise((r) => setImmediate(r));
-        }
-        for (let i = 0; i < 7 && !done; i++) {
-          await vi.advanceTimersByTimeAsync(1000);
-          for (let j = 0; j < 50 && !done; j++) await new Promise((r) => setImmediate(r));
-        }
-        if (!done) throw new Error("the read did not finish");
-        await expect(a.bridges.sharingBlocked()).resolves.toBeNull();
-        // In the quiet that follows, the Disconnect cannot reach the store.
-        const said = await a.bridges.revoke(gone.bridge_id).then(
-          () => "",
-          (e: Error) => e.message,
-        );
-        // 199: it says the record is waiting, and that a reload may lose the mark.
-        expect(said).toContain("still saving its sharing record");
-        expect(said).toContain("reloading before it saves may lose");
-        expect(said).not.toContain("then reload");
-        // 204: Settings says the same, not that storage is broken.
-        await expect(a.bridges.sharingBlocked()).resolves.toBe("record_waiting");
-        // The store answers again, and once the quiet is over the next read writes it.
-        await answer();
-        vi.setSystemTime(Date.now() + 31_000);
-        await a.folders.settings.list();
-        await expect(a.bridges.sharingBlocked()).resolves.toBeNull();
-      } finally {
-        vi.useRealTimers();
-      }
-      // And a reload keeps it.
-      expect((await stored())?.revoked.has(gone.bridge_id)).toBe(true);
-      const b = await page();
-      await expect(b.bridges.sharingBlocked()).resolves.toBeNull();
-    });
-
-    it("a stamp that failed once is not tried again while the record is unchanged", async () => {
-      const a = await page();
-      await a.notes.createNote({ body: "x", path: "own/x" });
-      await withNoEpoch();
-      const realSet = store.set;
-      let asked = 0;
-      store.set = (k, v) => {
-        asked += 1;
-        return asked === 1 ? Promise.reject(new Error("transient")) : realSet(k, v);
-      };
-      await a.folders.settings.list();
-      expect(asked).toBe(1);
-      await a.folders.settings.list();
-      await a.notes.list();
-      expect(asked).toBe(1);
-      await expect(a.bridges.sharingBlocked()).resolves.toBeNull();
-    });
-
-    it("after a stamp that failed, a record forgotten elsewhere still locks this tab", async () => {
-      const a = await page();
-      await everythingToForget(a);
-      a.lock();
-      const name = await withNoEpoch();
-      const realSet = store.set;
-      let failing = true;
-      store.set = (k, v) => (failing ? Promise.reject(new Error("transient")) : realSet(k, v));
-      // Its first read is of a record with no epoch, and the stamp fails.
-      const b = await page();
-      await b.folders.settings.list();
-      failing = false;
-      // Forgotten by a tab whose message this one never heard.
-      store.data.delete(name);
-      await b.folders.settings.list().catch(() => undefined);
-      expect(b.isUnlocked()).toBe(false);
-      expect(store.data.has(name)).toBe(false);
-    });
-
-    it("a record with no epoch on a store that cannot write still lets sharing run", async () => {
-      const a = await page();
-      await a.notes.createNote({ body: "x", path: "own/x" });
-      const key = await contentKey();
-      const name = await deviceRecordName(key, SECRET.accountId);
-      const ad = adForLocalPrefs(`device-record\0${SECRET.accountId}`);
-      const was = await stored();
-      a.lock();
-      store.data.set(
-        name,
-        encryptEnvelope(new TextEncoder().encode(encodeRecord(was as DeviceRecord)), key, ad),
-      );
-      store.set = () => Promise.reject(new Error("quota"));
-      const b = await page();
-      await expect(b.bridges.sharingBlocked()).resolves.toBeNull();
-      await b.folders.settings.list();
-      await expect(b.bridges.sharingBlocked()).resolves.toBeNull();
-    });
-
-    it("a device that cannot write its record stays unlocked, and private work runs", async () => {
-      const full = createMemoryStore();
-      full.set = () => Promise.reject(new Error("quota"));
-      const t = await page(full);
-      for (const path of ["own/a", "own/b", "own/c"]) {
-        await expect(t.notes.createNote({ body: "mine", path })).resolves.toBeTruthy();
-        expect(t.isUnlocked()).toBe(true);
-      }
-      await expect(t.bridges.sharingBlocked()).resolves.toBe("no_record");
     });
 
     it("deleting the account deletes the record too", async () => {
@@ -2508,433 +1724,382 @@ describe("the device record", () => {
     });
   });
 
+  describe("a record with no epoch, from a tab on the build before", () => {
+    it("locks nothing, and two tabs on it agree on one, so a write by either locks neither", async () => {
+      const a = await page();
+      await a.notes.createNote({ body: "x", path: "own/x" });
+      await stripEpoch();
+      await a.folders.settings.list();
+      expect(a.isUnlocked()).toBe(true);
+      const b = await page();
+      await b.folders.settings.list();
+      await b.folders.settings.set("work", "shared");
+      expect(b.isUnlocked()).toBe(true);
+      await a.folders.settings.list();
+      expect(a.isUnlocked()).toBe(true);
+    });
+
+    it.each([
+      "a tab already open",
+      "a tab that unlocks on it",
+    ])("whose stamp fails still lets sharing run in %s, and is not tried again while it is unchanged", async (which) => {
+      const a = await page();
+      await a.notes.createNote({ body: "x", path: "own/x" });
+      await stripEpoch();
+      const realSet = store.set;
+      let asked = 0;
+      store.set = (k, v) => {
+        asked += 1;
+        // A store that stays broken for the one unlocking, and recovers for the other.
+        const recovered = asked > 1 && which === "a tab already open";
+        return recovered ? realSet(k, v) : Promise.reject(new Error("quota"));
+      };
+      if (which === "a tab that unlocks on it") a.lock();
+      const t = which === "a tab already open" ? a : await page();
+      if (t === a) await t.folders.settings.list();
+      expect(asked).toBe(1);
+      await expect(t.bridges.sharingBlocked()).resolves.toBeNull();
+      await t.folders.settings.list();
+      await t.notes.list();
+      expect(asked).toBe(1);
+      await expect(t.bridges.sharingBlocked()).resolves.toBeNull();
+    });
+
+    it("whose stamp hangs still lets sharing run", async () => {
+      const a = await page();
+      await a.notes.createNote({ body: "x", path: "own/x" });
+      a.lock();
+      await stripEpoch();
+      let asked = 0;
+      store.set = () => {
+        asked += 1;
+        return new Promise(() => undefined);
+      };
+      fakeClock();
+      let b: Transport | undefined;
+      void page().then((t) => {
+        b = t;
+      });
+      await runClock(
+        () => asked > 0,
+        () => b !== undefined,
+      );
+      expect(asked).toBe(1);
+      await expect((b as unknown as Transport).bridges.sharingBlocked()).resolves.toBeNull();
+    });
+
+    it("a Disconnect in the quiet after a hung stamp refuses sharing until it is written", async () => {
+      const a = await page();
+      await a.folders.settings.set("work", "shared");
+      const gone = await approve(a, 0x21, "breq_gone");
+      await stripEpoch();
+      const realSet = store.set;
+      let asked = 0;
+      let answer = () => undefined as unknown;
+      store.set = (k, v) => {
+        asked += 1;
+        if (asked > 1) return realSet(k, v);
+        return new Promise<void>((r) => {
+          answer = () => realSet(k, v).then(r);
+        });
+      };
+      fakeClock();
+      let done = false;
+      void a.folders.settings.list().finally(() => {
+        done = true;
+      });
+      await runClock(
+        () => asked > 0,
+        () => done,
+      );
+      await expect(a.bridges.sharingBlocked()).resolves.toBeNull();
+      // In the quiet that follows, the Disconnect cannot reach the store.
+      const said = await a.bridges.revoke(gone.bridge_id).then(
+        () => "",
+        (e: Error) => e.message,
+      );
+      // The record is waiting, not broken, and a reload may lose the mark.
+      expect(said).toContain("still saving its sharing record");
+      expect(said).toContain("reloading before it saves may lose");
+      expect(said).not.toContain("then reload");
+      // Settings says the same, not that storage is broken.
+      await expect(a.bridges.sharingBlocked()).resolves.toBe("record_waiting");
+      // The store answers again, and once the quiet is over the next read writes it.
+      await answer();
+      vi.setSystemTime(Date.now() + 31_000);
+      await a.folders.settings.list();
+      await expect(a.bridges.sharingBlocked()).resolves.toBeNull();
+      vi.useRealTimers();
+      // And a reload keeps it.
+      expect((await stored()).revoked.has(gone.bridge_id)).toBe(true);
+      const b = await page();
+      await expect(b.bridges.sharingBlocked()).resolves.toBeNull();
+    });
+
+    it("after a stamp that failed, a record forgotten elsewhere still locks this tab", async () => {
+      const a = await page();
+      await everythingToForget(a);
+      a.lock();
+      const name = await stripEpoch();
+      const realSet = store.set;
+      store.set = () => Promise.reject(new Error("transient"));
+      // Its first read is of a record with no epoch, and the stamp fails.
+      const b = await page();
+      await b.folders.settings.list();
+      store.set = realSet;
+      // Forgotten by a tab whose message this one never heard.
+      store.data.delete(name);
+      await b.folders.settings.list().catch(() => undefined);
+      expect(b.isUnlocked()).toBe(false);
+      expect(store.data.has(name)).toBe(false);
+    });
+  });
+
   describe("a bridge kept on an old key", () => {
-    /** What a bridge files: sealed under shared key `version`, under an id of its own. */
-    async function file(id: string, version: number, pairing: string, text = "from the agent") {
-      const key = sharedKeyFor(await contentKey(), version);
-      server.waiting.push({
-        ...proposal(id, null as unknown as string),
+    /** What a bridge files for review: sealed under shared key `version`, under an id
+     *  of its own. */
+    async function file(
+      id: string,
+      version: number,
+      pairing: string,
+      over: Record<string, unknown> = {},
+    ) {
+      const key = await sharedKey(version);
+      const row = {
+        ...proposal(id, null),
         pairing_id: pairing,
         seal_key: version,
-        body_ciphertext: encryptEnvelope(
-          new TextEncoder().encode(text),
-          key,
-          adForProposal(id, pairing),
-        ),
+        body_ciphertext: encryptEnvelope(bytes("from the agent"), key, adForProposal(id, pairing)),
         meta: encryptEnvelope(
-          new TextEncoder().encode(JSON.stringify({ path: "work/from-agent" })),
+          bytes(JSON.stringify({ path: "work/from-agent" })),
           key,
           adForProposalMeta(id),
         ),
+        ...over,
+      };
+      server.waiting.push(row);
+      return row;
+    }
+
+    /** A note a bridge files without review: sealed under shared key `version`. */
+    async function fileNote(id: string, version: number, pairing: string) {
+      server.notes.set(id, {
+        note_id: id,
+        meta: encryptEnvelope(
+          bytes(
+            JSON.stringify({ v: 1, path: "work/from-agent", frontmatter: {}, structure: null }),
+          ),
+          await sharedKey(version),
+          adForNoteMeta(id),
+        ),
+        meta_version: 1,
+        access: "shared",
+        seal_key: version,
+        deleted_at: null,
+        updated_at: "2026-11-09T00:00:00Z",
+        snapshot: { snapshot_id: `s_${id}`, payload: "", op_count: 0, seal_key: version },
+        origin: { pairing_id: pairing },
+        level_confirmed: false,
       });
     }
-    const item = (p: Proposal) => ({
-      proposal: p,
-      badge: "new" as const,
-      pairingLabel: "x",
-      body: "from the agent",
-    });
-    const accepts = () => server.calls.filter((c) => /\/accept$/.test(c.path));
 
+    const accept = (t: Transport, p: Proposal) =>
+      t.proposals.accept({
+        proposal: p,
+        badge: "new" as const,
+        pairingLabel: "x",
+        body: "from the agent",
+      });
+    /** The one proposal waiting, as the page lists it. */
+    async function listedOne(t: Transport) {
+      const listed = await t.proposals.list("pending");
+      expect(listed).toHaveLength(1);
+      return listed[0] as NonNullable<(typeof listed)[number]>;
+    }
+
+    /** Two bridges connected, on shared key 1. */
     async function twoBridges() {
       const t = await page();
       await t.folders.dirs.create("work");
       await t.folders.settings.set("work", "shared");
-      const stays = await approve(t, 1, "desk");
-      const gone = await approve(t, 2, "laptop");
+      const stays = (await approve(t, 1, "desk")).bridge_id;
+      const gone = (await approve(t, 2, "laptop")).bridge_id;
       return { t, stays, gone };
     }
 
-    it("the proposal is refused, says which bridge, and nothing is sealed under the old key", async () => {
-      const { t, stays, gone } = await twoBridges();
-      await t.bridges.revoke(gone.bridge_id);
+    /** One is disconnected, so the key moves. The server hides that from the one that
+     *  stayed, and takes what it files under the key the disconnected one still holds. */
+    async function keptBehind() {
+      const bridges = await twoBridges();
+      await bridges.t.bridges.revoke(bridges.gone);
       expect(server.sharedKeyVersion()).toBe(2);
-      // The server hides the rotation from the bridge that stayed, and takes its next
-      // proposal under the key the disconnected bridge still holds.
-      await file("prop_behind", 1, stays.bridge_id);
+      return bridges;
+    }
+
+    it.each([
+      "a new note",
+      "an edit",
+    ])("a proposal for %s is refused, says which bridge, and nothing is sealed under the old key", async (kind) => {
+      const { t, stays, gone } = await twoBridges();
+      const note = await t.notes.createNote({ body: "text", path: "work/a" });
+      await t.bridges.revoke(gone);
+      expect(server.sharedKeyVersion()).toBe(2);
+      const target = kind === "an edit" ? { target_note_id: note.note_id } : {};
+      await file("prop_behind", 1, stays, target);
+      const head = rowOf(note).snapshot.snapshot_id;
       server.calls.length = 0;
 
-      const [listed] = await t.proposals.list("pending");
-      expect(listed?.kept_behind).toBe(true);
-      expect(await t.proposals.readBody(listed as Proposal)).toEqual({ body: "from the agent" });
-      await expect(t.proposals.accept(item(listed as Proposal))).rejects.toThrow(
+      const listed = await listedOne(t);
+      expect(listed.kept_behind).toBe(true);
+      if (kind === "a new note") {
+        expect(await t.proposals.readBody(listed)).toEqual({ body: "from the agent" });
+      }
+      await expect(accept(t, listed)).rejects.toThrow(
         /desk is behind: .*older shared key.*server may be hiding a key change.*Disconnect it, then approve it again/,
       );
       expect(accepts()).toEqual([]);
       expect(sharedSeals()).toEqual([]);
-      expect(server.calls.filter((c) => c.method !== "GET" && c.method !== "HEAD")).toEqual([]);
+      expect(changesSent()).toEqual([]);
+      expect(rowOf(note).snapshot.snapshot_id).toBe(head);
+
+      // And in a page that did not rotate.
+      t.lock();
+      expect((await listedOne(await page())).kept_behind).toBe(true);
     });
 
-    it("refuses an edit the same way, and leaves the note as it was", async () => {
-      const { t, stays, gone } = await twoBridges();
-      const note = await t.notes.createNote({ body: "text", path: "work/a" });
-      await t.bridges.revoke(gone.bridge_id);
-      await file("prop_edit", 1, stays.bridge_id);
-      const row = server.waiting[0] as Record<string, unknown>;
-      row.target_note_id = note.note_id;
-      const head = server.notes.get(note.note_id)?.snapshot.snapshot_id;
-      server.calls.length = 0;
-      const [listed] = await t.proposals.list("pending");
-      await expect(t.proposals.accept(item(listed as Proposal))).rejects.toThrow(/desk is behind/);
-      expect(accepts()).toEqual([]);
-      expect(server.notes.get(note.note_id)?.snapshot.snapshot_id).toBe(head);
-    });
-
-    it("an honest proposal waiting when the key moves is not refused, on any device", async () => {
-      const { t, stays, gone } = await twoBridges();
-      await file("prop_honest", 1, stays.bridge_id);
-      await t.bridges.revoke(gone.bridge_id);
-      expect(server.sharedKeyVersion()).toBe(2);
-      const [listed] = await t.proposals.list("pending");
-      expect(listed?.kept_behind).toBeUndefined();
-      await expect(t.proposals.accept(item(listed as Proposal))).resolves.toBeTruthy();
-      expect(accepts()).toHaveLength(1);
-
-      // Another device, with no record: it reads the list from the sealed document.
-      const other = await page(createMemoryStore());
-      const [seen] = await other.proposals.list("pending");
-      expect(seen?.kept_behind).toBeUndefined();
-    });
-
-    describe("what lands without review", () => {
-      /** A note a bridge files without review: sealed under shared key `version`. */
-      async function fileNote(id: string, version: number, pairing: string, path: string) {
-        const key = sharedKeyFor(await contentKey(), version);
-        server.notes.set(id, {
-          note_id: id,
-          meta: encryptEnvelope(
-            new TextEncoder().encode(
-              JSON.stringify({ v: 1, path, frontmatter: {}, structure: null }),
-            ),
-            key,
-            adForNoteMeta(id),
-          ),
-          meta_version: 1,
-          access: "shared",
-          seal_key: version,
-          deleted_at: null,
-          updated_at: "2026-11-09T00:00:00Z",
-          snapshot: { snapshot_id: `s_${id}`, payload: "", op_count: 0, seal_key: version },
-          origin: { pairing_id: pairing },
-          level_confirmed: false,
-        });
-      }
-      const listedNote = async (t: Transport, id: string) =>
-        (await t.notes.list()).find((n) => n.note_id === id);
-
-      it("a note filed under the old key is flagged, stays as it is, and Keep is refused", async () => {
-        const { t, stays, gone } = await twoBridges();
-        await t.bridges.revoke(gone.bridge_id);
-        expect(server.sharedKeyVersion()).toBe(2);
-        await fileNote("note_behind", 1, stays.bridge_id, "work/from-agent");
-        server.calls.length = 0;
-
-        const listed = await listedNote(t, "note_behind");
-        expect(listed).toMatchObject({ kept_behind: true, landed_outside_trusted: true });
-        await expect(t.notes.keep("note_behind")).rejects.toThrow(
-          /is behind: this note is sealed under an older shared key.*Disconnect that bridge, and connect it again only if you still use it\. Nothing was kept\./,
+    it.each([
+      { queue: "read honestly", lies: false },
+      { queue: "naming the current key for that read", lies: true },
+    ])("Disconnecting that bridge, with the queue $queue, does not vouch for the proposal", async ({
+      lies,
+    }) => {
+      const { t, stays } = await keptBehind();
+      await file("prop_behind", 1, stays);
+      const honest = intercept((method, path) => {
+        if (!lies || method !== "GET" || !path.endsWith("/account/proposals")) return null;
+        const seal_key = server.sharedKeyVersion();
+        return json(
+          200,
+          server.waiting.map((p) => ({ ...p, seal_key })),
         );
-        await t.notes.list();
-        expect(server.notes.get("note_behind")).toMatchObject({
-          seal_key: 1,
-          level_confirmed: false,
-        });
-        expect(sharedSeals()).toEqual([]);
-
-        await t.notes.delete("note_behind");
-        expect(server.notes.get("note_behind")?.deleted_at).not.toBeNull();
       });
-
-      it("one filed in a trusted folder under the old key is not confirmed unasked", async () => {
-        const { t, stays, gone } = await twoBridges();
-        await t.folders.settings.set("work", "trusted");
-        await t.bridges.revoke(gone.bridge_id);
-        await fileNote("note_behind", 1, stays.bridge_id, "work/from-agent");
-
-        expect(await listedNote(t, "note_behind")).toMatchObject({ kept_behind: true });
-        await t.folders.settings.list();
-        await t.notes.list();
-
-        expect(server.notes.get("note_behind")).toMatchObject({
-          seal_key: 1,
-          level_confirmed: false,
-        });
-      });
-
-      it("an unrelated write leaves it on the old key, and still flagged", async () => {
-        const { t, stays, gone } = await twoBridges();
-        await t.bridges.revoke(gone.bridge_id);
-        await fileNote("note_behind", 1, stays.bridge_id, "work/from-agent");
-        expect(await listedNote(t, "note_behind")).toMatchObject({ kept_behind: true });
-
-        await t.folders.settings.set("other", "private");
-        await t.notes.createNote({ body: "shared", path: "work/b" });
-
-        expect(server.notes.get("note_behind")).toMatchObject({
-          seal_key: 1,
-          level_confirmed: false,
-        });
-        expect(await listedNote(t, "note_behind")).toMatchObject({ kept_behind: true });
-      });
-
-      it("a listing with only it to settle starts no write", async () => {
-        const { t, stays, gone } = await twoBridges();
-        await t.bridges.revoke(gone.bridge_id);
-        await fileNote("note_behind", 1, stays.bridge_id, "work/from-agent");
-        await t.notes.list();
-        server.calls.length = 0;
-
-        await t.notes.list();
-        // The listing settles access after it answers, so give that time to start.
-        await new Promise((r) => setTimeout(r, 30));
-
-        // One read of the documents, the listing's own: a write would read them again.
-        expect(server.calls.filter((c) => c.path === "/vault-docs")).toHaveLength(1);
-        expect(server.calls.filter((c) => c.method !== "GET" && c.method !== "HEAD")).toEqual([]);
-      });
-
-      // As SECURITY.md says: a rotation moves it, and the warning goes with it.
-      it.each([
-        ["a shared folder, where it waits for Keep", "shared", true],
-        ["a trusted folder, where it lands with no card", "trusted", undefined],
-      ])("a rotation moves it to the new key and ends the warning, in %s", async (_, access, outside) => {
-        const { t, stays, gone } = await twoBridges();
-        await t.folders.settings.set("work", access as "shared" | "trusted");
-        await t.bridges.revoke(gone.bridge_id);
-        await fileNote("note_behind", 1, stays.bridge_id, "work/from-agent");
-        expect(await listedNote(t, "note_behind")).toMatchObject({ kept_behind: true });
-
-        await t.bridges.revoke(stays.bridge_id);
-
-        expect(server.notes.get("note_behind")?.seal_key).toBe(3);
-        const listed = await listedNote(t, "note_behind");
-        expect(listed?.kept_behind).toBeUndefined();
-        expect(listed?.landed_outside_trusted).toBe(outside);
-      });
-
-      it("one filed honestly before the key moved is not flagged, and Keep lands", async () => {
-        const { t, stays, gone } = await twoBridges();
-        await fileNote("note_honest", 1, stays.bridge_id, "work/from-agent");
-        await t.bridges.revoke(gone.bridge_id);
-        expect(server.notes.get("note_honest")?.seal_key).toBe(2);
-
-        const listed = await listedNote(t, "note_honest");
-        expect(listed?.kept_behind).toBeUndefined();
-        await t.notes.keep("note_honest");
-        expect(server.notes.get("note_honest")?.level_confirmed).toBe(true);
-      });
-
-      it("decided: an auto-accepted proposal under key 1 at floor 2 shows in History unflagged", async () => {
-        const { t, stays, gone } = await twoBridges();
-        await t.bridges.revoke(gone.bridge_id);
-        await file("prop_auto", 1, stays.bridge_id);
-        const row = server.waiting.pop() as Record<string, unknown>;
-        server.resolved.push({ ...row, status: "accepted", auto_accepted: true });
-
-        const [listed] = await t.proposals.list("resolved");
-
-        expect(listed?.proposal_id).toBe("prop_auto");
-        expect(listed?.kept_behind).toBeUndefined();
-      });
+      await t.bridges.revoke(stays);
+      honest();
+      expect(server.sharedKeyVersion()).toBe(3);
+      const listed = await listedOne(t);
+      expect(listed.kept_behind).toBe(true);
+      await expect(accept(t, listed)).rejects.toThrow(/is behind/);
+      expect(accepts()).toEqual([]);
+      expect((await listedOne(await otherDevice())).kept_behind).toBe(true);
     });
 
-    it("stays not refused through later rotations and pin writes", async () => {
+    it.each([
+      { when: "when the key moves", later: false },
+      { when: "through later rotations and pin writes", later: true },
+    ])("an honest proposal waiting $when is not refused, on any device", async ({ later }) => {
       const { t, stays, gone } = await twoBridges();
-      await file("prop_honest", 1, stays.bridge_id);
-      await t.bridges.revoke(gone.bridge_id);
-      await approve(t, 3, "third");
-      const another = await approve(t, 4, "fourth");
-      await t.bridges.revoke(another.bridge_id);
-      expect(server.sharedKeyVersion()).toBe(3);
-      const [listed] = await t.proposals.list("pending");
-      expect(listed?.kept_behind).toBeUndefined();
+      await file("prop_honest", 1, stays);
+      await t.bridges.revoke(gone);
+      expect(server.sharedKeyVersion()).toBe(2);
+      if (later) {
+        await approve(t, 3, "third");
+        const another = await approve(t, 4, "fourth");
+        await t.bridges.revoke(another.bridge_id);
+        expect(server.sharedKeyVersion()).toBe(3);
+      }
+      const listed = await listedOne(t);
+      expect(listed.kept_behind).toBeUndefined();
+      await expect(accept(t, listed)).resolves.toBeTruthy();
+      expect(accepts()).toHaveLength(1);
+      // Another device, with no record, reads the list from the sealed document.
+      expect((await listedOne(await otherDevice())).kept_behind).toBeUndefined();
     });
 
     it("a proposal filed while the rotation is being prepared cannot be missed", async () => {
       const { t, stays, gone } = await twoBridges();
       let filed = false;
-      const racing = await (async () => {
-        const key = sharedKeyFor(await contentKey(), 1);
-        return encryptEnvelope(
-          new TextEncoder().encode("from the agent"),
-          key,
-          adForProposal("prop_race", stays.bridge_id),
-        );
-      })();
-      const meta = encryptEnvelope(
-        new TextEncoder().encode(JSON.stringify({ path: "work/from-agent" })),
-        sharedKeyFor(await contentKey(), 1),
-        adForProposalMeta("prop_race"),
-      );
       // After the browser read the queue, and before its batch: an honest server
       // takes it, since the key has not moved yet.
-      intercept((method, path, body) => {
-        if (isBatch(method, path) && (body as { rotation?: unknown }).rotation && !filed) {
-          filed = true;
-          server.waiting.push({
-            ...proposal("prop_race", null as unknown as string),
-            pairing_id: stays.bridge_id,
-            seal_key: 1,
-            body_ciphertext: racing,
-            meta,
-          });
-        }
+      intercept(async (method, path, body) => {
+        if (filed || !isRotation(method, path, body)) return null;
+        filed = true;
+        await file("prop_race", 1, stays);
         return null;
       });
-      await t.bridges.revoke(gone.bridge_id);
+      await t.bridges.revoke(gone);
       expect(server.sharedKeyVersion()).toBe(2);
-      const [listed] = await t.proposals.list("pending");
-      expect(listed?.proposal_id).toBe("prop_race");
-      expect(listed?.kept_behind).toBeUndefined();
+      const listed = await listedOne(t);
+      expect(listed.proposal_id).toBe("prop_race");
+      expect(listed.kept_behind).toBeUndefined();
     });
 
-    it("Disconnect does not vouch for the proposal that prompted it", async () => {
-      const { t, stays, gone } = await twoBridges();
-      await t.bridges.revoke(gone.bridge_id);
-      await file("prop_behind", 1, stays.bridge_id);
-      await t.bridges.revoke(stays.bridge_id);
-      expect(server.sharedKeyVersion()).toBe(3);
-      const [listed] = await t.proposals.list("pending");
-      expect(listed?.kept_behind).toBe(true);
-      await expect(t.proposals.accept(item(listed as Proposal))).rejects.toThrow(/is behind/);
-      expect(accepts()).toEqual([]);
+    it("a proposal under the current key is not refused, whatever the server says of it", async () => {
+      const { t, stays } = await keptBehind();
+      await file("prop_now", 2, stays, { kept_behind: true });
+      const listed = await listedOne(t);
+      expect(listed.kept_behind).toBeUndefined();
+      await expect(accept(t, listed)).resolves.toBeTruthy();
     });
 
-    it("after a reload, and in a page that did not rotate", async () => {
-      const { t, stays, gone } = await twoBridges();
-      await t.bridges.revoke(gone.bridge_id);
-      await file("prop_behind", 1, stays.bridge_id);
-      t.lock();
-      const again = await page();
-      const [listed] = await again.proposals.list("pending");
-      expect(listed?.kept_behind).toBe(true);
-    });
-
-    /** Answers the queue's read as `row` for this one proposal, while armed. */
-    function lieInTheQueue(id: string, row: (p: Record<string, unknown>) => unknown) {
-      let armed = false;
-      intercept((method, path) => {
-        if (!armed || method !== "GET" || !path.endsWith("/account/proposals")) return null;
-        return json(
-          200,
-          server.waiting.map((p) => (p.proposal_id === id ? row(p) : p)),
-        );
-      });
-      return (on: boolean) => {
-        armed = on;
-      };
-    }
-
-    it("a queue that names the current key for one read does not get it on the list", async () => {
-      const { t, stays, gone } = await twoBridges();
-      await t.bridges.revoke(gone.bridge_id);
-      await file("prop_behind", 1, stays.bridge_id);
-      const lie = lieInTheQueue("prop_behind", (p) => ({
-        ...p,
-        seal_key: server.sharedKeyVersion(),
-      }));
-      lie(true);
-      await t.bridges.revoke(stays.bridge_id);
-      lie(false);
-      const [listed] = await t.proposals.list("pending");
-      expect(listed?.kept_behind).toBe(true);
-      await expect(t.proposals.accept(item(listed as Proposal))).rejects.toThrow(/is behind/);
-      expect(accepts()).toEqual([]);
-      const other = await page(createMemoryStore());
-      const [seen] = await other.proposals.list("pending");
-      expect(seen?.kept_behind).toBe(true);
+    it("a row that does not open under its key offers no Disconnect", async () => {
+      const { t, stays } = await keptBehind();
+      await file("prop_forged", 1, stays, { body_ciphertext: "junk" });
+      expect((await listedOne(t)).kept_behind).toBeUndefined();
     });
 
     it("a row whose id is not a string does not reach the sealed list", async () => {
       const { t, stays, gone } = await twoBridges();
-      await file("prop_x", 1, stays.bridge_id);
-      const row = server.waiting.pop();
+      const row = await file("prop_x", 1, stays);
+      server.waiting.pop();
       intercept((method, path) =>
         method === "GET" && path.endsWith("/account/proposals")
           ? json(200, [{ ...row, proposal_id: 5 }])
           : null,
       );
-      await t.bridges.revoke(gone.bridge_id);
+      await t.bridges.revoke(gone);
       const again = await page();
       await expect(again.notes.createNote({ body: "mine", path: "own/x" })).resolves.toBeTruthy();
     });
 
-    it("a row that does not open under its key offers no Disconnect", async () => {
+    it("a read that crosses another device's rotation calls nothing behind, and the accept lands next", async () => {
       const { t, stays, gone } = await twoBridges();
-      await t.bridges.revoke(gone.bridge_id);
-      await file("prop_forged", 1, stays.bridge_id);
-      (server.waiting[0] as Record<string, unknown>).body_ciphertext = "junk";
-      const [listed] = await t.proposals.list("pending");
-      expect(listed?.kept_behind).toBeUndefined();
-    });
-
-    describe("while a read crosses another device's rotation", () => {
-      /** Documents and number from before device 2's rotation, once, after a listing
-       *  from after it has raised this page's floor. */
-      async function crossing() {
-        const { t, stays, gone } = await twoBridges();
-        await t.notes.createNote({ body: "shared text", path: "work/a" });
-        await t.notes.list();
-        await file("prop_edit", 1, stays.bridge_id);
-        const [listed] = await t.proposals.list("pending");
-        expect(listed?.kept_behind).toBeUndefined();
-        const staleDocs = [...server.docs].map(([name, d]) => ({ name, ...d }));
-        const other = await page(createMemoryStore());
-        await other.notes.list();
-        await other.bridges.revoke(gone.bridge_id);
-        expect(server.sharedKeyVersion()).toBe(2);
-        await t.notes.list();
-        let stale = true;
-        const spy = globalThis.fetch as unknown as MockInstance<typeof fetch>;
-        const inner = spy.getMockImplementation() as typeof fetch;
-        spy.mockImplementation(async (input, init) => {
-          const { pathname } = new URL(String(input));
-          if (stale && (init?.method ?? "GET") === "GET") {
-            if (pathname.endsWith("/vault-docs")) return json(200, staleDocs);
-            if (pathname.endsWith("/account")) {
-              const res = await inner(input, init);
-              return json(200, { ...((await res.json()) as object), shared_key_version: 1 });
-            }
-          }
-          return inner(input, init);
-        });
-        return {
-          t,
-          listed: listed as Proposal,
-          settle: () => {
-            stale = false;
-          },
-        };
-      }
-
-      it("an accept is refused for what it is, not as a bridge kept behind, and lands next", async () => {
-        const { t, listed, settle } = await crossing();
-        const refused = await t.proposals.accept(item(listed)).catch((e: Error) => e.message);
-        expect(refused).toMatch(/older shared key or sharing settings/);
-        expect(refused).not.toMatch(/is behind/);
-        settle();
-        const [again] = await t.proposals.list("pending");
-        expect(again?.kept_behind).toBeUndefined();
-        await expect(t.proposals.accept(item(again as Proposal))).resolves.toBeTruthy();
+      await t.notes.createNote({ body: "shared text", path: "work/a" });
+      await t.notes.list();
+      await file("prop_edit", 1, stays);
+      const listed = await listedOne(t);
+      expect(listed.kept_behind).toBeUndefined();
+      const staleDocs = [...server.docs].map(([name, d]) => ({ name, ...d }));
+      const other = await otherDevice();
+      await other.notes.list();
+      await other.bridges.revoke(gone);
+      expect(server.sharedKeyVersion()).toBe(2);
+      // A listing from after the rotation raises this page's floor. Its documents and
+      // its number are then from before.
+      await t.notes.list();
+      const settle = intercept(async (method, path, _body, send) => {
+        if (method !== "GET") return null;
+        if (path.endsWith("/vault-docs")) return json(200, staleDocs);
+        if (!path.endsWith("/account")) return null;
+        return json(200, { ...((await (await send()).json()) as object), shared_key_version: 1 });
       });
-
-      it("the list does not call it behind", async () => {
-        const { t } = await crossing();
-        const [listed] = await t.proposals.list("pending");
-        expect(listed?.kept_behind).toBeUndefined();
-      });
+      const refused = await accept(t, listed).catch((e: Error) => e.message);
+      expect(refused).toMatch(/older shared key or sharing settings/);
+      expect(refused).not.toMatch(/is behind/);
+      expect((await listedOne(t)).kept_behind).toBeUndefined();
+      settle();
+      const again = await listedOne(t);
+      expect(again.kept_behind).toBeUndefined();
+      await expect(accept(t, again)).resolves.toBeTruthy();
     });
 
     it("an old row of one settled elsewhere says so, and does not blame the bridge", async () => {
       const { t, stays, gone } = await twoBridges();
-      await file("prop_settled", 1, stays.bridge_id);
-      const [listed] = await t.proposals.list("pending");
+      await file("prop_settled", 1, stays);
+      const listed = await listedOne(t);
       // Another device discards it, and then the key moves.
       server.waiting.length = 0;
-      await t.bridges.revoke(gone.bridge_id);
-      const refused = await t.proposals
-        .accept(item(listed as Proposal))
-        .catch((e: Error) => e.message);
+      await t.bridges.revoke(gone);
+      const refused = await accept(t, listed).catch((e: Error) => e.message);
       expect(refused).toMatch(/already settled/);
       expect(refused).not.toMatch(/is behind/);
       expect(accepts()).toEqual([]);
@@ -2942,82 +2107,133 @@ describe("the device record", () => {
 
     it("a list that crosses one settled and a rotation does not call it behind", async () => {
       const { t, stays, gone } = await twoBridges();
-      await file("prop_settled", 1, stays.bridge_id);
-      const other = await page(createMemoryStore());
+      await file("prop_settled", 1, stays);
+      const other = await otherDevice();
       await other.notes.list();
       let armed = true;
-      const spy = globalThis.fetch as unknown as MockInstance<typeof fetch>;
-      const inner = spy.getMockImplementation() as typeof fetch;
-      spy.mockImplementation(async (input, init) => {
-        const { pathname } = new URL(String(input));
-        if (armed && (init?.method ?? "GET") === "GET" && pathname.endsWith("/account/proposals")) {
-          armed = false;
-          const rows = [...server.waiting];
-          server.waiting.length = 0;
-          await other.bridges.revoke(gone.bridge_id);
-          return json(200, rows);
-        }
-        return inner(input, init);
+      intercept(async (method, path) => {
+        if (!armed || method !== "GET" || !path.endsWith("/account/proposals")) return null;
+        armed = false;
+        const rows = [...server.waiting];
+        server.waiting.length = 0;
+        await other.bridges.revoke(gone);
+        return json(200, rows);
       });
       const listed = await t.proposals.list("pending");
       expect(listed.filter((p) => p.kept_behind)).toEqual([]);
+      expect(armed).toBe(false);
     });
 
-    it("takes the word of no server for whether a proposal is behind", async () => {
-      const { t, stays, gone } = await twoBridges();
-      await t.bridges.revoke(gone.bridge_id);
-      await file("prop_now", 2, stays.bridge_id);
-      (server.waiting[0] as Record<string, unknown>).kept_behind = true;
-      const [listed] = await t.proposals.list("pending");
-      expect(listed?.kept_behind).toBeUndefined();
-    });
+    describe("what lands without review", () => {
+      const FILED = { note_id: "note_filed" };
+      const keptOnOldKey = { seal_key: 1, level_confirmed: false };
 
-    it("a proposal under the current key is not refused", async () => {
-      const { t, stays, gone } = await twoBridges();
-      await t.bridges.revoke(gone.bridge_id);
-      await file("prop_now", 2, stays.bridge_id);
-      const [listed] = await t.proposals.list("pending");
-      expect(listed?.kept_behind).toBeUndefined();
-      await expect(t.proposals.accept(item(listed as Proposal))).resolves.toBeTruthy();
+      it("a note filed under the old key is flagged and starts no write, and Keep is refused", async () => {
+        const { t, stays } = await keptBehind();
+        await fileNote(FILED.note_id, 1, stays);
+        expect(await listedNote(t, FILED.note_id)).toMatchObject({
+          kept_behind: true,
+          landed_outside_trusted: true,
+        });
+        server.calls.length = 0;
+        await t.notes.list();
+        // The listing settles access after it answers, so give that time to start.
+        await wait(30);
+        // One read of the documents, the listing's own: a write would read them again.
+        expect(server.calls.filter((c) => c.path === "/vault-docs")).toHaveLength(1);
+        expect(changesSent()).toEqual([]);
+
+        await expect(t.notes.keep(FILED.note_id)).rejects.toThrow(
+          /is behind: this note is sealed under an older shared key.*Disconnect that bridge, and connect it again only if you still use it\. Nothing was kept\./,
+        );
+        await t.notes.list();
+        expect(rowOf(FILED)).toMatchObject(keptOnOldKey);
+        expect(sharedSeals()).toEqual([]);
+
+        await t.notes.delete(FILED.note_id);
+        expect(rowOf(FILED).deleted_at).not.toBeNull();
+      });
+
+      // As SECURITY.md says: a rotation moves it, and the warning goes with it.
+      it.each([
+        { folder: "shared", after: "waits for Keep", outside: true },
+        { folder: "trusted", after: "lands with no card", outside: undefined },
+      ] as const)("in a $folder folder it stays on the old key and flagged, until a rotation moves it and it $after", async ({
+        folder,
+        outside,
+      }) => {
+        const { t, stays, gone } = await twoBridges();
+        await t.folders.settings.set("work", folder);
+        await t.bridges.revoke(gone);
+        await fileNote(FILED.note_id, 1, stays);
+        const isFlagged = async () => {
+          expect(await listedNote(t, FILED.note_id)).toMatchObject({ kept_behind: true });
+          expect(rowOf(FILED)).toMatchObject(keptOnOldKey);
+        };
+        await isFlagged();
+        await t.folders.settings.list();
+        await isFlagged();
+        // Nothing unrelated moves or confirms it either.
+        await t.folders.settings.set("other", "private");
+        await t.notes.createNote({ body: "shared", path: "work/b" });
+        await isFlagged();
+
+        await t.bridges.revoke(stays);
+
+        expect(rowOf(FILED).seal_key).toBe(3);
+        const listed = await listedNote(t, FILED.note_id);
+        expect(listed?.kept_behind).toBeUndefined();
+        expect(listed?.landed_outside_trusted).toBe(outside);
+      });
+
+      it("one filed honestly before the key moved is not flagged, and Keep lands", async () => {
+        const { t, stays, gone } = await twoBridges();
+        await fileNote(FILED.note_id, 1, stays);
+        await t.bridges.revoke(gone);
+        expect(rowOf(FILED).seal_key).toBe(2);
+        expect((await listedNote(t, FILED.note_id))?.kept_behind).toBeUndefined();
+        await t.notes.keep(FILED.note_id);
+        expect(rowOf(FILED).level_confirmed).toBe(true);
+      });
+
+      it("an auto-accepted proposal under the old key shows in History unflagged", async () => {
+        const { t, stays } = await keptBehind();
+        const row = await file("prop_auto", 1, stays);
+        server.waiting.pop();
+        server.resolved.push({ ...row, status: "accepted", auto_accepted: true });
+        const [listed] = await t.proposals.list("resolved");
+        expect(listed?.proposal_id).toBe("prop_auto");
+        expect(listed?.kept_behind).toBeUndefined();
+      });
     });
   });
 
-  /// The editor shows a refusal's message only when this app wrote it: a server
-  /// can send any text, and it must not read as the app's own.
+  // The editor shows a refusal's message only when this app wrote it: a server can
+  // send any text, and it must not read as the app's own.
   describe("words for the person", () => {
     it("a save the server refuses keeps the server's words unmarked", async () => {
       const t = await page();
       const note = await t.notes.createNote({ body: "x", path: "own/a" });
-      const read = await t.notes.readBody(note.note_id, { fresh: true });
+      const seen = await read(t, note);
       intercept((method, path) =>
         method === "PATCH" && path.endsWith(`/notes/${note.note_id}`)
           ? json(400, { code: "invalid_input", message: "snapshot.payload is required" })
           : null,
       );
-      await expect(
-        t.notes.patchBody(note.note_id, {
-          body: "after",
-          opCount: read.opCount,
-          previousSnapshotId: read.snapshotId,
-        }),
-      ).rejects.toMatchObject({ code: "invalid_input", forPerson: false });
+      await expect(save(t, note, seen)).rejects.toMatchObject({
+        code: "invalid_input",
+        forPerson: false,
+      });
     });
 
     it("a save that pays the rotation, refused inside it, keeps the app's words marked", async () => {
-      const t = await page();
-      await t.folders.settings.set("work", "shared");
-      const note = await t.notes.createNote({ body: "x", path: "work/a" });
+      const { t, note } = await sharedNote();
       const restore = backup();
       const gone = await approve(t, 0x51, "breq_gone");
-      let refusing = true;
-      intercept((method, path, body) =>
-        refusing && isBatch(method, path) && (body as { rotation?: unknown }).rotation
-          ? down()
-          : null,
-      );
+      const allowRotations = refuseRotations();
       await expect(t.bridges.revoke(gone.bridge_id)).rejects.toThrow();
-      refusing = false;
-      const read = await t.notes.readBody(note.note_id, { fresh: true });
+      allowRotations();
+      const seen = await read(t, note);
       // The rotation's own list of bridges is when the server goes back: the save's
       // check has passed, and the rotation reads the documents again after it.
       let armed = true;
@@ -3030,16 +2246,7 @@ describe("the device record", () => {
       });
       server.calls.length = 0;
 
-      await expect(
-        t.notes.patchBody(note.note_id, {
-          body: "after",
-          opCount: read.opCount,
-          previousSnapshotId: read.snapshotId,
-        }),
-      ).rejects.toMatchObject({
-        message: expect.stringMatching(/older shared key/),
-        forPerson: true,
-      });
+      await expect(save(t, note, seen)).rejects.toMatchObject(forPerson(/older shared key/));
       expect(armed).toBe(false);
       expect(sharedSeals()).toEqual([]);
     });
@@ -3056,8 +2263,3 @@ describe("the device record", () => {
     });
   });
 });
-
-/** The AD documents were sealed under before the version was bound. */
-function adForVaultDocUnbound(name: string): Uint8Array {
-  return new TextEncoder().encode(`${name}\x0b`);
-}

@@ -134,7 +134,8 @@ export function Privacy() {
         </ul>
         <p>
           Your browser also keeps, on your device: your account number and your "stay signed in"
-          choice (in local storage), a few preferences such as the theme, encrypted drafts (in
+          choice (in local storage), a few preferences such as the theme, which notices about paid
+          time ending you have seen and the day it ends (until you sign out), encrypted drafts (in
           IndexedDB) of agents' proposals you are reviewing and of text in your notes that is not
           saved yet, and a record of what this device has seen of your sharing (in IndexedDB), which
           can hold the paths of your notes and is encrypted under your key. When a bridge sends you

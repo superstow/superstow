@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { describe, expect, it, vi } from "vitest";
 import type { BillingSummary } from "@/lib/api/types";
+import { shortDate } from "@/lib/format/datetime";
 
 let summary: BillingSummary = {
   enabled: true,
@@ -54,6 +55,29 @@ describe("PlanCard", () => {
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/looks wrong/));
     expect(assign).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
+  });
+
+  const DAY = 24 * 60 * 60 * 1000;
+  it.each([
+    ["well before the end", { plan: "paid", days: 8 }, null],
+    ["in the last week", { plan: "paid", days: 3 }, "ends"],
+    ["after the end", { plan: "free", days: -1 }, "ended"],
+    ["long after the end", { plan: "free", days: -400 }, "ended"],
+    ["on a server without plans", { plan: "free", days: -1, enabled: false }, null],
+    ["with a date that is not one", { plan: "free", days: Number.NaN }, null],
+  ] as const)("says when paid time ends or ended: %s", async (_when, at, says) => {
+    const enabled = !("enabled" in at);
+    const end = Number.isNaN(at.days) ? "" : new Date(Date.now() + at.days * DAY).toISOString();
+    billing.summary.mockResolvedValueOnce({
+      ...summary,
+      enabled,
+      plan: at.plan,
+      paid_through_at: end,
+    });
+    render(() => <PlanCard />);
+    const card = await screen.findByTestId("plan-card");
+    if (says) expect(card).toHaveTextContent(`Your paid time ${says} on ${shortDate(end)}.`);
+    else expect(card).not.toHaveTextContent("Your paid time");
   });
 
   it("says so when the server takes no payments", async () => {
