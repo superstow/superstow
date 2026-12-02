@@ -37,6 +37,25 @@ body {
   padding-bottom: var(--toast-room, 0px);
 }
 
+/* ── Scroll bars ─────────────────────────────────────────────────────────────
+ * One style for every scrolling pane: thin, the tertiary text tone (at least
+ * 3:1 on every surface) on a clear track, so the pane shows through whatever
+ * its surface. A bar hidden on purpose (the tab strip) says so in its own
+ * rule. Where the platform overlays its bars they still overlay and fade;
+ * only their colour and size follow this.
+ *
+ * The colour inherits, set on `[data-theme]` as well as the root for the same
+ * reason the role tokens are. The width does not inherit, hence `*`. No
+ * ::-webkit-scrollbar: a browser that takes these ignores it, and an older
+ * Safari would swap its overlay bar for one that takes up room. */
+:root,
+[data-theme] {
+  scrollbar-color: var(--color-text-tertiary) transparent;
+}
+* {
+  scrollbar-width: thin;
+}
+
 ::selection {
   background: var(--color-accent-sel);
   color: inherit;
