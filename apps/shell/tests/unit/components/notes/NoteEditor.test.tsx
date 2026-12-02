@@ -1352,6 +1352,34 @@ describe("NoteEditor", () => {
       expect(opened.queryAllByTestId("editor-draft")).toEqual([]);
     });
 
+    it("meets the conflict card when a retried save has landed here since", async () => {
+      await leaveUnsaved(" older");
+      let head = makeSnapshot("Hello");
+      let online = true;
+      patchSpy.mockImplementation(async (_id: string, input: PatchBodyInput) => {
+        if (!online) throw networkError();
+        if (input.previousSnapshotId !== head.snapshotId) {
+          throw new ApiErrorResponse(409, { code: "conflict", message: "stale" });
+        }
+        head = { ...head, snapshotId: "snap-retried", opCount: input.opCount, body: input.body };
+        return head;
+      });
+      vi.spyOn(transport.notes, "readBody").mockImplementation(async () => head);
+      await open();
+      online = false;
+      typeInEditor(" newer");
+      await vi.advanceTimersByTimeAsync(1500);
+      online = true;
+      window.dispatchEvent(new Event("online"));
+      await settle();
+      expect(head.body).toContain("newer");
+
+      fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+      await settle();
+      expect(screen.getByText(/changed somewhere else/i)).toBeInTheDocument();
+      expect(head.body).toContain("newer");
+    });
+
     it("stays offered beside newer typing, and waits for it to be saved", async () => {
       await leaveUnsaved(" older");
       const held = holdSaves(patchSpy);

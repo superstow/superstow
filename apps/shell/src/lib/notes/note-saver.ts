@@ -101,7 +101,9 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
   let abandonSave: (() => void) | null = null;
   /// The last save that got no answer: given up on, or the connection went. It may
   /// have landed, or land yet. A save on the same base that it refuses then finds
-  /// this text as the head: its own, not theirs.
+  /// this text as the head: its own, not theirs. Only as long as that text and that
+  /// base are what this editor holds (`moveBase`, `nothingUnsaved`, `replaceDoc`):
+  /// after that a head with the text is an older version, and the card has to ask.
   let lostSave: { base: string; markdown: string } | null = null;
   /// The last save failed because the server could not be reached.
   let unreachable = false;
@@ -128,7 +130,15 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
   /// Nothing is unsaved: it was saved, or thrown away.
   function nothingUnsaved() {
     typedOver = null;
+    lostSave = null;
     draft.clear();
+  }
+
+  /// Saves from here on build on this head.
+  function moveBase(head: Pick<DecryptedSnapshot, "snapshotId" | "opCount">) {
+    currentSnapshotId = head.snapshotId;
+    currentOpCount = head.opCount;
+    lostSave = null;
   }
 
   function clearDebounce() {
@@ -215,8 +225,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
         if (theirs?.body === lost) {
           if (theirs.body === markdown) return landed(theirs);
           // Typed during the stall: the rest goes out on top of it.
-          currentSnapshotId = theirs.snapshotId;
-          currentOpCount = theirs.opCount;
+          moveBase(theirs);
           pendingDoc = pendingDoc ?? doc;
           return saveOnce();
         }
@@ -291,10 +300,9 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
   function landed(updated: DecryptedSnapshot): true {
     // The base moves even after unmount: a save queued behind this one
     // still has to build on it.
-    currentSnapshotId = updated.snapshotId;
+    moveBase(updated);
     // Text put back is on a head of its own now, which the transport goes by.
     typedOn = undefined;
-    currentOpCount = updated.opCount;
     if (pendingDoc) {
       typedOver = updated.snapshotId;
       draft.changed();
@@ -377,8 +385,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
       setCardNote(state() === "conflict" ? "unread" : null);
       return;
     }
-    currentSnapshotId = theirs.snapshotId;
-    currentOpCount = theirs.opCount;
+    moveBase(theirs);
     await flushSave();
   }
 
@@ -462,6 +469,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     const loaded = loadMarkdown(markdown);
     sourceMap = loaded.map;
     typedOn = undefined;
+    lostSave = null;
     replaceDocOnPage(loaded.doc);
   }
 
@@ -481,7 +489,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     replaceDoc(left.body);
     typedOn = left.baseSnapshotId;
     typedOver = left.baseSnapshotId;
-    currentSnapshotId = left.baseSnapshotId;
+    moveBase({ snapshotId: left.baseSnapshotId, opCount: currentOpCount });
     draft.flush();
     void flushSave();
   }
@@ -552,8 +560,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     } finally {
       replacing = false;
     }
-    currentSnapshotId = snapshotId;
-    currentOpCount = props.initialSnapshot.opCount;
+    moveBase(props.initialSnapshot);
     // A new head from outside also ends any conflict, gone or full
     // state: the page now matches it.
     setState("idle");
