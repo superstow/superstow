@@ -21,6 +21,10 @@ export class TransportLockedError extends Error {
   }
 }
 
+/** An accept of a proposal another try or device has settled already. */
+export const ALREADY_SETTLED =
+  "This proposal was already settled, so any changes made here were not applied. Open the note to make them.";
+
 /** A bridge's name in a sentence: `opening` where it starts one, `inline`
  *  anywhere else. They differ only for a bridge whose name is not known. */
 export type BridgeNaming = { readonly inline: string; readonly opening: string };

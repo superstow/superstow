@@ -2169,15 +2169,17 @@ describe("the seal gate, on the fake server", () => {
       });
 
     /** As the real server answers once the first try landed, unless two accepts race (409). */
-    const notPending = (status = 400) =>
+    const notPending = (status = 400, details?: Record<string, unknown>) =>
       around(async (method, path, _body, send) =>
         method === "POST" && path.endsWith("/accept")
           ? json(status, {
               code: status === 400 ? "invalid_input" : "conflict",
-              message: "proposal is not pending",
+              message: "no",
+              ...(details ? { details } : {}),
             })
           : send(),
       );
+    const SETTLED = { already_settled: true };
 
     /** Every request but a GET sent from here on. */
     function writes() {
@@ -2672,6 +2674,15 @@ describe("the seal gate, on the fake server", () => {
       ],
       [
         "the first try landed",
+        {
+          answer: () => notPending(400, SETTLED),
+          opts: { body: "changed" },
+          refusal: NOT_APPLIED,
+          body: "B",
+        },
+      ],
+      [
+        "the first try landed, on a server that does not name the reason",
         { answer: () => notPending(), opts: { body: "changed" }, refusal: NOT_APPLIED, body: "B" },
       ],
       [
@@ -2680,7 +2691,7 @@ describe("the seal gate, on the fake server", () => {
       ],
       [
         "the first try landed, with no change on the card",
-        { answer: () => notPending(), refusal: /not applied/ },
+        { answer: () => notPending(400, SETTLED), refusal: /not applied/ },
       ],
       [
         "the first try landed and recorded the agent on the note, and its answer was lost",
@@ -2705,7 +2716,7 @@ describe("the seal gate, on the fake server", () => {
             await typeInto(transport, kept, "the person's own edit");
             await transport.notes.updateMetadata(kept, { path: "moved/by/them" });
           },
-          answer: () => notPending(),
+          answer: () => notPending(400, SETTLED),
           refusal: /not applied/,
           body: "the person's own edit",
           path: "moved/by/them",
@@ -2996,24 +3007,31 @@ describe("the seal gate, on the fake server", () => {
         if (listedFirst) expect(sent).toEqual([]);
       });
 
+      const UNREADABLE = null;
+      const SAYS_SO = SETTLED;
+      const WITHOUT_A_REASON = undefined;
       it.each([
-        ["stays when another device's accept landed: it may be using this note", "accepted", 1],
-        ["stays when the answer cannot be read: a stray is better than a loss", null, 1],
-        ["goes when it was rejected: nobody asked for this text", "rejected", 0],
-      ] as const)("this try's note, when the accept says the proposal is settled, %s", async (_when, status, left) => {
-        around(async (method, path, _body, send) => {
-          if (method === "POST" && path.endsWith("/accept")) {
-            return json(400, { code: "invalid_input", message: "proposal is not pending" });
-          }
-          if (method === "GET" && path.endsWith("/account/proposals")) {
-            return status === null
+        ["accepted by another device stays, since it may use it", "accepted", SAYS_SO, 1],
+        ["settled, but not how, stays: a stray is better than a loss", UNREADABLE, SAYS_SO, 1],
+        ["rejected goes: nobody asked for this text", "rejected", SAYS_SO, 0],
+        ["refused with no reason, and accepted, stays", "accepted", WITHOUT_A_REASON, 1],
+        ["refused with no reason, and rejected, goes", "rejected", WITHOUT_A_REASON, 0],
+        ["refused with no reason, and not known to wait, stays", UNREADABLE, WITHOUT_A_REASON, 1],
+        ["refused with no reason, and still waiting, goes", "pending", WITHOUT_A_REASON, 0],
+      ] as const)("this try's note, on a proposal %s", async (_when, status, details, left) => {
+        const item = await newNoteItem();
+        if (status === "pending") server.waiting.push({ proposal_id: "prop_again", status });
+        else if (status) server.resolved.push({ proposal_id: "prop_again", status });
+        else {
+          around(async (method, path, _body, send) =>
+            method === "GET" && path.endsWith("/account/proposals")
               ? json(500, { code: "server_error", message: "no" })
-              : json(200, [{ proposal_id: "prop_again", status }]);
-          }
-          return send();
-        });
+              : send(),
+          );
+        }
+        notPending(400, details);
 
-        await expect(transport.proposals.accept(await newNoteItem())).rejects.toThrow();
+        await expect(transport.proposals.accept(item)).rejects.toThrow();
 
         expect(server.notes.size).toBe(left);
       });
