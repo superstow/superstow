@@ -43,6 +43,9 @@ pub enum EngineError {
     /// sealed it could not be recovered once the tab closed.
     #[error("the account has no key wrap")]
     NoKeyWrap,
+    /// An accept, reject or dismiss of a proposal that is no longer pending.
+    #[error("proposal is not pending")]
+    ProposalSettled,
     /// A persistence-layer failure. Transport adapters redact these to a 500.
     #[error(transparent)]
     Db(#[from] DbError),

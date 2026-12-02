@@ -855,7 +855,7 @@ async fn accept_non_pending_returns_400() {
     )
     .await;
 
-    let (status, _) = send(
+    let (status, body) = send(
         &app.router,
         Method::POST,
         "/api/v1/proposals/prop_np_a/accept",
@@ -864,6 +864,8 @@ async fn accept_non_pending_returns_400() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid_input");
+    assert_eq!(body["details"]["already_settled"], json!(true));
 }
 
 #[tokio::test]
@@ -884,7 +886,7 @@ async fn reject_non_pending_returns_400() {
     )
     .await;
 
-    let (status, _) = send(
+    let (status, body) = send(
         &app.router,
         Method::POST,
         "/api/v1/proposals/prop_np_r/reject",
@@ -893,6 +895,8 @@ async fn reject_non_pending_returns_400() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid_input");
+    assert_eq!(body["details"]["already_settled"], json!(true));
 }
 
 #[tokio::test]
