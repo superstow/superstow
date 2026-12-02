@@ -97,9 +97,12 @@ describe("SuggestionView", () => {
     expect(navigation).toHaveTextContent(/Next change\].*Previous change\[/);
   });
 
-  it("says when the body did not change, with nothing to step through", () => {
-    show(diffLines("the same", "the same"));
-    expect(screen.getByText(/no changes to the body/i)).toBeInTheDocument();
+  it.each([
+    ["the same", "the same", /no changes to the body/i],
+    ["the\r\nsame", "the\nsame", /only line endings changed/i],
+  ])("says when no line changed, with nothing to step through: %j", (before, after, says) => {
+    show(diffLines(before, after));
+    expect(screen.getByText(says)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /change/i })).toBeNull();
   });
 });

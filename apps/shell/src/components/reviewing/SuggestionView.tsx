@@ -168,7 +168,11 @@ export function SuggestionView(props: Props) {
           <Show
             when={props.diff.hunks > 0}
             fallback={
-              <p class="m-0 font-sans text-body text-fg-secondary">No changes to the body.</p>
+              <p class="m-0 font-sans text-body text-fg-secondary">
+                {props.diff.onlyLineEndings
+                  ? "Only line endings changed."
+                  : "No changes to the body."}
+              </p>
             }
           >
             <div class="font-mono text-code" style={{ "--diff-number": numberWidth() }}>

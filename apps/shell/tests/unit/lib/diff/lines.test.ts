@@ -17,6 +17,15 @@ const lines = (n: number, replaced: Record<number, string> = {}) =>
     .join("\n");
 
 describe("diffLines", () => {
+  it.each([
+    ["the same", "a\nb\n", "a\nb\n", false],
+    ["CRLF to LF", "a\r\nb\r\n", "a\nb\n", true],
+    ["a lone CR to LF", "a\rb", "a\nb", true],
+    ["a line changed as well", "a\r\nb\r\n", "a\nc\n", false],
+  ])("tells a change of line endings alone from no change: %s", (_name, before, after, only) => {
+    expect(diffLines(before, after).onlyLineEndings).toBe(only);
+  });
+
   it.each<[string, string, string, ReadonlyArray<number | string>]>([
     ["both empty", "", "", []],
     ["identical", "a\nb\n", "a\nb\n", []],

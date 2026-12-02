@@ -43,6 +43,8 @@ export type LineDiff = {
   /** Too much changed to line the two sides up exactly: lines that only moved
    *  may be among the changed ones. */
   readonly approximate: boolean;
+  /** No line changed, but the line endings did. */
+  readonly onlyLineEndings: boolean;
 };
 
 /** Unchanged lines shown either side of a change. */
@@ -183,5 +185,6 @@ export function diffLines(before: string, after: string): LineDiff {
     removed: rows.reduce((sum, row) => sum + (row.kind === "removed" ? 1 : 0), 0),
     hunks,
     approximate: compared.capped,
+    onlyLineEndings: hunks === 0 && before !== after,
   };
 }
