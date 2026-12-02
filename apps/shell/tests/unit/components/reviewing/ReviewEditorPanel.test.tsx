@@ -123,6 +123,8 @@ describe("ReviewEditorPanel — load + ribbon", () => {
     const second = renderAt("prop-001");
     await openResult();
     second.unmount();
+    // Leaving flushes a pending save, behind the saves queued before it.
+    await new Promise((r) => setTimeout(r, 50));
     expect(await transport.drafts.load("prop-001")).toBeNull();
   });
 
@@ -437,9 +439,9 @@ describe("ReviewEditorPanel — changes", () => {
 
     // The typed text shows on an added line.
     fireEvent.click(screen.getByRole("button", { name: /^Changes$/ }));
-    await waitFor(async () =>
-      expect(await changesOpen()).toHaveTextContent(/Added: [^:]*: .*freshly-typed-token/),
-    );
+    const changes = await changesOpen();
+    const added = [...changes.querySelectorAll('[data-diff="added"]')];
+    expect(added.some((row) => row.textContent?.includes("freshly-typed-token"))).toBe(true);
   });
 
   it("a proposal that leaves the body as it is says so, with its frontmatter changes", async () => {

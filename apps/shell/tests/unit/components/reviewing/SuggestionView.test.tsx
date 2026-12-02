@@ -23,6 +23,22 @@ const rowsOf = (hunk: HTMLElement) =>
     [...row.children].map((cell) => cell.textContent).join("|"),
   );
 
+/** A huge diff's parts, found by attribute: role queries over thousands of
+ *  rows take seconds here. */
+const hunk = (n: number, of: number) =>
+  document.querySelector<HTMLElement>(`[role="group"][aria-label="Change ${n} of ${of}"]`);
+const builtRows = () => document.querySelectorAll("[data-diff]").length;
+const button = (name: RegExp) =>
+  [...document.querySelectorAll("button")].find((b) =>
+    name.test(b.getAttribute("aria-label") ?? ""),
+  );
+/** Presses the button until it is gone; how often that took. */
+function pressAll(name: RegExp): number {
+  let times = 0;
+  for (let b = button(name); b && times < 50; b = button(name), times++) fireEvent.click(b);
+  return times;
+}
+
 beforeEach(() => {
   _resetShortcutRegistryForTests();
 });
@@ -104,5 +120,45 @@ describe("SuggestionView", () => {
     show(diffLines(before, after));
     expect(screen.getByText(says)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /change/i })).toBeNull();
+  });
+
+  it("builds a huge diff in parts, says what is not shown yet, and steps into it", () => {
+    // Every tenth of 20,000 lines changed: hunks of their own, 2,000 of them.
+    const before = lines(20_000);
+    const after = before.map((l, i) => (i % 10 === 5 ? `${l} x` : l));
+    show(diffLines(before.join("\n"), after.join("\n")));
+    const first = builtRows();
+    expect(first).toBeLessThan(2000);
+    expect(screen.getByTestId("diff-counts")).toHaveTextContent("+2000 -2000");
+    const note = document.querySelector('[role="note"]');
+    expect(note).toHaveTextContent(/lines not shown yet, [\d,]+ of them changed/);
+    expect(note).toHaveTextContent(/approximate/i);
+
+    const last = document.querySelectorAll('[role="group"][aria-label^="Change "]').length;
+    // Scrolled to the end of what is built, the next change is one that is not.
+    const scroller = hunk(1, 2000)?.closest<HTMLElement>('[data-component="document-scroll"]');
+    if (scroller) scroller.scrollTop = 5000;
+    fireEvent.keyDown(document.body, { key: "]" });
+    expect(hunk(last + 1, 2000)).toHaveFocus();
+    expect(builtRows()).toBeLessThan(first + 2000);
+  });
+
+  it("builds one huge change, and one huge gap, in parts down to the last line", () => {
+    const { unmount } = show(diffLines("", "\n".repeat(2499)));
+    const left = (2500 - builtRows()).toLocaleString("en");
+    expect(button(/not shown yet/)).toHaveTextContent(
+      `${left} lines not shown yet, all of them changed`,
+    );
+    expect(pressAll(/not shown yet/)).toBeGreaterThan(1);
+    expect(builtRows()).toBe(2500);
+    // All of it is shown, and adding to an empty note is exact.
+    expect(document.querySelector('[role="note"]')).toBeNull();
+    unmount();
+
+    const gap = lines(2500);
+    show(diffLines(gap.join("\n"), ["new", ...gap].join("\n")));
+    expect(button(/show 2,497 unchanged lines/i)).toBeDefined();
+    expect(pressAll(/unchanged lines/)).toBeGreaterThan(1);
+    expect(builtRows()).toBe(2501);
   });
 });

@@ -15,12 +15,22 @@ type Props = {
   meta?: JSX.Element;
 };
 
-type HunkSection = Extract<DiffSection, { kind: "hunk" }>;
+type Fold = Extract<DiffSection, { kind: "fold" }>;
+/** A hunk, or the part of it that a page has room for. */
+type HunkPart = {
+  readonly kind: "hunk";
+  readonly number: number;
+  readonly rows: ReadonlyArray<DiffRow>;
+  readonly continued: boolean;
+};
+type Page = ReadonlyArray<Fold | HunkPart>;
 
 /** How long a hunk that was jumped to keeps its ring. */
 const RING_MS = 1200;
 /** Room kept above a hunk that was jumped to, for its ring. */
 const JUMP_GAP = 12;
+/** The most rows built at once: at first, and each time more are asked for. */
+const PAGE_ROWS = 1000;
 /** Rows laid out as one block; see `Rows`. */
 const CHUNK = 100;
 /** A row's height while its block is not laid out: one line of `text-code`. */
@@ -28,6 +38,59 @@ const ROW_REM = 1.3125;
 
 const PREV_KEY = "[";
 const NEXT_KEY = "]";
+
+/** The diff in pages of `PAGE_ROWS` rows, and the page each hunk starts on. A
+ *  fold counts as a row; a long hunk runs over several pages. */
+function paginate(diff: LineDiff): { pages: ReadonlyArray<Page>; startsOn: ReadonlyArray<number> } {
+  const pages: Array<Array<Fold | HunkPart>> = [[]];
+  // By hunk number.
+  const startsOn: number[] = [];
+  let room = PAGE_ROWS;
+  const take = (item: Fold | HunkPart, size: number) => {
+    pages.at(-1)?.push(item);
+    room -= size;
+  };
+  const turnIfFull = () => {
+    if (room > 0) return;
+    pages.push([]);
+    room = PAGE_ROWS;
+  };
+  for (const section of diff.sections) {
+    turnIfFull();
+    if (section.kind === "fold") {
+      take(section, 1);
+      continue;
+    }
+    startsOn[section.number] = pages.length - 1;
+    for (let from = 0; from < section.rows.length; ) {
+      turnIfFull();
+      const rows = section.rows.slice(from, from + room);
+      take({ kind: "hunk", number: section.number, rows, continued: from > 0 }, rows.length);
+      from += rows.length;
+    }
+  }
+  return { pages, startsOn };
+}
+
+/** What the pages from `from` on hold, in words; null when there are none. */
+function notShown(pages: ReadonlyArray<Page>, from: number): string | null {
+  let rows = 0;
+  let changed = 0;
+  for (const item of pages.slice(from).flat()) {
+    rows += item.rows.length;
+    if (item.kind === "hunk") changed += item.rows.filter((r) => r.kind !== "equal").length;
+  }
+  if (rows === 0) return null;
+  const which =
+    changed === rows
+      ? rows === 1
+        ? ", a changed one"
+        : ", all of them changed"
+      : changed === 0
+        ? ", none of them changed"
+        : `, ${changed.toLocaleString("en")} of them changed`;
+  return `${plural(rows, "line")} not shown yet${which}`;
+}
 
 /**
  * Read-only "Changes" view for an edit proposal: a unified diff of the note's
@@ -42,6 +105,19 @@ export function SuggestionView(props: Props) {
   const [ringed, setRinged] = createSignal<number | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = createSignal(false);
 
+  // Only so many rows are built at once, or a huge body would freeze the page.
+  const paged = createMemo(() => paginate(props.diff));
+  const [pagesBuilt, setPagesBuilt] = createSignal(1);
+  const pageEls: HTMLElement[] = [];
+  const rest = createMemo(() => notShown(paged().pages, pagesBuilt()));
+  const isBuilt = (n: number) => (paged().startsOn[n] ?? 0) < pagesBuilt();
+
+  function showMore() {
+    const next = pagesBuilt();
+    setPagesBuilt(next + 1);
+    pageEls[next]?.focus({ preventScroll: true });
+  }
+
   // The hunk last jumped to, and the scroll position that left. While the
   // scroll is still there the next jump counts from that hunk (the last hunks
   // may not reach the top of the view); once scrolled, from what is in view.
@@ -55,16 +131,19 @@ export function SuggestionView(props: Props) {
     const edge = view.getBoundingClientRect().top + JUMP_GAP;
     const top = (n: number) => hunkEls.get(n)?.getBoundingClientRect().top ?? 0;
     if (step === 1) {
-      for (let n = 1; n <= props.diff.hunks; n++) if (top(n) > edge + 1) return n;
-      return props.diff.hunks;
+      let n = 1;
+      while (n < props.diff.hunks && isBuilt(n) && top(n) <= edge + 1) n++;
+      return n;
     }
-    for (let n = props.diff.hunks; n > 0; n--) if (top(n) < edge - 1) return n;
+    for (let n = props.diff.hunks; n > 0; n--) if (isBuilt(n) && top(n) < edge - 1) return n;
     return 1;
   }
 
   function jump(step: 1 | -1): HTMLElement | undefined {
     if (!scroller || props.diff.hunks === 0) return undefined;
     const to = Math.max(1, Math.min(props.diff.hunks, target(step, scroller)));
+    // Build up to it: the next change may not be built yet.
+    setPagesBuilt((built) => Math.max(built, (paged().startsOn[to] ?? 0) + 1));
     const el = hunkEls.get(to);
     if (!el) return undefined;
     scroller.scrollTop +=
@@ -153,6 +232,17 @@ export function SuggestionView(props: Props) {
           {ringed() === null ? "" : `Change ${ringed()} of ${props.diff.hunks}`}
         </span>
       </div>
+      <Show when={rest() !== null || props.diff.approximate}>
+        <p
+          role="note"
+          class="m-0 px-4 py-1.5 border-b border-hairline-2 font-sans text-caption text-fg-secondary"
+        >
+          <Show when={props.diff.approximate}>
+            Too much changed to line up exactly, so this is approximate.{" "}
+          </Show>
+          <Show when={rest()}>{(words) => <>{words()}.</>}</Show>
+        </p>
+      </Show>
 
       <DocumentScroll
         ref={(el) => {
@@ -176,23 +266,40 @@ export function SuggestionView(props: Props) {
             }
           >
             <div class="font-mono text-code" style={{ "--diff-number": numberWidth() }}>
-              <For each={props.diff.sections}>
-                {(section) => (
-                  <Show
-                    when={section.kind === "hunk" && section}
-                    fallback={<Fold rows={section.rows} />}
+              <For each={paged().pages.slice(0, pagesBuilt())}>
+                {(page, index) => (
+                  <div
+                    ref={(el) => {
+                      pageEls[index()] = el;
+                    }}
+                    tabIndex={-1}
+                    class="focus-visible:outline-none"
                   >
-                    {(hunk) => (
-                      <Hunk
-                        hunk={hunk()}
-                        of={props.diff.hunks}
-                        ringed={ringed() === hunk().number}
-                        ref={(el) => hunkEls.set(hunk().number, el)}
-                      />
-                    )}
-                  </Show>
+                    <For each={page}>
+                      {(item) => (
+                        <Show
+                          when={item.kind === "hunk" && item}
+                          fallback={<FoldedRows rows={item.rows} />}
+                        >
+                          {(part) => (
+                            <Hunk
+                              part={part()}
+                              of={props.diff.hunks}
+                              ringed={!part().continued && ringed() === part().number}
+                              ref={(el) => {
+                                if (!part().continued) hunkEls.set(part().number, el);
+                              }}
+                            />
+                          )}
+                        </Show>
+                      )}
+                    </For>
+                  </div>
                 )}
               </For>
+              <Show when={rest()}>
+                {(words) => <GapButton words={words()} verb="Show more:" onClick={showMore} />}
+              </Show>
             </div>
           </Show>
         </PaperSheet>
@@ -204,7 +311,7 @@ export function SuggestionView(props: Props) {
 }
 
 function plural(n: number, noun: string): string {
-  return `${n} ${noun}${n === 1 ? "" : "s"}`;
+  return `${n.toLocaleString("en")} ${noun}${n === 1 ? "" : "s"}`;
 }
 
 function JumpButton(props: { label: string; combo: string; icon: string; onClick: () => void }) {
@@ -222,7 +329,7 @@ function JumpButton(props: { label: string; combo: string; icon: string; onClick
 }
 
 function Hunk(props: {
-  hunk: HunkSection;
+  part: HunkPart;
   of: number;
   ringed: boolean;
   ref: (el: HTMLElement) => void;
@@ -233,7 +340,7 @@ function Hunk(props: {
       ref={(el) => props.ref(el)}
       role="group"
       tabIndex={-1}
-      aria-label={`Change ${props.hunk.number} of ${props.of}`}
+      aria-label={`Change ${props.part.number} of ${props.of}${props.part.continued ? ", continued" : ""}`}
       class="rounded-sm"
       // The ring is the focus cue here, and it is brief: the hunk is a place
       // to read from, not a control. It does not move, so reduced motion needs
@@ -243,29 +350,43 @@ function Hunk(props: {
         "focus-visible:outline-none": !props.ringed,
       }}
     >
-      <Rows rows={props.hunk.rows} />
+      <Rows rows={props.part.rows} />
     </div>
   );
 }
 
+/** A row standing in for lines that are not there, to bring them in. */
+function GapButton(props: { words: string; verb: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-label={`${props.verb} ${props.words}`}
+      onClick={() => props.onClick()}
+      class="w-full my-1 px-2 py-1 rounded-sm cursor-pointer text-left font-mono text-[11.5px] text-fg-tertiary hover:text-fg bg-ink-04 hover:bg-ink-06 focus-ring border-none"
+    >
+      ... {props.words}
+    </button>
+  );
+}
+
 /** Unchanged lines left out, until they are asked for. */
-function Fold(props: { rows: ReadonlyArray<DiffRow> }) {
+function FoldedRows(props: { rows: ReadonlyArray<DiffRow> }) {
   const [open, setOpen] = createSignal(false);
   return (
     <Show
       when={open()}
       fallback={
-        <button
-          type="button"
-          aria-label={`Show ${plural(props.rows.length, "unchanged line")}`}
+        <GapButton
+          words={plural(props.rows.length, "unchanged line")}
+          verb="Show"
           onClick={() => setOpen(true)}
-          class="w-full my-1 px-2 py-1 rounded-sm cursor-pointer text-left font-mono text-[11.5px] text-fg-tertiary hover:text-fg bg-ink-04 hover:bg-ink-06 focus-ring border-none"
-        >
-          ... {plural(props.rows.length, "unchanged line")}
-        </button>
+        />
       }
     >
-      <Unfolded rows={props.rows} />
+      <Unfolded rows={props.rows.slice(0, PAGE_ROWS)} />
+      <Show when={props.rows.length > PAGE_ROWS}>
+        <FoldedRows rows={props.rows.slice(PAGE_ROWS)} />
+      </Show>
     </Show>
   );
 }
@@ -320,7 +441,8 @@ function Rows(props: { rows: ReadonlyArray<DiffRow> }) {
 const ROW =
   "relative grid grid-cols-[var(--diff-number)_var(--diff-number)_1.5rem_minmax(0,1fr)] max-md:grid-cols-[var(--diff-number)_1.25rem_minmax(0,1fr)]";
 const NUMBER = "text-right text-fg-tertiary select-none";
-const TEXT = "whitespace-pre-wrap [overflow-wrap:anywhere] pr-2";
+// Spaces take room and wrap: hanging past the edge, their tint would too.
+const TEXT = "whitespace-break-spaces [overflow-wrap:anywhere] pr-2";
 
 const KINDS = {
   equal: { row: ROW, sign: "", signClass: "", said: "" },
