@@ -9,6 +9,7 @@
 
 import { createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import { holdLeaveWarning } from "@/lib/leave-warning";
+import { sessionGuard } from "@/lib/notes/unsaved-edits";
 import { type NoteDraft, transport } from "@/lib/transport";
 
 /// Well under the save's own debounce, so text is on the device before its save goes out.
@@ -47,6 +48,8 @@ export function createNoteDraftKeeper(
   turnedPrivate: () => boolean,
 ) {
   const id = crypto.randomUUID();
+  /// Its text is never sealed for whoever unlocks here next.
+  const stillHere = sessionGuard();
   let timer: ReturnType<typeof setTimeout> | null = null;
   /// Changed since the last copy, and when that began.
   let changedAt: number | null = null;
@@ -102,6 +105,7 @@ export function createNoteDraftKeeper(
   /** Write what is unsaved now, if it has changed. Sealed before this returns. */
   function flush() {
     clearTimer();
+    if (!stillHere()) return;
     if (!turnedPrivate() && changedAt === null) return;
     const started = performance.now();
     const text = unsaved();
@@ -126,7 +130,7 @@ export function createNoteDraftKeeper(
   }
 
   function flushIfPrivate() {
-    if (!turnedPrivate()) return;
+    if (!stillHere() || !turnedPrivate()) return;
     changedAt ??= performance.now();
     flush();
   }

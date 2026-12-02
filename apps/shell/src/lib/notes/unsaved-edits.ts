@@ -36,13 +36,22 @@ let owner: string | null = null;
 let epoch = 0;
 
 /**
+ * A function that says whether the session it was asked for in is still this
+ * one. False for good after a lock, a sign-out or another account's sign-in.
+ */
+export function sessionGuard(): () => boolean {
+  const at = epoch;
+  return () => at === epoch;
+}
+
+/**
  * A function that keeps `edit` as the unsaved edit to `noteId`. Take one while
  * the note is open: once the account is forgotten, it keeps nothing.
  */
 export function unsavedEditKeeper(): (noteId: string, edit: KeptEdit) => void {
-  const at = epoch;
+  const stillHere = sessionGuard();
   return (noteId, edit) => {
-    if (at !== epoch) return;
+    if (!stillHere()) return;
     setKept((prev) => new Map(prev).set(noteId, edit));
   };
 }

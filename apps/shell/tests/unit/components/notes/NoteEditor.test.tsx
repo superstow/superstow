@@ -1380,6 +1380,26 @@ describe("NoteEditor", () => {
       expect(head.body).toContain("newer");
     });
 
+    it("is never written over by its editor once another account is in this page", async () => {
+      beginSession("bearer-a", "account-a");
+      const held = holdSaves(patchSpy);
+      const editor = render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
+      typeInEditor(" one");
+      await vi.advanceTimersByTimeAsync(1500);
+      typeInEditor(" two");
+      await settle();
+      editor.unmount();
+      await settle();
+      const left = await transport.noteDrafts.list(NOTE_ID);
+      expect(left).toHaveLength(1);
+
+      beginSession("bearer-b", "account-b");
+      held[0]?.resolve();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await transport.noteDrafts.list(NOTE_ID)).toEqual(left);
+      sessionStore.signOut();
+    });
+
     it("stays offered beside newer typing, and waits for it to be saved", async () => {
       await leaveUnsaved(" older");
       const held = holdSaves(patchSpy);
