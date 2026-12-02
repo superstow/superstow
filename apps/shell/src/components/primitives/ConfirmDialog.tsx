@@ -18,7 +18,8 @@ type ConfirmDialogProps = {
 
 /**
  * A yes-or-no question in a modal: a title, what will happen, then Cancel and
- * the confirm button. Escape, the backdrop and the close button cancel.
+ * the confirm button. It opens on Cancel, the safe choice. Escape, the backdrop
+ * and the close button cancel.
  */
 export function ConfirmDialog(props: ConfirmDialogProps) {
   const fallbackId = createUniqueId();
@@ -28,7 +29,7 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
       <ModalHeader id={titleId()}>{props.title}</ModalHeader>
       <ModalBody>{props.children}</ModalBody>
       <ModalFooter>
-        <Button variant="ghost" size="sm" onClick={props.onCancel}>
+        <Button autofocus variant="ghost" size="sm" onClick={props.onCancel}>
           Cancel
         </Button>
         <Button variant={props.tone ?? "primary"} size="sm" onClick={props.onConfirm}>

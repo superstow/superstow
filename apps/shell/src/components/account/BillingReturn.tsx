@@ -2,6 +2,7 @@ import { useSearchParams } from "@solidjs/router";
 import { createSignal, Match, onCleanup, onMount, Switch } from "solid-js";
 import { LinkButton } from "@/components/primitives/Button";
 import { PageHeader } from "@/components/primitives/PageHeader";
+import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
 import { shortDate } from "@/lib/format/datetime";
 import { transport } from "@/lib/transport";
 import { PAID_THROUGH_BEFORE_KEY } from "./PlanCard";
@@ -53,6 +54,8 @@ export function BillingReturn() {
           // Nothing to clean up then.
         }
         setState({ kind: "done", until: s.paid_through_at });
+        // The rest of the app still holds the plan from before the payment.
+        refreshBillingSummary();
         return;
       }
     } catch {
