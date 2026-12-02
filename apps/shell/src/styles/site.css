@@ -82,9 +82,10 @@
    height (h-14 in SiteLayout): the stage and the screens sit just under it.
 
    Wide screens: the flow is the left column and the stage stays in view on
-   the right. Narrower: no stage; every block in the flow is a screen tall,
-   sticks under the header, and the next one slides up over it. Snapping is
-   proximity, not mandatory, so the page below the story scrolls freely. */
+   the right. Narrower: no stage; every block in the flow is at least a screen
+   tall, sticks under the header, and the next one slides up over it. A touch
+   swipe moves the page, by as much as the finger moved: no snapping, and on a
+   touch screen no preview's note scrolls on its own. */
 .landing-story__stage {
   display: none;
 }
@@ -124,7 +125,6 @@
 
 @media (max-width: 1023px) {
   html:has(.landing-story) {
-    scroll-snap-type: y proximity;
     scroll-padding-top: 3.5rem;
   }
   .story-screen {
@@ -135,17 +135,37 @@
     min-height: calc(100svh - 3.5rem);
     padding: 2.5rem 1.25rem 1.75rem;
     background: var(--frame);
-    scroll-snap-align: start;
   }
   /* Each screen casts a shadow up onto the one it covers. */
   .story-screen + .story-screen {
     box-shadow: 0 -28px 56px var(--drawer-shadow);
   }
-  /* A preview is exactly a screen: the app fills it. */
+  /* A preview is a screen: the app fills it. It is never shorter than its
+     header, the demo's bars and the proposal's buttons need, so none of the
+     buttons is cut off in the layout it starts with. */
   .story-preview {
-    height: calc(100svh - 3.5rem);
+    height: max(calc(100svh - 3.5rem), 38.5rem);
     min-height: 0;
     padding: 0.625rem;
+  }
+}
+/* On a touch screen a swipe that starts on the note would scroll the note,
+   not the page, so there the note does not scroll. Hidden rather than clip:
+   focus can still bring a button into view. */
+@media (max-width: 1023px) and (pointer: coarse) {
+  .story-preview [data-component="document-scroll"] {
+    overflow-y: hidden;
+  }
+}
+/* On a short screen the preview scrolls with the page instead of sticking.
+   Tabbing to the proposal's buttons puts them mid-screen, and a stuck preview
+   would not move as far as the next screen does, which would then cover them.
+   The height is a phone's, measured 390px wide: a little above the last one
+   where that happened. */
+@media (max-width: 1023px) and (max-height: 46rem) {
+  .story-preview {
+    position: relative;
+    top: auto;
   }
 }
 @media (min-width: 640px) and (max-width: 1023px) {
