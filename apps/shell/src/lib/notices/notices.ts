@@ -10,7 +10,7 @@
 
 import type { WsEvent } from "@/lib/api/types";
 import { type Lapse, lapseText } from "@/lib/billing/lapse";
-import { UNKNOWN_BRIDGE, UNKNOWN_BRIDGE_OPENING } from "@/lib/bridges/label";
+import { bridgeNoticeText } from "./bridge-notice-text";
 import burstMs from "./burst-ms.json";
 
 /** What a notice says happened. */
@@ -110,8 +110,6 @@ export function addNotice(
   return [grown, ...rest].slice(0, MAX_NOTICES);
 }
 
-const plural = (count: number, one: string, many: string) => (count === 1 ? one : many);
-
 /** Both lists as one, newest first. */
 export function listedNotices(
   notices: ReadonlyArray<Notice>,
@@ -121,22 +119,9 @@ export function listedNotices(
 }
 
 /** The notice as a line of text, with the name of the bridge it names, or null
- *  if it names none or the name is not known (a bridge from another device,
- *  before the list loads). */
+ *  if it names none or the name is not known. */
 export function noticeText(notice: ListedNotice, bridge: string | null): string {
-  if (!("bridgeId" in notice)) return lapseText(notice);
-  const n = notice.count;
-  const from = bridge ?? UNKNOWN_BRIDGE;
-  switch (notice.kind) {
-    case "proposal":
-      return `${n} ${plural(n, "proposal", "proposals")} from ${from}`;
-    case "landed":
-      return `${n} ${plural(n, "change", "changes")} from ${from} saved to ${plural(n, "a trusted note", "trusted notes")}`;
-    case "connected":
-      return `${bridge ?? UNKNOWN_BRIDGE_OPENING} connected`;
-    case "disconnected":
-      return `${bridge ?? UNKNOWN_BRIDGE_OPENING} disconnected`;
-  }
+  return "bridgeId" in notice ? bridgeNoticeText(notice, bridge) : lapseText(notice);
 }
 
 /** Where a notice leads: the queue, its history, or Settings at the bridges or

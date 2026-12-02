@@ -144,12 +144,15 @@
 }
 
 /* Notices: a bell with a count of what is new, and a short list that drops
-   from the bar's right end. Fixed to the window rather than to the bell, so
-   on a phone it spans the screen whatever sits beside the bell. */
+   from the bar's right end. Placed against the frame rather than the bell, so
+   on a phone it spans the screen whatever sits beside the bell, and in the
+   landing page's demo it stays inside the demo. */
 .topbar-notices {
-  position: relative;
   display: inline-flex;
   flex-shrink: 0;
+}
+.topbar-notices__bell {
+  position: relative;
 }
 .topbar-notices__badge {
   position: absolute;
@@ -169,14 +172,14 @@
   pointer-events: none;
 }
 .notices-panel {
-  position: fixed;
+  position: absolute;
   top: calc(var(--topbar-height) + 4px);
   right: 8px;
   z-index: var(--z-context-menu);
   display: flex;
   flex-direction: column;
-  width: min(340px, calc(100vw - 16px));
-  max-height: min(420px, calc(100dvh - var(--topbar-height) - 16px));
+  width: min(340px, calc(100% - 16px));
+  max-height: min(420px, calc(100% - var(--topbar-height) - 16px));
   border: 1px solid var(--hairline-1);
   border-radius: var(--radius-md);
   background: var(--raised);
