@@ -75,9 +75,15 @@ export function createProposalsGateway({
   const { bodyRefusal, sealSnapshot } = noteBodies;
   const { updateMeta, createHeld, stampMade, purgePlan } = writes;
 
+  /** The proposals the server lists, or null when that did not load or is no list. */
+  async function listed(status: "pending" | "resolved"): Promise<ReadonlyArray<Proposal> | null> {
+    const rows: unknown = await api.proposals.list(status).catch(() => null);
+    return Array.isArray(rows) ? rows : null;
+  }
+
   /** Whether the queue still holds a proposal, or null when it did not load. */
   async function isWaiting(proposalId: string): Promise<boolean | null> {
-    const waiting = await api.proposals.list("pending").catch(() => null);
+    const waiting = await listed("pending");
     return waiting?.some((p) => p.proposal_id === proposalId) ?? null;
   }
 
@@ -90,8 +96,8 @@ export function createProposalsGateway({
       throw acceptRefused("This proposal was already settled, so nothing was accepted.");
     }
     if (verdict === "unsure") throw acceptRefused(OLDER_KEY_MESSAGE);
-    const listed = await api.bridges.list().catch(() => []);
-    const label = listed.find((b) => b.bridge_id === proposal.pairing_id)?.label;
+    const bridges = await api.bridges.list().catch(() => []);
+    const label = bridges.find((b) => b.bridge_id === proposal.pairing_id)?.label;
     throw acceptRefused(
       `${keptBehindMessage(label ?? "The bridge that filed it")} Nothing was accepted.`,
     );
@@ -183,7 +189,7 @@ export function createProposalsGateway({
   /** How History lists a settled proposal, or undefined when it is not listed
    *  or the list did not load. */
   async function settledAs(proposalId: string): Promise<Proposal["status"] | undefined> {
-    const resolved = await api.proposals.list("resolved").catch(() => null);
+    const resolved = await listed("resolved");
     return resolved?.find((p) => p.proposal_id === proposalId)?.status;
   }
 

@@ -3011,7 +3011,7 @@ describe("the seal gate, on the fake server", () => {
       const NO_REASON = undefined;
       type TryEnds = {
         /** How the queue and History answer, or that they do not. */
-        readonly lists: "pending" | "accepted" | "rejected" | "unreadable";
+        readonly lists: "pending" | "accepted" | "rejected" | "unreadable" | "not a list";
         readonly details?: Record<string, unknown> | undefined;
         readonly left: 0 | 1;
         readonly saysSettled: boolean;
@@ -3042,6 +3042,10 @@ describe("the seal gate, on the fake server", () => {
           { lists: "unreadable", details: NO_REASON, left: 1, saysSettled: false },
         ],
         [
+          "refused with no reason, by a server whose queue is not a list, stays",
+          { lists: "not a list", details: NO_REASON, left: 1, saysSettled: false },
+        ],
+        [
           "refused with no reason, and still waiting, goes",
           { lists: "pending", details: NO_REASON, left: 0, saysSettled: false },
         ],
@@ -3049,17 +3053,19 @@ describe("the seal gate, on the fake server", () => {
         const item = await newNoteItem();
         const row = { proposal_id: "prop_again", status: c.lists };
         if (c.lists === "pending") server.waiting.push(row);
-        else if (c.lists === "unreadable") {
-          around(async (method, path, _body, send) =>
-            method === "GET" && path.endsWith("/account/proposals")
-              ? json(500, { code: "server_error", message: "no" })
-              : send(),
-          );
+        else if (c.lists === "unreadable" || c.lists === "not a list") {
+          around(async (method, path, _body, send) => {
+            if (method !== "GET" || !path.endsWith("/account/proposals")) return send();
+            return c.lists === "not a list"
+              ? json(200, {})
+              : json(500, { code: "server_error", message: "no" });
+          });
         } else server.resolved.push(row);
         notPending(400, c.details);
 
         const refused = await transport.proposals.accept(item).catch((err: unknown) => err);
 
+        // An answer, not a bug's TypeError, which reads as a lost connection.
         expect(refused).toBeInstanceOf(ApiErrorResponse);
         expect(NOT_APPLIED.test((refused as Error).message)).toBe(c.saysSettled);
         expect(server.notes.size).toBe(c.left);
