@@ -20,8 +20,6 @@ function refusedCopy(code: string): string {
   switch (code) {
     case "invite_required":
       return "Your invite code is missing or didn't match. Check it and try again.";
-    case "passphrase_too_weak":
-      return "That passphrase is too weak. Choose a stronger one and try again.";
     case "rate_limited":
       return "Too many sign-ups from your network. Wait an hour and try again.";
     default:

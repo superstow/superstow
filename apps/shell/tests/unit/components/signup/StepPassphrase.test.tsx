@@ -131,7 +131,6 @@ describe("StepPassphrase", () => {
 
   it.each([
     ["invite_required", 403, /invite code/],
-    ["passphrase_too_weak", 400, /too weak/],
     ["rate_limited", 429, /too many/i],
     ["invalid_input", 400, /couldn't create/i],
     ["server_error", 500, /couldn't create/i],
