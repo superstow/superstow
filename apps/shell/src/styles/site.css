@@ -60,7 +60,8 @@
   box-shadow: var(--shadow-paper);
 }
 /* In a narrow slot, the top bar does what the app's does on a narrow window
-   (shell.css): the search box shrinks to its icon, leaving the tabs room. */
+   (shell.css): the search box shrinks to its icon and the review chip to its
+   count, leaving the tabs room. */
 @container (max-width: 900px) {
   .app-demo .topbar-cmdk {
     width: 28px;
@@ -70,7 +71,8 @@
     background: none;
   }
   .app-demo .topbar-cmdk__label,
-  .app-demo .topbar-cmdk kbd {
+  .app-demo .topbar-cmdk kbd,
+  .app-demo .topbar-chip__label {
     display: none;
   }
 }

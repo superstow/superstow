@@ -1,4 +1,5 @@
 import type { AccessRule } from "@/lib/folders/sharing";
+import type { NoticeKind } from "@/lib/notices/notices";
 
 /**
  * The sample vaults the landing page's demo shows, one per step, each
@@ -45,6 +46,18 @@ export type DemoProposal = {
   readonly summary: string;
 };
 
+/** What the scene's agent did lately, as the bell lists it. */
+export type DemoNotice = {
+  readonly kind: NoticeKind;
+  /** The bridge's name. */
+  readonly bridge: string;
+  readonly count: number;
+  readonly minutesAgo: number;
+  readonly unread: boolean;
+  /** The note it is about, if the demo can show one. */
+  readonly noteId?: string;
+};
+
 /** The steps the page walks through, in order. */
 export type DemoScene = "private" | "shared" | "proposed" | "trusted";
 
@@ -63,8 +76,18 @@ export type DemoSetup = {
   readonly tabs: ReadonlyArray<string>;
   readonly active: string;
   readonly proposal: DemoProposal | null;
+  /** Newest first. */
+  readonly notices: ReadonlyArray<DemoNotice>;
   readonly frontmatter: boolean;
 };
+
+const connected = (bridge: string, minutesAgo: number, unread = false): DemoNotice => ({
+  kind: "connected",
+  bridge,
+  count: 1,
+  minutesAgo,
+  unread,
+});
 
 const folder = (folderPath: string, access: AccessRule["access"]): AccessRule => ({
   folderPath,
@@ -135,6 +158,7 @@ const SOLO_DEVELOPER: DemoSetup = {
   tabs: ["project-memory"],
   active: "project-memory",
   proposal: null,
+  notices: [connected("Claude Code", 130)],
   frontmatter: false,
 };
 
@@ -187,6 +211,7 @@ const TEAM_LEAD: DemoSetup = {
   tabs: ["hiring-plan", "conventions"],
   active: "conventions",
   proposal: null,
+  notices: [connected("Codex", 2, true)],
   frontmatter: false,
 };
 
@@ -246,6 +271,17 @@ const MAINTAINER: DemoSetup = {
     when: "4 min ago",
     summary: "Checked against the changelog in docs.",
   },
+  notices: [
+    {
+      kind: "proposal",
+      bridge: "Claude Desktop",
+      count: 1,
+      minutesAgo: 4,
+      unread: true,
+      noteId: "architecture",
+    },
+    connected("Claude Desktop", 75),
+  ],
   frontmatter: false,
 };
 
@@ -321,6 +357,17 @@ const BACKEND_ENGINEER: DemoSetup = {
   tabs: ["design", "benchmark"],
   active: "benchmark",
   proposal: null,
+  notices: [
+    {
+      kind: "landed",
+      bridge: "Claude Code",
+      count: 2,
+      minutesAgo: 12,
+      unread: true,
+      noteId: "benchmark",
+    },
+    connected("Claude Code", 190),
+  ],
   frontmatter: true,
 };
 

@@ -1,15 +1,16 @@
 /**
  * Notices: short lines telling the person what their agents did while they
- * were elsewhere in the app. Built from the realtime event stream alone, so
- * they can say which bridge did something and how many times, and never
- * anything from a note: the events carry ids, and the server cannot read
- * notes anyway.
+ * were elsewhere in the app, and that their paid time is ending or has ended.
+ * Built from the realtime event stream and the plan summary alone, so they can
+ * say which bridge did something and how many times, and never anything from a
+ * note: the events carry ids, and the server cannot read notes anyway.
  *
  * Pure: the store (`store.ts`) feeds it events and holds the list.
  */
 
 import type { WsEvent } from "@/lib/api/types";
-import { UNKNOWN_BRIDGE, UNKNOWN_BRIDGE_OPENING } from "@/lib/bridges/label";
+import { type Lapse, lapseText } from "@/lib/billing/lapse";
+import { bridgeNoticeText } from "./bridge-notice-text";
 import burstMs from "./burst-ms.json";
 
 /** What a notice says happened. */
@@ -34,6 +35,18 @@ export interface Notice {
   readonly at: number;
   readonly unread: boolean;
 }
+
+/** A notice that paid time is ending or has ended. At most one is held. */
+export interface LapseNotice extends Lapse {
+  readonly id: string;
+  readonly kind: "paid-ending" | "paid-ended";
+  /** When it was first shown here, epoch ms. */
+  readonly at: number;
+  readonly unread: boolean;
+}
+
+/** Anything the list shows. */
+export type ListedNotice = Notice | LapseNotice;
 
 /** Events of one kind from one bridge this close together are one burst.
  *  The server's push notifications group by the same span, read from the
@@ -97,27 +110,23 @@ export function addNotice(
   return [grown, ...rest].slice(0, MAX_NOTICES);
 }
 
-const plural = (count: number, one: string, many: string) => (count === 1 ? one : many);
-
-/** The notice as a line of text, with the bridge's name, or null while the
- *  name is not known (a bridge from another device, before the list loads). */
-export function noticeText(notice: Notice, bridge: string | null): string {
-  const n = notice.count;
-  const from = bridge ?? UNKNOWN_BRIDGE;
-  switch (notice.kind) {
-    case "proposal":
-      return `${n} ${plural(n, "proposal", "proposals")} from ${from}`;
-    case "landed":
-      return `${n} ${plural(n, "change", "changes")} from ${from} saved to ${plural(n, "a trusted note", "trusted notes")}`;
-    case "connected":
-      return `${bridge ?? UNKNOWN_BRIDGE_OPENING} connected`;
-    case "disconnected":
-      return `${bridge ?? UNKNOWN_BRIDGE_OPENING} disconnected`;
-  }
+/** Both lists as one, newest first. */
+export function listedNotices(
+  notices: ReadonlyArray<Notice>,
+  lapse: LapseNotice | null,
+): ReadonlyArray<ListedNotice> {
+  return lapse ? [...notices, lapse].sort((a, b) => b.at - a.at) : notices;
 }
 
-/** Where a notice leads: the queue, its history, or the bridges in Settings. */
-export function noticeHref(notice: Notice): string {
+/** The notice as a line of text, with the name of the bridge it names, or null
+ *  if it names none or the name is not known. */
+export function noticeText(notice: ListedNotice, bridge: string | null): string {
+  return "bridgeId" in notice ? bridgeNoticeText(notice, bridge) : lapseText(notice);
+}
+
+/** Where a notice leads: the queue, its history, or Settings at the bridges or
+ *  the plan. */
+export function noticeHref(notice: ListedNotice): string {
   switch (notice.kind) {
     case "proposal":
       return "/reviewing";
@@ -126,5 +135,8 @@ export function noticeHref(notice: Notice): string {
     case "connected":
     case "disconnected":
       return "/settings#agents";
+    case "paid-ending":
+    case "paid-ended":
+      return "/settings#plan";
   }
 }

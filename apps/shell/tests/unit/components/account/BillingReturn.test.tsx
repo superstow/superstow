@@ -1,6 +1,8 @@
 import { Route } from "@solidjs/router";
-import { screen, waitFor } from "@solidjs/testing-library";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { screen } from "@solidjs/testing-library";
+import type { Component } from "solid-js";
+import { Dynamic } from "solid-js/web";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BillingSummary } from "@/lib/api/types";
 import { renderRoutes } from "../../../support/router";
 
@@ -22,16 +24,25 @@ vi.mock("@/lib/transport", async (importOriginal) => {
 });
 
 const { BillingReturn } = await import("@/components/account/BillingReturn");
-const { PAID_THROUGH_BEFORE_KEY } = await import("@/components/account/PlanCard");
+const { PAID_THROUGH_BEFORE_KEY, PlanCard } = await import("@/components/account/PlanCard");
 
-function renderAt(url: string) {
-  return renderRoutes(url, () => <Route path="/billing/return" component={BillingReturn} />);
+/** The page, with `beside` it whatever else of the app shows the plan. */
+function renderAt(url: string, beside?: Component) {
+  const Page = () => (
+    <>
+      <Dynamic component={beside} />
+      <BillingReturn />
+    </>
+  );
+  return renderRoutes(url, () => <Route path="/billing/return" component={Page} />);
 }
 
 beforeEach(() => {
   billing.summary.mockClear();
   window.sessionStorage.clear();
 });
+
+afterEach(() => vi.useRealTimers());
 
 describe("BillingReturn", () => {
   it("says a failed payment did not go through, without waiting for it", async () => {
@@ -42,8 +53,15 @@ describe("BillingReturn", () => {
     expect(billing.summary).not.toHaveBeenCalled();
   });
 
-  it("waits for the confirmation of a successful payment", async () => {
+  it("waits for the confirmation of a successful payment, then shows it everywhere", async () => {
+    vi.useFakeTimers();
     window.sessionStorage.setItem(PAID_THROUGH_BEFORE_KEY, "0");
+    summary = { ...summary, paid_through_at: "2026-11-10T05:05:03Z" };
+    renderAt("/billing/return?payment_id=pay_x&status=succeeded", PlanCard);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(screen.queryByTestId("billing-done")).toBeNull();
+    expect(screen.getByTestId("plan-card")).toHaveTextContent("Free");
+
     summary = {
       ...summary,
       plan: "paid",
@@ -58,8 +76,9 @@ describe("BillingReturn", () => {
         },
       ],
     };
-    renderAt("/billing/return?payment_id=pay_x&status=succeeded");
-    await waitFor(() => expect(screen.getByTestId("billing-done")).toBeInTheDocument());
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(screen.getByTestId("billing-done")).toBeInTheDocument();
     expect(screen.getByText("Thank you")).toBeInTheDocument();
+    expect(screen.getByTestId("plan-card")).not.toHaveTextContent("Free");
   });
 });
