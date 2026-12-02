@@ -18,14 +18,30 @@ type ModalProps = {
   children: JSX.Element;
 };
 
-const FOCUSABLE_SELECTOR = [
-  "a[href]",
-  "button:not([disabled])",
-  "input:not([disabled])",
-  "select:not([disabled])",
-  "textarea:not([disabled])",
-  '[tabindex]:not([tabindex="-1"])',
-].join(",");
+const CONTROL_SELECTOR = "a[href], button, input, select, textarea, [tabindex]";
+
+const isRadio = (control: HTMLElement): control is HTMLInputElement =>
+  control instanceof HTMLInputElement && control.type === "radio";
+
+/** Whether `control` is a stop for Tab: enabled, visible and not taken out of the order. */
+function isTabStop(control: HTMLElement, controls: ReadonlyArray<HTMLElement>): boolean {
+  if (control.tabIndex < 0 || control.matches(":disabled")) return false;
+  if (control.checkVisibility?.({ visibilityProperty: true }) === false) return false;
+  // Tab stops once in a set of radio buttons, on the one chosen.
+  if (!isRadio(control) || control.checked) return true;
+  return !controls.some((c) => isRadio(c) && c.name === control.name && c.checked);
+}
+
+/** The controls in `dialog` that Tab stops at, in order. */
+function tabStops(dialog: HTMLElement): HTMLElement[] {
+  const controls = Array.from(dialog.querySelectorAll<HTMLElement>(CONTROL_SELECTOR));
+  return controls.filter((control) => isTabStop(control, controls));
+}
+
+/** Whether no other dialog is on top of `dialog`: each opens at the end of the page. */
+function isTopmost(dialog: HTMLElement): boolean {
+  return Array.from(document.querySelectorAll('[aria-modal="true"]')).at(-1) === dialog;
+}
 
 export function Modal(props: ModalProps) {
   return (
@@ -37,6 +53,7 @@ export function Modal(props: ModalProps) {
 
 function ModalInner(props: ModalProps) {
   let dialogRef: HTMLDivElement | undefined;
+  let closeRef: HTMLButtonElement | undefined;
   const previousActive: Element | null =
     typeof document !== "undefined" ? document.activeElement : null;
 
@@ -50,24 +67,21 @@ function ModalInner(props: ModalProps) {
       props.onClose();
       return;
     }
-    if (e.key === "Tab" && dialogRef) {
-      const focusables = Array.from(
-        dialogRef.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-      ).filter((el) => !el.hasAttribute("data-modal-skip"));
-      if (focusables.length === 0) {
+    if (e.key === "Tab" && dialogRef && isTopmost(dialogRef)) {
+      const stops = tabStops(dialogRef);
+      const first = stops[0];
+      const last = stops[stops.length - 1];
+      if (!first || !last) {
         e.preventDefault();
         return;
       }
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      if (!first || !last) return;
-      const active = document.activeElement as HTMLElement | null;
-      if (e.shiftKey && active === first) {
+      // Step over the ends, and back in when focus is nowhere in the dialog
+      // (the control that had it went disabled, or a click landed on text).
+      const active = document.activeElement;
+      const outside = !dialogRef.contains(active);
+      if (outside || active === (e.shiftKey ? first : last)) {
         e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && active === last) {
-        e.preventDefault();
-        first.focus();
+        (e.shiftKey ? last : first).focus();
       }
     }
   }
@@ -89,11 +103,17 @@ function ModalInner(props: ModalProps) {
   onMount(() => {
     document.addEventListener("keydown", onKeyDown);
     document.body.style.overflow = "hidden";
-    // Defer to next microtask so children have mounted before we hunt
-    // for the first focusable.
+    // Defer to next microtask so children have mounted before we pick: the
+    // control that asked for focus, else the first one that isn't Close, which
+    // comes first in the DOM.
     queueMicrotask(() => {
-      const first = dialogRef?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
-      first?.focus();
+      if (!dialogRef) return;
+      const stops = tabStops(dialogRef);
+      const target =
+        stops.find((el) => el.hasAttribute("autofocus")) ??
+        stops.find((el) => el !== closeRef) ??
+        stops[0];
+      target?.focus();
     });
   });
 
@@ -123,7 +143,7 @@ function ModalInner(props: ModalProps) {
           class="relative bg-surface-raised border border-hairline-1 rounded-lg shadow-modal w-full max-w-md p-6 flex flex-col gap-4"
         >
           <Show when={dismissible()}>
-            <ModalCloseButton onClick={() => props.onClose()} data-modal-skip="" />
+            <ModalCloseButton ref={closeRef} onClick={() => props.onClose()} />
           </Show>
           {props.children}
         </div>
