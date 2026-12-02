@@ -18,7 +18,7 @@
  */
 
 import type { ApiErrorCode } from "@/lib/api/errors";
-import { ApiErrorResponse } from "@/lib/api/errors";
+import { ApiErrorResponse, personRefusal } from "@/lib/api/errors";
 import type {
   Access,
   Folder,
@@ -42,6 +42,7 @@ import {
   planFolderTrash,
   planNoteMoveRules,
   planNotesRestore,
+  setRule,
 } from "@/lib/folders/plan";
 import { type AccessRule, resolveAccess, rulesFrom } from "@/lib/folders/sharing";
 import {
@@ -60,7 +61,7 @@ import { relinkText } from "@/lib/notes/text-links";
 import { applyFrontmatterChanges } from "@/lib/proposals/frontmatter-changes";
 import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import { publish } from "@/lib/realtime/bus";
-import { planErrorResponse, TransportLockedError } from "@/lib/transport/errors";
+import { ALREADY_SETTLED, planErrorResponse, TransportLockedError } from "@/lib/transport/errors";
 import { createLocalSealer } from "@/lib/transport/local-sealer";
 import { createNoteDraftsGateway } from "@/lib/transport/note-drafts";
 import type {
@@ -101,6 +102,8 @@ const conflict = (message: string, details?: Record<string, unknown>): never =>
 /** A conflict the web transport's own planner refuses, in words it wrote for
  *  the person, as it does. */
 const planConflict = (message: string): never => fail(409, "conflict", message, undefined, true);
+/** The same for a change planned on a note that is not there. */
+const noteGone = (): never => fail(404, "not_found", "note not found", undefined, true);
 
 function requireUnlocked(): void {
   if (!store.unlocked) throw new TransportLockedError();
@@ -298,7 +301,9 @@ function acceptProposal(
   requireUnlocked();
   const proposal = getProposal(item.proposal.proposal_id);
   if (proposal.status !== "pending") {
-    conflict(`proposal is ${proposal.status}, not pending`);
+    // A new note's the web transport words itself; an edit's is the server's answer.
+    if (proposal.target_note_id === null) throw personRefusal(ALREADY_SETTLED);
+    fail(400, "invalid_input", "proposal is not pending", { already_settled: true });
   }
   if (proposal.force_conflict_on_accept) {
     conflict("the note changed since the proposal was written", { base: "" });
@@ -408,19 +413,8 @@ function keepingLinks<T>(change: () => T): T {
 }
 
 function setAccess(key: string, access: Access | null, kind: RuleKind): FakeFolderSetting | null {
-  const existing = store.folderSettings.get(key);
-  // A note and a folder can share a path; one never rewrites or clears the
-  // other's rule.
-  if (access === null) {
-    if (existing?.kind === kind) store.folderSettings.delete(key);
-    return null;
-  }
-  if (existing !== undefined && existing.kind !== kind) {
-    conflict(`${key} already has a rule of the other kind`);
-  }
-  const setting: FakeFolderSetting = { folder_path: key, access, kind };
-  store.folderSettings.set(key, setting);
-  return setting;
+  writeRules(planned(() => setRule(storedRules(), key, kind, access)));
+  return store.folderSettings.get(key) ?? null;
 }
 
 /** The bodies of these notes, the live ones. */
@@ -478,8 +472,8 @@ export function createFakeTransport(): Transport {
       },
       async updateMetadata(noteId, patch) {
         requireUnlocked();
-        const note = store.notes.get(noteId) ?? notFound("note not found");
-        if (note.deleted_at !== null) notFound("note is deleted");
+        const note = store.notes.get(noteId) ?? noteGone();
+        if (note.deleted_at !== null) noteGone();
         const input = patch as {
           path?: string | null;
           frontmatter?: Record<string, unknown>;
@@ -534,7 +528,7 @@ export function createFakeTransport(): Transport {
         requireUnlocked();
         const note = store.notes.get(noteId);
         // Only a trashed note can be restored.
-        if (!note?.deleted_at) return notFound("note not found");
+        if (!note?.deleted_at) return noteGone();
         // As the web transport: at its path or its top-level name, or the next
         // free name after it when a live note took that meanwhile.
         const wanted = opts?.unfile && note.path !== null ? leafName(note.path) : note.path;
@@ -549,20 +543,20 @@ export function createFakeTransport(): Transport {
       },
       async delete(noteId) {
         requireUnlocked();
-        const note = store.notes.get(noteId) ?? notFound("note not found");
+        const note = store.notes.get(noteId) ?? noteGone();
         note.deleted_at = nowIso();
         publish({ type: "note.updated", note_id: note.note_id });
       },
       async purge(noteId) {
         requireUnlocked();
-        if (!store.notes.delete(noteId)) notFound("note not found");
+        if (!store.notes.delete(noteId)) noteGone();
         void noteDrafts.forget([noteId]);
         publish({ type: "note.updated", note_id: noteId });
       },
       // Notes here are never filed by a bridge, so none is ever held.
       async keep(noteId) {
         requireUnlocked();
-        if (!store.notes.has(noteId)) notFound("note not found");
+        if (!store.notes.has(noteId)) noteGone();
       },
       isPrivateHere: (noteId) =>
         resolveAccess(store.notes.get(noteId)?.path ?? null, rulesFrom(storedRules())) ===
