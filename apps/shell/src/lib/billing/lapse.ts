@@ -39,8 +39,9 @@ export interface Lapse {
  *  say: no plans on this server, never paid, or plenty of time left. */
 export function lapseOf(summary: BillingSummary, now: number): Lapse | null {
   const endsAt = summary.paid_through_at;
-  if (!summary.enabled || endsAt === null) return null;
+  if (!summary.enabled || !endsAt) return null;
   const untilEnd = Date.parse(endsAt) - now;
+  if (Number.isNaN(untilEnd)) return null;
   if (summary.plan === "paid") {
     return untilEnd <= ENDING_SOON_DAYS * DAY_MS ? { kind: "paid-ending", endsAt } : null;
   }

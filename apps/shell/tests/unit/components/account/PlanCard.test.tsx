@@ -64,9 +64,10 @@ describe("PlanCard", () => {
     ["after the end", { plan: "free", days: -1 }, "ended"],
     ["long after the end", { plan: "free", days: -400 }, "ended"],
     ["on a server without plans", { plan: "free", days: -1, enabled: false }, null],
+    ["with a date that is not one", { plan: "free", days: Number.NaN }, null],
   ] as const)("says when paid time ends or ended: %s", async (_when, at, says) => {
     const enabled = !("enabled" in at);
-    const end = new Date(Date.now() + at.days * DAY).toISOString();
+    const end = Number.isNaN(at.days) ? "" : new Date(Date.now() + at.days * DAY).toISOString();
     billing.summary.mockResolvedValueOnce({
       ...summary,
       enabled,
