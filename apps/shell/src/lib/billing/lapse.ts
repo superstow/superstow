@@ -63,7 +63,7 @@ export function lapseText(lapse: Lapse): string {
   const graceEnd = shortDate(
     new Date(Date.parse(lapse.endsAt) + HISTORY_GRACE_DAYS * DAY_MS).toISOString(),
   );
-  const history = `From ${graceEnd}, earlier versions of your notes more than ${FREE_HISTORY_DAYS} days old are removed.`;
+  const history = `From ${graceEnd}, earlier versions older than ${FREE_HISTORY_DAYS} days are removed; each note's latest version is kept.`;
   switch (lapse.kind) {
     case "paid-ending":
       return `Your paid time ends on ${end}. After that, agents' changes to what you marked trusted wait for your review. ${history}`;
