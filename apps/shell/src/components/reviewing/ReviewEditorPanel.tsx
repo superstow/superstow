@@ -22,7 +22,7 @@ import {
   loadBridgeDirectory,
   useBridgeDirectory,
 } from "@/lib/bridges/directory";
-import { diffInline } from "@/lib/diff/inline";
+import { diffLines } from "@/lib/diff/lines";
 import { relativeTime } from "@/lib/format/datetime";
 import { displayCombo } from "@/lib/keyboard/registry";
 import { createNotesStore, refetchNotes } from "@/lib/notes/store";
@@ -293,19 +293,29 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   });
   onCleanup(() => ui?.setHasFrontmatter(false));
 
-  // Suggestion-mark diff is only available for edit proposals (a new note has
-  // nothing to diff against). Every proposal opens in the editor, so it can be
-  // changed straight away; Changes is one click away for an edit.
-  const canDiff = props.loaded.targetBody !== null;
-  const [view, setView] = createSignal<"changes" | "result">("result");
+  // The diff is only there for an edit proposal (a new note has nothing to
+  // diff against), which opens in Changes: what the agent changed is the first
+  // thing to judge. The editor is one click away, in Result, and where every
+  // other proposal opens.
+  const { targetBody } = props.loaded;
+  const [view, setView] = createSignal<"changes" | "result">(
+    targetBody === null ? "result" : "changes",
+  );
   // Only diff while the Changes view is actually showing. The memo depends on
   // body() (every keystroke); gating on view() keeps typing in Result free and
   // recomputes the moment the user flips to Changes (with the latest body).
-  const segments = createMemo(() =>
-    view() === "changes" && props.loaded.targetBody !== null
-      ? diffInline(props.loaded.targetBody, body())
-      : [],
+  const diff = createMemo(() =>
+    view() === "changes" && targetBody !== null ? diffLines(targetBody, body()) : null,
   );
+  // The editor is made when Result first shows, then kept (see below).
+  const editorMade = createMemo<boolean>((made) => made || view() === "result", false);
+
+  // Where the target note is now; the proposal's own path until the notes are
+  // listed.
+  const targetPath = createMemo(() => {
+    const { target_note_id: id, path } = props.loaded.item.proposal;
+    return notesStore.liveNotes().find((n) => n.note_id === id)?.path ?? path ?? null;
+  });
 
   // Debounced, serialised persistence of the review draft. Per the gateway's
   // ordering contract each write awaits the previous one so an older debounce
@@ -541,7 +551,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
           </span>
         </span>
         <span class="flex-1" />
-        <Show when={canDiff}>
+        <Show when={targetBody !== null}>
           <div class="inline-flex border border-hairline-2 rounded-md p-0.5">
             <button
               type="button"
@@ -661,16 +671,18 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
           switching to Changes and back never loses in-progress edits or editor
           state. The Changes view is a read-only render derived from `body()`. */}
       <div class="flex-1 min-h-0 relative">
-        <div class="h-full" classList={{ hidden: view() === "changes" }}>
-          <ReviewEditor
-            initialBody={props.loaded.initialBody}
-            onChange={onBodyChange}
-            meta={meta()}
-            links={links}
-          />
-        </div>
-        <Show when={view() === "changes"}>
-          <SuggestionView segments={segments()} meta={meta()} />
+        <Show when={editorMade()}>
+          <div class="h-full" classList={{ hidden: view() === "changes" }}>
+            <ReviewEditor
+              initialBody={props.loaded.initialBody}
+              onChange={onBodyChange}
+              meta={meta()}
+              links={links}
+            />
+          </div>
+        </Show>
+        <Show when={diff()}>
+          {(d) => <SuggestionView diff={d()} path={targetPath()} meta={meta()} />}
         </Show>
       </div>
     </div>

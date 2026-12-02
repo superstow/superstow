@@ -234,9 +234,7 @@ describe("ReviewEditorPanel frontmatter rail", () => {
   it("an edit proposal has no rail of its own", async () => {
     await unlockForTest();
     renderAtInShell("prop-001");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await screen.findByTestId("suggestion-view", undefined, { timeout: 5000 });
     expect(screen.queryByTestId("edit-frontmatter")).not.toBeInTheDocument();
   });
 });

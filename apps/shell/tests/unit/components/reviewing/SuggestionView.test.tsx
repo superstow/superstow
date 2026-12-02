@@ -1,31 +1,105 @@
-import { render } from "@solidjs/testing-library";
-import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen, within } from "@solidjs/testing-library";
+import { beforeEach, describe, expect, it } from "vitest";
 import { SuggestionView } from "@/components/reviewing/SuggestionView";
-import type { InlineSegment } from "@/lib/diff/inline";
+import { diffLines } from "@/lib/diff/lines";
+import { _resetShortcutRegistryForTests } from "@/lib/keyboard/registry";
 
-const SEGMENTS: ReadonlyArray<InlineSegment> = [
-  { kind: "equal", text: "The latency simulator " },
-  { kind: "removed", text: "is a stub that " },
-  { kind: "added", text: "adds a configurable delay to " },
-  { kind: "equal", text: "outbound calls." },
-];
+const lines = (n: number) => Array.from({ length: n }, (_, i) => `line ${i + 1}`);
 
-describe("SuggestionView (monochrome diff)", () => {
-  it("renders removed as strikethrough and added as underline", () => {
-    const { container } = render(() => <SuggestionView segments={SEGMENTS} />);
-    const removed = container.querySelector('[data-diff="removed"]');
-    const added = container.querySelector('[data-diff="added"]');
-    expect(removed?.className).toContain("line-through");
-    expect(added?.className).toContain("underline");
+/** Forty lines with a word changed on the fifth and two lines added at the end. */
+function edited() {
+  const before = lines(40);
+  const after = [...before, "<b>bold</b>", "- last"];
+  after[4] = "line five";
+  return diffLines(before.join("\n"), after.join("\n"));
+}
+
+const show = (diff = edited()) =>
+  render(() => <SuggestionView diff={diff} path="specs/ref" meta="from laptop" />);
+
+/** A hunk's rows as "old new text", with what a screen reader hears first. */
+const rowsOf = (hunk: HTMLElement) =>
+  [...hunk.querySelectorAll<HTMLElement>("[data-diff]")].map((row) =>
+    [...row.children].map((cell) => cell.textContent).join("|"),
+  );
+
+beforeEach(() => {
+  _resetShortcutRegistryForTests();
+});
+
+describe("SuggestionView", () => {
+  it("shows each change with its line numbers, signs, context and changed words", () => {
+    const { container } = show();
+    expect(rowsOf(screen.getByRole("group", { name: "Change 1 of 2" }))).toEqual([
+      "2|2||line 2",
+      "3|3||line 3",
+      "4|4||line 4",
+      "5||-|Removed: line 5",
+      "|5|+|Added: line five",
+      "6|6||line 6",
+      "7|7||line 7",
+      "8|8||line 8",
+    ]);
+    // Only the words that differ are marked, on the line they belong to.
+    expect(container.querySelector("del")).toHaveTextContent(/^5$/);
+    expect([...container.querySelectorAll("ins")].map((el) => el.textContent)).toEqual(["five"]);
+    // An agent's text stays text.
+    expect(rowsOf(screen.getByRole("group", { name: "Change 2 of 2" })).slice(-2)).toEqual([
+      "|41|+|Added: <b>bold</b>",
+      "|42|+|Added: - last",
+    ]);
+
+    expect(screen.getByText("specs/ref")).toBeInTheDocument();
+    expect(screen.getByText("from laptop")).toBeInTheDocument();
+    expect(screen.getByText("2 changes")).toBeInTheDocument();
+    expect(screen.getByTestId("diff-counts")).toHaveTextContent(
+      "+3 -13 lines added, 1 line removed",
+    );
   });
 
-  it("never colours the diff (no red/green/accent — decoration carries it)", () => {
-    const { container } = render(() => <SuggestionView segments={SEGMENTS} />);
-    const html = container.innerHTML;
-    // The diff reads by decoration + weight, never hue. Guard against a
-    // regression to coloured/filled marks.
-    for (const banned of ["text-danger", "text-accent", "bg-accent", "text-red", "text-green"]) {
-      expect(html).not.toContain(banned);
-    }
+  it("unfolds the unchanged lines between changes in place, and moves the focus to them", () => {
+    show();
+    expect(screen.queryByText("line 20")).toBeNull();
+    expect(screen.getByRole("button", { name: /show 1 unchanged line$/i })).toBeInTheDocument();
+    const fold = screen.getByRole("button", { name: /show 29 unchanged lines/i });
+    fireEvent.click(fold);
+    expect(fold).not.toBeInTheDocument();
+    const unfolded = screen.getByRole("group", { name: /unchanged lines/i });
+    expect(rowsOf(unfolded)).toHaveLength(29);
+    expect(within(unfolded).getByText("line 20")).toBeInTheDocument();
+    expect(unfolded).toHaveFocus();
+  });
+
+  it("steps through the changes with the buttons and the keys, which the panel lists", () => {
+    show();
+    const status = screen.getByRole("status");
+    const next = screen.getByRole("button", { name: "Next change" });
+    next.focus();
+    fireEvent.click(next);
+    expect(status).toHaveTextContent("Change 1 of 2");
+    expect(next).toHaveFocus();
+    fireEvent.keyDown(next, { key: "]" });
+    expect(status).toHaveTextContent("Change 2 of 2");
+    const second = screen.getByRole("group", { name: "Change 2 of 2" });
+    expect(second).toHaveFocus();
+    // Past the last, it stays there.
+    fireEvent.keyDown(second, { key: "]" });
+    expect(status).toHaveTextContent("Change 2 of 2");
+    fireEvent.keyDown(second, { key: "[" });
+    expect(status).toHaveTextContent("Change 1 of 2");
+    fireEvent.click(screen.getByRole("button", { name: "Previous change" }));
+    expect(status).toHaveTextContent("Change 1 of 2");
+
+    fireEvent.keyDown(document.body, { key: "?" });
+    const navigation = within(screen.getByRole("dialog"))
+      .getAllByTestId("shortcuts-section")
+      .find((section) => within(section).queryByRole("heading", { name: "Navigation" }));
+    expect(navigation).toHaveTextContent(/Next change\].*Previous change\[/);
+  });
+
+  it("says when the body did not change, with nothing to step through", () => {
+    show(diffLines("the same", "the same"));
+    expect(screen.getByText(/no changes to the body/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /change/i })).toBeNull();
   });
 });
