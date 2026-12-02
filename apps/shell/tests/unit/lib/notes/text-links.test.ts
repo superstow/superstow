@@ -1,7 +1,7 @@
 /**
  * Links in a note's text: found the way the editor reads them (code spans,
  * code blocks and embeds are not links), each with the line it sits on, and
- * rewritten in place without touching anything else in the text.
+ * rewritten in place, embeds too, without touching anything else in the text.
  */
 
 import { describe, expect, it } from "vitest";
@@ -105,6 +105,24 @@ describe("relinkText", () => {
     expect(relinkText(body, rename)).toBe(
       "A  *b*\n\nSee [[Go#Goals|the plan]] and [[Other]].\n\n- [[Go]]\n",
     );
+  });
+
+  it.each([
+    ["alone", "![[Plan]]", "![[Go]]"],
+    ["with a size, beside a link", "[[Plan]]![[Plan|300x200]]", "[[Go]]![[Go|300x200]]"],
+    ["with a heading and shown text", "# E ![[Plan#Goals|g]]!", "# E ![[Go#Goals|g]]!"],
+    ["with a block, after a !", "> - wow!![[Plan#^b1]]\r\n", "> - wow!![[Go#^b1]]\r\n"],
+    ["in a table", "| ![[Plan\\|9]] |\n|---|\n", "| ![[Go\\|9]] |\n|---|\n"],
+    ["but not its escaped !", "\\![[Plan]] ![[Plan]]", "\\![[Go]] ![[Go]]"],
+    [
+      "but not code",
+      "`![[Plan]]` ![[Plan]]\n\n    ![[Plan]]",
+      "`![[Plan]]` ![[Go]]\n\n    ![[Plan]]",
+    ],
+    // One that cannot be pinned down does not hold back the links by it.
+    ["but not a comment", "a %%![[Plan]]%% [[Plan]]", "a %%![[Plan]]%% [[Go]]"],
+  ])("rewrites an embed as a link, keeping its !: %s", (_label, body, expected) => {
+    expect(relinkText(body, rename)).toBe(expected);
   });
 
   it("rewrites links in a note whose lines end in a lone carriage return", () => {

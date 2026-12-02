@@ -219,8 +219,13 @@ describe("planLinkRewrites", () => {
       note("a", "A"),
       note("b", "B"),
       note("r", "R", { related: ["[[A]]", "[[B]]", "text"] }),
+      note("e", "E", { shown: "![[A#Goals|300]]", related: ["![[A.png]]", "![[A]]", "! [[A]]"] }),
     ];
-    const after = [note("a", "folder/A2"), before[1] as LinkSource, before[2] as LinkSource];
+    const after = [note("a", "folder/A2"), ...before.slice(1)];
+    expect(planLinkRewrites(before, after, []).get("e")).toEqual({
+      shown: "![[A2#Goals|300]]",
+      related: ["![[A.png]]", "![[A2]]", "! [[A]]"],
+    });
     expect(planLinkRewrites(before, after, []).get("r")).toEqual({
       related: ["[[A2]]", "[[B]]", "text"],
     });
@@ -511,6 +516,7 @@ describe("links in note text", () => {
     expect(relink?.("Launch plan#Goals|the plan")).toBe("Go-live#Goals|the plan");
     expect(relink?.("work/Plan")).toBeNull();
     expect(relink?.("Nowhere")).toBeNull();
+    expect(relink?.("Launch plan.png|300")).toBeNull();
     expect(relink?.("#Goals")).toBeNull();
   });
 

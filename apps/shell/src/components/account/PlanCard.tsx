@@ -3,6 +3,7 @@ import { Button } from "@/components/primitives/Button";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/primitives/Modal";
 import { UsageMeter } from "@/components/primitives/UsageMeter";
 import { errorText } from "@/lib/api/errors";
+import { lapseText } from "@/lib/billing/lapse";
 import {
   DURATIONS,
   durationLabel,
@@ -12,6 +13,7 @@ import {
   perMonth,
 } from "@/lib/billing/plans";
 import { billingSummaryUnavailable, useBillingSummary } from "@/lib/billing/use-billing-summary";
+import { useLapse } from "@/lib/billing/use-lapse";
 import { shortDate } from "@/lib/format/datetime";
 import { formatMinorAmount } from "@/lib/format/money";
 import { transport } from "@/lib/transport";
@@ -30,6 +32,7 @@ export function PlanCard() {
   // elsewhere in the app shows here too. A later request that fails keeps the
   // last one shown; only having none at all is an error.
   const loaded = useBillingSummary({ keepLast: true });
+  const lapse = useLapse();
   const [open, setOpen] = createSignal(false);
 
   return (
@@ -49,7 +52,10 @@ export function PlanCard() {
               !s().enabled
                 ? "This server does not take payments, and limits nothing."
                 : s().plan === "paid" && s().paid_through_at
-                  ? `Paid until ${shortDate(s().paid_through_at as string)}. It does not renew by itself.`
+                  ? // The date is in the line below once the end is near.
+                    lapse()?.kind === "paid-ending"
+                    ? "Paid time does not renew by itself."
+                    : `Paid until ${shortDate(s().paid_through_at as string)}. It does not renew by itself.`
                   : PLANS.free.blurb
             }
             actions={
@@ -64,6 +70,9 @@ export function PlanCard() {
               ) : undefined
             }
           >
+            <Show when={lapse()}>
+              {(l) => <p class="m-0 font-sans text-ui text-fg-secondary">{lapseText(l())}</p>}
+            </Show>
             <UsageMeter
               label="Storage"
               used={s().storage_used}
