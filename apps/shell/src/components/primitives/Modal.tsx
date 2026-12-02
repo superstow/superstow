@@ -38,6 +38,11 @@ function tabStops(dialog: HTMLElement): HTMLElement[] {
   return controls.filter((control) => isTabStop(control, controls));
 }
 
+/** Whether no other dialog is on top of `dialog`: each opens at the end of the page. */
+function isTopmost(dialog: HTMLElement): boolean {
+  return Array.from(document.querySelectorAll('[aria-modal="true"]')).at(-1) === dialog;
+}
+
 export function Modal(props: ModalProps) {
   return (
     <Show when={props.open}>
@@ -62,7 +67,7 @@ function ModalInner(props: ModalProps) {
       props.onClose();
       return;
     }
-    if (e.key === "Tab" && dialogRef) {
+    if (e.key === "Tab" && dialogRef && isTopmost(dialogRef)) {
       const stops = tabStops(dialogRef);
       const first = stops[0];
       const last = stops[stops.length - 1];

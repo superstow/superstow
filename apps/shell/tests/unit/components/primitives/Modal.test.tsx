@@ -146,6 +146,7 @@ describe("Modal", () => {
   it("keeps Tab and Shift+Tab inside, reaching every control it can, Close included", async () => {
     const user = userEvent.setup();
     const [busy, setBusy] = createSignal(false);
+    const [onTop, setOnTop] = createSignal(false);
     render(() => (
       <>
         <button type="button">Before</button>
@@ -159,6 +160,10 @@ describe("Modal", () => {
           <button type="button" disabled={busy()}>
             Save
           </button>
+        </Modal>
+        <Modal open={onTop()} onClose={nothing}>
+          <button type="button">Yes</button>
+          <button type="button">No</button>
         </Modal>
         <button type="button">After</button>
       </>
@@ -187,5 +192,13 @@ describe("Modal", () => {
       focused().blur();
       expect(await stops(shift, 1)).toEqual([stop]);
     }
+
+    // A dialog opened on top keeps Tab until it closes.
+    setOnTop(true);
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Yes" })).toHaveFocus());
+    expect(await stops(false, 3)).toEqual(["No", "Close", "Yes"]);
+    expect(await stops(true, 3)).toEqual(["Close", "No", "Yes"]);
+    setOnTop(false);
+    expect(await stops(false, 1)).toEqual(["Close"]);
   });
 });
