@@ -4,7 +4,7 @@ import { SITE } from "@/lib/site/config";
 import { Prose, Section } from "./Section";
 
 /** Bumped whenever this policy changes in substance. */
-export const PRIVACY_UPDATED = "1 December 2026";
+export const PRIVACY_UPDATED = "2 December 2026";
 
 export function Privacy() {
   return (
@@ -134,12 +134,12 @@ export function Privacy() {
         </ul>
         <p>
           Your browser also keeps, on your device: your account number and your "stay signed in"
-          choice (in local storage), a few preferences such as the theme, encrypted drafts while you
-          review agents' proposals, and a record of what this device has seen of your sharing (in
-          IndexedDB), which can hold the paths of your notes and is encrypted under your key. When a
-          bridge sends you here to approve it, the tab keeps the bridge's approval code and its
-          secret (in session storage) until you approve it. Your key itself lives only in the tab's
-          memory.
+          choice (in local storage), a few preferences such as the theme, encrypted drafts (in
+          IndexedDB) of agents' proposals you are reviewing and of text in your notes that is not
+          saved yet, and a record of what this device has seen of your sharing (in IndexedDB), which
+          can hold the paths of your notes and is encrypted under your key. When a bridge sends you
+          here to approve it, the tab keeps the bridge's approval code and its secret (in session
+          storage) until you approve it. Your key itself lives only in the tab's memory.
         </p>
 
         <h2>How long we keep it</h2>
