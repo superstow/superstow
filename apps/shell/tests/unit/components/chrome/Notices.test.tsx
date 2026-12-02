@@ -1,14 +1,15 @@
 /**
  * In-app notices in the top bar: a badge and a short list, fed by the event
- * stream, naming the bridge and a count. Driven through the in-memory bus the
- * test build's realtime subscribes to.
+ * stream, naming the bridge and a count, and by the plan summary for paid time
+ * ending. Events are driven through the in-memory bus the test build's realtime
+ * subscribes to; the summary is each test's own.
  */
 
 import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { TopBar } from "@/components/chrome/TopBar";
-import { WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
-import type { WsEvent } from "@/lib/api/types";
+import type { BillingSummary, WsEvent } from "@/lib/api/types";
+import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
+import { shortDate } from "@/lib/format/datetime";
 import { _resetNoticesForTests, setNoticesEnabled } from "@/lib/notices/store";
 import { _resetPendingCountForTests } from "@/lib/proposals/pending-count";
 import { publish } from "@/lib/realtime/bus";
@@ -18,12 +19,36 @@ import { renderRouted } from "../../../support/router";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 import { createWorkspaceUi } from "../../../support/workspace-ui";
 
+const neverPaid: BillingSummary = {
+  enabled: true,
+  plan: "free",
+  paid_through_at: null,
+  storage_used: 0,
+  storage_limit: null,
+  bridges_used: 0,
+  bridge_limit: null,
+  payments: [],
+};
+let summary = neverPaid;
+
+vi.mock("@/lib/transport", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/transport")>();
+  return {
+    ...actual,
+    transport: { ...actual.transport, billing: { summary: async () => summary } },
+  };
+});
+
+const { TopBar } = await import("@/components/chrome/TopBar");
+const { WorkspaceUiProvider } = await import("@/components/chrome/workspace-ui");
+
 beforeEach(async () => {
   // Following a notice link scrolls to its hash, which jsdom cannot do.
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
   localStorage.clear();
   sessionStore.signOut();
   seed();
+  summary = neverPaid;
   _resetPendingCountForTests();
   _resetNoticesForTests();
   await unlockForTest();
@@ -37,7 +62,7 @@ afterEach(() => {
 });
 
 function renderBar() {
-  const { history } = renderRouted(
+  return renderRouted(
     () => (
       <WorkspaceUiProvider value={createWorkspaceUi()}>
         <TopBar statusRef={() => {}} />
@@ -45,7 +70,6 @@ function renderBar() {
     ),
     "/welcome",
   );
-  return { history };
 }
 
 /** A bridge proposes something; the seed names `pair-001` "Claude Code (dev)". */
@@ -145,5 +169,103 @@ describe("Notices", () => {
     expect(await screen.findByText("Nothing new from your agents.")).toBeInTheDocument();
     // The Clear button is gone with the list, so focus goes back to the bell.
     expect(document.activeElement).toBe(button());
+  });
+});
+
+describe("the notice of paid time ending", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const daysOn = (n: number) => new Date(Date.now() + n * DAY).toISOString();
+  const paidUntil = (at: string): BillingSummary => ({
+    ...neverPaid,
+    plan: Date.parse(at) > Date.now() ? "paid" : "free",
+    paid_through_at: at,
+  });
+
+  const settle = () => vi.advanceTimersByTimeAsync(0);
+  const notice = () => screen.queryByRole("link", { name: /^Your paid time/ });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-02T09:00:00Z"));
+  });
+
+  afterEach(() => vi.useRealTimers());
+
+  /** Open the app and the list. */
+  async function openList() {
+    const app = renderBar();
+    await settle();
+    fireEvent.click(button());
+    await settle();
+    return app;
+  }
+
+  it.each([
+    ["8 days before the end", () => paidUntil(daysOn(8)), null],
+    ["7 days before", () => paidUntil(daysOn(7)), "ends"],
+    ["3 days before, with the real date", () => paidUntil(daysOn(3)), "ends"],
+    ["once it has ended", () => paidUntil(daysOn(0)), "ended"],
+    ["29 days after", () => paidUntil(daysOn(-29)), "ended"],
+    ["30 days after, when the history grace is over", () => paidUntil(daysOn(-30)), null],
+    ["for an account that never paid", () => neverPaid, null],
+    ["where plans are off", () => ({ ...paidUntil(daysOn(3)), enabled: false }), null],
+    // The server's clock decides: this one may be wrong.
+    [
+      "past the end by this clock only",
+      () => ({ ...paidUntil(daysOn(-1)), plan: "paid" as const }),
+      "ends",
+    ],
+  ])("%s", async (_when, now, says) => {
+    summary = now();
+    await openList();
+    if (!says) {
+      expect(notice()).toBeNull();
+      return;
+    }
+    const date = shortDate(summary.paid_through_at as string);
+    expect(notice()).toHaveTextContent(`Your paid time ${says} on ${date}.`);
+    expect(notice()).toHaveAttribute("href", "/settings#plan");
+  });
+
+  it("is new until read, then not shown again in this browser for that end date", async () => {
+    summary = paidUntil(daysOn(3));
+    const unread = renderBar();
+    await settle();
+    expect(button()).toHaveAccessibleName("Notices, 1 new");
+    unread.unmount();
+
+    const read = await openList();
+    expect(notice()).toBeInTheDocument();
+    expect(button()).toHaveAccessibleName("Notices");
+    read.unmount();
+
+    const again = await openList();
+    expect(notice()).toBeNull();
+    again.unmount();
+
+    summary = paidUntil(daysOn(5));
+    await openList();
+    expect(notice()).toBeInTheDocument();
+  });
+
+  it("follows the end while the app stays open, and goes when time is added", async () => {
+    const end = daysOn(8);
+    summary = paidUntil(end);
+    await openList();
+    expect(notice()).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(DAY);
+    expect(notice()).toHaveTextContent(/time ends on/);
+
+    // The server has the end passed; the app asks for itself.
+    summary = { ...summary, plan: "free" };
+    await vi.advanceTimersByTimeAsync(7 * DAY);
+    expect(screen.getAllByRole("link", { name: /^Your paid time/ })).toEqual([notice()]);
+    expect(notice()).toHaveTextContent(/time ended on/);
+
+    summary = paidUntil(daysOn(60));
+    refreshBillingSummary();
+    await settle();
+    expect(notice()).toBeNull();
   });
 });

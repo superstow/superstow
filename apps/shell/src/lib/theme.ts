@@ -10,6 +10,7 @@
  * Components never reference theme ids. They reference role tokens only.
  */
 
+import type { Lapse } from "@/lib/billing/lapse";
 import { MAX_TABS } from "@/lib/notes/open-tabs";
 
 export type ThemeFamily = "superstow" | "nord" | "catppuccin";
@@ -114,6 +115,12 @@ export type UiPrefs = {
    * list in the top bar). Absent means on. Per-device, like the rest.
    */
   notices?: boolean;
+  /**
+   * The notices of paid time ending seen in this browser, newest last, so each
+   * is shown once. A mark holds only the day the time ends (UTC): the instant
+   * would single out the account. Kept through a lock, gone at sign-out.
+   */
+  lapseNoticesSeen?: string[];
   /**
    * The account this browser's push subscription was turned on for, so an
    * unlock of that account can send it to the server again. One browser has
@@ -245,11 +252,12 @@ function updateVaultPrefs(change: VaultPrefs): void {
   setPref("sealedVaultPrefs", sealed);
 }
 
-/** Sign-out: remove what came from the vault. Device prefs stay. */
+/** Sign-out: remove what came from the vault or the account. Device prefs stay. */
 export function forgetVaultPrefs(): void {
   const prefs = readPrefs();
   delete prefs.sealedVaultPrefs;
   delete prefs.openTabs;
+  delete prefs.lapseNoticesSeen;
   writePrefs(prefs);
 }
 
@@ -293,6 +301,28 @@ export function getNoticesEnabled(): boolean {
 /** Persist whether notices are on. */
 export function applyNoticesEnabled(on: boolean): void {
   setPref("notices", on);
+}
+
+/** How many seen marks are kept: a few renewals' worth. */
+const LAPSE_MARKS_MAX = 10;
+
+function readLapseMarks(): ReadonlyArray<string> {
+  const stored = readPrefs().lapseNoticesSeen;
+  return Array.isArray(stored) ? stored : [];
+}
+
+const lapseMark = (lapse: Lapse) =>
+  `${lapse.kind} ${new Date(lapse.endsAt).toISOString().slice(0, 10)}`;
+
+/** Whether the notice of this lapse was seen in this browser. */
+export function isLapseNoticeSeen(lapse: Lapse): boolean {
+  return readLapseMarks().includes(lapseMark(lapse));
+}
+
+/** Remember that the notice of this lapse was seen in this browser. */
+export function markLapseNoticeSeen(lapse: Lapse): void {
+  if (isLapseNoticeSeen(lapse)) return;
+  setPref("lapseNoticesSeen", [...readLapseMarks(), lapseMark(lapse)].slice(-LAPSE_MARKS_MAX));
 }
 
 /** The account notifications were turned on for in this browser, if any. */
