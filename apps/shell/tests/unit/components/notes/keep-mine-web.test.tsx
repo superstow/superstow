@@ -434,6 +434,7 @@ describe("Keep mine on a note re-sealed under the shared key since it was opened
 describe("text typed while its note was private, put back on a note shown as shared", () => {
   const records = [new Map<string, string>(), new Map<string, string>()];
   let drafts = createMemoryKv();
+  const realTimeout = globalThis.setTimeout;
   let server: FakeServer;
   let mine: Transport;
   let noteId: string;
@@ -445,6 +446,7 @@ describe("text typed while its note was private, put back on a note shown as sha
     });
 
   beforeEach(async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     for (const r of records) r.clear();
     drafts = createMemoryKv();
     server = installFakeServer(KDF);
@@ -468,6 +470,7 @@ describe("text typed while its note was private, put back on a note shown as sha
 
   afterEach(() => {
     mine.lock();
+    vi.useRealTimers();
     vi.restoreAllMocks();
     forgetUnsavedEdits();
   });
@@ -484,7 +487,11 @@ describe("text typed while its note was private, put back on a note shown as sha
     );
   }
 
-  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  /** `ms` go by at once; then what that started runs out. */
+  async function pause(ms: number) {
+    await vi.advanceTimersByTimeAsync(ms);
+    await new Promise((r) => realTimeout(r, 30));
+  }
 
   async function open() {
     const opened = await mine.notes.readBody(noteId, { fresh: true, opened: true });
