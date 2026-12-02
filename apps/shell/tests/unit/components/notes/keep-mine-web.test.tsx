@@ -817,6 +817,7 @@ describe("text typed while its note was private, put back on a note shown as sha
     expect(sharedSeals()).toEqual([]);
     const refused = screen.getByTestId("editor-refused");
     expect(refused).toHaveTextContent(/typed while the note was private/);
+    expect(refused).toHaveTextContent(/typing more.*shared with agents/i);
     expect(editorText()).toContain("SECRET");
     expect(await mine.noteDrafts.list(noteId)).toHaveLength(1);
   });

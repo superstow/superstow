@@ -250,6 +250,10 @@ export function NoteEditor(props: Props) {
         {(why) => (
           <EditorNotice tone="danger" testId="editor-refused">
             Your last changes are not saved. {why()} They stay here while this note is open.
+            <Show when={saver.typingShares()}>
+              {" "}
+              Typing more in this note saves all of it, shared with agents.
+            </Show>
           </EditorNotice>
         )}
       </Show>

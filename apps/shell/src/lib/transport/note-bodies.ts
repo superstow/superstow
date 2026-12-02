@@ -307,7 +307,7 @@ export function createNoteBodies({ api, vault, session, state }: NoteBodiesConte
       input.typedPrivate === true ||
       (input.typedOn !== undefined && (headKeys.get(input.typedOn) ?? 0) === 0);
     if (typedPrivate && under.ok && under.key > 0) {
-      throw personRefusal(TYPED_PRIVATE_MESSAGE);
+      throw personRefusal(TYPED_PRIVATE_MESSAGE, { typed_private: true });
     }
     // Nor does putting back a version only ever sealed under the content key.
     if (input.restoredFrom === 0 && under.ok && under.key > 0) {

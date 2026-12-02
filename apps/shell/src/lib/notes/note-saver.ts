@@ -131,6 +131,8 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
   const [fullMessage, setFullMessage] = createSignal("");
   /// Why the last save was refused, when the refusal says what to do about it.
   const [refusal, setRefusal] = createSignal<string | null>(null);
+  /// It was refused as typed in private, and a save the person makes would not be.
+  const [typingShares, setTypingShares] = createSignal(false);
 
   /// Look at the note's privacy for the unsaved text. True when that just set it.
   function turnedPrivate(inRecord = false): boolean {
@@ -224,6 +226,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
 
     setState("saving");
     setRefusal(null);
+    setTypingShares(false);
     unreachable = false;
     cameOnline = false;
     let updated: DecryptedSnapshot;
@@ -333,6 +336,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
       // record. Never a server's own words: it can send any.
       if (err instanceof ApiErrorResponse && err.code === "invalid_input" && err.forPerson) {
         setRefusal(err.message);
+        setTypingShares(typedOn === undefined && apiDetail(err, "typed_private") === true);
       }
       setState("error");
       return false;
@@ -656,6 +660,8 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     fullMessage,
     /** Why the last save was refused, when the refusal says what to do. */
     refusal,
+    /** It was refused as typed in private, and typing more would save it shared. */
+    typingShares,
     cardNote,
     open,
     /** Every change typed: saved after a pause. */
