@@ -1,11 +1,8 @@
 /**
- * Word-level inline diff for the review surface's suggestion marks.
- *
- * The reviewing spec wants a track-changes / suggesting-mode representation
- * (additions accent-underlined, deletions struck through) rather than a
- * `+`/`-` line diff, which reads like a code review. This diffs word,
- * whitespace and punctuation tokens, then coalesces runs of the same kind
- * into segments a renderer can wrap directly.
+ * Word-level inline diff: the proposal preview beside a note, and the changed
+ * words within a pair of lines in the review editor's Changes view (see
+ * `lines.ts`). This diffs word, whitespace and punctuation tokens, then
+ * coalesces runs of the same kind into segments a renderer can wrap directly.
  *
  * Runs on every save while a proposal is open, so it has to stay cheap on a
  * long note: the shared start and end are trimmed first, then the middle goes
@@ -31,22 +28,22 @@ function tokenize(text: string): ReadonlyArray<string> {
 }
 
 /**
- * The most token edits worked out word by word. Myers keeps one row of
- * positions per edit, (D+1)² numbers in all, so this bounds the memory to a
- * few MB. Above it, the changed middle shows as one block replaced (no
- * per-word marks): the editor stays the source of truth for accept, the marks
+ * The most edits worked out token by token (or line by line). Myers keeps one
+ * row of positions per edit, (D+1)² numbers in all, so this bounds the memory
+ * to a few MB. Above it, the changed middle shows as one block replaced (no
+ * finer marks): the editor stays the source of truth for accept, the marks
  * are advisory.
  */
 const MAX_EDITS = 1500;
 
-type Kind = InlineSegment["kind"];
+export type DiffKind = InlineSegment["kind"];
 
 /**
  * Myers' shortest edit script over interned tokens, as kinds in order, or
  * null when it needs more than `maxEdits` edits. A replacement comes out as
  * removed then added: at each step the search prefers a deletion.
  */
-function editScript(a: Int32Array, b: Int32Array, maxEdits: number): Kind[] | null {
+function editScript(a: Int32Array, b: Int32Array, maxEdits: number): DiffKind[] | null {
   const n = a.length;
   const m = b.length;
   const max = n + m;
@@ -77,7 +74,7 @@ function editScript(a: Int32Array, b: Int32Array, maxEdits: number): Kind[] | nu
   if (found < 0) return null;
 
   // Walk back from the end; the kinds come out last first.
-  const rev: Kind[] = [];
+  const rev: DiffKind[] = [];
   let x = n;
   let y = m;
   for (let d = found; d >= 0; d--) {
@@ -100,10 +97,16 @@ function editScript(a: Int32Array, b: Int32Array, maxEdits: number): Kind[] | nu
   return rev.reverse();
 }
 
-export function diffInline(before: string, after: string): ReadonlyArray<InlineSegment> {
-  const a = tokenize(before);
-  const b = tokenize(after);
-
+/**
+ * Compare two lists: one kind per entry of the result, in order, where an
+ * "equal" or "removed" takes the next entry of `a` and an "equal" or "added"
+ * the next of `b`. Lists that differ too much to work out edit by edit come
+ * out with their changed middle as one block replaced.
+ */
+export function diffSequence(
+  a: ReadonlyArray<string>,
+  b: ReadonlyArray<string>,
+): ReadonlyArray<DiffKind> {
   // The shared start and end need no search.
   let start = 0;
   while (start < a.length && start < b.length && a[start] === b[start]) start++;
@@ -114,15 +117,7 @@ export function diffInline(before: string, after: string): ReadonlyArray<InlineS
     endB--;
   }
 
-  const kinds: Kind[] = [];
-  const tokens: string[] = [];
-  const push = (kind: Kind, token: string) => {
-    kinds.push(kind);
-    tokens.push(token);
-  };
-  for (let i = 0; i < start; i++) push("equal", a[i]!);
-
-  // Intern the middle's tokens so the search compares numbers.
+  // Intern the middle's entries so the search compares numbers.
   const ids = new Map<string, number>();
   const intern = (list: ReadonlyArray<string>, from: number, to: number) => {
     const out = new Int32Array(to - from);
@@ -137,30 +132,37 @@ export function diffInline(before: string, after: string): ReadonlyArray<InlineS
     return out;
   };
   const script = editScript(intern(a, start, endA), intern(b, start, endB), MAX_EDITS);
+
+  const kinds: DiffKind[] = [];
+  for (let i = 0; i < start; i++) kinds.push("equal");
   if (script) {
-    let i = start;
-    let j = start;
-    for (const kind of script) {
-      if (kind === "added") push(kind, b[j++]!);
-      else {
-        push(kind, a[i]!);
-        i++;
-        if (kind === "equal") j++;
-      }
-    }
+    for (const kind of script) kinds.push(kind);
   } else {
-    for (let i = start; i < endA; i++) push("removed", a[i]!);
-    for (let j = start; j < endB; j++) push("added", b[j]!);
+    for (let i = start; i < endA; i++) kinds.push("removed");
+    for (let j = start; j < endB; j++) kinds.push("added");
   }
-  for (let i = endA; i < a.length; i++) push("equal", a[i]!);
+  for (let i = endA; i < a.length; i++) kinds.push("equal");
+  return kinds;
+}
+
+export function diffInline(before: string, after: string): ReadonlyArray<InlineSegment> {
+  const a = tokenize(before);
+  const b = tokenize(after);
+  const kinds = diffSequence(a, b);
 
   // Coalesce adjacent same-kind runs into single segments.
   const segments: InlineSegment[] = [];
+  let i = 0;
+  let j = 0;
   for (let k = 0; k < kinds.length; ) {
     const kind = kinds[k]!;
     let end = k + 1;
     while (end < kinds.length && kinds[end] === kind) end++;
-    segments.push({ kind, text: tokens.slice(k, end).join("") });
+    const length = end - k;
+    const tokens = kind === "added" ? b.slice(j, j + length) : a.slice(i, i + length);
+    segments.push({ kind, text: tokens.join("") });
+    if (kind !== "added") i += length;
+    if (kind !== "removed") j += length;
     k = end;
   }
   return segments;
