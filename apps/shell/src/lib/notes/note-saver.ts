@@ -131,9 +131,9 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
   const [refusal, setRefusal] = createSignal<string | null>(null);
 
   /// Look at the note's privacy for the unsaved text. True when that just set it.
-  function turnedPrivate(): boolean {
+  function turnedPrivate(inRecord = false): boolean {
     if (typedOver === null || typedPrivate) return false;
-    typedPrivate = transport.notes.isPrivateHere(props.initialSnapshot.noteId);
+    typedPrivate = inRecord || transport.notes.isPrivateHere(props.initialSnapshot.noteId);
     return typedPrivate;
   }
 
@@ -273,7 +273,10 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
           markdown: spliceMarkdown(lastDoc ?? doc, sourceMap).markdown,
           // Text put back keeps the head it was typed on.
           baseSnapshotId: typedOn ?? baseSnapshotId,
-          typedPrivate,
+          // Read when it is put back: what another tab did may be known only by then.
+          get typedPrivate() {
+            return typedPrivate;
+          },
           draftId: draft.id,
         });
         return false;

@@ -627,6 +627,16 @@ export function createSealGate({ getAccountId, levelOf = () => null }: SealGateD
       return (listed ?? read ?? 0) === 0 || (read ?? listed ?? 0) === 0;
     },
 
+    /** The same of its own mark alone, with a stored record's beside it, and without
+     *  taking that record in. */
+    isPrivateWith(noteId: string, stored: DeviceRecord): boolean {
+      const here = account().notes.get(noteId);
+      const there = stored.notes.get(noteId);
+      if (!here && !there) return false;
+      const down = Math.max(here?.down ?? 0, there?.down ?? 0);
+      return down >= Math.max(here?.up ?? 0, there?.up ?? 0);
+    },
+
     /** The person's own rules give the note's last private place a shared level. */
     vouches: (noteId: string) => vouched(noteId),
 

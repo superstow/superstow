@@ -23,7 +23,7 @@ export type KeptEdit = {
   /** The snapshot the failed save was built on, so a changed note can be told apart. */
   baseSnapshotId: string;
   /** Some of it was typed while the note was private. Taken as so unless false. */
-  typedPrivate?: boolean;
+  readonly typedPrivate?: boolean;
   /** The sealed copy of it on this device, where there is one. */
   draftId?: string;
 };

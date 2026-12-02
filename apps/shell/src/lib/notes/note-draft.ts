@@ -40,12 +40,13 @@ export type NoteDraftKeeper = ReturnType<typeof createNoteDraftKeeper>;
 
 /**
  * Keeps the text `unsaved` gives, while there is any. `turnedPrivate` looks at the
- * note again: true when that text has only now to be recorded as typed in private.
+ * note again, or is told what the device record says: true when that text has only
+ * now to be recorded as typed in private.
  */
 export function createNoteDraftKeeper(
   noteId: string,
   unsaved: () => UnsavedText | null,
-  turnedPrivate: () => boolean,
+  turnedPrivate: (inRecord?: boolean) => boolean,
 ) {
   const id = crypto.randomUUID();
   /// Its text is never sealed for whoever unlocks here next.
@@ -116,11 +117,10 @@ export function createNoteDraftKeeper(
     const kept = transport.noteDrafts.save({ noteId, id, ...text, updatedAt: Date.now() });
     cost = performance.now() - started;
     lastWrite = kept.then(
-      () => {
+      (inRecord) => {
         deleteTakenOver(replaced);
-        // Writing it read what other tabs did: the note may be private since before
-        // this was typed.
-        flushIfPrivate();
+        // Another tab may have made the note private before this was typed.
+        if (inRecord) flushIfPrivate();
       },
       () => {
         // Tried again with a later change, or as the page is left.
@@ -130,7 +130,7 @@ export function createNoteDraftKeeper(
   }
 
   function flushIfPrivate() {
-    if (!stillHere() || !turnedPrivate()) return;
+    if (!stillHere() || !turnedPrivate(true)) return;
     changedAt ??= performance.now();
     flush();
   }

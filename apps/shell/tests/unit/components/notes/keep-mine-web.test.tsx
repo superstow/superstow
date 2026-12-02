@@ -710,6 +710,12 @@ describe("text typed while its note was private, put back on a note shown as sha
     await other.notes.readBody(noteId, { fresh: true, opened: true });
     await pause(50);
     other.lock();
+    // Writing a draft looks at the record, and leaves this page's own mark.
+    const [draft] = await mine.noteDrafts.list(noteId);
+    if (!draft) throw new Error("no draft");
+    await mine.noteDrafts.save(draft);
+    await mine.notes.readBody(noteId, { fresh: true });
+    expect(mine.notes.isPrivateHere(noteId)).toBe(true);
     await mine.notes.list();
     // This page reads the record with any other write, then, as a search's warm-up
     // does, the note.

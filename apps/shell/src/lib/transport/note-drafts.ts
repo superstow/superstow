@@ -33,8 +33,9 @@ export interface NoteDraftsConfig {
   headKey(snapshotId: string): number | undefined;
   /** A head this device saw under `key`, before a reload. */
   sawHead(snapshotId: string, key: number): void;
-  /** Reads what this device's other tabs know into this page. Never rejects. */
-  syncRecord(): Promise<void>;
+  /** Whether the device record, with what this page knows, has the note as private.
+   *  Takes nothing into this page. Never rejects. */
+  privateInRecord(noteId: string): Promise<boolean>;
   /** Storage substrate, resolved per call (see `drafts.ts`). */
   backend?: DraftBackend;
 }
@@ -61,7 +62,7 @@ export function createNoteDraftsGateway({
   getKey,
   headKey,
   sawHead,
-  syncRecord,
+  privateInRecord,
   backend,
 }: NoteDraftsConfig): NoteDraftsGateway & {
   /** Delete every draft of notes deleted for good. Best effort, and needs no key. */
@@ -123,7 +124,7 @@ export function createNoteDraftsGateway({
   }
 
   return {
-    async save({ noteId, id, ...draft }): Promise<void> {
+    async save({ noteId, id, ...draft }): Promise<boolean> {
       const key = getKey();
       if (!key) throw new TransportLockedError();
       const fields: SealedFields = {
@@ -132,7 +133,7 @@ export function createNoteDraftsGateway({
       };
       const envelope = encryptEnvelope(JSON.stringify(fields), key, adForNoteDraft(noteId));
       await write(recordKey(noteId, id), envelope);
-      await syncRecord();
+      return privateInRecord(noteId);
     },
 
     async list(noteId) {

@@ -435,9 +435,10 @@ export interface NoteDraft {
 export interface NoteDraftsGateway {
   /** Keep a draft. Sealed at once, before anything is awaited, so one asked for
    *  just before a lock is still kept. Throws `TransportLockedError` when locked.
-   *  Then reads the device record, so when this resolves `isPrivateHere` also knows
-   *  what another tab did with the note. */
-  save(draft: NoteDraft): Promise<void>;
+   *  Resolves to whether the device record has the note as private, which another
+   *  tab may know and this page not yet. Only looked at: nothing of it is taken
+   *  into this page, so it can never make the page's own answer less private. */
+  save(draft: NoteDraft): Promise<boolean>;
   /** The note's drafts, newest first. Empty when locked, which leaves them. */
   list(noteId: string): Promise<ReadonlyArray<NoteDraft>>;
   delete(noteId: string, id: string): Promise<void>;

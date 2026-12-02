@@ -115,7 +115,7 @@ export function createHttpTransport({
     getKey: () => key,
     headKey: (snapshotId) => state.headKeys.get(snapshotId),
     sawHead: noteBodies.sawHead,
-    syncRecord: vault.syncRecord,
+    privateInRecord: vault.privateInRecord,
     backend: draftBackend,
   });
 

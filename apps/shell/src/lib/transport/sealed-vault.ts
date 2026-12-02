@@ -459,7 +459,7 @@ export function createSealedVault({
 
   /* ─────────────────────────── the device record ─────────────────────────── */
 
-  const { syncRecord, flushRecord, recordWaiting, ...record } = createRecordSync({
+  const { syncRecord, flushRecord, recordWaiting, privateInRecord, ...record } = createRecordSync({
     gate,
     getKey,
     getAccountId,
@@ -2229,6 +2229,7 @@ export function createSealedVault({
     openRecord: record.openRecord,
 
     syncRecord,
+    privateInRecord,
 
     forgetRecord: record.forgetRecord,
 

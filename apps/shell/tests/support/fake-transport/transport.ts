@@ -439,7 +439,7 @@ export function createFakeTransport(): Transport {
     getKey: () => (store.unlocked ? LOCAL_PREFS_KEY : null),
     headKey: () => undefined,
     sawHead: () => undefined,
-    syncRecord: async () => undefined,
+    privateInRecord: async () => false,
     // Looked up per call: a seed makes the store anew.
     backend: {
       get: (key) => store.noteDrafts.get(key),
