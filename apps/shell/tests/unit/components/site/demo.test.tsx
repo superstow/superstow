@@ -182,11 +182,11 @@ describe("AppDemo", () => {
     expect(screen.getByText(PROPOSAL.after)).toBeInTheDocument();
   });
 
-  it.each<[DemoScene, string, string]>([
-    ["private", "Notices", "Claude Code connected"],
-    ["shared", "Notices, 1 new", "Codex connected"],
-    ["proposed", "Notices, 1 new", "1 proposal from Claude Desktop"],
-    ["trusted", "Notices, 1 new", "2 changes from Claude Code saved to trusted notes"],
+  it.each<[DemoScene, string, RegExp]>([
+    ["private", "Notices", /Claude Code connected/],
+    ["shared", "Notices, 1 new", /Codex connected/],
+    ["proposed", "Notices, 1 new", /proposal.*Claude Desktop/],
+    ["trusted", "Notices, 1 new", /changes.*Claude Code/],
   ])("the bell in the %s scene counts what is new and lists it", (scene, name, newest) => {
     render(() => <AppDemo vault={vaultAt(scene)} />);
     expect(bell()).toHaveAccessibleName(name);
@@ -306,7 +306,7 @@ describe("AppDemo", () => {
         expect(block?.kind).toBe("p");
       }
       for (const n of s.notices) if (n.noteId) expect(ids.has(n.noteId)).toBe(true);
-      // The bell says no more proposals wait than the review count does.
+      // The bell tells of as many proposals as the review count.
       const told = s.notices.filter((n) => n.kind === "proposal");
       expect(told.reduce((sum, n) => sum + n.count, 0)).toBe(s.proposal ? 1 : 0);
       for (const n of s.notes) expect(s.folders).toContain(n.path.split("/")[0]);

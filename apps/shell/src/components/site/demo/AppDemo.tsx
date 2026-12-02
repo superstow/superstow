@@ -352,7 +352,7 @@ function DemoTopBar(props: {
             onClear={() => v.clearNotices()}
           />
           <Show when={v.pending() > 0}>
-            {/* The number alone on a narrow screen, as in the app's bar. */}
+            {/* The number alone in a narrow frame, as in the app's bar. */}
             <button
               type="button"
               aria-label={`${v.pending()} to review`}
