@@ -217,6 +217,19 @@ export function createProposalsGateway({
     return waiting === null ? null : !waiting;
   }
 
+  /** Remove the note a try at accepting made, unless anything has touched it since:
+   *  it may hold the person's own work. Says whether it went. */
+  async function dropUntouched(w: Writer, noteId: string): Promise<boolean> {
+    await w.refreshNotes();
+    const kept = vault.peek(noteId);
+    if (!kept || kept.origin) return false;
+    if (vault.metaVersionOf(noteId) !== META_VERSION_AT_CREATE) return false;
+    if (!firstHeads.get(noteId)?.has((await api.notes.get(noteId)).snapshot_id)) return false;
+    await w.mutate(purgePlan(noteId));
+    firstHeads.delete(noteId);
+    return true;
+  }
+
   /**
    * After a reject or discard has landed: a note a try at accepting the proposal
    * made, and that got no answer, goes too, or agents could read text the person
@@ -229,12 +242,11 @@ export function createProposalsGateway({
     const key = session.getKey();
     if (!key) return null;
     const noteId = await noteIdForProposal(key, proposalId);
-    const made = firstHeads.get(noteId);
     const left = (): LeftNote | null => {
       const kept = vault.peek(noteId);
       return kept && !kept.origin && kept.deleted_at === null ? { noteId, path: kept.path } : null;
     };
-    if (!made || openedMade.has(noteId)) {
+    if (!firstHeads.has(noteId) || openedMade.has(noteId)) {
       // Listed only when this page has not seen the note and the server has it:
       // an edit's id is never a note's, so most discards stop at one small read.
       if (!vault.peek(noteId)) {
@@ -249,16 +261,7 @@ export function createProposalsGateway({
     }
     return (
       vault
-        .writing(async (w) => {
-          await w.refreshNotes();
-          const kept = vault.peek(noteId);
-          if (!kept || kept.origin) return null;
-          if (vault.metaVersionOf(noteId) !== META_VERSION_AT_CREATE) return left();
-          if (!made.has((await api.notes.get(noteId)).snapshot_id)) return left();
-          await w.mutate(purgePlan(noteId));
-          firstHeads.delete(noteId);
-          return null;
-        })
+        .writing(async (w) => ((await dropUntouched(w, noteId)) ? null : left()))
         // The reject landed: a note left behind is better than a reject that reads as failed.
         .catch(left)
     );
@@ -639,12 +642,13 @@ export function createProposalsGateway({
           // With no answer, or a gateway's, the accept may still land, and a stray
           // note is better than an accepted proposal with none. A refusal takes back
           // a note made for this try, unless the proposal is settled, or may be:
-          // another device may have accepted it onto this very note.
+          // another device may have accepted it onto this very note. It may have
+          // undone that since, so a note touched meanwhile stays too.
           if (!wasRefused(err)) throw err;
           const id = proposal.proposal_id;
           const settled = await refusedAsSettled(err, id);
           if (made && (settled === false || (settled && (await settledWithoutNote(id))))) {
-            await w.mutate(purgePlan(noteId)).catch(() => undefined);
+            await dropUntouched(w, noteId).catch(() => undefined);
           }
           if (!settled) throw err;
           throw acceptRefused(ALREADY_SETTLED);

@@ -3013,6 +3013,8 @@ describe("the seal gate, on the fake server", () => {
         /** How the queue and History answer, or that they do not. */
         readonly lists: "pending" | "accepted" | "rejected" | "unreadable" | "not a list";
         readonly details?: Record<string, unknown> | undefined;
+        /** Another device accepted onto the note, typed in it and undid its accept. */
+        readonly typed?: boolean;
         readonly left: 0 | 1;
         readonly saysSettled: boolean;
       };
@@ -3049,6 +3051,10 @@ describe("the seal gate, on the fake server", () => {
           "refused with no reason, and still waiting, goes",
           { lists: "pending", details: NO_REASON, left: 0, saysSettled: false },
         ],
+        [
+          "refused with no reason, and waiting again with the note typed in, stays",
+          { lists: "pending", details: NO_REASON, typed: true, left: 1, saysSettled: false },
+        ],
       ])("this try's note, on a proposal %s", async (_when, c) => {
         const item = await newNoteItem();
         const row = { proposal_id: "prop_again", status: c.lists };
@@ -3062,6 +3068,14 @@ describe("the seal gate, on the fake server", () => {
           });
         } else server.resolved.push(row);
         notPending(400, c.details);
+        if (c.typed) {
+          around(async (method, path, _body, send) => {
+            if (method === "POST" && path.endsWith("/accept")) {
+              await landEdit(theOnlyNote(), "typed on another device");
+            }
+            return send();
+          });
+        }
 
         const refused = await transport.proposals.accept(item).catch((err: unknown) => err);
 
