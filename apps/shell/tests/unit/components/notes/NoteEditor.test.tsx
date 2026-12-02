@@ -18,6 +18,8 @@ import { beginSession, sessionStore } from "@/lib/session";
 import { useSessionNav } from "@/lib/session-nav";
 import { type DecryptedSnapshot, type PatchBodyInput, transport } from "@/lib/transport";
 import { renderRouted } from "../../../support/router";
+import { unlockForTest } from "../../../support/unlock";
+import { installLockQueue } from "../../../support/web-locks";
 
 const NOTE_ID = "note-test";
 const INITIAL_SNAPSHOT_ID = "snap-initial";
@@ -57,6 +59,24 @@ function holdSaves(spy: { mockImplementation: (fn: unknown) => unknown }): Held[
 /** What fetch's failure to reach the server becomes. */
 const networkError = () => new NetworkError("/notes", new TypeError("Failed to fetch"));
 
+/** Whether the browser would ask before the page is left. */
+function asksBeforeLeaving(): boolean {
+  const leave = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(leave);
+  return leave.defaultPrevented;
+}
+
+/** The page is gone, with what it held in memory, and a new one opens: nothing
+ *  of the old one was closed, and its saves are never answered. */
+function reloadPage() {
+  document.body.replaceChildren();
+  forgetUnsavedEdits();
+  installLockQueue();
+}
+
+/** The unsaved text kept on the device for the note, newest first. */
+const keptHere = async () => (await transport.noteDrafts.list(NOTE_ID)).map((d) => d.body);
+
 /** Render `children` under a router and hand back the session nav. */
 function renderWithNav(children: () => JSX.Element) {
   let nav!: ReturnType<typeof useSessionNav>;
@@ -71,7 +91,8 @@ describe("NoteEditor", () => {
   // biome-ignore lint/suspicious/noExplicitAny: vi.SpyInstance generic gymnastics
   let patchSpy: any;
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    await unlockForTest();
     vi.useFakeTimers();
     patchSpy = vi.spyOn(transport.notes, "patchBody");
   });
@@ -586,13 +607,19 @@ describe("NoteEditor", () => {
     expect(patchSpy).toHaveBeenCalledTimes(1);
 
     render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
+    await settle();
     expect(screen.getByTestId("editor-unsaved-on-leave")).toHaveTextContent(/not saved/i);
+    // Its sealed copy on the device is the same text, so it is offered once.
+    expect(screen.queryByTestId("editor-draft")).toBeNull();
     const surface = screen.getByTestId("note-editor-surface");
     expect(surface.textContent).not.toContain("lost words");
 
     fireEvent.click(screen.getByRole("button", { name: /put it back/i }));
     expect(surface.textContent).toContain("lost words");
     expect(screen.queryByTestId("editor-unsaved-on-leave")).toBeNull();
+    await settle();
+    expect(screen.queryByTestId("editor-draft")).toBeNull();
+    expect(await keptHere()).toHaveLength(1);
   });
 
   /// The transport decides whether text typed on that head may be shared now, so
@@ -1204,5 +1231,172 @@ describe("NoteEditor", () => {
         expect.objectContaining({ body: expect.stringContaining("offline") }),
       );
     }
+  });
+
+  it("asks before the page is left only while a save is pending or failed", async () => {
+    const held = holdSaves(patchSpy);
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
+    expect(asksBeforeLeaving()).toBe(false);
+
+    typeInEditor(" words");
+    await settle();
+    expect(asksBeforeLeaving()).toBe(true);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(asksBeforeLeaving()).toBe(true);
+    held[0]?.resolve();
+    await settle();
+    expect(asksBeforeLeaving()).toBe(false);
+
+    patchSpy.mockRejectedValue(networkError());
+    typeInEditor(" more");
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(asksBeforeLeaving()).toBe(true);
+  });
+
+  describe("text whose save did not land", () => {
+    const never = () => new Promise<DecryptedSnapshot>(() => {});
+
+    /** Type `text` in a page that then goes, with its save never answered. */
+    async function leaveUnsaved(text: string) {
+      patchSpy.mockImplementation(never);
+      render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
+      typeInEditor(text);
+      await vi.advanceTimersByTimeAsync(1500);
+      reloadPage();
+    }
+
+    async function open(snapshot = makeSnapshot("Hello")) {
+      render(() => <NoteEditor initialSnapshot={snapshot} />);
+      await settle();
+    }
+
+    it.each([
+      {
+        how: "a reload during its save",
+        leave: async () => {
+          await vi.advanceTimersByTimeAsync(1500);
+          reloadPage();
+        },
+      },
+      {
+        how: "a reload before its save went out",
+        leave: async () => {
+          await settle();
+          window.dispatchEvent(new Event("pagehide"));
+          await settle();
+          reloadPage();
+        },
+      },
+      {
+        how: "leaving the note with the conflict card up",
+        leave: async (unmount: () => void) => {
+          patchSpy.mockRejectedValue(
+            new ApiErrorResponse(409, { code: "conflict", message: "moved" }),
+          );
+          await vi.advanceTimersByTimeAsync(1500);
+          unmount();
+          await settle();
+        },
+      },
+    ])("is offered back after $how, and goes once it is saved", async ({ leave }) => {
+      patchSpy.mockImplementation(never);
+      const before = render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
+      typeInEditor(" lost words");
+      await leave(before.unmount);
+      patchSpy.mockReset();
+      const held = holdSaves(patchSpy);
+
+      await open();
+      const surface = screen.getByTestId("note-editor-surface");
+      expect(screen.getByTestId("editor-draft")).toHaveTextContent(/not saved/i);
+      expect(surface.textContent).not.toContain("lost words");
+      expect(patchSpy).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+      await settle();
+      expect(surface.textContent).toContain("lost words");
+      expect(screen.queryByTestId("editor-draft")).toBeNull();
+      expect(held[0]?.input.previousSnapshotId).toBe(INITIAL_SNAPSHOT_ID);
+      expect(held[0]?.input.body).toContain("lost words");
+      expect(await keptHere()).toHaveLength(1);
+
+      held[0]?.resolve();
+      await settle();
+      expect(await keptHere()).toEqual([]);
+    });
+
+    it("is thrown away on Discard, and dropped unasked when the note has it already", async () => {
+      await leaveUnsaved(" unwanted");
+      await open();
+      fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+      await settle();
+      expect(screen.queryByTestId("editor-draft")).toBeNull();
+      expect(await keptHere()).toEqual([]);
+
+      reloadPage();
+      await leaveUnsaved(" landed after all");
+      const [text] = await keptHere();
+      await open({ ...makeSnapshot(text), snapshotId: "snap-landed" });
+      expect(screen.queryByTestId("editor-draft")).toBeNull();
+      expect(await keptHere()).toEqual([]);
+    });
+
+    it("is not offered by a page while another still has it open", async () => {
+      patchSpy.mockImplementation(never);
+      render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
+      typeInEditor(" here");
+      await vi.advanceTimersByTimeAsync(1500);
+      const opened = render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
+      await settle();
+      expect(await keptHere()).toHaveLength(1);
+      expect(opened.queryAllByTestId("editor-draft")).toEqual([]);
+    });
+
+    it("stays offered beside newer typing, and waits for it to be saved", async () => {
+      await leaveUnsaved(" older");
+      const held = holdSaves(patchSpy);
+      await open();
+      typeInEditor(" newer");
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(screen.getByRole("button", { name: "Restore" })).toBeDisabled();
+      expect(await keptHere()).toEqual([
+        expect.stringContaining("newer"),
+        expect.stringContaining("older"),
+      ]);
+
+      held[0]?.resolve();
+      await settle();
+      expect(screen.getByRole("button", { name: "Restore" })).toBeEnabled();
+      expect(await keptHere()).toEqual([expect.stringContaining("older")]);
+    });
+
+    it("outlives a save of what was typed before it", async () => {
+      const held = holdSaves(patchSpy);
+      render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
+      typeInEditor(" first");
+      await vi.advanceTimersByTimeAsync(1500);
+      typeInEditor(" second");
+      await vi.advanceTimersByTimeAsync(400);
+      held[0]?.resolve();
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(await keptHere()).toEqual([expect.stringContaining("second")]);
+
+      held[1]?.resolve();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(await keptHere()).toEqual([]);
+    });
+
+    it("does not stop a save when the device cannot keep it", async () => {
+      for (const call of ["save", "list", "delete"] as const) {
+        vi.spyOn(transport.noteDrafts, call).mockRejectedValue(new Error("no storage"));
+      }
+      const held = holdSaves(patchSpy);
+      await open();
+      typeInEditor(" words");
+      await vi.advanceTimersByTimeAsync(1500);
+      held[0]?.resolve();
+      await settle();
+      expect(screen.getByText(/^Saved/)).toBeInTheDocument();
+    });
   });
 });

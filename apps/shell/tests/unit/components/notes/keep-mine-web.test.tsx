@@ -77,6 +77,45 @@ describe("Keep mine on the web", () => {
     forgetUnsavedEdits();
   });
 
+  /// The same card, not a silent overwrite, is what text left unsaved by a page
+  /// that is gone meets. Whether it may be saved at all is the transport's to say,
+  /// and after a reload it knows the head the text was typed on only from the draft.
+  it.each([
+    "private",
+    "shared",
+  ] as const)("asks before text restored after a reload replaces theirs: a %s note", async (access) => {
+    const records = new Map<string, string>();
+    const drafts = createMemoryKv();
+    const page = () => webTab({ deviceBackend: createMemoryKv(records), draftBackend: drafts });
+    mine = await page();
+    await mine.folders.settings.set("work", access);
+    noteId = (await mine.notes.createNote({ body: "Hello", path: "work/a" })).note_id;
+    const typedOn = await mine.notes.readBody(noteId, { opened: true });
+    await mine.noteDrafts.save({
+      noteId,
+      id: "gone",
+      body: "Hello mine",
+      baseSnapshotId: typedOn.snapshotId,
+      updatedAt: Date.now(),
+    });
+    mine.lock();
+    await theirs.notes.list();
+    await theyWrite(theirs, noteId, "Their version");
+
+    mine = await page();
+    vi.spyOn(transport.noteDrafts, "list").mockImplementation((id) => mine.noteDrafts.list(id));
+    await mine.notes.list();
+    const opened = await mine.notes.readBody(noteId, { opened: true });
+    render(() => <NoteEditor initialSnapshot={opened} onConflictReload={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Restore" }));
+    await screen.findByText(/still here, unsaved/i, undefined, SAVE_WAIT);
+    expect(editorText()).toContain("Hello mine");
+    expect(await headBody(theirs, noteId)).toBe("Their version");
+
+    fireEvent.click(screen.getByRole("button", { name: /keep mine/i }));
+    await waitFor(async () => expect(await headBody(theirs, noteId)).toBe("Hello mine"), SAVE_WAIT);
+  });
+
   async function openAndConflict() {
     const opened = await mine.notes.readBody(noteId, { opened: true });
     render(() => <NoteEditor initialSnapshot={opened} onConflictReload={vi.fn()} />);

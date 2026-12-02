@@ -3,8 +3,14 @@ import { createEffect, createSignal, on, onCleanup } from "solid-js";
 import { NetworkError, RequestTimeoutError } from "@/lib/api/client";
 import { apiDetail, isConflict } from "@/lib/api/errors";
 import { loadMarkdown, type SourceMap, spliceMarkdown } from "@/lib/editor/splice";
+import { createNoteDraftKeeper } from "@/lib/notes/note-draft";
 import { type KeptEdit, registerEditorFlush, unsavedEditKeeper } from "@/lib/notes/unsaved-edits";
-import { ApiErrorResponse, type DecryptedSnapshot, transport } from "@/lib/transport";
+import {
+  ApiErrorResponse,
+  type DecryptedSnapshot,
+  type NoteDraft,
+  transport,
+} from "@/lib/transport";
 import { EnvelopeError, type EnvelopeErrorCode } from "@/lib/transport/errors";
 
 const SAVE_DEBOUNCE_MS = 1500;
@@ -46,7 +52,7 @@ export type CardNote = "unread" | "reloaded" | "sharing";
  * at a time, the conflict card's Keep mine and Discard mine, stalled saves,
  * a version from elsewhere reaching the page, a save that could not reach the
  * server going out again once the browser is back online, and what is kept when
- * the editor closes with a save failing.
+ * the editor closes with a save failing, or the page goes with one not landed.
  *
  * It speaks plaintext to `transport.notes.patchBody`; the transport mints the
  * snapshot id, seals under the snapshot AD, and PATCHes — this never touches
@@ -79,6 +85,9 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
   /// The head an unsaved edit put back was typed on, until a save of it lands. The
   /// transport will not give that text to agents if the note was private then.
   let typedOn: string | undefined;
+  /// The head the unsaved text was typed over, while any is unsaved. Keep mine
+  /// moves the save's base but not this: the text is not theirs until it lands.
+  let typedOver: string | null = null;
   /// One body save on the wire at a time: a second one would carry the same
   /// base and be refused as a conflict with this editor's own save. A save
   /// asked for meanwhile waits here and goes out when the first returns.
@@ -110,6 +119,18 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
   /// Why the last save was refused, when the refusal says what to do about it.
   const [refusal, setRefusal] = createSignal<string | null>(null);
 
+  const draft = createNoteDraftKeeper(props.initialSnapshot.noteId, () =>
+    typedOver !== null && lastDoc !== null
+      ? { body: spliceMarkdown(lastDoc, sourceMap).markdown, baseSnapshotId: typedOver }
+      : null,
+  );
+
+  /// Nothing is unsaved: it was saved, or thrown away.
+  function nothingUnsaved() {
+    typedOver = null;
+    draft.clear();
+  }
+
   function clearDebounce() {
     if (debounceTimer !== null) {
       clearTimeout(debounceTimer);
@@ -135,10 +156,16 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
         inFlight = null;
         // A closed editor stays registered until its last save settles, so a
         // lock still waits for it.
-        if (unmounted) unregisterFlush?.();
+        if (unmounted) settled();
       }
     })();
     return inFlight;
+  }
+
+  /// The editor is closed and no save of it is left to wait for.
+  function settled() {
+    unregisterFlush?.();
+    draft.release();
   }
 
   /// Send what is pending. False when the save failed, so nothing queued
@@ -201,6 +228,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
           markdown: spliceMarkdown(lastDoc ?? doc, sourceMap).markdown,
           // Text put back keeps the head it was typed on.
           baseSnapshotId: typedOn ?? baseSnapshotId,
+          draftId: draft.id,
         });
         return false;
       }
@@ -267,6 +295,10 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     // Text put back is on a head of its own now, which the transport goes by.
     typedOn = undefined;
     currentOpCount = updated.opCount;
+    if (pendingDoc) {
+      typedOver = updated.snapshotId;
+      draft.changed();
+    } else nothingUnsaved();
     if (unmounted) return true;
     // Typing during the save queued another one: still unsaved, not "saved".
     if (pendingDoc) setState("dirty");
@@ -384,6 +416,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     pendingDoc = null;
     lastDoc = null;
     discarding = true;
+    nothingUnsaved();
     props.onConflictReload?.();
   }
 
@@ -399,6 +432,8 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     discarding = false;
     pendingDoc = doc;
     lastDoc = doc;
+    typedOver ??= currentSnapshotId;
+    draft.changed();
     setState("dirty");
     scheduleSave();
   }
@@ -413,9 +448,11 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
   function open(): Node {
     const loaded = loadMarkdown(props.initialSnapshot.body);
     sourceMap = loaded.map;
-    unregisterFlush = registerEditorFlush(() =>
-      pendingDoc !== null || inFlight !== null ? flushSave() : undefined,
-    );
+    unregisterFlush = registerEditorFlush(() => {
+      // Sealed now, while there is a key to seal it with.
+      draft.flush();
+      return pendingDoc !== null || inFlight !== null ? flushSave() : undefined;
+    });
     window.addEventListener("online", onOnline);
     return loaded.doc;
   }
@@ -432,6 +469,21 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
   function putBack(edit: KeptEdit) {
     replaceDoc(edit.markdown);
     typedOn = edit.baseSnapshotId;
+    typedOver = edit.baseSnapshotId;
+    if (edit.draftId !== undefined) draft.takeOver(edit.draftId);
+  }
+
+  /// Load text a page that is gone left unsaved, as typing over the head it was
+  /// typed over: where the note has moved on since, its save is refused and the
+  /// conflict card asks. Only while nothing here is unsaved.
+  function restore(left: NoteDraft) {
+    draft.takeOver(left.id);
+    replaceDoc(left.body);
+    typedOn = left.baseSnapshotId;
+    typedOver = left.baseSnapshotId;
+    currentSnapshotId = left.baseSnapshotId;
+    draft.flush();
+    void flushSave();
   }
 
   /// The editor is closing.
@@ -442,10 +494,13 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     const unsaved = pendingDoc !== null && !discarding;
     unmounted = true;
     window.removeEventListener("online", onOnline);
+    // Where the save fails, or is not sent (a conflict left open), this is what
+    // the note's next open offers back.
+    draft.flush();
     if (unsaved) void flushSave();
     else clearDebounce();
     // A save still going unregisters when it settles (see flushSave).
-    if (inFlight === null) unregisterFlush?.();
+    if (inFlight === null) settled();
     // Closed with a save already stalled: nothing left to wait on it for.
     if (stalled()) abandonSave?.();
   }
@@ -534,6 +589,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     keepMine,
     discardMine,
     putBack,
+    restore,
     close,
   };
 }

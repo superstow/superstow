@@ -4,8 +4,8 @@
  * Leaving a note sends any typing still waiting on the save debounce, but by
  * the time that save fails there is no editor left to show the failure in. The
  * text is kept here, by note id, so the editor can offer it back the next time
- * the note opens. In memory only: a reload drops it, and nothing is written to
- * disk unsealed.
+ * the note opens. In memory only: a reload drops it, and then the sealed copy on
+ * this device (`note-draft.ts`) is what is offered back.
  *
  * The text belongs to the account that typed it, and lasts only until the vault
  * closes: a lock or sign-out forgets it, and so does a different account
@@ -22,6 +22,8 @@ export type KeptEdit = {
   markdown: string;
   /** The snapshot the failed save was built on, so a changed note can be told apart. */
   baseSnapshotId: string;
+  /** The sealed copy of it on this device, where there is one. */
+  draftId?: string;
 };
 
 const [kept, setKept] = createSignal<ReadonlyMap<string, KeptEdit>>(new Map());
@@ -85,8 +87,8 @@ export function registerEditorFlush(flush: () => Promise<void> | undefined): () 
 }
 
 /// How long a lock or a Forget waits for open editors to save before going on
-/// anyway. It must not hang on a slow link; a save that fails after this is lost,
-/// since locking drops kept unsaved text with the key.
+/// anyway. It must not hang on a slow link; locking drops kept unsaved text with
+/// the key, so of a save that fails after this only the sealed copy is left.
 export const LOCK_SAVE_WAIT_MS = 5000;
 
 /**
