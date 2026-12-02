@@ -68,7 +68,8 @@ export function MoveToDialog(props: Props) {
   };
 
   function onKeyDown(e: KeyboardEvent) {
-    if (nav.key(e)) return;
+    // A composition's keys are the input method's, its Enter included.
+    if (e.isComposing || nav.key(e)) return;
     if (e.key === "Enter") {
       e.preventDefault();
       // The Enter that opened the dialog, still held down, repeats in here.

@@ -6,6 +6,7 @@ import { MoveToDialog } from "@/components/chrome/MoveToDialog";
 
 it.each([
   ["the key that opened it, still held down", { repeat: true }],
+  ["the key that ends a composition", { isComposing: true }],
 ])("does not move on %s, and moves to the root on an Enter of its own", (_, stray) => {
   const onMove = vi.fn();
   const onCreateAndMove = vi.fn();
