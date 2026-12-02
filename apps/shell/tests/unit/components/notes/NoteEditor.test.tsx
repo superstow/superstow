@@ -195,10 +195,10 @@ describe("NoteEditor", () => {
     },
     {
       why: "there is no room left",
-      error: new ApiErrorResponse(402, { code: "quota_exceeded", message: "Your plan is full" }),
+      error: new ApiErrorResponse(402, { code: "quota_exceeded", message: "Call 555 0100" }),
       notice: "editor-full",
       status: "Not saved: out of room",
-      says: "Your plan is full",
+      says: "Your storage is full",
     },
   ])("says so, rather than a bare failure, when a save is refused because $why", async ({
     error,
@@ -215,6 +215,7 @@ describe("NoteEditor", () => {
     await vi.advanceTimersByTimeAsync(1500);
     await waitFor(() => expect(screen.getByTestId(notice)).toBeInTheDocument());
     if (says) expect(screen.getByTestId(notice)).toHaveTextContent(says);
+    expect(screen.getByTestId(notice)).not.toHaveTextContent(error.message);
     expect(screen.getByText(status)).toBeInTheDocument();
     expect(screen.queryByText("Save failed")).toBeNull();
   });
