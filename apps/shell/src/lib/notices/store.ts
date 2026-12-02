@@ -1,14 +1,28 @@
-import { type Accessor, createSignal } from "solid-js";
+import { type Accessor, createEffect, createMemo, createSignal } from "solid-js";
 import type { WsEvent } from "@/lib/api/types";
+import type { Lapse } from "@/lib/billing/lapse";
+import { useLapse } from "@/lib/billing/use-lapse";
 import {
   refreshBridgeDirectory,
   resetBridgeDirectory,
   useBridgeDirectory,
 } from "@/lib/bridges/directory";
 import { type Delivery, realtime } from "@/lib/realtime";
-import { applyNoticesEnabled, getNoticesEnabled } from "@/lib/theme";
+import {
+  applyNoticesEnabled,
+  getNoticesEnabled,
+  isLapseNoticeSeen,
+  markLapseNoticeSeen,
+} from "@/lib/theme";
 import { createHold } from "@/lib/ui/shared-query";
-import { addNotice, type Notice, noticeOf } from "./notices";
+import {
+  addNotice,
+  type LapseNotice,
+  type ListedNotice,
+  listedNotices,
+  type Notice,
+  noticeOf,
+} from "./notices";
 
 /**
  * The notices, shared by everything that shows them. Held in memory only:
@@ -18,9 +32,14 @@ import { addNotice, type Notice, noticeOf } from "./notices";
  * Events the connection replays when it starts afresh are history, not news,
  * and make no notice. Bridges are named from the shared bridge directory,
  * which reads the list again when an event names a bridge it does not hold.
+ *
+ * The notice of paid time ending is not an event but a state, so it is held
+ * apart: it comes back until it has been read in this browser, and goes when
+ * it stops being true (time was added, or ending became ended).
  */
 const [enabled, setEnabled] = createSignal(getNoticesEnabled());
 const [notices, setNotices] = createSignal<ReadonlyArray<Notice>>([]);
+const [lapse, setLapse] = createSignal<LapseNotice | null>(null);
 
 let sequence = 0;
 
@@ -33,17 +52,41 @@ function hear(event: WsEvent, delivery: Delivery): void {
   );
 }
 
+/** Hold the notice of the lapse as it now stands, unless it was seen before. */
+function noteLapse(now: Lapse | null): void {
+  setLapse((held) => {
+    if (!now || now.kind === "paid-long-ended") return null;
+    if (held && held.kind === now.kind && held.endsAt === now.endsAt) return held;
+    if (isLapseNoticeSeen(now)) return null;
+    const { kind, endsAt } = now;
+    return { id: `notice-${++sequence}`, kind, endsAt, at: Date.now(), unread: true };
+  });
+}
+
+/** The lapse notice has been in front of the person: not shown here again. */
+function lapseSeen(): void {
+  const held = lapse();
+  if (!held) return;
+  markLapseNoticeSeen(held);
+  if (held.unread) setLapse({ ...held, unread: false });
+}
+
+function dropAll(): void {
+  setNotices([]);
+  setLapse(null);
+}
+
 /** Hear events while anything shows the notices; drop them when nothing does. */
 const holdHearing = createHold(() => {
   const unsubscribe = realtime.subscribeToEvents(hear);
   return () => {
     unsubscribe();
-    setNotices([]);
+    dropAll();
   };
 });
 
 export interface NoticesView {
-  readonly notices: Accessor<ReadonlyArray<Notice>>;
+  readonly notices: Accessor<ReadonlyArray<ListedNotice>>;
   /** How many notices have not been seen. */
   readonly unread: Accessor<number>;
   /** A bridge's name, or null while it is not known. */
@@ -57,18 +100,29 @@ export interface NoticesView {
 /** The notices, kept fresh while the calling component is mounted. */
 export function useNotices(): NoticesView {
   const bridges = useBridgeDirectory();
+  const current = useLapse();
   holdHearing();
+  createEffect(() => {
+    const now = current();
+    // Undefined is a plan not known: say nothing new, drop nothing.
+    if (now !== undefined) noteLapse(now);
+  });
+  const listed = createMemo(() => listedNotices(notices(), lapse()));
   return {
-    notices,
-    unread: () => notices().reduce((n, notice) => n + (notice.unread ? 1 : 0), 0),
+    notices: listed,
+    unread: () => listed().reduce((n, notice) => n + (notice.unread ? 1 : 0), 0),
     nameOf: bridges.nameOf,
     markRead: () => {
       if (notices().some((n) => n.unread)) {
         setNotices((list) => list.map((n) => (n.unread ? { ...n, unread: false } : n)));
       }
+      lapseSeen();
       void refreshBridgeDirectory();
     },
-    clear: () => setNotices([]),
+    clear: () => {
+      lapseSeen();
+      dropAll();
+    },
   };
 }
 
@@ -79,13 +133,13 @@ export const noticesEnabled: Accessor<boolean> = enabled;
 export function setNoticesEnabled(on: boolean): void {
   applyNoticesEnabled(on);
   setEnabled(on);
-  if (!on) setNotices([]);
+  if (!on) dropAll();
 }
 
 /** Test seam: forget the shared state between suites. */
 export function _resetNoticesForTests(): void {
   sequence = 0;
-  setNotices([]);
+  dropAll();
   setEnabled(getNoticesEnabled());
   resetBridgeDirectory();
 }

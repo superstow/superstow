@@ -309,12 +309,14 @@ describe("editing a link by touch", () => {
 });
 
 describe("relinkDoc", () => {
-  it("rewrites the links it is told to, and nothing when none change", () => {
-    const view = viewOf("[[Plan|p]] and [[Other]]\n\n```\n[[Plan]]\n```");
+  it("rewrites the links and embeds it is told to, and nothing when none change", () => {
+    const view = viewOf("[[Plan|p]] and [[Other]] ![[Plan|p]]\n\n```\n![[Plan|p]]\n```");
     const tr = relinkDoc(view.state, (inner) => (inner === "Plan|p" ? "Go|p" : null));
     if (!tr) throw new Error("nothing relinked");
     view.dispatch(tr);
-    expect(docToMarkdown(view.state.doc)).toBe("[[Go|p]] and [[Other]]\n\n```\n[[Plan]]\n```");
+    expect(docToMarkdown(view.state.doc)).toBe(
+      "[[Go|p]] and [[Other]] ![[Go|p]]\n\n```\n![[Plan|p]]\n```",
+    );
     expect(relinkDoc(view.state, () => null)).toBeNull();
   });
 });

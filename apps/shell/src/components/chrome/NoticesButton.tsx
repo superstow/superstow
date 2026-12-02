@@ -2,7 +2,7 @@ import { A } from "@solidjs/router";
 import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js";
 import { BAR_BUTTON } from "@/components/chrome/TopBarView";
 import { relativeTime } from "@/lib/format/datetime";
-import { type Notice, noticeHref, noticeText } from "@/lib/notices/notices";
+import { type ListedNotice, noticeHref, noticeText } from "@/lib/notices/notices";
 import { noticesEnabled, useNotices } from "@/lib/notices/store";
 import { dismissOnEscape, dismissOnPressOutside } from "@/lib/ui/dismiss";
 
@@ -11,9 +11,9 @@ const BADGE_MAX = 9;
 
 /**
  * The top bar's notices: a bell with a badge counting what is new, and a
- * short list under it of what agents did, newest first. Each line names the
- * bridge and a count and leads to where it can be acted on. Gone entirely
- * while notices are turned off in Settings.
+ * short list under it, newest first: what agents did, each line naming the
+ * bridge and a count, and paid time ending. Each leads to where it can be
+ * acted on. Gone entirely while notices are turned off in Settings.
  */
 export function NoticesButton() {
   return (
@@ -30,7 +30,8 @@ function Notices() {
   let root: HTMLDivElement | undefined;
   let button: HTMLButtonElement | undefined;
 
-  const text = (notice: Notice) => noticeText(notice, view.nameOf(notice.bridgeId));
+  const text = (notice: ListedNotice) =>
+    noticeText(notice, "bridgeId" in notice ? view.nameOf(notice.bridgeId) : null);
   const label = () => (view.unread() > 0 ? `Notices, ${view.unread()} new` : "Notices");
 
   function close(refocus: boolean): void {
