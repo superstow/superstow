@@ -233,7 +233,8 @@
   font-size: 13px;
   text-decoration: none;
 }
-.notices-panel__item:hover {
+/* A line in the landing page's demo may lead nowhere, and then is a plain box. */
+.notices-panel__item:is(a, button):hover {
   background-color: var(--ink-06);
 }
 .notices-panel__text {

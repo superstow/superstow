@@ -23,6 +23,12 @@ vi.mock("@/lib/notes/store", () => {
 vi.mock("@/lib/folders/settings-store", () => {
   throw new Error("the demo imported the folder settings store");
 });
+vi.mock("@/lib/notices/store", () => {
+  throw new Error("the demo imported the notices store");
+});
+vi.mock("@/lib/realtime", () => {
+  throw new Error("the demo imported the event stream");
+});
 
 const PROPOSAL = SCENES.proposed.proposal as DemoProposal;
 
@@ -68,6 +74,9 @@ const row = (name: string) =>
   screen
     .getAllByRole("button")
     .find((b) => b.classList.contains("tree-row") && b.textContent?.includes(name)) as HTMLElement;
+
+const bell = () => screen.getByRole("button", { name: /^Notices/ });
+const noticeList = () => screen.queryByRole("list", { name: "Notices" });
 
 describe("demo vault", () => {
   it("starts on a private note, with nothing marked", () => {
@@ -173,6 +182,60 @@ describe("AppDemo", () => {
     expect(screen.getByText(PROPOSAL.after)).toBeInTheDocument();
   });
 
+  it.each<[DemoScene, string, string]>([
+    ["private", "Notices", "Claude Code connected"],
+    ["shared", "Notices, 1 new", "Codex connected"],
+    ["proposed", "Notices, 1 new", "1 proposal from Claude Desktop"],
+    ["trusted", "Notices, 1 new", "2 changes from Claude Code saved to trusted notes"],
+  ])("the bell in the %s scene counts what is new and lists it", (scene, name, newest) => {
+    render(() => <AppDemo vault={vaultAt(scene)} />);
+    expect(bell()).toHaveAccessibleName(name);
+    expect(noticeList()).toBeNull();
+    fireEvent.click(bell());
+    const lines = within(noticeList() as HTMLElement).getAllByRole("listitem");
+    expect(lines[0]).toHaveTextContent(newest);
+    // Opening the list is reading it, and nothing in it leads off the page.
+    expect(bell()).toHaveAccessibleName("Notices");
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+
+  it.each<[string, (v: DemoVault) => void, DemoScene]>([
+    ["a press outside it", () => fireEvent.pointerDown(document.body), "shared"],
+    ["Escape", () => fireEvent.keyDown(document.body, { key: "Escape" }), "shared"],
+    ["a new scene", (v) => v.goTo("trusted"), "trusted"],
+  ])("the notices close on %s", (_what, close, sceneAfter) => {
+    const vault = vaultAt("shared");
+    render(() => <AppDemo vault={vault} />);
+    fireEvent.click(bell());
+    fireEvent.pointerDown(noticeList() as HTMLElement);
+    expect(noticeList()).toBeInTheDocument();
+    close(vault);
+    expect(noticeList()).toBeNull();
+    expect(vault.scene()).toBe(sceneAfter);
+  });
+
+  it("a notice about a note opens it", () => {
+    const vault = vaultAt("proposed");
+    render(() => <AppDemo vault={vault} />);
+    vault.openNote("release-post");
+    fireEvent.click(bell());
+    fireEvent.click(screen.getByRole("button", { name: /1 proposal from/ }));
+    expect(vault.active()).toBe(PROPOSAL.noteId);
+    expect(noticeList()).toBeNull();
+    expect(document.activeElement).toBe(bell());
+  });
+
+  it("clears the notices until the scene comes round again", () => {
+    const vault = vaultAt("shared");
+    render(() => <AppDemo vault={vault} />);
+    fireEvent.click(bell());
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(noticeList()).toBeNull();
+    vault.goTo("private");
+    vault.goTo("shared");
+    expect(bell()).toHaveAccessibleName("Notices, 1 new");
+  });
+
   it("the trusted scene opens the agent's note and says where it came from", () => {
     const vault = vaultAt("trusted");
     render(() => <AppDemo vault={vault} />);
@@ -233,7 +296,7 @@ describe("AppDemo", () => {
     expect(text).toMatch(/^[\x20-\x7e]*$/);
   });
 
-  it("every scene's tabs and proposal point at notes in its own vault", () => {
+  it("every scene's tabs, proposal and notices point at what is in its own vault", () => {
     for (const s of Object.values(SCENES)) {
       const ids = new Set(s.notes.map((n) => n.id));
       expect(s.tabs.every((t) => ids.has(t))).toBe(true);
@@ -242,6 +305,10 @@ describe("AppDemo", () => {
         const block = s.notes.find((n) => n.id === s.proposal?.noteId)?.body[s.proposal.block];
         expect(block?.kind).toBe("p");
       }
+      for (const n of s.notices) if (n.noteId) expect(ids.has(n.noteId)).toBe(true);
+      // The bell says no more proposals wait than the review count does.
+      const told = s.notices.filter((n) => n.kind === "proposal");
+      expect(told.reduce((sum, n) => sum + n.count, 0)).toBe(s.proposal ? 1 : 0);
       for (const n of s.notes) expect(s.folders).toContain(n.path.split("/")[0]);
     }
   });

@@ -14,6 +14,7 @@ import {
 import { accessLevelItems } from "@/components/chrome/access-menu";
 import { InstrumentStatusLine } from "@/components/chrome/InstrumentStatusLine";
 import { NoteTabsView } from "@/components/chrome/NoteTabsView";
+import { NoticesView } from "@/components/chrome/NoticesView";
 import { PaletteBoxFace, TopBarView } from "@/components/chrome/TopBarView";
 import { AccessLineView } from "@/components/notes/AccessLineView";
 import { DocumentScroll } from "@/components/notes/DocumentScroll";
@@ -40,9 +41,10 @@ import { storageReadout } from "@/lib/billing/storage-readout";
 import { displayNameFromPath } from "@/lib/notes/display-name";
 import type { NoteOrigin } from "@/lib/notes/origin";
 import { type TreeNode, treeNodeKey } from "@/lib/notes/tree";
+import { bridgeNoticeText } from "@/lib/notices/bridge-notice-text";
 import { createNarrowLayout, isMenuKey } from "@/lib/ui/workspace-layout";
 import type { DemoBlock, DemoNote } from "./demo-data";
-import { createDemoVault, type DemoVault } from "./demo-store";
+import { createDemoVault, DEMO_NOW, type DemoVault } from "./demo-store";
 
 const MB = 1024 * 1024;
 
@@ -88,8 +90,8 @@ type AccessMenu = {
  * proposal panel), so it looks as the app does and follows the same theme.
  *
  * A person can open and close folders, open and close notes, change a row's
- * agent access from its menu (right-click, long press, or Shift+F10), and
- * accept or discard the agent's proposal. Nothing is saved, sent or
+ * agent access from its menu (right-click, long press, or Shift+F10), read
+ * the notices, and accept or discard the agent's proposal. Nothing is saved, sent or
  * encrypted: there is no transport, store or key behind it.
  *
  * Pass `vault` to drive it from outside (the landing page moves it through
@@ -107,6 +109,7 @@ export function AppDemo(props: { readonly vault?: DemoVault; readonly class?: st
   // and then slides it away.
   const [mounted, setMounted] = createSignal(false);
   const [menu, setMenu] = createSignal<AccessMenu | null>(null);
+  const [noticesOpen, setNoticesOpen] = createSignal(false);
   const explorerId = `demo-explorer-${createUniqueId()}`;
   // Where focus goes back to when the menu closes: the row that opened it.
   let menuOpener: HTMLElement | null = null;
@@ -119,8 +122,10 @@ export function AppDemo(props: { readonly vault?: DemoVault; readonly class?: st
     on(
       vault.scene,
       () => {
-        // A menu left open would act on the new scene's rules.
+        // A menu left open would act on the new scene's rules, and the
+        // notices would cover the page it is about.
         setMenu(null);
+        setNoticesOpen(false);
         if (!narrow()) return;
         if (vault.explorerOpen()) vault.toggleExplorer();
         if (vault.frontmatterOpen()) vault.toggleFrontmatter();
@@ -168,7 +173,14 @@ export function AppDemo(props: { readonly vault?: DemoVault; readonly class?: st
       data-testid="app-demo"
       aria-label={`Superstow demo: ${vault.owner()}, with sample notes. Nothing you do here is saved.`}
     >
-      <DemoTopBar vault={vault} frontmatterOpen={frontmatterOpen()} explorerId={explorerId} />
+      <DemoTopBar
+        vault={vault}
+        frontmatterOpen={frontmatterOpen()}
+        explorerId={explorerId}
+        noticesOpen={noticesOpen()}
+        onNoticesOpenChange={setNoticesOpen}
+        onOpenNote={openNote}
+      />
 
       <div class="app-body">
         <div
@@ -271,6 +283,9 @@ function DemoTopBar(props: {
   readonly vault: DemoVault;
   readonly frontmatterOpen: boolean;
   readonly explorerId: string;
+  readonly noticesOpen: boolean;
+  readonly onNoticesOpenChange: (open: boolean) => void;
+  readonly onOpenNote: (id: string) => void;
 }) {
   const v = props.vault;
   const label = (id: string) =>
@@ -303,9 +318,44 @@ function DemoTopBar(props: {
           <span class="topbar-cmdk cursor-default" aria-hidden="true">
             <PaletteBoxFace />
           </span>
+          <NoticesView
+            notices={v.notices()}
+            unread={v.unreadNotices()}
+            text={(notice) => bridgeNoticeText(notice, notice.bridge)}
+            now={DEMO_NOW}
+            line={(line) => {
+              const id = line.notice.noteId;
+              // The app's notices lead to the queue, its history and
+              // Settings, which the demo does not have: one about a note
+              // here opens it, as the review chip does, and the rest are
+              // for reading.
+              return id === undefined ? (
+                <div class={line.class}>{line.children}</div>
+              ) : (
+                <button
+                  type="button"
+                  class={`${line.class} w-full border-none bg-transparent text-left cursor-pointer focus-ring`}
+                  onClick={() => {
+                    props.onOpenNote(id);
+                    line.close(true);
+                  }}
+                >
+                  {line.children}
+                </button>
+              );
+            }}
+            open={props.noticesOpen}
+            onOpenChange={(next) => {
+              props.onNoticesOpenChange(next);
+              if (next) v.readNotices();
+            }}
+            onClear={() => v.clearNotices()}
+          />
           <Show when={v.pending() > 0}>
+            {/* The number alone on a narrow screen, as in the app's bar. */}
             <button
               type="button"
+              aria-label={`${v.pending()} to review`}
               class="topbar-chip topbar-chip--accent border-none cursor-pointer focus-ring"
               onClick={() => {
                 const p = v.proposal();
@@ -313,7 +363,10 @@ function DemoTopBar(props: {
               }}
             >
               <span aria-hidden="true" class="topbar-chip__dot" />
-              {v.pending()} to review
+              <span>
+                {v.pending()}
+                <span class="topbar-chip__label"> to review</span>
+              </span>
             </button>
           </Show>
         </>
