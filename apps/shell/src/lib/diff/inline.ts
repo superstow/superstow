@@ -100,13 +100,13 @@ function editScript(a: Int32Array, b: Int32Array, maxEdits: number): DiffKind[] 
 /**
  * Compare two lists: one kind per entry of the result, in order, where an
  * "equal" or "removed" takes the next entry of `a` and an "equal" or "added"
- * the next of `b`. Lists that differ too much to work out edit by edit come
- * out with their changed middle as one block replaced.
+ * the next of `b`. `capped` when the lists differ too much to work out edit by
+ * edit, so their changed middle came out as one block replaced.
  */
 export function diffSequence(
   a: ReadonlyArray<string>,
   b: ReadonlyArray<string>,
-): ReadonlyArray<DiffKind> {
+): { readonly kinds: ReadonlyArray<DiffKind>; readonly capped: boolean } {
   // The shared start and end need no search.
   let start = 0;
   while (start < a.length && start < b.length && a[start] === b[start]) start++;
@@ -131,7 +131,11 @@ export function diffSequence(
     }
     return out;
   };
-  const script = editScript(intern(a, start, endA), intern(b, start, endB), MAX_EDITS);
+  // With nothing left on one side there is nothing to line up.
+  const search = endA > start && endB > start;
+  const script = search
+    ? editScript(intern(a, start, endA), intern(b, start, endB), MAX_EDITS)
+    : null;
 
   const kinds: DiffKind[] = [];
   for (let i = 0; i < start; i++) kinds.push("equal");
@@ -142,13 +146,13 @@ export function diffSequence(
     for (let j = start; j < endB; j++) kinds.push("added");
   }
   for (let i = endA; i < a.length; i++) kinds.push("equal");
-  return kinds;
+  return { kinds, capped: search && script === null };
 }
 
 export function diffInline(before: string, after: string): ReadonlyArray<InlineSegment> {
   const a = tokenize(before);
   const b = tokenize(after);
-  const kinds = diffSequence(a, b);
+  const { kinds } = diffSequence(a, b);
 
   // Coalesce adjacent same-kind runs into single segments.
   const segments: InlineSegment[] = [];

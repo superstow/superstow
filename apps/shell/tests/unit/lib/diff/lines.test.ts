@@ -120,9 +120,12 @@ describe("diffLines", () => {
     const some = diffLines(long.join("\n"), few.join("\n"));
     expect([some.hunks, some.added, some.removed]).toEqual([3, 3, 2]);
 
+    expect(some.approximate).toBe(false);
+
     // Every line different: one block replaced, its words marked only so far.
     const every = diffLines(long.join("\n"), long.map((l) => `${l}, changed`).join("\n"));
     expect([every.hunks, every.added, every.removed]).toEqual([1, 5000, 5000]);
+    expect(every.approximate).toBe(true);
     expect(marks(every)[5000]).toEqual([", changed"]);
     expect(marks(every).at(-1)).toBeNull();
 
@@ -132,5 +135,15 @@ describe("diffLines", () => {
     const reworded = diffLines(texts("a").join("\n"), texts("b").join("\n"));
     expect(marks(reworded).at(-1)).toBeNull();
     expect(performance.now() - started).toBeLessThan(3000);
+  });
+
+  it("keeps lines that stay in place unchanged past the edits it works out one by one", () => {
+    // Long lines, so that marking the unchanged ones would use up the room.
+    const before = Array.from({ length: 10_000 }, (_, i) => `${"word ".repeat(20)}${i}`);
+    const after = before.map((l, i) => (i % 5 === 0 ? `${l} x` : l));
+    const diff = diffLines(before.join("\n"), [...after, "end"].join("\n"));
+    expect([diff.added, diff.removed, diff.approximate]).toEqual([2001, 2000, true]);
+    expect(marks(diff).slice(0, 2)).toEqual([[], [" x"]]);
+    expect(marks(diff).filter((m) => m?.[0] === " x").length).toBeGreaterThan(200);
   });
 });

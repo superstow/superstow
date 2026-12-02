@@ -1,4 +1,4 @@
-import { diffInline, diffSequence, type InlineSegment } from "@/lib/diff/inline";
+import { type DiffKind, diffInline, diffSequence, type InlineSegment } from "@/lib/diff/inline";
 
 /**
  * Line diff for the review editor's Changes view: a note's markdown source as
@@ -40,6 +40,9 @@ export type LineDiff = {
   readonly added: number;
   readonly removed: number;
   readonly hunks: number;
+  /** Too much changed to line the two sides up exactly: lines that only moved
+   *  may be among the changed ones. */
+  readonly approximate: boolean;
 };
 
 /** Unchanged lines shown either side of a change. */
@@ -68,10 +71,38 @@ function pairWords(removed: string, added: string): ReadonlyArray<InlineSegment>
   return segments.some((s) => s.kind === "equal" && /[\p{L}\p{N}]/u.test(s.text)) ? segments : null;
 }
 
+/** A block replaced, line by line: a line the same in both at its place in the
+ *  block is unchanged. */
+function alignByPosition(
+  kinds: ReadonlyArray<DiffKind>,
+  a: ReadonlyArray<string>,
+  b: ReadonlyArray<string>,
+): ReadonlyArray<DiffKind> {
+  const start = kinds.findIndex((kind) => kind !== "equal");
+  let dels = 0;
+  let adds = 0;
+  for (const kind of kinds) {
+    if (kind === "removed") dels++;
+    else if (kind === "added") adds++;
+  }
+  const out = kinds.slice(0, start);
+  for (let p = 0; p < Math.max(dels, adds); p++) {
+    if (p < dels && p < adds && a[start + p] === b[start + p]) {
+      out.push("equal");
+      continue;
+    }
+    if (p < dels) out.push("removed");
+    if (p < adds) out.push("added");
+  }
+  for (let k = start + dels + adds; k < kinds.length; k++) out.push("equal");
+  return out;
+}
+
 export function diffLines(before: string, after: string): LineDiff {
   const a = splitLines(before);
   const b = splitLines(after);
-  const kinds = diffSequence(a, b);
+  const compared = diffSequence(a, b);
+  const kinds = compared.capped ? alignByPosition(compared.kinds, a, b) : compared.kinds;
 
   // Every line as a row. A run of changes lists what it removes, then what it
   // adds, and pairs the two by position.
@@ -146,5 +177,6 @@ export function diffLines(before: string, after: string): LineDiff {
     added: rows.reduce((sum, row) => sum + (row.kind === "added" ? 1 : 0), 0),
     removed: rows.reduce((sum, row) => sum + (row.kind === "removed" ? 1 : 0), 0),
     hunks,
+    approximate: compared.capped,
   };
 }
