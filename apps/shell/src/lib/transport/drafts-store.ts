@@ -1,5 +1,10 @@
 /**
- * Draft storage substrate. The load-bearing piece of the
+ * Draft storage substrate, for two kinds of text kept on this device: drafts
+ * of proposals under review, and text typed in a note that its save has not
+ * taken (`note-drafts.ts`, whose records share the store under keys of their
+ * own). What follows is about review drafts; a note's go by the same rules.
+ *
+ * The load-bearing piece of the
  * review-in-the-editor flow: when a user edits a proposal before
  * accepting it, their in-progress changes accumulate as a *draft*
  * keyed by `proposal_id`. The draft must survive navigating away
@@ -46,12 +51,12 @@
  * says "draft"; those two strings deliberately do not.
  */
 
-import { createIdbKv, createMemoryKv, type Kv } from "./idb-kv";
+import { createIdbKv, createMemoryKv, type ScannableKv } from "./idb-kv";
 
 /* ───────────────────────────── backend ───────────────────────────── */
 
 /** Minimal string key/value backend. */
-export type DraftBackend = Kv;
+export type DraftBackend = ScannableKv;
 
 const DB_NAME = "superstow";
 const STORE_NAME = "review-working-copies";

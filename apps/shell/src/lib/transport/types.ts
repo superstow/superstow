@@ -404,6 +404,35 @@ export interface DraftsGateway {
   delete(proposalId: string): Promise<void>;
 }
 
+/** Text typed in a note that its save has not taken, as one editor left it. */
+export interface NoteDraft {
+  readonly noteId: string;
+  /** The editor that keeps it. Each has its own, so one never replaces another's. */
+  readonly id: string;
+  /** The note's whole markdown as typed. */
+  readonly body: string;
+  /** The snapshot it was typed over. */
+  readonly baseSnapshotId: string;
+  /** Epoch ms when it was kept. */
+  readonly updatedAt: number;
+}
+
+/**
+ * Unsaved text of notes, sealed in the browser before it touches storage, beside
+ * the review drafts. Never sent to the server.
+ *
+ * Calls for one draft are carried out in the order they were made, so a delete
+ * is never undone by a save asked for before it.
+ */
+export interface NoteDraftsGateway {
+  /** Keep a draft. Sealed at once, before anything is awaited, so one asked for
+   *  just before a lock is still kept. Throws `TransportLockedError` when locked. */
+  save(draft: NoteDraft): Promise<void>;
+  /** The note's drafts, newest first. Empty when locked, which leaves them. */
+  list(noteId: string): Promise<ReadonlyArray<NoteDraft>>;
+  delete(noteId: string, id: string): Promise<void>;
+}
+
 /**
  * Seals preferences for this browser's own storage under the content key, without
  * the key leaving `lib/transport`. Synchronous, because the preferences are read
@@ -516,6 +545,7 @@ export interface Transport {
   readonly notes: NotesGateway;
   readonly proposals: ProposalsGateway;
   readonly drafts: DraftsGateway;
+  readonly noteDrafts: NoteDraftsGateway;
   readonly localPrefs: LocalSealer;
   readonly folders: FoldersGateway;
   readonly sessions: SessionsGateway;

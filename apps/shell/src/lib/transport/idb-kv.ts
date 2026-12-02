@@ -9,6 +9,11 @@ export interface Kv {
   delete(key: string): Promise<void>;
 }
 
+/** A store that can also list the keys starting with `prefix`. */
+export interface ScannableKv extends Kv {
+  keys(prefix: string): Promise<ReadonlyArray<string>>;
+}
+
 /**
  * One object store in an IndexedDB database of its own. Each call opens the
  * database, runs one request in its own transaction and closes it again, and
@@ -18,7 +23,7 @@ export interface Kv {
  * commit time) dropped. `blocked`: the error an open that another connection
  * blocks rejects with; without it the open waits.
  */
-export function createIdbKv(dbName: string, storeName: string, blocked?: () => Error): Kv {
+export function createIdbKv(dbName: string, storeName: string, blocked?: () => Error): ScannableKv {
   function openDb(): Promise<IDBDatabase> {
     return new Promise((resolve, reject) => {
       const req = indexedDB.open(dbName, 1);
@@ -59,12 +64,17 @@ export function createIdbKv(dbName: string, storeName: string, blocked?: () => E
     delete: async (key) => {
       await tx("readwrite", (s) => s.delete(key));
     },
+    keys: (prefix) =>
+      tx(
+        "readonly",
+        (s) => s.getAllKeys(IDBKeyRange.bound(prefix, `${prefix}\uffff`)) as IDBRequest<string[]>,
+      ),
   };
 }
 
 /** A store kept in `data`, for where there is no IndexedDB. A test that hands
  *  two stores one map makes them two tabs of one browser. */
-export function createMemoryKv(data = new Map<string, string>()): Kv {
+export function createMemoryKv(data = new Map<string, string>()): ScannableKv {
   return {
     get: (key) => Promise.resolve(data.get(key)),
     set: (key, value) => {
@@ -75,5 +85,6 @@ export function createMemoryKv(data = new Map<string, string>()): Kv {
       data.delete(key);
       return Promise.resolve();
     },
+    keys: (prefix) => Promise.resolve([...data.keys()].filter((key) => key.startsWith(prefix))),
   };
 }

@@ -62,6 +62,7 @@ import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import { publish } from "@/lib/realtime/bus";
 import { planErrorResponse, TransportLockedError } from "@/lib/transport/errors";
 import { createLocalSealer } from "@/lib/transport/local-sealer";
+import { createNoteDraftsGateway } from "@/lib/transport/note-drafts";
 import type {
   CreateNoteInput,
   DecryptedSnapshot,
@@ -80,7 +81,8 @@ import {
   store,
 } from "./store";
 
-/** The fake holds no key of its own; preferences still go through the real sealer. */
+/** The fake holds no key of its own; preferences and unsaved note text still go
+ *  through the real sealing. */
 const LOCAL_PREFS_KEY = new Uint8Array(32).fill(7);
 
 function fail(
@@ -670,6 +672,19 @@ export function createFakeTransport(): Transport {
         store.drafts.delete(proposalId);
       },
     },
+
+    noteDrafts: createNoteDraftsGateway({
+      getKey: () => (store.unlocked ? LOCAL_PREFS_KEY : null),
+      headKey: () => undefined,
+      sawHead: () => undefined,
+      // Looked up per call: a seed makes the store anew.
+      backend: {
+        get: (key) => store.noteDrafts.get(key),
+        set: (key, value) => store.noteDrafts.set(key, value),
+        delete: (key) => store.noteDrafts.delete(key),
+        keys: (prefix) => store.noteDrafts.keys(prefix),
+      },
+    }),
 
     folders: {
       dirs: {

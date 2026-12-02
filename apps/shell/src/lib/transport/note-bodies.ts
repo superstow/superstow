@@ -154,8 +154,9 @@ export function createNoteBodies({ api, vault, session, state }: NoteBodiesConte
   // The vault's session, bumped on lock and unlock, so a read that lands after one
   // cannot put a body back into the cache.
   const generation = () => vault.session();
-  const sawHead = (snapshotId: string, key: number) =>
+  const sawHead = (snapshotId: string, key: number): void => {
     headKeys.set(snapshotId, Math.min(headKeys.get(snapshotId) ?? key, key));
+  };
 
   /** The cached body, if it was read from the note's current head. */
   function cached(noteId: string): { readonly snap: DecryptedSnapshot | null } | undefined {
@@ -370,6 +371,7 @@ export function createNoteBodies({ api, vault, session, state }: NoteBodiesConte
     openSnapshot,
     bodyRefusal,
     sealSnapshot,
+    sawHead,
     cached,
     keep,
     loadBodies,

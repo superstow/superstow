@@ -39,6 +39,8 @@ interface NotesContext {
   readonly bodies: NoteBodies;
   readonly writes: NoteWrites;
   readonly history: NoteHistory;
+  /** Delete the unsaved text kept on this device for notes deleted for good. */
+  readonly forgetDrafts: (noteIds: ReadonlyArray<string>) => Promise<void>;
 }
 
 export function createNotesGateway({
@@ -48,6 +50,7 @@ export function createNotesGateway({
   bodies,
   writes,
   history,
+  forgetDrafts,
 }: NotesContext): Transport["notes"] {
   const { requireKey } = session;
   const { generation, cached, loadBodies, warm, readBody, patchBody } = bodies;
@@ -250,6 +253,7 @@ export function createNotesGateway({
 
     async purge(noteId: string): Promise<void> {
       await vault.mutate(purgePlan(noteId), { reduces: true });
+      void forgetDrafts([noteId]);
     },
 
     readBody,
