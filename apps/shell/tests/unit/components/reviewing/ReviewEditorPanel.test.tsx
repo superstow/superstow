@@ -50,6 +50,16 @@ function renderAtInShell(proposalId: string) {
   return { ui, ...utils };
 }
 
+/** Waits for an edit proposal's review, which opens in Changes. */
+const changesOpen = () => screen.findByTestId("suggestion-view", undefined, { timeout: 5000 });
+
+/** Opens the editor of an edit proposal's review. */
+async function openResult(): Promise<HTMLElement> {
+  await changesOpen();
+  fireEvent.click(screen.getByRole("button", { name: /^Result$/ }));
+  return screen.getByTestId("review-editor-surface");
+}
+
 beforeEach(() => {
   sessionStore.signOut();
   lockForTest();
@@ -71,9 +81,7 @@ describe("ReviewEditorPanel — load + ribbon", () => {
   it("loads the proposal into the editor with queue position and actions", async () => {
     await unlockForTest();
     renderAt("prop-001");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await changesOpen();
     expect(screen.getByText(/of 3/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Back to queue/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^Accept$/ })).toBeInTheDocument();
@@ -83,9 +91,7 @@ describe("ReviewEditorPanel — load + ribbon", () => {
   it("keeps Discard and Accept together on a toolbar that wraps when narrow", async () => {
     await unlockForTest();
     renderAt("prop-001");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await changesOpen();
     const accept = screen.getByRole("button", { name: /^Accept$/ });
     const discard = screen.getByRole("button", { name: /^Discard$/ });
     const ribbon = screen.getByRole("button", { name: /Back to queue/ }).parentElement;
@@ -99,7 +105,7 @@ describe("ReviewEditorPanel — load + ribbon", () => {
     expect(ribbon?.classList.contains("max-md:flex-wrap")).toBe(true);
   });
 
-  it("rehydrates the editor from an existing working copy", async () => {
+  it("shows an existing working copy in Changes and in the editor, and stores none by itself", async () => {
     await unlockForTest();
     await transport.drafts.save({
       proposalId: "prop-001",
@@ -108,14 +114,18 @@ describe("ReviewEditorPanel — load + ribbon", () => {
       path: null,
       updatedAt: 1,
     });
-    renderAt("prop-001");
-    await waitFor(
-      () =>
-        expect(screen.getByTestId("review-editor-surface").textContent).toContain(
-          "REHYDRATED DRAFT BODY",
-        ),
-      { timeout: 5000 },
-    );
+    const first = renderAt("prop-001");
+    expect(await changesOpen()).toHaveTextContent("Added: REHYDRATED DRAFT BODY");
+    expect(await openResult()).toHaveTextContent("REHYDRATED DRAFT BODY");
+    first.unmount();
+
+    await transport.drafts.delete("prop-001");
+    const second = renderAt("prop-001");
+    await openResult();
+    second.unmount();
+    // Leaving flushes a pending save, behind the saves queued before it.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(await transport.drafts.load("prop-001")).toBeNull();
   });
 
   it("shows a not-found state for an unknown proposal", async () => {
@@ -187,9 +197,7 @@ describe("ReviewEditorPanel — IndexedDB unavailable", () => {
 
     renderAt("prop-001");
 
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await openResult();
     expect(screen.getByTestId("review-editor-surface")).toHaveTextContent(
       "Proposed addition: latency simulator",
     );
@@ -224,9 +232,7 @@ describe("ReviewEditorPanel — IndexedDB unavailable", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
 
     renderAt("prop-001");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await openResult();
     expect(screen.queryByTestId("review-draft-kept")).toBeNull();
     await typeAndWaitForSave("typed-over");
 
@@ -283,9 +289,7 @@ describe("ReviewEditorPanel — IndexedDB unavailable", () => {
       .mockImplementation(load);
     vi.spyOn(console, "warn").mockImplementation(() => {});
     renderAt("prop-001");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await openResult();
 
     await typeAndWaitForSave("typed-over");
 
@@ -303,9 +307,7 @@ describe("ReviewEditorPanel — IndexedDB unavailable", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
 
     renderAt("prop-001");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await openResult();
     await typeAndWaitForSave("kept-now");
 
     expect((await load("prop-001"))?.body).toContain("kept-now");
@@ -357,9 +359,7 @@ describe("ReviewEditorPanel — accepting an edit", () => {
     await unlockForTest();
     const acceptSpy = vi.spyOn(transport.proposals, "accept");
     renderAt("prop-001");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await changesOpen();
     fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
     await waitFor(() => expect(acceptSpy).toHaveBeenCalled());
     // The body on screen, and nothing else.
@@ -410,55 +410,61 @@ describe("ReviewEditorPanel — accepting an edit", () => {
   });
 });
 
-describe("ReviewEditorPanel — suggestion marks", () => {
-  it("an edit proposal opens in the editor and toggles to Changes with suggestion marks", async () => {
+describe("ReviewEditorPanel — changes", () => {
+  it("an edit proposal opens in Changes, with the editor one click away", async () => {
     await unlockForTest();
+    enableNotesOnClient();
     // prop-001 is an edit targeting note-002 (decryptable under the seed key).
     renderAt("prop-001");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeVisible(), {
-      timeout: 5000,
-    });
-    expect(screen.getByRole("button", { name: /^Result$/ })).toHaveAttribute(
+    const changes = await changesOpen();
+    expect(screen.getByRole("button", { name: /^Changes$/ })).toHaveAttribute(
       "aria-pressed",
       "true",
     );
-    expect(screen.queryByTestId("suggestion-view")).not.toBeInTheDocument();
+    await waitFor(() => expect(changes).toHaveTextContent("decisions/mock-layer"));
+    expect(changes).toHaveTextContent("Added: Proposed addition: latency simulator");
 
-    fireEvent.click(screen.getByRole("button", { name: /^Changes$/ }));
-    // The proposed body differs from the target, so at least one mark renders.
-    expect(screen.getByTestId("suggestion-view").querySelector("[data-diff]")).not.toBeNull();
+    expect(await openResult()).toBeVisible();
+    expect(screen.queryByTestId("suggestion-view")).not.toBeInTheDocument();
   });
 
   it("reflects an edit made in Result when flipping back to Changes", async () => {
     await unlockForTest();
     renderAt("prop-001");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
-    // Edit in Result, then switch to Changes and confirm the new text is marked.
-    const editable = screen
-      .getByTestId("review-editor-surface")
-      .querySelector<HTMLElement>("[contenteditable]");
+    const editable = (await openResult()).querySelector<HTMLElement>("[contenteditable]");
     if (!editable) throw new Error("editor contenteditable not found");
     editable.focus();
     editable.textContent = `${editable.textContent ?? ""} freshly-typed-token`;
     fireEvent.input(editable, { bubbles: true });
 
+    // The typed text shows on an added line.
     fireEvent.click(screen.getByRole("button", { name: /^Changes$/ }));
-    await waitFor(() =>
-      expect(screen.getByTestId("suggestion-view").textContent).toContain("freshly-typed-token"),
-    );
-    // The typed text shows as an addition mark (one of possibly several).
-    const added = [
-      ...screen.getByTestId("suggestion-view").querySelectorAll('[data-diff="added"]'),
-    ];
-    expect(added.some((el) => el.textContent?.includes("freshly-typed-token"))).toBe(true);
+    const changes = await changesOpen();
+    const added = [...changes.querySelectorAll('[data-diff="added"]')];
+    expect(added.some((row) => row.textContent?.includes("freshly-typed-token"))).toBe(true);
   });
 
-  it("a new-note proposal has no Changes/Result toggle", async () => {
+  it("a proposal that leaves the body as it is says so, with its frontmatter changes", async () => {
+    await unlockForTest();
+    const proposal = store.proposals.get("prop-001");
+    if (!proposal) throw new Error("seed changed");
+    proposal.frontmatter_changes = [{ key: "status", from: "accepted", to: "done" }];
+    await transport.drafts.save({
+      proposalId: "prop-001",
+      body: (await transport.notes.readBody("note-002")).body,
+      frontmatter: {},
+      path: null,
+      updatedAt: 1,
+    });
+    renderAt("prop-001");
+    expect(await changesOpen()).toHaveTextContent(/no changes to the body/i);
+    expect(screen.getByTestId("frontmatter-change")).toHaveTextContent("status:");
+  });
+
+  it("a new-note proposal opens in the editor, with no Changes/Result toggle", async () => {
     await unlockForTest();
     renderAt("prop-002"); // new note (target null)
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeVisible(), {
       timeout: 5000,
     });
     expect(screen.queryByRole("button", { name: /^Changes$/ })).not.toBeInTheDocument();
@@ -477,9 +483,7 @@ describe("ReviewEditorPanel — resolve", () => {
       updatedAt: 1,
     });
     renderAt("prop-001");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await changesOpen();
 
     fireEvent.click(screen.getByRole("button", { name: /^Discard$/ }));
 
@@ -509,9 +513,7 @@ describe("ReviewEditorPanel — resolve", () => {
   it("discarding right after an edit does not resurrect the draft (save/resolve race)", async () => {
     await unlockForTest();
     renderAt("prop-001");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await openResult();
 
     // Arm the debounced draft save without letting it fire, then discard
     // inside the debounce window. The cleared timer + resolving guard must keep
@@ -542,9 +544,7 @@ describe("ReviewEditorPanel — resolve", () => {
       updatedAt: 1,
     });
     renderAt("prop-001");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await changesOpen();
 
     fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
 
@@ -561,9 +561,7 @@ describe("ReviewEditorPanel — resolve", () => {
   it("accept commits text typed into the editor, not the proposal's", async () => {
     await unlockForTest();
     renderAt("prop-001");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await openResult();
     const editable = screen
       .getByTestId("review-editor-surface")
       .querySelector<HTMLElement>("[contenteditable]");
