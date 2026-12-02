@@ -1,5 +1,6 @@
 import type { Node } from "prosemirror-model";
 import { createEffect, createSignal, on, onCleanup } from "solid-js";
+import { NetworkError, RequestTimeoutError } from "@/lib/api/client";
 import { apiDetail, isConflict } from "@/lib/api/errors";
 import { loadMarkdown, type SourceMap, spliceMarkdown } from "@/lib/editor/splice";
 import { type KeptEdit, registerEditorFlush, unsavedEditKeeper } from "@/lib/notes/unsaved-edits";
@@ -43,8 +44,9 @@ export type CardNote = "unread" | "reloaded" | "sharing";
 /**
  * The save state machine of one open note: debounced saves, one on the wire
  * at a time, the conflict card's Keep mine and Discard mine, stalled saves,
- * a version from elsewhere reaching the page, and what is kept when the
- * editor closes with a save failing.
+ * a version from elsewhere reaching the page, a save that could not reach the
+ * server going out again once the browser is back online, and what is kept when
+ * the editor closes with a save failing.
  *
  * It speaks plaintext to `transport.notes.patchBody`; the transport mints the
  * snapshot id, seals under the snapshot AD, and PATCHes — this never touches
@@ -88,9 +90,14 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
   let unregisterFlush: (() => void) | undefined;
   /// Gives up on the save on the wire. Set while one is.
   let abandonSave: (() => void) | null = null;
-  /// The last save given up on, which may still land. A save on the same base
-  /// that it refuses then finds this text as the head: its own, not theirs.
+  /// The last save that got no answer: given up on, or the connection went. It may
+  /// have landed, or land yet. A save on the same base that it refuses then finds
+  /// this text as the head: its own, not theirs.
   let lostSave: { base: string; markdown: string } | null = null;
+  /// The last save failed because the server could not be reached.
+  let unreachable = false;
+  /// The browser came back online while a save was on the wire.
+  let cameOnline = false;
   /// The save on the wire has gone SAVE_STALL_MS unanswered.
   const [stalled, setStalled] = createSignal(false);
   /// Taken while the note is open, so a save failing after sign-out keeps nothing.
@@ -151,6 +158,8 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
 
     setState("saving");
     setRefusal(null);
+    unreachable = false;
+    cameOnline = false;
     let updated: DecryptedSnapshot;
     try {
       // The transport mints the snapshot id, seals, and PATCHes. The caller
@@ -170,8 +179,8 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
         apiDetail(err, "sharing_changed") !== true &&
         lostSave?.base === baseSnapshotId
       ) {
-        // Try again after a stall: the stalled save may have landed after all,
-        // and be what refused this one.
+        // Sent again after a save with no answer: that one may have landed after
+        // all, and be what refused this one.
         const lost = lostSave.markdown;
         lostSave = null;
         head = readTheirs();
@@ -210,6 +219,14 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
         // The person chose Try again: this text goes out again at once.
         lostSave = { base: baseSnapshotId, markdown };
         setState("dirty");
+        return false;
+      }
+      if (err instanceof NetworkError || err instanceof RequestTimeoutError) {
+        lostSave = { base: baseSnapshotId, markdown };
+        unreachable = true;
+        setState("error");
+        // Back online before this one failed: no other event is coming.
+        if (cameOnline) scheduleSave();
         return false;
       }
       if (err instanceof EnvelopeError) {
@@ -386,6 +403,11 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     scheduleSave();
   }
 
+  function onOnline() {
+    if (inFlight) cameOnline = true;
+    else if (unreachable && state() === "error") void flushSave();
+  }
+
   /// The note's text for the editor to open on. From then on a lock waits for
   /// what is unsaved.
   function open(): Node {
@@ -394,6 +416,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     unregisterFlush = registerEditorFlush(() =>
       pendingDoc !== null || inFlight !== null ? flushSave() : undefined,
     );
+    window.addEventListener("online", onOnline);
     return loaded.doc;
   }
 
@@ -418,6 +441,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     // save from touching this component's state when it lands.
     const unsaved = pendingDoc !== null && !discarding;
     unmounted = true;
+    window.removeEventListener("online", onOnline);
     if (unsaved) void flushSave();
     else clearDebounce();
     // A save still going unregisters when it settles (see flushSave).

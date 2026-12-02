@@ -10,6 +10,7 @@ import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { createSignal, type JSX, Show } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoteEditor, SAVE_STALL_MS } from "@/components/notes/NoteEditor";
+import { NetworkError } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { EnvelopeError } from "@/lib/crypto";
 import { forgetUnsavedEdits, unsavedEdit } from "@/lib/notes/unsaved-edits";
@@ -52,6 +53,9 @@ function holdSaves(spy: { mockImplementation: (fn: unknown) => unknown }): Held[
   );
   return held;
 }
+
+/** What fetch's failure to reach the server becomes. */
+const networkError = () => new NetworkError("/notes", new TypeError("Failed to fetch"));
 
 /** Render `children` under a router and hand back the session nav. */
 function renderWithNav(children: () => JSX.Element) {
@@ -1025,14 +1029,30 @@ describe("NoteEditor", () => {
     expect(third.body).not.toContain("Theirs");
   });
 
-  /// The usual stall is a save that reached the server and lost only its
-  /// answer. Try again is then refused, as a conflict with this editor's own
-  /// text: the head holds what was sent, so that is a save, not a card.
-  it("treats a retry refused by its own stalled save as saved", async () => {
+  /// The usual stall, or drop, is a save that reached the server and lost only
+  /// its answer. Sent again it is then refused, as a conflict with this editor's
+  /// own text: the head holds what was sent, so that is a save, not a card.
+  it.each([
+    {
+      lost: "stalled save",
+      first: () => new Promise<DecryptedSnapshot>(() => {}),
+      retry: async () => {
+        await vi.advanceTimersByTimeAsync(SAVE_STALL_MS);
+        fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      },
+    },
+    {
+      lost: "save whose connection dropped",
+      first: () => Promise.reject(networkError()),
+      retry: async () => {
+        window.dispatchEvent(new Event("online"));
+      },
+    },
+  ])("treats a retry refused by its own $lost as saved", async ({ first, retry }) => {
     let n = 0;
     patchSpy.mockImplementation((_id: string, input: PatchBodyInput) => {
       n += 1;
-      if (n === 1) return new Promise<DecryptedSnapshot>(() => {});
+      if (n === 1) return first();
       if (input.previousSnapshotId === INITIAL_SNAPSHOT_ID) {
         return Promise.reject(new ApiErrorResponse(409, { code: "conflict", message: "stale" }));
       }
@@ -1054,9 +1074,7 @@ describe("NoteEditor", () => {
     typeInEditor(" slow");
     await vi.advanceTimersByTimeAsync(1500);
     landed = (patchSpy.mock.calls[0]?.[1] as PatchBodyInput).body;
-    await vi.advanceTimersByTimeAsync(SAVE_STALL_MS);
-
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await retry();
     await settle();
     expect(patchSpy).toHaveBeenCalledTimes(2);
     expect(screen.queryByText(/changed somewhere else/i)).toBeNull();
@@ -1137,5 +1155,54 @@ describe("NoteEditor", () => {
     await settle();
     expect(screen.getByText(/changed somewhere else/i)).toBeInTheDocument();
     expect(patchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    {
+      failure: "the network was unreachable",
+      error: networkError(),
+      retried: true,
+    },
+    {
+      failure: "there is no room left",
+      error: new ApiErrorResponse(402, { code: "quota_exceeded", message: "full" }),
+      retried: false,
+    },
+    {
+      failure: "the server refused it",
+      error: new ApiErrorResponse(400, { code: "invalid_input", message: "no" }),
+      retried: false,
+    },
+    {
+      failure: "the note changed elsewhere",
+      error: new ApiErrorResponse(409, { code: "conflict", message: "moved" }),
+      retried: false,
+    },
+  ])("back online, a save that failed because $failure is sent again: $retried", async ({
+    error,
+    retried,
+  }) => {
+    patchSpy.mockRejectedValueOnce(error);
+    patchSpy.mockImplementation(async (_id: string, input: PatchBodyInput) => ({
+      noteId: NOTE_ID,
+      snapshotId: "snap-next",
+      opCount: input.opCount,
+      body: input.body,
+    }));
+    renderRouted(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />, "/notes/note-test");
+    typeInEditor(" offline");
+    await vi.advanceTimersByTimeAsync(1500);
+    await settle();
+    expect(screen.queryByText(/^Saved/)).toBeNull();
+
+    window.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(screen.queryByText(/^Saved/) !== null).toBe(retried);
+    if (retried) {
+      expect(patchSpy).toHaveBeenLastCalledWith(
+        NOTE_ID,
+        expect.objectContaining({ body: expect.stringContaining("offline") }),
+      );
+    }
   });
 });
