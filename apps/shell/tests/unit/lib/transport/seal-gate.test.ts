@@ -3007,33 +3007,62 @@ describe("the seal gate, on the fake server", () => {
         if (listedFirst) expect(sent).toEqual([]);
       });
 
-      const UNREADABLE = null;
       const SAYS_SO = SETTLED;
-      const WITHOUT_A_REASON = undefined;
-      it.each([
-        ["accepted by another device stays, since it may use it", "accepted", SAYS_SO, 1],
-        ["settled, but not how, stays: a stray is better than a loss", UNREADABLE, SAYS_SO, 1],
-        ["rejected goes: nobody asked for this text", "rejected", SAYS_SO, 0],
-        ["refused with no reason, and accepted, stays", "accepted", WITHOUT_A_REASON, 1],
-        ["refused with no reason, and rejected, goes", "rejected", WITHOUT_A_REASON, 0],
-        ["refused with no reason, and not known to wait, stays", UNREADABLE, WITHOUT_A_REASON, 1],
-        ["refused with no reason, and still waiting, goes", "pending", WITHOUT_A_REASON, 0],
-      ] as const)("this try's note, on a proposal %s", async (_when, status, details, left) => {
+      const NO_REASON = undefined;
+      type TryEnds = {
+        /** How the queue and History answer, or that they do not. */
+        readonly lists: "pending" | "accepted" | "rejected" | "unreadable";
+        readonly details?: Record<string, unknown> | undefined;
+        readonly left: 0 | 1;
+        readonly saysSettled: boolean;
+      };
+      it.each<[string, TryEnds]>([
+        [
+          "accepted by another device stays, since it may use it",
+          { lists: "accepted", details: SAYS_SO, left: 1, saysSettled: true },
+        ],
+        [
+          "settled, but not how, stays: a stray is better than a loss",
+          { lists: "unreadable", details: SAYS_SO, left: 1, saysSettled: true },
+        ],
+        [
+          "rejected goes: nobody asked for this text",
+          { lists: "rejected", details: SAYS_SO, left: 0, saysSettled: true },
+        ],
+        [
+          "refused with no reason, and accepted, stays",
+          { lists: "accepted", details: NO_REASON, left: 1, saysSettled: true },
+        ],
+        [
+          "refused with no reason, and rejected, goes",
+          { lists: "rejected", details: NO_REASON, left: 0, saysSettled: true },
+        ],
+        [
+          "refused with no reason, and not known to wait, stays",
+          { lists: "unreadable", details: NO_REASON, left: 1, saysSettled: false },
+        ],
+        [
+          "refused with no reason, and still waiting, goes",
+          { lists: "pending", details: NO_REASON, left: 0, saysSettled: false },
+        ],
+      ])("this try's note, on a proposal %s", async (_when, c) => {
         const item = await newNoteItem();
-        if (status === "pending") server.waiting.push({ proposal_id: "prop_again", status });
-        else if (status) server.resolved.push({ proposal_id: "prop_again", status });
-        else {
+        const row = { proposal_id: "prop_again", status: c.lists };
+        if (c.lists === "pending") server.waiting.push(row);
+        else if (c.lists === "unreadable") {
           around(async (method, path, _body, send) =>
             method === "GET" && path.endsWith("/account/proposals")
               ? json(500, { code: "server_error", message: "no" })
               : send(),
           );
-        }
-        notPending(400, details);
+        } else server.resolved.push(row);
+        notPending(400, c.details);
 
-        await expect(transport.proposals.accept(item)).rejects.toThrow();
+        const refused = await transport.proposals.accept(item).catch((err: unknown) => err);
 
-        expect(server.notes.size).toBe(left);
+        expect(refused).toBeInstanceOf(ApiErrorResponse);
+        expect(NOT_APPLIED.test((refused as Error).message)).toBe(c.saysSettled);
+        expect(server.notes.size).toBe(c.left);
       });
     });
 
