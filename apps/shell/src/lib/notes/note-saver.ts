@@ -80,6 +80,8 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
   /// True while the page is being replaced by a version from elsewhere, which
   /// the editor reports as a change but is not typing.
   let replacing = false;
+  /// True while the page is changed by this app, as a link rewritten is.
+  let automatic = false;
   let currentSnapshotId = props.initialSnapshot.snapshotId;
   let currentOpCount = props.initialSnapshot.opCount;
   /// The head an unsaved edit put back was typed on, until a save of it lands. The
@@ -92,6 +94,9 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
   /// No head says that: the note can move under an editor that keeps the text. Only
   /// ever set until the text lands, and kept with it wherever it is kept.
   let typedPrivate = false;
+  /// The person typed, or chose to save, since a save last went out. Not set by what
+  /// this app does on its own: a retry once back online, a lock, a link rewritten.
+  let attended = false;
   /// One body save on the wire at a time: a second one would carry the same
   /// base and be refused as a conflict with this editor's own save. A save
   /// asked for meanwhile waits here and goes out when the first returns.
@@ -199,10 +204,11 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
 
   /// Send what is pending. False when the save failed, so nothing queued
   /// behind it should follow.
-  async function saveOnce(): Promise<boolean> {
+  async function saveOnce(byHand = attended): Promise<boolean> {
     const doc = pendingDoc;
     if (!doc) return true;
     pendingDoc = null;
+    attended = false;
 
     // The map moves to the text just written, so the next save splices
     // against it without parsing the doc again.
@@ -226,10 +232,15 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
           previousSnapshotId: baseSnapshotId,
           opCount: currentOpCount + 1,
           ...(typedOn !== undefined ? { typedOn } : {}),
-          // Not from the editor the person is typing in, which the gate answers for:
-          // text put back, and what a closed editor still sends, can outlast the
-          // note's being opened again, which ends the gate's private mark.
-          ...(typedOn !== undefined || unmounted ? { typedPrivate } : {}),
+          // Refused under a shared key where it is set. Sent with text put back, with
+          // what a closed editor still sends, and with a save nobody asked for since
+          // the last one. Not with a save the person made by typing, Mod-S, Try again
+          // or Keep mine, so that sharing the note on purpose and going on saves it.
+          // Those are left to the gate, which keeps a note last seen private on the
+          // content key only while its mark stands: the note being opened as shared,
+          // in this tab or (by the device record) another, ends it, and such a save
+          // then sends the whole text under the shared key.
+          ...(typedOn !== undefined || unmounted || !byHand ? { typedPrivate } : {}),
         }),
       );
     } catch (err) {
@@ -250,7 +261,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
           // Typed during the stall: the rest goes out on top of it.
           moveBase(theirs);
           pendingDoc = pendingDoc ?? doc;
-          return saveOnce();
+          return saveOnce(byHand);
         }
       }
       // The save read what other tabs did before it was sent.
@@ -371,7 +382,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     const waiting = inFlight;
     abandonSave?.();
     await waiting;
-    await flushSave();
+    await saveByHand();
   }
 
   /// Write what is in the editor over the version the conflict card was shown
@@ -412,7 +423,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
       return;
     }
     moveBase(theirs);
-    await flushSave();
+    await saveByHand();
   }
 
   /// After a read that failed. Not saved over at once: their version may have
@@ -453,6 +464,11 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     props.onConflictReload?.();
   }
 
+  function saveByHand(): Promise<void> {
+    attended = true;
+    return flushSave();
+  }
+
   function scheduleSave() {
     clearDebounce();
     debounceTimer = setTimeout(() => {
@@ -465,11 +481,22 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     discarding = false;
     pendingDoc = doc;
     lastDoc = doc;
+    if (!automatic) attended = true;
     typedOver ??= currentSnapshotId;
     turnedPrivate();
     draft.changed();
     setState("dirty");
     scheduleSave();
+  }
+
+  /// Changes to the page that the person did not type.
+  function automatically(change: () => void) {
+    automatic = true;
+    try {
+      change();
+    } finally {
+      automatic = false;
+    }
   }
 
   function onOnline() {
@@ -620,7 +647,8 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     /** Every change typed: saved after a pause. */
     change: handleDocChange,
     /** Save now. Settles when this save, and any queued behind it, have. */
-    flush: flushSave,
+    flush: saveByHand,
+    automatically,
     retryStalledSave,
     keepMine,
     discardMine,

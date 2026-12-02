@@ -10,8 +10,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoteEditor } from "@/components/notes/NoteEditor";
 import { NetworkError } from "@/lib/api/client";
 import { adForNoteMeta, adForSnapshot, encryptEnvelope, sharedKeyFor } from "@/lib/crypto";
+import { relinkOpenEditor } from "@/lib/notes/open-editors";
 import { encodeMeta } from "@/lib/notes/sealed-meta";
-import { forgetUnsavedEdits } from "@/lib/notes/unsaved-edits";
+import { flushOpenEditors, forgetUnsavedEdits } from "@/lib/notes/unsaved-edits";
 import { transport } from "@/lib/transport";
 import { createMemoryKv } from "@/lib/transport/idb-kv";
 import type { DecryptedSnapshot, Transport } from "@/lib/transport/types";
@@ -541,8 +542,12 @@ describe("text typed while its note was private, put back on a note shown as sha
 
   async function putBack(button: string) {
     fireEvent.click(await screen.findByRole("button", { name: button }));
-    expect(await screen.findByTestId("editor-refused", undefined, SAVE_WAIT)).toHaveTextContent(
-      /typed while the note was private/,
+    // Refused for what it is, or, where the gate still has the note as private, by
+    // the server for the content key it went under.
+    await screen.findByText(
+      /typed while the note was private|sharing changed/,
+      undefined,
+      SAVE_WAIT,
     );
     expect(editorText()).toContain("SECRET");
     expect(sharedSeals()).toEqual([]);
@@ -676,5 +681,71 @@ describe("text typed while its note was private, put back on a note shown as sha
     await pause(3000);
     expect(sharedSeals()).toEqual([]);
     await putBack("Put it back");
+  });
+
+  // Another tab opened it as shared, which ends the private mark in the record the
+  // two share. The person does nothing in this one.
+  it.each([
+    { by: "back online", act: () => window.dispatchEvent(new Event("online")) },
+    { by: "a lock", act: () => flushOpenEditors() },
+    { by: "a link in it rewritten", act: () => relinkOpenEditor(noteId, () => "renamed") },
+  ])("sent by nobody's hand, from the editor it was typed in: $by", async ({ act }) => {
+    await mine.notes.updateMetadata(noteId, { path: "own/a" });
+    await mine.notes.list();
+    const head = await mine.notes.readBody(noteId, { fresh: true });
+    await mine.notes.patchBody(noteId, {
+      body: "See [[old]].\n\nHello",
+      previousSnapshotId: head.snapshotId,
+      opCount: head.opCount + 1,
+    });
+    await open();
+    offline();
+    const line = [...document.querySelectorAll("p")].find((p) => p.textContent === "Hello");
+    (line?.firstChild as Text).data = "Hello SECRET";
+    await pause(1800);
+
+    await showAsShared();
+    const other = await page();
+    await other.notes.list();
+    await other.notes.readBody(noteId, { fresh: true, opened: true });
+    await pause(50);
+    other.lock();
+    await mine.notes.list();
+    // This page reads the record with any other write, then, as a search's warm-up
+    // does, the note.
+    await mine.notes.createNote({ body: "another", path: "own/b" });
+    await mine.notes.readBody(noteId, { fresh: true });
+    server.calls.length = 0;
+    online();
+    act();
+    await pause(1800);
+    expect(sharedSeals()).toEqual([]);
+    expect(screen.getByTestId("editor-refused")).toHaveTextContent(
+      /typed while the note was private/,
+    );
+    expect(editorText()).toContain("SECRET");
+    expect(await mine.noteDrafts.list(noteId)).toHaveLength(1);
+  });
+
+  it("is saved all the same once the person shares the note here and goes on", async () => {
+    await mine.notes.updateMetadata(noteId, { path: "own/a" });
+    await mine.notes.list();
+    await open();
+    offline();
+    typeInEditor(" one");
+    await pause(1800);
+    await mine.folders.settings.set("own", "shared");
+    await mine.notes.list();
+    online();
+    window.dispatchEvent(new Event("online"));
+    await pause(1800);
+    expect(screen.getByTestId("editor-refused")).toBeInTheDocument();
+
+    typeInEditor(" two");
+    await pause(1800);
+    fireEvent.click(screen.getByRole("button", { name: /keep mine/i }));
+    await pause(100);
+    expect(await headBody(mine, noteId)).toBe("Hello one two");
+    expect(server.notes.get(noteId)?.snapshot.seal_key).toBe(1);
   });
 });

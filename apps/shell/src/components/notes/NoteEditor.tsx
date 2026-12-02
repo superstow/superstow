@@ -124,7 +124,7 @@ export function NoteEditor(props: Props) {
     // A rename elsewhere in this tab rewrites links here, in the doc, where
     // the next save carries it with any typing not saved yet.
     releaseOpen = registerOpenEditor(props.initialSnapshot.noteId, (relink) => {
-      editor?.relink(relink);
+      saver.automatically(() => editor?.relink(relink));
     });
     const heading = props.openAtHeading;
     if (heading) requestAnimationFrame(() => editor?.scrollToHeading(heading));
