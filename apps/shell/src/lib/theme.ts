@@ -117,8 +117,8 @@ export type UiPrefs = {
   notices?: boolean;
   /**
    * The notices of paid time ending seen in this browser, newest last, so each
-   * is shown once. A mark holds the instant the time ends, which is as good as
-   * the account's own: no two share one. Per-device, and kept at sign-out.
+   * is shown once. A mark holds only the day the time ends (UTC): the instant
+   * would single out the account. Kept through a lock, gone at sign-out.
    */
   lapseNoticesSeen?: string[];
   /**
@@ -252,11 +252,12 @@ function updateVaultPrefs(change: VaultPrefs): void {
   setPref("sealedVaultPrefs", sealed);
 }
 
-/** Sign-out: remove what came from the vault. Device prefs stay. */
+/** Sign-out: remove what came from the vault or the account. Device prefs stay. */
 export function forgetVaultPrefs(): void {
   const prefs = readPrefs();
   delete prefs.sealedVaultPrefs;
   delete prefs.openTabs;
+  delete prefs.lapseNoticesSeen;
   writePrefs(prefs);
 }
 
@@ -302,7 +303,7 @@ export function applyNoticesEnabled(on: boolean): void {
   setPref("notices", on);
 }
 
-/** How many seen marks are kept: a few accounts' worth. */
+/** How many seen marks are kept: a few renewals' worth. */
 const LAPSE_MARKS_MAX = 10;
 
 function readLapseMarks(): ReadonlyArray<string> {
@@ -310,7 +311,8 @@ function readLapseMarks(): ReadonlyArray<string> {
   return Array.isArray(stored) ? stored : [];
 }
 
-const lapseMark = (lapse: Lapse) => `${lapse.kind} ${lapse.endsAt}`;
+const lapseMark = (lapse: Lapse) =>
+  `${lapse.kind} ${new Date(lapse.endsAt).toISOString().slice(0, 10)}`;
 
 /** Whether the notice of this lapse was seen in this browser. */
 export function isLapseNoticeSeen(lapse: Lapse): boolean {
