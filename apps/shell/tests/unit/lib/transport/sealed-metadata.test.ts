@@ -146,14 +146,14 @@ describe("sealed metadata", () => {
   it("rewrites the links a rename breaks in notes' text, never in code", async () => {
     const plan = await transport.notes.createNote({ body: "a", path: "Launch plan" });
     const body =
-      "See [\u005bLaunch plan#Goals|the plan]] and `[\u005bLaunch plan]]`.\n\n- [\u005bOther]]\n";
+      "See [\u005bLaunch plan#Goals|the plan]] and `[\u005bLaunch plan]]`.\n\n- [\u005bOther]]\n\n![\u005bLaunch plan|300]]\n";
     const pricing = await transport.notes.createNote({ body, path: "Pricing" });
     const untouched = await transport.notes.createNote({ body: "no links", path: "Other" });
 
     await transport.notes.updateMetadata(plan.note_id, { path: "Go-live" });
 
     expect((await transport.notes.readBody(pricing.note_id, { fresh: true })).body).toBe(
-      "See [\u005bGo-live#Goals|the plan]] and `[\u005bLaunch plan]]`.\n\n- [\u005bOther]]\n",
+      "See [\u005bGo-live#Goals|the plan]] and `[\u005bLaunch plan]]`.\n\n- [\u005bOther]]\n\n![\u005bGo-live|300]]\n",
     );
     expect((await transport.notes.readBody(untouched.note_id, { fresh: true })).body).toBe(
       "no links",
