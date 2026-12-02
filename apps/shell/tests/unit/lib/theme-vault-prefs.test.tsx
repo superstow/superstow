@@ -21,6 +21,8 @@ import {
   getIdleLockMinutes,
   getOpenTabs,
   getThemePreference,
+  isLapseNoticeSeen,
+  markLapseNoticeSeen,
 } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 import { seed } from "../../support/fake-transport";
@@ -78,7 +80,10 @@ describe("vault-derived prefs in local storage", () => {
   });
 
   it("gives them back after a lock and unlock, and not while locked", async () => {
+    const seen = { kind: "paid-ended", endsAt: "2026-12-01T10:11:12.345Z" } as const;
+    markLapseNoticeSeen(seen);
     endSession();
+    expect(isLapseNoticeSeen(seen)).toBe(true);
     expect(getExpandedFolders()).toEqual([]);
     expect(getBookmarks()).toEqual([]);
 
@@ -139,6 +144,7 @@ describe("sign-out", () => {
   it("removes vault-derived prefs and leaves device prefs", async () => {
     applyFontScale(110);
     applyIdleLockMinutes(5);
+    markLapseNoticeSeen({ kind: "paid-ended", endsAt: "2026-12-01T10:11:12.345Z" });
 
     await signOutOfServer();
 

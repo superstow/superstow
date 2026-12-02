@@ -338,16 +338,17 @@ export function refreshLinks(view: EditorView): void {
 }
 
 /**
- * A transaction passing each link's inner text through `relink` (null leaves
- * it), kept out of undo history: it follows a rename made elsewhere, which
- * undo here should not take back. Null when no link changes.
+ * A transaction passing each link's and embed's inner text through `relink`
+ * (null leaves it), kept out of undo history: it follows a rename made
+ * elsewhere, which undo here should not take back. Null when none changes.
  */
 export function relinkDoc(
   state: EditorState,
   relink: (inner: string) => string | null,
 ): Transaction | null {
   let tr: Transaction | null = null;
-  linksBetween(state.doc, 0, state.doc.content.size, (node, pos) => {
+  state.doc.descendants((node, pos) => {
+    if (node.type !== schema.nodes.wikilink && node.type !== schema.nodes.embed) return;
     const next = relink(node.attrs.inner as string);
     if (next === null || next === node.attrs.inner) return;
     tr ??= state.tr;
