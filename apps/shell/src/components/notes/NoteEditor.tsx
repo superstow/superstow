@@ -277,7 +277,12 @@ export function NoteEditor(props: Props) {
           testId="editor-unsaved-on-leave"
           actions={
             <>
-              <Button variant="secondary" size="sm" onClick={putKeptEditBack}>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={!allSaved()}
+                onClick={putKeptEditBack}
+              >
                 Put it back
               </Button>
               <Button variant="secondary" size="sm" onClick={discardKeptEdit}>
@@ -291,6 +296,7 @@ export function NoteEditor(props: Props) {
             {" "}
             The note has been saved since, so putting yours back replaces the newer version.
           </Show>
+          <Show when={!allSaved()}> You can put it back once your latest changes are saved.</Show>
         </EditorNotice>
       </Show>
 

@@ -646,4 +646,35 @@ describe("text typed while its note was private, put back on a note shown as sha
     expect(sharedSeals()).toEqual([]);
     await putBack("Put it back");
   });
+
+  it("put back while another save is on the wire", async () => {
+    const editor = await open();
+    await mine.notes.updateMetadata(noteId, { path: "own/a" });
+    offline();
+    typeInEditor(" SECRET");
+    await pause(700);
+    editor.unmount();
+    await pause(100);
+    await showAsShared();
+
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    online();
+    vi.mocked(transport.notes.patchBody).mockImplementationOnce(async (id, input) => {
+      const landed = await mine.notes.patchBody(id, input);
+      await answered;
+      return landed;
+    });
+    await open();
+    typeInEditor(" x");
+    await pause(1800);
+    server.calls.length = 0;
+    fireEvent.click(screen.getByRole("button", { name: "Put it back" }));
+    answer();
+    await pause(3000);
+    expect(sharedSeals()).toEqual([]);
+    await putBack("Put it back");
+  });
 });
