@@ -18,11 +18,15 @@ FROM docker.io/library/debian@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c7
 
 ARG DEBIAN_SNAPSHOT=20261123T000000Z
 
+# The cargo and rustup homes sit in HOME, as on a developer machine: the
+# crypto wasm build remaps HOME to ~ and the server build remaps both homes,
+# so dependency paths in the output read ~/.cargo/... and /cargo/....
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
-    RUSTUP_HOME=/opt/rustup \
-    CARGO_HOME=/opt/cargo \
-    PATH=/opt/cargo/bin:/opt/tools/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    HOME=/root \
+    RUSTUP_HOME=/root/.rustup \
+    CARGO_HOME=/root/.cargo \
+    PATH=/root/.cargo/bin:/opt/tools/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 # A C toolchain for the build scripts and proc macros, which run on the build
 # machine (the server itself is linked by zig). The snapshot is signed by the
