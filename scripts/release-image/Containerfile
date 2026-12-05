@@ -5,8 +5,10 @@
 #
 # Everything is pinned, so this file always makes the same tools: the base
 # image by digest, Debian packages from snapshot.debian.org at a fixed date,
-# and every tool by exact version and sha256. Change a version and its sha256
-# together (check the new sum against the one the project publishes).
+# every downloaded tool by exact version and sha256, and the Rust toolchain by
+# version (rustup checks it against that version's channel manifest). Change a
+# version and its sha256 together (check the new sum against the one the
+# project publishes).
 #
 # Nothing in the build fetches tools: wasm-pack runs with --mode no-install,
 # wasm-opt is off, and the only downloads are the dependencies Cargo.lock and
@@ -38,8 +40,8 @@ RUN rm -f /etc/apt/sources.list.d/debian.sources \
       "deb http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT} trixie-updates main" \
       "deb http://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT} trixie-security main" \
       > /etc/apt/sources.list \
- && apt-get -o Acquire::Check-Valid-Until=false update \
- && apt-get install -y --no-install-recommends \
+ && apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update \
+ && apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
       ca-certificates curl xz-utils unzip gcc libc6-dev \
  && rm -rf /var/lib/apt/lists/*
 

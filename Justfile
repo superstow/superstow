@@ -177,7 +177,7 @@ release-build out="release" allow_dirty="false":
         find "$out" ! -type f ! -type d >&2
         exit 1
     fi
-    grep -qx "commit $commit" "$out/BUILD-INFO"
+    grep -qx "commit $commit" "$out/BUILD-INFO" || { echo "BUILD-INFO does not name $commit" >&2; exit 1; }
     echo "Release $commit in $out/ (SHA256SUMS and BUILD-INFO beside it)"
 
 # Sign `out`/SHA256SUMS as SHA256SUMS.sig with the git SSH signing key (or
