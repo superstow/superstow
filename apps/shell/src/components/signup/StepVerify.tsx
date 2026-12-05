@@ -1,7 +1,7 @@
 import { createSignal, Show } from "solid-js";
 import { AuthSubmit } from "@/components/auth/AuthSubmit";
 import { Input } from "@/components/primitives/Input";
-import { ACCOUNT_NUMBER_STRICT_REGEX, extractAccountNumber } from "@/lib/recovery-card";
+import { ACCOUNT_NUMBER_STRICT_REGEX, extractAccountNumber } from "@/lib/auth/account-number";
 import type { SignupController } from "@/lib/signup/state";
 import { StepHeader } from "./StepHeader";
 

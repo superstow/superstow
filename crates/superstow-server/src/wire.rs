@@ -3,7 +3,17 @@
 //! these structs are the Rust side of the same wire format.
 
 use serde::{Deserialize, Serialize};
-use superstow_db::{folder_settings::Access, sealed::DocName, AccountStatus, ProposalStatus};
+use superstow_db::{
+    accounts::AccountRow,
+    bridges::{BridgeRow, SharedHeadRow},
+    ops::OpRow,
+    proposals::ProposalRow,
+    sealed::{DocName, SealedNoteRow},
+    sessions::SessionRow,
+    snapshots::{SealedSnapshot, SnapshotRow},
+    types::Access,
+    AccountStatus, ProposalStatus,
+};
 
 /// The KDF-params wire shape lives in `superstow-engine` (the signup request, the
 /// stored JSON, and the login-params response all share it). Re-exported here so
@@ -33,6 +43,21 @@ pub struct Session {
     pub is_current: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
+}
+
+impl Session {
+    /// A stored session, and whether it is the one the request came with.
+    pub fn of(row: SessionRow, is_current: bool) -> Self {
+        Self {
+            session_id: row.session_id,
+            account_id: row.account_id,
+            created_at: row.created_at,
+            last_seen_at: row.last_seen_at,
+            user_agent: row.user_agent,
+            is_current,
+            expires_at: row.expires_at,
+        }
+    }
 }
 
 /// The signup request: the engine's [`superstow_engine::SignupInput`] plus the
@@ -107,6 +132,24 @@ pub struct AgentProvenance {
     pub session_id: Option<String>,
 }
 
+impl AgentProvenance {
+    /// The provenance a row's columns record, or none when no pairing
+    /// authored it.
+    fn of(
+        pairing_id: Option<String>,
+        model: Option<String>,
+        prompt_hint: Option<String>,
+        session_id: Option<String>,
+    ) -> Option<Self> {
+        pairing_id.map(|pairing_id| Self {
+            pairing_id,
+            model,
+            prompt_hint,
+            session_id,
+        })
+    }
+}
+
 /// A note as the web app lists it. Its path, frontmatter and structure are in
 /// `meta`, sealed in the browser; the server cannot read them and never sends
 /// a readable path. `meta` is `None` only for a placeholder created before its
@@ -165,57 +208,6 @@ pub struct Op {
     pub provenance: Option<AgentProvenance>,
 }
 
-/// Client may supply `note_id` and `snapshot_id` so the AD envelope can be
-/// built before the request is sent (required for E2E-encrypted content).
-/// When absent the server mints both. `created_at` is always server-minted.
-#[derive(Debug, Clone, Deserialize)]
-pub struct InitialSnapshot {
-    pub snapshot_id: Option<String>,
-    /// What the client hands over: sealed bytes from the web client. The
-    /// neutral name matches the engine's, which stores what it is handed.
-    pub payload: String,
-    pub nonce: String,
-    pub associated_data: String,
-    pub op_count: i64,
-}
-
-/// `Omit<Op, "op_id" | "created_at" | "note_id">` — server mints op_id.
-#[derive(Debug, Clone, Deserialize)]
-pub struct OpInput {
-    pub kind: String,
-    pub payload_ciphertext: String,
-    pub nonce: String,
-    pub associated_data: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct NoteCreateRequest {
-    /// Client-supplied note_id. When present the server validates uniqueness
-    /// and format; when absent the server mints one via `new_note_id()`.
-    pub note_id: Option<String>,
-    pub initial_snapshot: InitialSnapshot,
-    pub initial_ops: Vec<OpInput>,
-}
-
-/// `Omit<NoteSnapshot, "created_at" | "note_id">` — client supplies
-/// `snapshot_id` because the AD envelope is built from it.
-#[derive(Debug, Clone, Deserialize)]
-pub struct PatchSnapshot {
-    pub snapshot_id: String,
-    /// See [`InitialSnapshot::payload`].
-    pub payload: String,
-    pub nonce: String,
-    pub associated_data: String,
-    pub op_count: i64,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct NotePatchRequest {
-    pub snapshot: PatchSnapshot,
-    pub ops: Vec<OpInput>,
-    pub previous_snapshot_id: String,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 pub struct NoteListQuery {
     /// Accepts "1" or "true"; anything else (or absent) means false.
@@ -236,9 +228,71 @@ pub struct NoteOpsQuery {
     pub since: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct NoteVersionsQuery {
+    /// Versions first stored strictly before this time: the `next` of the
+    /// page before. Absent starts at the newest.
+    pub before: Option<String>,
+    /// How many versions one page holds, at most.
+    pub limit: Option<usize>,
+}
+
+/// One page of a note's history, newest first. The server sends ids and
+/// times only; each version is opened in the browser.
+#[derive(Debug, Clone, Serialize)]
+pub struct NoteVersions {
+    pub versions: Vec<NoteVersion>,
+    /// Pass as `before` for the next page; absent on the last.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+    /// Saves of a note less than this many seconds apart are one editing
+    /// session, as the history rule groups them.
+    pub session_gap_seconds: i64,
+    /// `"free"` or `"paid"`: whose rule keeps these versions. Absent on a
+    /// server without plans, which removes none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept_by: Option<&'static str>,
+    /// How many days back that rule keeps versions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept_days: Option<i64>,
+}
+
+/// One version of a note. Re-seals of one text are one version.
+#[derive(Debug, Clone, Serialize)]
+pub struct NoteVersion {
+    /// The snapshot to open it from (`GET /notes/:id/versions/:snapshot_id`).
+    pub snapshot_id: String,
+    /// Which text it is: every re-seal of it shares this id.
+    pub body_id: String,
+    /// When the text was stored.
+    pub created_at: String,
+    /// The text the note holds now.
+    pub current: bool,
+    /// The agent whose accepted edit wrote it, when one did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<AgentProvenance>,
+}
+
+impl From<superstow_db::history::ListedVersion> for NoteVersion {
+    fn from(v: superstow_db::history::ListedVersion) -> Self {
+        Self {
+            snapshot_id: v.snapshot_id,
+            body_id: v.body_id,
+            created_at: v.created_at,
+            current: v.current,
+            author: v.author.map(|a| AgentProvenance {
+                pairing_id: a.pairing_id,
+                model: a.model,
+                prompt_hint: None,
+                session_id: None,
+            }),
+        }
+    }
+}
+
 /* ─────────────────────── Proposals ───────────────────────── */
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProposalHint {
     StaleRead {
@@ -250,9 +304,6 @@ pub enum ProposalHint {
         /// finer-grained hint it once carried.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         changed_paragraph_id: Option<String>,
-    },
-    RefsDeleted {
-        deleted_note_paths: Vec<String>,
     },
 }
 
@@ -276,18 +327,12 @@ pub struct Proposal {
     /// accept. Drives the History "auto-accepted" badge. Defaults to `false`.
     #[serde(default)]
     pub auto_accepted: bool,
-    /// The agent's proposed frontmatter (a JSON object). `None` = none supplied.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub frontmatter: Option<serde_json::Value>,
     /// Agent provenance (optional): the model that produced it, a one-line hint
-    /// of why, the opaque id of the agent run, and a short queue-card summary.
-    /// Surfaced in History.
+    /// of why, and the opaque id of the agent run. Surfaced in History.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_hint: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     /// Snapshot the agent had read. Absent on a new-note proposal.
@@ -481,39 +526,10 @@ pub struct ProposalListQuery {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct ProposalAcceptRequest {
-    pub edited_ops: Option<Vec<OpInput>>,
-    /// The accepted edit's body re-sealed under the snapshot AD, so the note's
-    /// head snapshot reflects the edit (reads decrypt the latest snapshot). The
-    /// client mints this because the server can't re-key the op ciphertext under
-    /// E2EE. Omitted for new-note accepts (they already create a snapshot).
-    pub materialized_snapshot: Option<SnapshotInput>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct SnapshotInput {
-    pub snapshot_id: String,
-    /// See [`InitialSnapshot::payload`].
-    pub payload: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
 pub struct ProposalRejectRequest {
     pub reason_ciphertext: Option<String>,
     pub nonce: Option<String>,
     pub associated_data: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ChangedParagraph {
-    pub paragraph_id: String,
-    pub preview: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ConflictDetails {
-    pub current_head_op_id: String,
-    pub changed_paragraphs: Vec<ChangedParagraph>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -523,4 +539,173 @@ pub struct HealthResponse {
     /// The git commit of the build, when the build set one.
     pub commit: Option<&'static str>,
     pub db: &'static str,
+}
+
+// Stored rows as the wire carries them: each route maps a row through one of
+// these, so a field is projected the same way wherever it goes out.
+
+/// Without `shared_key_version`, which only `GET /account` adds.
+impl From<AccountRow> for Account {
+    fn from(row: AccountRow) -> Self {
+        Self {
+            account_id: row.account_id,
+            status: row.status,
+            paid_through_at: row.paid_through_at,
+            last_login_at: row.last_login_at,
+            created_at: row.created_at,
+            shared_key_version: None,
+        }
+    }
+}
+
+impl From<SealedNoteRow> for NoteRecord {
+    fn from(row: SealedNoteRow) -> Self {
+        Self {
+            note_id: row.note_id,
+            meta: row.meta,
+            meta_version: row.meta_version,
+            access: Access::from(row.access),
+            seal_key: row.seal_key,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+            deleted_at: row.deleted_at,
+            head_snapshot_id: row.head_snapshot_id,
+            origin: AgentProvenance::of(
+                row.origin_pairing_id,
+                row.origin_model,
+                row.origin_prompt_hint,
+                row.origin_session_id,
+            ),
+            level_confirmed: row.level_confirmed,
+        }
+    }
+}
+
+/// With `seal_key` 0: the row does not carry it, so a route that knows it
+/// sets it.
+impl From<&SnapshotRow> for NoteSnapshot {
+    fn from(row: &SnapshotRow) -> Self {
+        Self {
+            note_id: row.note_id.clone(),
+            snapshot_id: row.snapshot_id.clone(),
+            ciphertext: row.payload.clone(),
+            seal_key: 0,
+            nonce: row.nonce.clone(),
+            associated_data: row.associated_data.clone(),
+            op_count: row.op_count,
+            created_at: row.created_at.clone(),
+        }
+    }
+}
+
+impl From<&SealedSnapshot> for NoteSnapshot {
+    fn from(snap: &SealedSnapshot) -> Self {
+        Self {
+            seal_key: snap.seal_key,
+            ..Self::from(&snap.row)
+        }
+    }
+}
+
+impl From<&OpRow> for Op {
+    fn from(row: &OpRow) -> Self {
+        Self {
+            op_id: row.op_id.clone(),
+            note_id: row.note_id.clone(),
+            kind: row.kind.clone(),
+            payload_ciphertext: row.payload_ciphertext.clone(),
+            nonce: row.nonce.clone(),
+            associated_data: row.associated_data.clone(),
+            created_at: row.created_at.clone(),
+            provenance: AgentProvenance::of(
+                row.pairing_id.clone(),
+                row.model.clone(),
+                row.prompt_hint.clone(),
+                row.session_id.clone(),
+            ),
+        }
+    }
+}
+
+/// With no hints, and `seal_key` 0 and no `meta`: the row does not carry
+/// them, so a route that knows them sets them.
+impl From<&ProposalRow> for Proposal {
+    fn from(row: &ProposalRow) -> Self {
+        Self {
+            proposal_id: row.proposal_id.clone(),
+            target_note_id: row.target_note_id.clone(),
+            pairing_id: row.pairing_id.clone(),
+            body_ciphertext: row.body_ciphertext.clone(),
+            nonce: row.nonce.clone(),
+            associated_data: row.associated_data.clone(),
+            status: row.status,
+            created_at: row.created_at.clone(),
+            resolved_at: row.resolved_at.clone(),
+            resolution_reason_ciphertext: row.resolution_reason_ciphertext.clone(),
+            hints: None,
+            auto_accepted: row.auto_accepted,
+            model: row.model.clone(),
+            prompt_hint: row.prompt_hint.clone(),
+            session_id: row.session_id.clone(),
+            base_snapshot_id: row.base_snapshot_id.clone(),
+            seal_key: 0,
+            meta: None,
+        }
+    }
+}
+
+impl From<BridgeRow> for Bridge {
+    fn from(bridge: BridgeRow) -> Self {
+        let fingerprint =
+            superstow_engine::bridges::fingerprint_of(&bridge.public_key).unwrap_or_default();
+        Self {
+            bridge_id: bridge.pairing_id,
+            label: bridge.label,
+            public_key: bridge.public_key,
+            fingerprint,
+            shared_key_version: bridge.shared_key_version.unwrap_or(0),
+            created_at: bridge.created_at,
+            last_used_at: bridge.last_used_at,
+            revoked_at: bridge.revoked_at,
+            client_version: bridge.client_version,
+        }
+    }
+}
+
+impl From<SealedNoteRow> for SharedNote {
+    fn from(row: SealedNoteRow) -> Self {
+        Self {
+            note_id: row.note_id,
+            meta: row.meta,
+            meta_version: row.meta_version,
+            access: row.access,
+            seal_key: row.seal_key,
+            updated_at: row.updated_at,
+            head_snapshot_id: row.head_snapshot_id,
+        }
+    }
+}
+
+/// A head a bridge read among several: the same four fields its single read
+/// answers.
+impl From<SealedSnapshot> for SharedSnapshot {
+    fn from(snap: SealedSnapshot) -> Self {
+        Self {
+            note_id: snap.row.note_id,
+            snapshot_id: snap.row.snapshot_id,
+            ciphertext: snap.row.payload,
+            seal_key: snap.seal_key,
+        }
+    }
+}
+
+impl From<SharedHeadRow> for SharedSnapshot {
+    fn from(head: SharedHeadRow) -> Self {
+        Self {
+            note_id: head.note_id,
+            snapshot_id: head.snapshot_id,
+            ciphertext: head.payload,
+            seal_key: head.seal_key,
+        }
+    }
 }

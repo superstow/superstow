@@ -4,8 +4,7 @@
  * shared computer needs no passphrase to read `localStorage`.
  */
 
-import { MemoryRouter, Route } from "@solidjs/router";
-import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DeleteAccountCard } from "@/components/account/DeleteAccountCard";
 import { endSession, signOutOfServer } from "@/lib/session";
@@ -22,9 +21,12 @@ import {
   getIdleLockMinutes,
   getOpenTabs,
   getThemePreference,
+  isLapseNoticeSeen,
+  markLapseNoticeSeen,
 } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 import { seed } from "../../support/fake-transport";
+import { renderRouted } from "../../support/router";
 import { lockForTest, unlockForTest } from "../../support/unlock";
 
 const OPEN = ["Clients/Acme merger", "Health/Therapy"];
@@ -78,7 +80,10 @@ describe("vault-derived prefs in local storage", () => {
   });
 
   it("gives them back after a lock and unlock, and not while locked", async () => {
+    const seen = { kind: "paid-ended", endsAt: "2026-12-01T10:11:12.345Z" } as const;
+    markLapseNoticeSeen(seen);
     endSession();
+    expect(isLapseNoticeSeen(seen)).toBe(true);
     expect(getExpandedFolders()).toEqual([]);
     expect(getBookmarks()).toEqual([]);
 
@@ -139,6 +144,7 @@ describe("sign-out", () => {
   it("removes vault-derived prefs and leaves device prefs", async () => {
     applyFontScale(110);
     applyIdleLockMinutes(5);
+    markLapseNoticeSeen({ kind: "paid-ended", endsAt: "2026-12-01T10:11:12.345Z" });
 
     await signOutOfServer();
 
@@ -166,11 +172,7 @@ describe("deleting the account", () => {
   it("removes vault-derived prefs, as a sign-out does, and keeps the theme", async () => {
     const erase = vi.spyOn(transport, "deleteAccount").mockResolvedValue();
     onTestFinished(() => erase.mockRestore());
-    render(() => (
-      <MemoryRouter>
-        <Route path="*" component={DeleteAccountCard} />
-      </MemoryRouter>
-    ));
+    renderRouted(DeleteAccountCard);
     fireEvent.input(screen.getByLabelText("Your passphrase"), { target: { value: "pass" } });
     fireEvent.input(screen.getByLabelText(/to confirm/), { target: { value: "delete" } });
     fireEvent.click(screen.getByRole("button", { name: "Delete account" }));

@@ -10,13 +10,14 @@
 //! The limits are also in `fixtures/plans.json`, which the web app's pricing
 //! table is tested against, so the two cannot quote differently.
 
-use superstow_core::stored_passphrase_hash;
+use superstow_crypto::stored_passphrase_hash;
 use superstow_db::{
     accounts,
     billing::{self, PaymentRow},
+    history::{self, HistoryRetention, Thinning},
     DbError,
 };
-use time::{format_description::well_known::Rfc3339, Month, OffsetDateTime};
+use time::{format_description::well_known::Rfc3339, Duration, Month, OffsetDateTime};
 
 use crate::error::{EngineError, EngineResult};
 use crate::Engine;
@@ -27,6 +28,36 @@ pub const PAID_STORAGE_BYTES: i64 = 5 * 1024 * MB;
 pub const FREE_BRIDGES: i64 = 1;
 /// The durations time is sold in.
 pub const DURATIONS_MONTHS: [i64; 4] = [1, 3, 6, 12];
+
+/// How long after paid time ends an account keeps the paid plan's rule for
+/// earlier versions of a note, before the free plan's rule applies.
+const LAPSED_HISTORY_GRACE_DAYS: i64 = 30;
+/// Every earlier version this recent is kept, on every plan.
+const HISTORY_KEEP_ALL_HOURS: i64 = 24;
+/// Saves of one note less than this far apart are one editing session, which
+/// keeps only its last version once it is older than a day.
+const HISTORY_SESSION_GAP_MINUTES: i64 = 10;
+/// How long the free plan keeps earlier versions (one per editing session).
+const FREE_HISTORY_DAYS: i64 = 7;
+/// How long paid time keeps one version per editing session.
+const PAID_PER_SESSION_DAYS: i64 = 30;
+/// How long paid time keeps earlier versions (one per day past the sessions).
+const PAID_HISTORY_DAYS: i64 = 90;
+
+/// The rule the history sweep thins earlier versions by.
+pub const HISTORY_RETENTION: HistoryRetention = HistoryRetention {
+    keep_all: Duration::hours(HISTORY_KEEP_ALL_HOURS),
+    session_gap: Duration::minutes(HISTORY_SESSION_GAP_MINUTES),
+    lapse_grace: Duration::days(LAPSED_HISTORY_GRACE_DAYS),
+    free: Thinning {
+        per_session: Duration::days(FREE_HISTORY_DAYS),
+        per_day: Duration::days(FREE_HISTORY_DAYS),
+    },
+    paid: Thinning {
+        per_session: Duration::days(PAID_PER_SESSION_DAYS),
+        per_day: Duration::days(PAID_HISTORY_DAYS),
+    },
+};
 
 /// An account's plan, as of now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,11 +105,6 @@ fn parse(ts: &str) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(ts, &Rfc3339).ok()
 }
 
-fn format(ts: OffsetDateTime) -> String {
-    ts.format(&Rfc3339)
-        .expect("Rfc3339 formatting is infallible")
-}
-
 /// `ts` moved by `months` calendar months (negative goes back), keeping the
 /// time of day; a day the target month lacks becomes its last day (31 Jan
 /// plus one month is 28 or 29 Feb).
@@ -124,16 +150,16 @@ impl Plan {
 }
 
 impl Engine {
-    /// Drop free accounts' history older than `days` days, keeping every
-    /// note's current body. Paid accounts keep all of it. Nothing happens on a
+    /// Thin every account's earlier versions by `retention`: recent ones all
+    /// kept, older ones one per editing session, then one per day, then gone,
+    /// with paid time (and its grace period) reaching further back than the
+    /// free plan. Every note's current body is kept. Nothing happens on a
     /// server without plans.
-    pub async fn prune_free_history(&self, days: i64) -> EngineResult<u64> {
+    pub async fn prune_history(&self, retention: &HistoryRetention) -> EngineResult<u64> {
         if !self.plan_limits {
             return Ok(0);
         }
-        let now = OffsetDateTime::now_utc();
-        let before = format(now - time::Duration::days(days));
-        Ok(billing::prune_free_history(&self.db, &before, &format(now)).await?)
+        Ok(history::prune(&self.db, retention, OffsetDateTime::now_utc()).await?)
     }
 
     pub async fn plan(&self, account_id: &str) -> EngineResult<Plan> {
@@ -196,7 +222,8 @@ impl Engine {
         if let Some(limit) = plan.bridge_limit {
             if billing::active_bridges(&mut **tx, account_id).await? >= limit {
                 return Err(EngineError::quota_exceeded(
-                    "the free plan connects one bridge: disconnect it, or add time for more",
+                    "the free plan connects one bridge, which every app on one computer shares: \
+                     disconnect it, or add time for more",
                 ));
             }
         }
@@ -210,7 +237,7 @@ impl Engine {
             return Err(EngineError::invalid_input("unknown duration"));
         }
         let now_dt = OffsetDateTime::now_utc();
-        let now = format(now_dt);
+        let now = crate::iso(now_dt);
         let mut tx = self.begin().await?;
         if accounts::get_by_id(&mut *tx, &order.account_id)
             .await?
@@ -223,7 +250,7 @@ impl Engine {
         let inserted = billing::insert_payment(
             &mut *tx,
             &PaymentRow {
-                payment_id: format!("pay_{}", superstow_core::random_secret()),
+                payment_id: format!("pay_{}", superstow_crypto::random_secret()),
                 account_id: order.account_id.clone(),
                 provider: order.provider.to_string(),
                 provider_order_id: order.order_id.clone(),
@@ -247,21 +274,22 @@ impl Engine {
             .and_then(parse)
             .filter(|t| *t > now_dt)
             .unwrap_or(now_dt);
-        let until = format(add_months(current, order.months));
+        let until = crate::iso(add_months(current, order.months));
         billing::set_paid_through(&mut *tx, &order.account_id, Some(&until)).await?;
         tx.commit().await.map_err(DbError::from)?;
         Ok(true)
     }
 
-    /// A full refund takes the order's months back off the paid time (never
-    /// before now). Once per order. Returns whether this call applied it.
+    /// A full refund takes the order's months back off the paid time, which
+    /// may leave it ended in the past. Once per order. Returns whether this
+    /// call applied it.
     ///
     /// A refund can arrive before its payment (deliveries are not ordered).
     /// Then it is recorded as a refunded order, so the payment that follows
     /// finds the order already there and adds nothing.
     pub async fn record_refund(&self, refund: RefundedOrder) -> EngineResult<bool> {
         let now_dt = OffsetDateTime::now_utc();
-        let now = format(now_dt);
+        let now = crate::iso(now_dt);
         let mut tx = self.begin().await?;
         let Some(payment) =
             billing::mark_refunded(&mut *tx, refund.provider, &refund.order_id, &now).await?
@@ -273,7 +301,7 @@ impl Engine {
                     billing::insert_payment(
                         &mut *tx,
                         &PaymentRow {
-                            payment_id: format!("pay_{}", superstow_core::random_secret()),
+                            payment_id: format!("pay_{}", superstow_crypto::random_secret()),
                             account_id: account_id.clone(),
                             provider: refund.provider.to_string(),
                             provider_order_id: refund.order_id.clone(),
@@ -296,13 +324,12 @@ impl Engine {
             .as_deref()
             .and_then(parse)
         {
+            // Kept even when it falls in the past: the account reads as unpaid
+            // from it, and the history grace period runs from it. Clearing it
+            // would read as never paid, and lose the grace.
             let back = add_months(current, -payment.months);
-            let until = if back > now_dt {
-                Some(format(back))
-            } else {
-                None
-            };
-            billing::set_paid_through(&mut *tx, &payment.account_id, until.as_deref()).await?;
+            billing::set_paid_through(&mut *tx, &payment.account_id, Some(&crate::iso(back)))
+                .await?;
         }
         tx.commit().await.map_err(DbError::from)?;
         Ok(true)
@@ -330,7 +357,7 @@ impl Engine {
         let account = accounts::get_by_id(&mut *tx, account_id)
             .await?
             .ok_or_else(|| EngineError::not_found("account not found"))?;
-        if !superstow_core::verify_passphrase_hash(
+        if !superstow_crypto::verify_passphrase_hash(
             &stored_passphrase_hash(passphrase_hash),
             &account.passphrase_hash,
         ) {
@@ -347,6 +374,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use superstow_db::history::Thinning;
     use time::macros::datetime;
 
     const USAGE_ACCOUNT: &str = "ACRN-USAGE-TEST-0001";
@@ -355,6 +383,20 @@ mod tests {
     const LONG_AGO: &str = "2020-01-01T00:00:00Z";
     /// After any note's `updated_at`, so accepting is never a conflict.
     const FAR_FUTURE: &str = "2999-01-01T00:00:00Z";
+    /// The rule as the hosted server sets it.
+    const RETENTION: HistoryRetention = HistoryRetention {
+        keep_all: time::Duration::hours(24),
+        session_gap: time::Duration::minutes(10),
+        lapse_grace: time::Duration::days(30),
+        free: Thinning {
+            per_session: time::Duration::days(7),
+            per_day: time::Duration::days(7),
+        },
+        paid: Thinning {
+            per_session: time::Duration::days(30),
+            per_day: time::Duration::days(90),
+        },
+    };
 
     async fn usage_fixture() -> Engine {
         let engine =
@@ -375,25 +417,9 @@ mod tests {
             .await
             .unwrap();
         }
-        superstow_db::pairings::insert(
-            &engine.db,
-            &superstow_db::pairings::PairingRow {
-                pairing_id: PAIRING.into(),
-                account_id: USAGE_ACCOUNT.into(),
-                label: "t".into(),
-                wrapped_content_key: None,
-                pairing_key: None,
-                bearer_token_hash: None,
-                created_at: LONG_AGO.into(),
-                last_used_at: None,
-                revoked_at: None,
-                expires_at: None,
-                rate_limit_per_minute: None,
-                auto_accept_hourly_cap: None,
-            },
-        )
-        .await
-        .unwrap();
+        superstow_db::pairings::insert_for_tests(&engine.db, PAIRING, USAGE_ACCOUNT, LONG_AGO)
+            .await
+            .unwrap();
         engine
     }
 
@@ -476,7 +502,6 @@ mod tests {
                 proposal_id: id.into(),
                 account_id: USAGE_ACCOUNT.into(),
                 target_note_id: Some(target.into()),
-                path: None,
                 pairing_id: PAIRING.into(),
                 body_ciphertext: "p".repeat(body),
                 nonce: String::new(),
@@ -485,15 +510,11 @@ mod tests {
                 resolution_reason_ciphertext: None,
                 created_at: FAR_FUTURE.into(),
                 resolved_at: None,
-                hints_json: None,
                 auto_accepted: false,
-                frontmatter_json: None,
                 model: None,
                 prompt_hint: None,
-                summary: None,
                 session_id: None,
                 base_snapshot_id: None,
-                sealed_under: superstow_db::proposals::SEALED_UNDER_CONTENT.into(),
             },
         )
         .await
@@ -616,7 +637,6 @@ mod tests {
                     }),
                     note_id: None,
                 },
-                |_| serde_json::json!({}),
             )
             .await
             .unwrap();
@@ -624,9 +644,7 @@ mod tests {
 
         // Undo: the old head is back, and the proposal waits again.
         engine
-            .undo_proposal(USAGE_ACCOUNT, "p-accept", Default::default(), |_| {
-                serde_json::json!({})
-            })
+            .undo_proposal(USAGE_ACCOUNT, "p-accept", Default::default())
             .await
             .unwrap();
         assert_eq!(assert_usage_is_right(&engine, "undo").await, 2780);
@@ -662,7 +680,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(assert_usage_is_right(&engine, "add old history").await, 750);
-        assert_eq!(engine.prune_free_history(30).await.unwrap(), 1);
+        assert_eq!(engine.prune_history(&RETENTION).await.unwrap(), 1);
         assert_eq!(assert_usage_is_right(&engine, "history prune").await, 750);
 
         // Trash keeps counting until the purge.
@@ -691,6 +709,116 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    /// An earlier version of `n1` from `days` days ago, its own editing
+    /// session: paid time keeps it up to 30 days, the free plan up to 7.
+    async fn earlier_version(engine: &Engine, snapshot_id: &str, days: i64) {
+        superstow_db::snapshots::insert(
+            &engine.db,
+            &superstow_db::snapshots::SnapshotRow {
+                snapshot_id: snapshot_id.into(),
+                note_id: "n1".into(),
+                payload: "b".repeat(10),
+                nonce: String::new(),
+                associated_data: String::new(),
+                op_count: 0,
+                created_at: crate::iso_in(-time::Duration::days(days)),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn set_paid_through(engine: &Engine, days_ago: i64) {
+        sqlx::query("UPDATE accounts SET paid_through_at = ? WHERE account_id = ?")
+            .bind(crate::iso_in(-time::Duration::days(days_ago)))
+            .bind(USAGE_ACCOUNT)
+            .execute(&engine.db)
+            .await
+            .unwrap();
+    }
+
+    /// Paid time that has ended keeps the paid rule for the grace period: a
+    /// day short of it a session from 20 days ago stays, a day past it the free
+    /// rule removes it.
+    #[tokio::test]
+    async fn history_outlives_paid_time_by_the_grace_period() {
+        let engine = usage_fixture().await;
+        earlier_version_before_head(&engine).await;
+
+        set_paid_through(&engine, 29).await;
+        assert_eq!(engine.prune_history(&RETENTION).await.unwrap(), 0);
+        set_paid_through(&engine, 31).await;
+        assert_eq!(engine.prune_history(&RETENTION).await.unwrap(), 1);
+    }
+
+    /// `n1`, with a head written now and a version from 20 days ago.
+    async fn earlier_version_before_head(engine: &Engine) {
+        create(engine, "n1", Some(10), 0).await.unwrap();
+        earlier_version(engine, "n1-earlier", 20).await;
+    }
+
+    /// Paid time that ended the grace period ago has had all of it: the free
+    /// rule applies from that instant on. The sweep runs a moment after the
+    /// date is set, so this cannot tell `<` from `<=`; the database test pins
+    /// the instant itself.
+    #[tokio::test]
+    async fn the_grace_period_ends_at_exactly_its_length() {
+        let engine = usage_fixture().await;
+        earlier_version_before_head(&engine).await;
+        set_paid_through(&engine, 30).await;
+        assert_eq!(engine.prune_history(&RETENTION).await.unwrap(), 1);
+    }
+
+    /// A refund that takes the paid time back into the past leaves that past
+    /// date, not "never paid": the grace period runs from it, and the history
+    /// stays.
+    #[tokio::test]
+    async fn a_refund_into_the_past_keeps_the_grace_period() {
+        let engine = usage_fixture().await;
+        earlier_version_before_head(&engine).await;
+        assert!(engine
+            .record_paid_order(PaidOrder {
+                provider: "dodo",
+                order_id: "ord_grace".into(),
+                account_id: USAGE_ACCOUNT.into(),
+                months: 1,
+                amount_cents: 500,
+                currency: "USD".into(),
+            })
+            .await
+            .unwrap());
+        assert!(engine
+            .record_refund(RefundedOrder {
+                provider: "dodo",
+                order_id: "ord_grace".into(),
+                account_id: None,
+                months: None,
+            })
+            .await
+            .unwrap());
+
+        let plan = engine.plan(USAGE_ACCOUNT).await.unwrap();
+        assert!(!plan.paid);
+        let until = plan.paid_through.as_deref().and_then(parse).unwrap();
+        assert!(until <= OffsetDateTime::now_utc());
+        assert_eq!(engine.prune_history(&RETENTION).await.unwrap(), 0);
+    }
+
+    /// A server without plans removes no history, however old.
+    #[tokio::test]
+    async fn a_server_without_plans_keeps_every_version() {
+        let engine = usage_fixture().await.with_plan_limits(false);
+        create(&engine, "n1", Some(10), 0).await.unwrap();
+        earlier_version(&engine, "n1-ancient", 400).await;
+        earlier_version(&engine, "n1-old", 100).await;
+        assert_eq!(engine.prune_history(&RETENTION).await.unwrap(), 0);
+        let (left,): (i64,) = sqlx::query_as("SELECT count(*) FROM snapshots WHERE note_id = 'n1'")
+            .fetch_one(&engine.db)
+            .await
+            .unwrap();
+        assert_eq!(left, 3);
     }
 
     #[tokio::test]
@@ -833,6 +961,87 @@ mod tests {
         let mut change = note_change("n", meta_version(&engine, "n").await);
         change.purge = true;
         apply_note_change(&engine, change).await;
+    }
+
+    async fn accept(
+        engine: &Engine,
+        proposal_id: &str,
+        snapshot_id: &str,
+        body: usize,
+    ) -> EngineResult<superstow_db::proposals::ProposalRow> {
+        engine
+            .accept_proposal(
+                USAGE_ACCOUNT,
+                proposal_id,
+                crate::input::ProposalAcceptInput {
+                    edited_ops: None,
+                    materialized_snapshot: Some(crate::input::MaterializedSnapshotInput {
+                        snapshot_id: snapshot_id.into(),
+                        seal_key: None,
+                        payload: "b".repeat(body),
+                    }),
+                    note_id: None,
+                },
+            )
+            .await
+    }
+
+    async fn head_of(engine: &Engine, note_id: &str) -> String {
+        superstow_db::snapshots::get_latest_for_note(&engine.db, note_id, USAGE_ACCOUNT)
+            .await
+            .unwrap()
+            .unwrap()
+            .snapshot_id
+    }
+
+    /// Accepting an agent's edit writes a note body like a save does, so a full
+    /// account refuses it the same way, but only for what it adds on net: the
+    /// waiting proposal (body and sealed metadata) counts against storage and
+    /// stops counting once accepted, so those bytes are credited.
+    #[tokio::test]
+    async fn a_full_account_refuses_an_accept_only_for_its_net_growth() {
+        let engine = usage_fixture().await;
+        create(&engine, "n", Some(100), 0).await.unwrap();
+        // 1 byte of body and no metadata: frees 1 byte when accepted.
+        insert_pending_proposal(&engine, "small", "n", 1).await;
+        // 50 bytes of body and 10 of metadata: frees 60 bytes when accepted.
+        insert_pending_proposal(&engine, "big", "n", 50).await;
+        superstow_db::bridges::set_proposal_seal(&engine.db, "big", 1, &"m".repeat(10))
+            .await
+            .unwrap();
+        set_stored_figure(&engine, FREE_STORAGE_BYTES).await;
+
+        // Growing the note by 2 bytes while freeing 1 adds 1 on net: refused,
+        // with the error a save gets.
+        let save_refused = save(&engine, "n", "n-s0", "n-grow", 101).await.unwrap_err();
+        let accept_refused = accept(&engine, "small", "n-accept-grow", 102)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(accept_refused, EngineError::QuotaExceeded { .. }),
+            "{accept_refused:?}"
+        );
+        assert_eq!(format!("{accept_refused:?}"), format!("{save_refused:?}"));
+
+        // A refused accept writes nothing: the proposal still waits and the
+        // head is the one it had.
+        let proposal = superstow_db::proposals::get_by_id(&engine.db, "small", USAGE_ACCOUNT)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(proposal.status, superstow_db::ProposalStatus::Pending);
+        assert_eq!(head_of(&engine, "n").await, "n-s0");
+
+        // Growing the note by 59 bytes while freeing 60 lowers usage: it lands
+        // on the full account.
+        accept(&engine, "big", "n-accept-big", 159).await.unwrap();
+        assert_eq!(head_of(&engine, "n").await, "n-accept-big");
+
+        // Growing by exactly what the accept frees adds nothing: it lands too.
+        accept(&engine, "small", "n-accept-small", 160)
+            .await
+            .unwrap();
+        assert_eq!(head_of(&engine, "n").await, "n-accept-small");
     }
 
     /// A re-seal is not charged: a full account must still be able to share,

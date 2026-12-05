@@ -6,7 +6,8 @@
  *
  * Before flipping it: `SUPPORT_EMAIL`, `SECURITY_EMAIL` and the refunds page
  * are this service's own, so make them build settings (or hide them) for a
- * self-hosted copy, which must state its own.
+ * self-hosted copy, which must state its own. And set `VITE_HELLO_URL` on the
+ * hosted build, or the about page drops its write-in line.
  *
  * Its own module, with no `import.meta.env`, so the build guard
  * (`build/site-settings.ts`) can read it under Node too.

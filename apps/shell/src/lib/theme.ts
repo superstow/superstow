@@ -1,15 +1,16 @@
 /**
  * Theme registry. Adding a theme means:
  *   1. Drop a CSS file at src/styles/themes/<id>.css with the
- *      `[data-theme="<id>"] { ... }` block defining every role token.
+ *      `[data-theme="<id>"] { ... }` block defining the palette and the
+ *      theme-valued roles (tokens-roles.css holds the shared aliases).
  *   2. Import that file from src/app.tsx (alongside the other themes).
- *   3. Add one entry to THEMES below.
- *   4. Update the REGISTERED allowlist in src/entry-server.tsx (the pre-paint
- *      bootstrap script's inline copy).
+ *   3. Add one entry to THEMES below. The pre-paint script in
+ *      src/lib/pre-paint.ts is built from these exports, so it follows.
  *
  * Components never reference theme ids. They reference role tokens only.
  */
 
+import type { Lapse } from "@/lib/billing/lapse";
 import { MAX_TABS } from "@/lib/notes/open-tabs";
 
 export type ThemeFamily = "superstow" | "nord" | "catppuccin";
@@ -40,13 +41,14 @@ export const THEMES: Record<ThemeId, ThemeMeta> = {
   },
 };
 
-export const THEME_IDS = Object.keys(THEMES) as readonly ThemeId[];
-
 /**
- * The family whose light/dark variants `system` resolves to. Stays at
- * "superstow" until a different family becomes the product's default.
+ * The theme `system` resolves to for each OS mode: the superstow family's
+ * light and dark variants, until a different family becomes the default.
  */
-const SYSTEM_FAMILY: ThemeFamily = "superstow";
+export const SYSTEM_THEMES: Readonly<Record<ThemeMode, ThemeId>> = {
+  light: "superstow-light",
+  dark: "superstow-dark",
+};
 
 export type ThemePreference = "system" | ThemeId;
 
@@ -68,25 +70,18 @@ export function resolveTheme(pref: ThemePreference): ThemeId {
   // `matchMedia` is guarded, not assumed. This runs at boot now that the
   // preference decides the theme, and an environment without it would take the
   // whole app down rather than degrade to a default.
-  const prefersLight = systemPrefersLight();
-  const targetMode: ThemeMode = prefersLight ? "light" : "dark";
-  // Find the SYSTEM_FAMILY variant matching prefers-color-scheme.
-  for (const meta of Object.values(THEMES)) {
-    if (meta.family === SYSTEM_FAMILY && meta.mode === targetMode) {
-      return meta.id;
-    }
-  }
-  // Fallback (cannot happen given the registry guarantees, but keeps TS happy).
-  return "superstow-dark";
+  return SYSTEM_THEMES[systemPrefersLight() ? "light" : "dark"];
 }
 
-const STORAGE_KEY = "mv-ui";
+/** The localStorage key the UI preferences live under. */
+export const UI_PREFS_KEY = "mv-ui";
+
+/** The font scale that leaves `data-font-scale` absent. */
+export const DEFAULT_FONT_SCALE = 100;
 
 export type UiPrefs = {
   theme?: ThemePreference;
   reduceMotion?: "system" | "always";
-  readingWidth?: number;
-  sectionMarkers?: "on" | "off";
   fontScale?: 90 | 100 | 110;
   /** Reading typeface for the document body. Default `"serif"`. */
   bodyTypeface?: "serif" | "sans";
@@ -120,7 +115,29 @@ export type UiPrefs = {
    * list in the top bar). Absent means on. Per-device, like the rest.
    */
   notices?: boolean;
+  /**
+   * The notices of paid time ending seen in this browser, newest last, so each
+   * is shown once. A mark holds only the day the time ends (UTC): the instant
+   * would single out the account. Kept through a lock, gone at sign-out.
+   */
+  lapseNoticesSeen?: string[];
+  /**
+   * The account this browser's push subscription was turned on for, so an
+   * unlock of that account can send it to the server again. One browser has
+   * one subscription, so at most one account. Gone at sign-out.
+   */
+  pushAccount?: string;
+  /**
+   * The device's two notification switches as last saved here, sent again
+   * with its subscription after an unlock: the server may have lost them
+   * (this device signed out from elsewhere, its session expired, or a new
+   * server key made a new subscription). Gone at sign-out.
+   */
+  pushSwitches?: PushSwitches;
 };
+
+/** Which agent work notifies this device. */
+export type PushSwitches = { readonly waiting: boolean; readonly landed: boolean };
 
 /** A bookmarked note (by id, so it survives renames) or folder (by path). */
 export type Bookmark =
@@ -152,7 +169,7 @@ type VaultPrefs = {
 function readPrefs(): UiPrefs {
   try {
     if (typeof localStorage === "undefined") return {};
-    const prefs = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}") as UiPrefs & VaultPrefs;
+    const prefs = JSON.parse(localStorage.getItem(UI_PREFS_KEY) || "{}") as UiPrefs & VaultPrefs;
     // Older builds kept these in plain text. They are removed on sight rather
     // than sealed: the key may not be here for a long time, and until then the
     // folder names would stay readable.
@@ -170,9 +187,32 @@ function readPrefs(): UiPrefs {
 function writePrefs(prefs: UiPrefs): void {
   try {
     if (typeof localStorage === "undefined") return;
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
+    localStorage.setItem(UI_PREFS_KEY, JSON.stringify(prefs));
   } catch {
     // Full or blocked. A preference not remembered is no reason to break a click.
+  }
+}
+
+/** Persist one preference, keeping the rest. */
+function setPref<K extends keyof UiPrefs>(key: K, value: UiPrefs[K]): void {
+  const prefs = readPrefs();
+  prefs[key] = value;
+  writePrefs(prefs);
+}
+
+/**
+ * Reflect a preference on the root element as a `data-*` attribute, for CSS
+ * to react to. `undefined` removes it. No-op during SSR.
+ */
+type RootDataKey = "theme" | "reduceMotion" | "sidebar" | "bodyTypeface" | "fontScale";
+
+function setRootData(key: RootDataKey, value: string | undefined): void {
+  if (typeof document === "undefined") return;
+  const data = document.documentElement.dataset;
+  if (value === undefined) {
+    delete data[key];
+  } else {
+    data[key] = value;
   }
 }
 
@@ -209,28 +249,23 @@ function readVaultPrefs(): VaultPrefs {
 function updateVaultPrefs(change: VaultPrefs): void {
   const sealed = prefsSealer?.seal(JSON.stringify({ ...readVaultPrefs(), ...change }));
   if (!sealed) return;
-  const prefs = readPrefs();
-  prefs.sealedVaultPrefs = sealed;
-  writePrefs(prefs);
+  setPref("sealedVaultPrefs", sealed);
 }
 
-/** Sign-out: remove what came from the vault. Device prefs stay. */
+/** Sign-out: remove what came from the vault or the account. Device prefs stay. */
 export function forgetVaultPrefs(): void {
   const prefs = readPrefs();
   delete prefs.sealedVaultPrefs;
   delete prefs.openTabs;
+  delete prefs.lapseNoticesSeen;
   writePrefs(prefs);
 }
 
 /** Set the theme preference, persist it, and apply it to the document. */
 export function applyTheme(pref: ThemePreference): ThemeId {
   const resolved = resolveTheme(pref);
-  if (typeof document !== "undefined") {
-    document.documentElement.dataset.theme = resolved;
-  }
-  const prefs = readPrefs();
-  prefs.theme = pref;
-  writePrefs(prefs);
+  setRootData("theme", resolved);
+  setPref("theme", pref);
   return resolved;
 }
 
@@ -255,9 +290,7 @@ export function getIdleLockMinutes(): number | null {
 
 /** Persist the idle period. `null` means never. */
 export function applyIdleLockMinutes(minutes: number | null): void {
-  const prefs = readPrefs();
-  prefs.idleLockMinutes = minutes;
-  writePrefs(prefs);
+  setPref("idleLockMinutes", minutes);
 }
 
 /** Whether notices are on; on unless turned off. */
@@ -267,22 +300,64 @@ export function getNoticesEnabled(): boolean {
 
 /** Persist whether notices are on. */
 export function applyNoticesEnabled(on: boolean): void {
+  setPref("notices", on);
+}
+
+/** How many seen marks are kept: a few renewals' worth. */
+const LAPSE_MARKS_MAX = 10;
+
+function readLapseMarks(): ReadonlyArray<string> {
+  const stored = readPrefs().lapseNoticesSeen;
+  return Array.isArray(stored) ? stored : [];
+}
+
+const lapseMark = (lapse: Lapse) =>
+  `${lapse.kind} ${new Date(lapse.endsAt).toISOString().slice(0, 10)}`;
+
+/** Whether the notice of this lapse was seen in this browser. */
+export function isLapseNoticeSeen(lapse: Lapse): boolean {
+  return readLapseMarks().includes(lapseMark(lapse));
+}
+
+/** Remember that the notice of this lapse was seen in this browser. */
+export function markLapseNoticeSeen(lapse: Lapse): void {
+  if (isLapseNoticeSeen(lapse)) return;
+  setPref("lapseNoticesSeen", [...readLapseMarks(), lapseMark(lapse)].slice(-LAPSE_MARKS_MAX));
+}
+
+/** The account notifications were turned on for in this browser, if any. */
+export function getPushAccount(): string | null {
+  const stored = readPrefs().pushAccount;
+  return typeof stored === "string" ? stored : null;
+}
+
+/** Remember the account notifications are on for here, or `null` for none. */
+export function applyPushAccount(accountId: string | null): void {
   const prefs = readPrefs();
-  prefs.notices = on;
+  if (accountId === null) delete prefs.pushAccount;
+  else prefs.pushAccount = accountId;
+  writePrefs(prefs);
+}
+
+/** The device's notification switches as last saved here, if any. */
+export function getPushSwitches(): PushSwitches | null {
+  const stored = readPrefs().pushSwitches;
+  return stored && typeof stored.waiting === "boolean" && typeof stored.landed === "boolean"
+    ? { waiting: stored.waiting, landed: stored.landed }
+    : null;
+}
+
+/** Remember the device's notification switches, or `null` to forget them. */
+export function applyPushSwitches(switches: PushSwitches | null): void {
+  const prefs = readPrefs();
+  if (switches === null) delete prefs.pushSwitches;
+  else prefs.pushSwitches = { waiting: switches.waiting, landed: switches.landed };
   writePrefs(prefs);
 }
 
 export function applyReduceMotion(r: "system" | "always"): void {
-  if (typeof document !== "undefined") {
-    if (r === "always") {
-      document.documentElement.dataset.reduceMotion = "always";
-    } else {
-      delete document.documentElement.dataset.reduceMotion;
-    }
-  }
-  const prefs = readPrefs();
-  prefs.reduceMotion = r;
-  writePrefs(prefs);
+  setRootData("reduceMotion", r === "always" ? "always" : undefined);
+  setPref("reduceMotion", r);
 }
 
 /**
@@ -292,23 +367,13 @@ export function applyReduceMotion(r: "system" | "always"): void {
  * expanded) to avoid a hydration flash.
  */
 export function applySidebarCollapsed(collapsed: boolean): void {
-  if (typeof document !== "undefined") {
-    if (collapsed) {
-      document.documentElement.dataset.sidebar = "collapsed";
-    } else {
-      delete document.documentElement.dataset.sidebar;
-    }
-  }
-  const prefs = readPrefs();
-  prefs.sidebarCollapsed = collapsed;
-  writePrefs(prefs);
+  setRootData("sidebar", collapsed ? "collapsed" : undefined);
+  setPref("sidebarCollapsed", collapsed);
 }
 
 /** Persist the info-drawer open state. */
 export function applyInfoPanelOpen(open: boolean): void {
-  const prefs = readPrefs();
-  prefs.infoPanelOpen = open;
-  writePrefs(prefs);
+  setPref("infoPanelOpen", open);
 }
 
 /** Read the explorer's persisted open-folder set. Empty while locked. */
@@ -346,9 +411,7 @@ const TAB_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** Persist the open-note tabs, in order. */
 export function applyOpenTabs(tabs: ReadonlyArray<string>): void {
-  const prefs = readPrefs();
-  prefs.openTabs = [...tabs];
-  writePrefs(prefs);
+  setPref("openTabs", [...tabs]);
 }
 
 /** Stable identity for a bookmark, for comparison and keying. */
@@ -362,29 +425,13 @@ export function bookmarkKey(b: Bookmark): string {
  * column only. Mirrors `applyFontScale`.
  */
 export function applyBodyTypeface(t: "serif" | "sans"): void {
-  if (typeof document !== "undefined") {
-    if (t === "sans") {
-      document.documentElement.dataset.bodyTypeface = "sans";
-    } else {
-      delete document.documentElement.dataset.bodyTypeface;
-    }
-  }
-  const prefs = readPrefs();
-  prefs.bodyTypeface = t;
-  writePrefs(prefs);
+  setRootData("bodyTypeface", t === "sans" ? "sans" : undefined);
+  setPref("bodyTypeface", t);
 }
 
 export function applyFontScale(s: 90 | 100 | 110): void {
-  if (typeof document !== "undefined") {
-    if (s === 100) {
-      delete document.documentElement.dataset.fontScale;
-    } else {
-      document.documentElement.dataset.fontScale = String(s);
-    }
-  }
-  const prefs = readPrefs();
-  prefs.fontScale = s;
-  writePrefs(prefs);
+  setRootData("fontScale", s === DEFAULT_FONT_SCALE ? undefined : String(s));
+  setPref("fontScale", s);
 }
 
 /**
@@ -400,7 +447,7 @@ export function watchSystemTheme(): () => void {
   const mql = window.matchMedia("(prefers-color-scheme: light)");
   const handler = () => {
     if (getThemePreference() === "system") {
-      document.documentElement.dataset.theme = resolveTheme("system");
+      setRootData("theme", resolveTheme("system"));
     }
   };
   mql.addEventListener("change", handler);

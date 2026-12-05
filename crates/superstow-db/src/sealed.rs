@@ -11,11 +11,12 @@
 //! and reports a conflict; the caller re-reads and tries again.
 
 use serde::{Deserialize, Serialize};
-use sqlx::{Executor, FromRow, Sqlite};
+use sqlx::{Executor, FromRow, Sqlite, SqliteConnection};
 
 use crate::error::DbError;
-use crate::folder_settings::Access;
 use crate::pool::DbPool;
+use crate::sql::{bind_in, placeholders, MAX_IN_LIST};
+use crate::types::Access;
 
 /// A note as the web app sees it: ids, times and sealed bytes, never a path.
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
@@ -57,11 +58,63 @@ pub async fn list_shared_notes(
         .await?)
 }
 
-const SEALED_COLUMNS: &str =
+const SEALED_COLUMNS: &str = concat!(
     "note_id, meta, meta_version, access, seal_key, created_at, updated_at, \
      deleted_at, origin_pairing_id, origin_model, origin_prompt_hint, origin_session_id, \
-     (SELECT s.snapshot_id FROM snapshots s WHERE s.note_id = notes.note_id \
-      ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1) AS head_snapshot_id, level_confirmed";
+     (SELECT s.snapshot_id FROM snapshots s WHERE s.note_id = notes.note_id ",
+    head_first!("s"),
+    ") AS head_snapshot_id, level_confirmed"
+);
+
+/// How many live notes are sealed under a shared key other than `version`: a
+/// rotation to `version` leaves none behind.
+pub async fn count_shared_not_under(
+    executor: impl Executor<'_, Database = Sqlite>,
+    account_id: &str,
+    version: i64,
+) -> Result<i64, DbError> {
+    let (left,): (i64,) = sqlx::query_as(
+        "SELECT count(*) FROM notes WHERE account_id = ? AND deleted_at IS NULL \
+         AND seal_key > 0 AND seal_key <> ?",
+    )
+    .bind(account_id)
+    .bind(version)
+    .fetch_one(executor)
+    .await?;
+    Ok(left)
+}
+
+/// Live notes among `ids` whose key does not fit their level: a private note
+/// must be under the content key (0), and a shared or trusted one under the
+/// account's current shared key. Holding this per batch is what lets the
+/// bridge routes trust the column.
+pub async fn keys_out_of_step(
+    conn: &mut SqliteConnection,
+    account_id: &str,
+    ids: &[&str],
+) -> Result<Vec<String>, DbError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let version = crate::bridges::shared_key_version(&mut *conn, account_id).await?;
+    let mut out = Vec::new();
+    for chunk in ids.chunks(MAX_IN_LIST) {
+        let sql = format!(
+            "SELECT note_id FROM notes WHERE account_id = ? AND deleted_at IS NULL \
+             AND note_id IN ({}) \
+             AND ((access = 'private' AND seal_key <> 0) \
+               OR (access <> 'private' AND seal_key <> ?))",
+            placeholders(chunk.len())
+        );
+        let q = sqlx::query_as::<_, (String,)>(&sql).bind(account_id);
+        let rows = bind_in(q, chunk)
+            .bind(version)
+            .fetch_all(&mut *conn)
+            .await?;
+        out.extend(rows.into_iter().map(|(id,)| id));
+    }
+    Ok(out)
+}
 
 pub async fn list_notes(
     pool: &DbPool,
@@ -144,9 +197,6 @@ pub struct NoteChange<'a> {
 /// Returns the new version, or `None` when the note does not exist under this
 /// account or its version has moved on (the caller cannot tell those apart
 /// from here and does not need to: both mean "re-read").
-///
-/// Writing `meta` clears the plaintext columns, so a note that has been
-/// sealed once never carries a readable path again.
 pub async fn update_note(
     executor: impl Executor<'_, Database = Sqlite>,
     account_id: &str,
@@ -202,9 +252,6 @@ async fn write_note(
     let row: Option<(i64,)> = sqlx::query_as(
         "UPDATE notes SET \
            meta = COALESCE(?1, meta), \
-           path = CASE WHEN ?1 IS NULL THEN path ELSE NULL END, \
-           frontmatter = CASE WHEN ?1 IS NULL THEN frontmatter ELSE '{}' END, \
-           structure = CASE WHEN ?1 IS NULL THEN structure ELSE NULL END, \
            access = COALESCE(?2, access), \
            deleted_at = CASE ?3 WHEN 1 THEN COALESCE(deleted_at, ?4) WHEN 0 THEN NULL \
                         ELSE deleted_at END, \
@@ -377,31 +424,10 @@ mod tests {
 
     async fn setup() -> DbPool {
         let pool = pool_with_account("acct").await;
-        let mut note = note_sample("n1", "acct");
-        note.path = Some("work/plan".into());
-        note.structure = Some("{}".into());
-        notes::insert(&pool, &note).await.unwrap();
-        pool
-    }
-
-    #[tokio::test]
-    async fn writing_meta_clears_the_plaintext_and_bumps_the_version() {
-        let pool = setup().await;
-        let change = NoteChange {
-            meta: Some("sealed"),
-            ..Default::default()
-        };
-        let v = update_note(&pool, "acct", "n1", 0, &change, "t1")
+        notes::insert(&pool, &note_sample("n1", "acct"))
             .await
             .unwrap();
-        assert_eq!(v, Some(1));
-
-        let legacy: (Option<String>, String, Option<String>) =
-            sqlx::query_as("SELECT path, frontmatter, structure FROM notes WHERE note_id = 'n1'")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(legacy, (None, "{}".to_string(), None));
+        pool
     }
 
     #[tokio::test]

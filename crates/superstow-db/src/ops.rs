@@ -1,6 +1,7 @@
-//! Op-log storage. Reads gate on `account_id` via a join with notes;
-//! `account_id` on the ops table is informational duplication for that
-//! join's cheap WHERE-clause path.
+//! Op-log storage. Every query here scopes to the owning account through
+//! `notes.account_id` (a join for reads, a subquery for the delete).
+//! `ops.account_id` is written on insert and read back with each row, but no
+//! statement filters on it and it has no index.
 
 use serde::{Deserialize, Serialize};
 use sqlx::{Acquire, Executor, FromRow};
@@ -357,7 +358,10 @@ mod tests {
         .await
         .unwrap();
 
-        notes::purge(&pool, "note_p", "ACRN-OWN").await.unwrap();
+        // The live purge path; a fresh note's metadata version is 0.
+        assert!(crate::sealed::purge_note(&pool, "ACRN-OWN", "note_p", 0)
+            .await
+            .unwrap());
         assert!(list_since(&pool, "note_p", "ACRN-OWN", "")
             .await
             .unwrap()

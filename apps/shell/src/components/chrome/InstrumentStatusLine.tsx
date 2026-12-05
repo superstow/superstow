@@ -1,5 +1,8 @@
 import { Show } from "solid-js";
+import { iconButton } from "@/components/primitives/icon-button";
 import type { StorageReadout } from "@/lib/billing/storage-readout";
+
+const FOOTER_BUTTON = iconButton({ size: "sm", tone: "quiet" });
 
 type Props = {
   /** Storage against the plan; absent where there is no hosted plan. */
@@ -31,9 +34,6 @@ type Props = {
  * handler it is absent rather than disabled.
  */
 export function InstrumentStatusLine(props: Props) {
-  const iconButton =
-    "inline-flex items-center justify-center w-7 h-7 shrink-0 rounded-md bg-transparent border-none cursor-pointer transition-colors duration-fast ease-superstow hover:bg-ink-06 hover:text-fg focus-ring";
-
   return (
     <div class="mt-auto flex items-center gap-0.5 border-t border-hairline-3 pl-4 pr-2 pt-2 pb-2.5">
       <Show when={props.storage} fallback={<span class="flex-1" />}>
@@ -80,11 +80,7 @@ export function InstrumentStatusLine(props: Props) {
       <Show when={props.onTrash}>
         <button
           type="button"
-          class={iconButton}
-          classList={{
-            "text-accent-ink bg-accent-soft": props.trashActive,
-            "text-fg-tertiary": !props.trashActive,
-          }}
+          class={iconButton({ size: "sm", tone: "quiet", active: props.trashActive })}
           aria-pressed={props.trashActive}
           aria-label="Trash"
           title="Trash"
@@ -96,7 +92,7 @@ export function InstrumentStatusLine(props: Props) {
       </Show>
       <button
         type="button"
-        class={`${iconButton} text-fg-tertiary`}
+        class={FOOTER_BUTTON}
         aria-label="Settings"
         title="Settings"
         onClick={props.onSettings}
@@ -106,7 +102,7 @@ export function InstrumentStatusLine(props: Props) {
       <Show when={props.onLockVault}>
         <button
           type="button"
-          class={`${iconButton} text-fg-tertiary`}
+          class={FOOTER_BUTTON}
           aria-label="Lock vault"
           title="Lock vault: forget the key and return to the unlock screen"
           onClick={props.onLockVault}

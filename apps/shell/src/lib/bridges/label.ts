@@ -28,3 +28,13 @@ export function bridgeLabelProblem(typed: string): string | null {
   }
   return "Keep the name to one line of plain text.";
 }
+
+/** What a bridge is called when its name is not known: the list of bridges
+ *  has not loaded, would not load, or does not hold it. The one phrase every
+ *  surface uses. */
+export const UNKNOWN_BRIDGE = "a bridge";
+
+/** `UNKNOWN_BRIDGE` where it opens a sentence or a line. Only the stand-in is
+ *  ever re-cased: a name the person gave stays as they typed it, whatever it
+ *  reads like. */
+export const UNKNOWN_BRIDGE_OPENING = "A bridge";

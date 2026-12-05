@@ -10,6 +10,10 @@
  * Keeping "locked" as its own type lets a caller map it to an "unlock your
  * vault" prompt without mistaking it for a not-found or a decrypt failure.
  */
+
+import { ApiErrorResponse } from "@/lib/api/errors";
+import type { PlanError } from "@/lib/folders/plan";
+
 export class TransportLockedError extends Error {
   constructor(message = "vault is locked") {
     super(message);
@@ -17,16 +21,35 @@ export class TransportLockedError extends Error {
   }
 }
 
+/** A bridge's name in a sentence: `opening` where it starts one, `inline`
+ *  anywhere else. They differ only for a bridge whose name is not known. */
+export type BridgeNaming = { readonly inline: string; readonly opening: string };
+
 /** What a person is told about a bridge kept on an old key (spec 166). */
-export const keptBehindMessage = (bridge: string, what: "proposal" | "note" = "proposal") =>
-  `${bridge} is behind: this ${what} is sealed under an older shared key than the one this device knows is current, so a bridge you disconnected could read it. The server may be hiding a key change from ${bridge}. ${
+export const keptBehindMessage = (
+  bridge: string | BridgeNaming,
+  what: "proposal" | "note" = "proposal",
+) => {
+  const { inline, opening } =
+    typeof bridge === "string" ? { inline: bridge, opening: bridge } : bridge;
+  return `${opening} is behind: this ${what} is sealed under an older shared key than the one this device knows is current, so a bridge you disconnected could read it. The server may be hiding a key change from ${inline}. ${
     what === "note"
       ? "Disconnect that bridge, and connect it again only if you still use it."
       : "Disconnect it, then approve it again."
   }`;
+};
 
 /**
  * Why an envelope would not open. The review and read surfaces render these
  * (`ProposalBodyResult.decryptError`, the unreadable-note state).
  */
 export { EnvelopeError, type EnvelopeErrorCode } from "@/lib/crypto/envelope";
+
+/** A planner's refusal as the error envelope the interface already shows, so a
+ *  "folder already exists" reads the same as it did when the server decided it.
+ *  Its words are for the person. */
+export function planErrorResponse(err: PlanError): ApiErrorResponse {
+  const status = err.code === "conflict" ? 409 : err.code === "not_found" ? 404 : 400;
+  const code = err.code === "invalid" ? "invalid_input" : err.code;
+  return new ApiErrorResponse(status, { code, message: err.message }, true);
+}

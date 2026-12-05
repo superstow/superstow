@@ -7,26 +7,17 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
-import { createApiClient } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import type { Access, KdfParams } from "@/lib/api/types";
-import { clientIdStore } from "@/lib/client-id";
-import { fingerprintOf } from "@/lib/crypto";
+import type { Access } from "@/lib/api/types";
 import { registerOpenEditor } from "@/lib/notes/open-editors";
-import { createTestSessionStore } from "@/lib/session/store";
-import { createHttpTransport } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
-import { APPROVAL_SECRET, type FakeServer, installFakeServer, reboundDoc } from "./fake-server";
-
-const KDF: KdfParams = {
-  algorithm: "argon2id",
-  v: 19,
-  t: 2,
-  m: 19456,
-  p: 1,
-  salt: "AAECAwQFBgcICQoLDA0ODw==",
-};
-const PASSPHRASE = "correct horse battery staple";
+import { type FakeServer, installFakeServer, reboundDoc } from "./fake-server";
+import {
+  approveBridge,
+  TEST_KDF as KDF,
+  TEST_SECRET as SECRET,
+  unlockedHttpTransport as unlocked,
+} from "./harness";
 
 /** Request bodies the Rust suite deserialises with unknown fields refused. */
 const wire: {
@@ -35,20 +26,6 @@ const wire: {
 } = JSON.parse(readFileSync(resolve(process.cwd(), "../../fixtures/wire/sealed.json"), "utf8"));
 /** Every field a note change may carry, from the fixture's fullest examples. */
 const NOTE_CHANGE_KEYS = [...new Set(wire.batch_request.notes.flatMap((n) => Object.keys(n)))];
-const ACCOUNT = "ACRN-TEST-0001";
-
-function makeTransport(): Transport {
-  const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
-  return createHttpTransport({ api, draftBackend: {} as never });
-}
-
-async function unlocked(): Promise<Transport> {
-  const t = makeTransport();
-  await t.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
-  return t;
-}
-
-const SECRET = { passphrase: PASSPHRASE, accountId: ACCOUNT };
 
 const batches = (server: FakeServer) =>
   server.calls.filter((c) => c.method === "POST" && c.path === "/notes/batch");
@@ -169,14 +146,14 @@ describe("sealed metadata", () => {
   it("rewrites the links a rename breaks in notes' text, never in code", async () => {
     const plan = await transport.notes.createNote({ body: "a", path: "Launch plan" });
     const body =
-      "See [\u005bLaunch plan#Goals|the plan]] and `[\u005bLaunch plan]]`.\n\n- [\u005bOther]]\n";
+      "See [\u005bLaunch plan#Goals|the plan]] and `[\u005bLaunch plan]]`.\n\n- [\u005bOther]]\n\n![\u005bLaunch plan|300]]\n";
     const pricing = await transport.notes.createNote({ body, path: "Pricing" });
     const untouched = await transport.notes.createNote({ body: "no links", path: "Other" });
 
     await transport.notes.updateMetadata(plan.note_id, { path: "Go-live" });
 
     expect((await transport.notes.readBody(pricing.note_id, { fresh: true })).body).toBe(
-      "See [\u005bGo-live#Goals|the plan]] and `[\u005bLaunch plan]]`.\n\n- [\u005bOther]]\n",
+      "See [\u005bGo-live#Goals|the plan]] and `[\u005bLaunch plan]]`.\n\n- [\u005bOther]]\n\n![\u005bGo-live|300]]\n",
     );
     expect((await transport.notes.readBody(untouched.note_id, { fresh: true })).body).toBe(
       "no links",
@@ -762,21 +739,6 @@ describe("sealed metadata", () => {
     expect(server.calls.some((c) => c.path.includes("search"))).toBe(false);
     expect(JSON.stringify(server.calls)).not.toContain("zebra");
   });
-
-  it("never shares a note on the server's word that it was shared before sealing", async () => {
-    // A private note whose sealed details the server withholds, with legacy
-    // data and a legacy rule calling its folder shared.
-    transport.lock();
-    server.seedLegacyNote("note_x_a0001", { path: "x/a", frontmatter: {} });
-    server.seedLegacyDocs(
-      [{ folder_path: "x", deleted_at: null }],
-      [{ folder_path: "x", access: "shared", kind: "folder" }],
-    );
-
-    transport = await unlocked();
-    expect(server.notes.get("note_x_a0001")?.access).toBe("private");
-    expect(server.notes.get("note_x_a0001")?.seal_key).toBe(0);
-  });
 });
 
 describe("notes a bridge filed", () => {
@@ -893,24 +855,8 @@ describe("notes a bridge filed", () => {
     await transport.folders.settings.set("work", "shared");
     const bad = await unopenableBridgeNote();
     await transport.notes.list();
-    for (const [id, fill] of [
-      ["breq_1", 0x31],
-      ["breq_2", 0x32],
-    ] as const) {
-      const pk = new Uint8Array(32).fill(fill);
-      const b64 = btoa(String.fromCharCode(...pk))
-        .replace(/\+/g, "-")
-        .replace(/\//g, "_")
-        .replace(/=+$/, "");
-      server.addBridgeRequest({
-        request_id: id,
-        public_key: b64,
-        fingerprint: fingerprintOf(pk),
-        label: id,
-      });
-      const r = await transport.bridges.find(fingerprintOf(pk));
-      await transport.bridges.approve(r as NonNullable<typeof r>, APPROVAL_SECRET);
-    }
+    await approveBridge(server, transport, 0x31, "breq_1");
+    await approveBridge(server, transport, 0x32, "breq_2");
 
     await expect(transport.bridges.revoke(server.bridges[1]?.bridge_id ?? "")).rejects.toThrow(
       /"journal\/x" could not be opened to move it to the new key/,

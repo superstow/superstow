@@ -3,11 +3,11 @@
  * asked for less motion, and the step buttons move the stage's demo.
  */
 
-import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
 import { fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HeroDrum } from "@/components/site/landing/HeroDrum";
 import { LandingStory } from "@/components/site/landing/LandingStory";
+import { renderRouted } from "../../../support/router";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -68,14 +68,28 @@ describe("HeroDrum", () => {
 });
 
 describe("LandingStory", () => {
+  it("the hero's promise holds for trusted folders, where agents write without asking", () => {
+    renderRouted(LandingStory, "/");
+    const hero = screen.getByRole("region", { name: /A vault for you/ });
+    expect(
+      within(hero).getByText(
+        "One memory for all your AI tools. Your agents read only what you share, and ask before they write, unless you trust them to.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("the hero says in one line why it was built", () => {
+    renderRouted(LandingStory, "/");
+    const hero = screen.getByRole("region", { name: /A vault for you/ });
+    expect(
+      within(hero).getByText(
+        "Built by a developer who wanted one memory for every AI tool, and a say in what each one sees.",
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("the step buttons move the stage's demo to that step", async () => {
-    const history = createMemoryHistory();
-    history.set({ value: "/" });
-    render(() => (
-      <MemoryRouter history={history}>
-        <Route path="*" component={LandingStory} />
-      </MemoryRouter>
-    ));
+    renderRouted(LandingStory, "/");
     const steps = screen.getByRole("group", { name: "Show a step in the demo" });
     const proposed = within(steps).getByRole("button", { name: /Proposed/ });
     expect(proposed).toHaveAttribute("aria-pressed", "false");

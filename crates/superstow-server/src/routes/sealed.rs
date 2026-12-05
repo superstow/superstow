@@ -44,7 +44,7 @@ pub async fn batch(
     headers: HeaderMap,
     Json(input): Json<BatchInput>,
 ) -> ApiResult<Json<BatchResponse>> {
-    super::account::require_key_wrap(&state, &ctx.account_id).await?;
+    state.engine.require_key_wrap(&ctx.account_id).await?;
     let result = state
         .engine
         .apply_batch(&ctx.account_id, input, client_origin(&headers))

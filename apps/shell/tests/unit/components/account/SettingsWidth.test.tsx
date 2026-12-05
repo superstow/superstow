@@ -5,12 +5,12 @@
  * carries a max-width class.
  */
 
-import { MemoryRouter, Route } from "@solidjs/router";
-import { render, screen, waitFor } from "@solidjs/testing-library";
+import { screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SettingsPanel } from "@/components/account/SettingsPanel";
 import { sessionStore } from "@/lib/session";
 import { seed } from "../../../support/fake-transport";
+import { renderRouted } from "../../../support/router";
 import { unlockForTest } from "../../../support/unlock";
 
 beforeEach(async () => {
@@ -31,11 +31,7 @@ function cappedIn(card: Element): string[] {
 
 describe("Settings card width", () => {
   it("caps nothing inside any card", async () => {
-    render(() => (
-      <MemoryRouter>
-        <Route path="*" component={() => <SettingsPanel />} />
-      </MemoryRouter>
-    ));
+    renderRouted(() => <SettingsPanel />);
     // The account cards load last; wait for the last of them.
     await waitFor(
       () => expect(screen.getByRole("heading", { name: "Delete account" })).toBeInTheDocument(),

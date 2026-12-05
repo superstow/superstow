@@ -14,17 +14,28 @@ import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { createNoteLinks } from "@/components/notes/note-links";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
+import { errorText, isConflict } from "@/lib/api/errors";
 import type { Frontmatter } from "@/lib/api/types";
 import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
-import { diffInline } from "@/lib/diff/inline";
+import {
+  type BridgeDirectory,
+  loadBridgeDirectory,
+  useBridgeDirectory,
+} from "@/lib/bridges/directory";
+import { diffLines } from "@/lib/diff/lines";
 import { relativeTime } from "@/lib/format/datetime";
 import { displayCombo } from "@/lib/keyboard/registry";
 import { createNotesStore, refetchNotes } from "@/lib/notes/store";
+import {
+  bridgeName,
+  type DecryptedProposal,
+  projectProposals,
+} from "@/lib/proposals/proposal-data";
+import { pendingProposals } from "@/lib/proposals/store";
 import { ApiErrorResponse, transport } from "@/lib/transport";
 import { FrontmatterChanges } from "./FrontmatterChanges";
 import { KeptBehindNotice } from "./KeptBehindNotice";
 import { carryToQueue, leftNoteMessage } from "./left-note";
-import { bridgeName, type DecryptedProposal, projectProposals } from "./proposal-data";
 import { ReviewEditor } from "./ReviewEditor";
 import { ReviewFrontmatterRail } from "./ReviewFrontmatterRail";
 import { SuggestionView } from "./SuggestionView";
@@ -47,6 +58,9 @@ type Loaded = {
   /** Seed frontmatter: the working copy's if a draft exists, else the
    *  proposal's proposed frontmatter, else empty. */
   readonly initialFrontmatter: Frontmatter;
+  /** Seed destination: the working copy's if it saved one, else the
+   *  proposal's, else blank. */
+  readonly initialPath: string;
   /** The working copy could not be read, so the review starts from the
    *  proposal and must not write over a draft it has not seen. */
   readonly draftUnread: boolean;
@@ -68,23 +82,30 @@ type LoadFail =
   | { readonly kind: "unauthorized" };
 type LoadState = Loaded | LoadFail;
 
-async function loadForReview(proposalId: string): Promise<LoadState> {
+/**
+ * The proposal under review, its place in the queue, and what it is shown
+ * against. The queue is the shared pending list, read on mount; only this
+ * proposal is opened.
+ */
+async function loadForReview(proposalId: string, bridges: BridgeDirectory): Promise<LoadState> {
   if (!transport.isUnlocked()) return { kind: "unauthorized" };
-  let items: ReadonlyArray<DecryptedProposal>;
-  try {
-    const [proposals, pairings] = await Promise.all([
-      transport.proposals.list("pending"),
-      transport.pairings.list(),
-    ]);
-    items = await projectProposals(proposals, pairings);
-  } catch (err) {
-    if (err instanceof ApiErrorResponse && err.code === "not_authenticated") {
+  // Fresh: a read sent before the editor opened may still hold one settled
+  // just now.
+  // Without the bridges it does not load: a bridge missing from a list that
+  // never arrived is not one that was disconnected.
+  const [read, named] = await Promise.all([pendingProposals.refresh(), loadBridgeDirectory()]);
+  const listed = pendingProposals.value();
+  if (!read || !named || listed === undefined) {
+    const failed = !read ? pendingProposals.error() : bridges.error();
+    if (failed instanceof ApiErrorResponse && failed.code === "not_authenticated") {
       return { kind: "unauthorized" };
     }
     return { kind: "network" };
   }
-  const index = items.findIndex((p) => p.proposal.proposal_id === proposalId);
-  const item = index === -1 ? undefined : items[index];
+  const index = listed.findIndex((p) => p.proposal_id === proposalId);
+  const proposal = index === -1 ? undefined : listed[index];
+  if (!proposal) return { kind: "not_found" };
+  const [item] = await projectProposals([proposal], bridges.bridges());
   if (!item) return { kind: "not_found" };
   if (item.body === null) return { kind: "unreadable" };
   // A working copy, if present, takes precedence over the proposal's body —
@@ -94,9 +115,9 @@ async function loadForReview(proposalId: string): Promise<LoadState> {
   const initialFrontmatter = (wc?.frontmatter ?? item.proposal.frontmatter ?? {}) as Frontmatter;
   const position = {
     index,
-    total: items.length,
-    prevId: items[index - 1]?.proposal.proposal_id ?? null,
-    nextId: items[index + 1]?.proposal.proposal_id ?? null,
+    total: listed.length,
+    prevId: listed[index - 1]?.proposal_id ?? null,
+    nextId: listed[index + 1]?.proposal_id ?? null,
   };
 
   return {
@@ -105,6 +126,7 @@ async function loadForReview(proposalId: string): Promise<LoadState> {
     wcKey,
     initialBody: wc?.body ?? item.body,
     initialFrontmatter,
+    initialPath: wc?.path ?? item.proposal.path ?? "",
     draftUnread,
     targetBody: await loadSnapshot(item.proposal.target_note_id).then((s) => s?.body ?? null),
     targetFrontmatter: item.proposal.frontmatter_changes?.length
@@ -159,7 +181,14 @@ export function ReviewEditorPanel(props: Props) {
     if (!transport.isUnlocked()) props.onUnauthorized?.();
   });
 
-  const [state] = createResource(() => props.proposalId, loadForReview);
+  // Held for as long as the editor is open, so the list and the names it was
+  // loaded from are this session's. Read by the load below, not on mount.
+  pendingProposals.use({ read: "none" });
+  const bridges = useBridgeDirectory({ read: "none" });
+  const [state] = createResource(
+    () => props.proposalId,
+    (id) => loadForReview(id, bridges),
+  );
 
   return (
     <Switch>
@@ -235,10 +264,14 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   // Frontmatter under review — seeded from the working copy / proposal, persisted
   // alongside the body, and materialised on accept. Changed in the frontmatter rail.
   const [frontmatter, setFrontmatter] = createSignal<Frontmatter>(props.loaded.initialFrontmatter);
-  // Where the note would land. Seeded from the proposal and editable: a
-  // correct note in the wrong folder is still wrong, and the only moves were
-  // accept-where-it-landed or reject and ask the agent again.
-  const [notePath, setNotePath] = createSignal<string>(props.loaded.item.proposal.path ?? "");
+  // Where the note would land. Seeded from the working copy / proposal and
+  // editable: a correct note in the wrong folder is still wrong, and the only
+  // moves were accept-where-it-landed or reject and ask the agent again.
+  const [notePath, setNotePath] = createSignal<string>(props.loaded.initialPath);
+  // Where the agent said to file it. A blank Destination means this path, as a
+  // reload shows, so links, the placeholder and the accept all fall back to it.
+  const agentPath = props.loaded.item.proposal.path?.trim() || null;
+  const destination = () => notePath().trim() || agentPath;
   // Only a new-note proposal has frontmatter of its own to edit (an edit's
   // frontmatter lives on the target note). Registering with the shell shows the
   // frontmatter toggle and enables the Mod+Shift+\ shortcut, exactly like the
@@ -251,7 +284,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   const notesStore = createNotesStore();
   const links = createNoteLinks({
     noteId: () => props.loaded.item.proposal.target_note_id,
-    path: () => notePath().trim() || null,
+    path: destination,
     notes: notesStore.liveNotes,
     create: false,
   });
@@ -260,19 +293,29 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   });
   onCleanup(() => ui?.setHasFrontmatter(false));
 
-  // Suggestion-mark diff is only available for edit proposals (a new note has
-  // nothing to diff against). Every proposal opens in the editor, so it can be
-  // changed straight away; Changes is one click away for an edit.
-  const canDiff = props.loaded.targetBody !== null;
-  const [view, setView] = createSignal<"changes" | "result">("result");
+  // The diff is only there for an edit proposal (a new note has nothing to
+  // diff against), which opens in Changes: what the agent changed is the first
+  // thing to judge. The editor is one click away, in Result, and where every
+  // other proposal opens.
+  const { targetBody } = props.loaded;
+  const [view, setView] = createSignal<"changes" | "result">(
+    targetBody === null ? "result" : "changes",
+  );
   // Only diff while the Changes view is actually showing. The memo depends on
   // body() (every keystroke); gating on view() keeps typing in Result free and
   // recomputes the moment the user flips to Changes (with the latest body).
-  const segments = createMemo(() =>
-    view() === "changes" && props.loaded.targetBody !== null
-      ? diffInline(props.loaded.targetBody, body())
-      : [],
+  const diff = createMemo(() =>
+    view() === "changes" && targetBody !== null ? diffLines(targetBody, body()) : null,
   );
+  // The editor is made when Result first shows, then kept (see below).
+  const editorMade = createMemo<boolean>((made) => made || view() === "result", false);
+
+  // Where the target note is now; the proposal's own path until the notes are
+  // listed.
+  const targetPath = createMemo(() => {
+    const { target_note_id: id, path } = props.loaded.item.proposal;
+    return notesStore.liveNotes().find((n) => n.note_id === id)?.path ?? path ?? null;
+  });
 
   // Debounced, serialised persistence of the review draft. Per the gateway's
   // ordering contract each write awaits the previous one so an older debounce
@@ -291,8 +334,17 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   let draftUnread = props.loaded.draftUnread;
   const [draftKept, setDraftKept] = createSignal(false);
 
-  // Persist reads the live body + frontmatter signals so any edit path (body
-  // typing, frontmatter edits) shares one debounced writer.
+  // The destination a draft keeps: only a new note has one, and a blank field
+  // saves as null so a reload falls back to the proposal's path. The raw text
+  // is kept (not trimmed) so the reloaded field shows exactly what was typed.
+  function draftPath(): string | null {
+    if (!isNewNote) return null;
+    const raw = notePath();
+    return raw.trim() === "" ? null : raw;
+  }
+
+  // Persist reads the live body, frontmatter and path signals so any edit
+  // (body typing, frontmatter or destination edits) shares one debounced writer.
   function persist(): void {
     if (resolving) return;
     saveChain = saveChain
@@ -308,7 +360,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
           proposalId: wcKey,
           body: body(),
           frontmatter: frontmatter(),
-          path: null,
+          path: draftPath(),
           updatedAt: Date.now(),
         });
       })
@@ -384,6 +436,16 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
     }
   }
 
+  // The destination an accept sends: only when the reviewer actually moved the
+  // note, so an untouched accept still files it exactly where the proposal
+  // said. A blank field means the agent's path, so it is never sent as an
+  // empty retarget.
+  function retarget(): { path?: string } {
+    const typed = notePath().trim();
+    if (typed === "" || typed === agentPath) return {};
+    return { path: typed };
+  }
+
   function onAccept(): void {
     if (!transport.isUnlocked()) {
       props.onUnauthorized?.();
@@ -404,11 +466,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
             ? {
                 body: body(),
                 frontmatter: frontmatter(),
-                // Sent only when the reviewer actually retargeted, so an
-                // untouched accept still files it exactly where the proposal said.
-                ...(notePath().trim() !== (props.loaded.item.proposal.path ?? "")
-                  ? { path: notePath().trim() }
-                  : {}),
+                ...retarget(),
               }
             : { body: body() },
         );
@@ -422,10 +480,10 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
     };
     void resolveWith(action).catch((err) => {
       setError(
-        err instanceof ApiErrorResponse && err.code === "conflict"
+        isConflict(err)
           ? "This note changed since the proposal was made. Go back to the queue to resolve the conflict."
           : err instanceof ApiErrorResponse
-            ? err.message
+            ? errorText(err, "Couldn't accept the proposal.")
             : "Couldn't accept the proposal.",
       );
     });
@@ -437,7 +495,11 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
       if (left) carryToQueue(leftNoteMessage(left));
     };
     void resolveWith(action).catch((err) => {
-      setError(err instanceof ApiErrorResponse ? err.message : "Couldn't discard the proposal.");
+      setError(
+        err instanceof ApiErrorResponse
+          ? errorText(err, "Couldn't discard the proposal.")
+          : "Couldn't discard the proposal.",
+      );
     });
   }
 
@@ -489,7 +551,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
           </span>
         </span>
         <span class="flex-1" />
-        <Show when={canDiff}>
+        <Show when={targetBody !== null}>
           <div class="inline-flex border border-hairline-2 rounded-md p-0.5">
             <button
               type="button"
@@ -594,6 +656,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
           <ReviewFrontmatterRail
             frontmatter={frontmatter()}
             path={notePath() === "" ? null : notePath()}
+            placeholder={agentPath ?? undefined}
             onChange={onFrontmatterChange}
             links={links.suggest}
             onPathChange={(next) => {
@@ -608,16 +671,18 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
           switching to Changes and back never loses in-progress edits or editor
           state. The Changes view is a read-only render derived from `body()`. */}
       <div class="flex-1 min-h-0 relative">
-        <div class="h-full" classList={{ hidden: view() === "changes" }}>
-          <ReviewEditor
-            initialBody={props.loaded.initialBody}
-            onChange={onBodyChange}
-            meta={meta()}
-            links={links}
-          />
-        </div>
-        <Show when={view() === "changes"}>
-          <SuggestionView segments={segments()} meta={meta()} />
+        <Show when={editorMade()}>
+          <div class="h-full" classList={{ hidden: view() === "changes" }}>
+            <ReviewEditor
+              initialBody={props.loaded.initialBody}
+              onChange={onBodyChange}
+              meta={meta()}
+              links={links}
+            />
+          </div>
+        </Show>
+        <Show when={diff()}>
+          {(d) => <SuggestionView diff={d()} path={targetPath()} meta={meta()} />}
         </Show>
       </div>
     </div>

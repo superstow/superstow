@@ -19,7 +19,29 @@ sha2 = "0.10"
 hkdf = "0.12"
 hex = "0.4"
 zeroize = "1.8"
-x25519-dalek = { version = "2", features = ["static_secrets"] }
+x25519-dalek = { version = "3", features = ["static_secrets"] }
+
+# Web Push (the `webpush` module): the server's VAPID key (ES256, RFC 8292),
+# the checks on a browser's subscription, and the payload encryption
+# (aes128gcm, RFC 8291). Server-side only, so behind a feature that is off by
+# default: the wasm package depends on this crate with default features, so
+# the browser build does not take these.
+p256 = { version = "0.14", default-features = false, features = [
+  "ecdsa",
+  "ecdh",
+  "std",
+], optional = true }
+aes-gcm = { version = "0.10", default-features = false, features = [
+  "aes",
+  "alloc",
+], optional = true }
+getrandom = { version = "0.2", optional = true }
+serde_json = { version = "1", optional = true }
+url = { version = "2.5", optional = true }
+
+[features]
+default = []
+webpush = ["dep:p256", "dep:aes-gcm", "dep:getrandom", "dep:serde_json", "dep:url"]
 
 # On wasm, the RNG (nonce generation) is backed by the browser's
 # crypto.getRandomValues via getrandom's `js` feature.

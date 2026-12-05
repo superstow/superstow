@@ -147,26 +147,12 @@ export type FrontmatterChange = {
 };
 
 /**
- * Stable structural identity for the op-log. Captures section + paragraph
- * IDs so renames/reorders don't lose track of what's what. Heading text
- * lives on the wire (routing-visible, same posture as path/frontmatter);
- * paragraph bodies are hashed-only here — the ciphertext on the snapshot
- * is the source of truth for their contents.
+ * An outline of a note's sections that earlier versions of the app sealed into
+ * its metadata on every save. Nothing reads it, and every seal of a note's
+ * metadata now writes `null`, so an old outline goes when the note's metadata
+ * is next sealed (a rename, a move, a frontmatter edit, a re-seal).
  */
-export type NoteParagraphStructure = {
-  readonly id: string;
-  readonly content_hash: string;
-};
-
-export type NoteSectionStructure = {
-  readonly id: string;
-  readonly heading: string;
-  readonly paragraphs: ReadonlyArray<NoteParagraphStructure>;
-};
-
-export type NoteStructure = {
-  readonly sections: ReadonlyArray<NoteSectionStructure>;
-};
+export type NoteStructure = Readonly<Record<string, unknown>>;
 
 /**
  * Agent provenance — the pairing that authored a note's origin or an op, plus
@@ -186,7 +172,7 @@ export type NoteMetadata = {
   readonly note_id: string;
   readonly path: string | null;
   readonly frontmatter: Frontmatter;
-  /** Stable section + paragraph identity for the op-log (Slice E). */
+  /** Unread: see `NoteStructure`. */
   readonly structure: NoteStructure | null;
   readonly created_at: string;
   readonly updated_at: string;
@@ -248,6 +234,33 @@ export type NoteSnapshot = {
   readonly associated_data: string; // base64; binds note_id + snapshot_id
   readonly op_count: number;
   readonly created_at: string;
+};
+
+/** One version of a note in its history. Re-seals of one text are one version. */
+export type NoteVersionRecord = {
+  /** The snapshot it opens from. */
+  readonly snapshot_id: string;
+  /** Which text it is: every re-seal of it shares this id. */
+  readonly body_id: string;
+  /** When the text was stored. */
+  readonly created_at: string;
+  /** The text the note holds now. */
+  readonly current: boolean;
+  /** The agent whose accepted edit wrote it, when one did. */
+  readonly author?: AgentProvenance;
+};
+
+/** One page of a note's history, newest first. */
+export type NoteVersionsPage = {
+  readonly versions: ReadonlyArray<NoteVersionRecord>;
+  /** Pass as `before` for the next page; absent on the last. */
+  readonly next?: string;
+  /** Saves less than this many seconds apart are one editing session. */
+  readonly session_gap_seconds: number;
+  /** Whose rule keeps these versions; absent where nothing is removed. */
+  readonly kept_by?: "free" | "paid";
+  /** How many days back that rule keeps versions. */
+  readonly kept_days?: number;
 };
 
 export type Op = {
@@ -354,6 +367,32 @@ export type BatchRequest = {
     /** Every proposal under a shared key this write saw waiting. */
     readonly pending_proposals: ReadonlyArray<string>;
   };
+};
+
+/* ─────────────────────── Notifications ─────────────────────── */
+
+/** Web Push for this session's device (`GET /push`). */
+export type PushStatus = {
+  /** Whether this server sends notifications at all. */
+  readonly available: boolean;
+  /** The key a browser subscribes with (base64url), when available. */
+  readonly public_key: string | null;
+  /** Whether this device has a subscription on the server. */
+  readonly subscribed: boolean;
+  /** Notify when an agent's proposal waits for review. */
+  readonly waiting: boolean;
+  /** Notify when an agent's write lands without review. */
+  readonly landed: boolean;
+};
+
+/** This device's subscription and switches (`PUT /push/subscription`). A
+ *  switch left out keeps the device's choice (on for a device new to the
+ *  account). */
+export type PushSubscriptionRequest = {
+  readonly endpoint: string;
+  readonly keys: { readonly p256dh: string; readonly auth: string };
+  readonly waiting?: boolean;
+  readonly landed?: boolean;
 };
 
 /* ─────────────────────── Billing ─────────────────────── */
@@ -487,14 +526,11 @@ export type Proposal = {
   /** The agent's proposed frontmatter. Absent when none was supplied. */
   readonly frontmatter?: Frontmatter;
   /**
-   * Agent provenance (optional): the model that produced the proposal, a
-   * one-line hint of why, the opaque id of the agent run, and a short
-   * queue-card summary. Surfaced in History.
+   * Agent provenance (optional): the model that produced the proposal and a
+   * short queue-card summary. Surfaced in History.
    */
   readonly model?: string;
-  readonly prompt_hint?: string;
   readonly summary?: string;
-  readonly session_id?: string;
   /** The head the agent read, for an edit. */
   readonly base_snapshot_id?: string;
   /** 0: sealed under the content key. n: a bridge sealed it under shared key
@@ -545,20 +581,6 @@ export type ProposalRejectRequest = {
   readonly reason_ciphertext?: string;
   readonly nonce?: string;
   readonly associated_data?: string;
-};
-
-/**
- * Shape of `ApiErrorResponse.details` when accept rejects with
- * `code: "conflict"`. The reviewing surface uses this to render the
- * conflict-resolution dialog: surface the changed paragraphs and let
- * the user retry via Edit first or discard the proposal entirely.
- */
-export type ConflictDetails = {
-  readonly current_head_op_id: string;
-  readonly changed_paragraphs: ReadonlyArray<{
-    readonly paragraph_id: string;
-    readonly preview: string;
-  }>;
 };
 
 /* ─────────────────────── Folders (declared/empty) ─────────────────────── */
@@ -625,30 +647,6 @@ export type FolderSetting = {
   readonly kind: RuleKind;
 };
 
-/* ─────────────────────── MCP pairings ─────────────────────── */
-
-export type McpPairing = {
-  readonly pairing_id: string;
-  readonly label: string; // free-form user-set name
-  readonly created_at: string;
-  readonly last_used_at: string | null;
-  readonly revoked_at: string | null;
-  /**
-   * When the bearer stops being accepted. `null` never expires.
-   *
-   * A bearer lives in an agent client's config file in plaintext, because that
-   * is how those clients are configured. An expiry bounds what a leaked one is
-   * worth, and the failure mode is the recoverable one: the agent stops working,
-   * which is noticed, and re-minting fixes it in a click.
-   */
-  readonly expires_at: string | null;
-  /** A bridge's short code, the one Settings lists it by. */
-  readonly fingerprint?: string;
-  /** Per-pairing rate limits, resolved to their effective values. */
-  readonly rate_limit_per_minute: number;
-  readonly auto_accept_hourly_cap: number;
-};
-
 /* ─────────────────────── WebSocket events ─────────────────────── */
 
 export type WsEvent =
@@ -661,7 +659,7 @@ export type WsEvent =
   | { readonly type: "bridge.connected"; readonly bridge_id: string }
   | { readonly type: "bridge.disconnected"; readonly bridge_id: string }
   // `snapshot_id` is present for body/snapshot writes; absent for
-  // metadata-only writes (frontmatter / structure / path / type), which now
+  // metadata-only writes (frontmatter / path / type), which now
   // also emit `note.updated`. No consumer reads it.
   | { readonly type: "note.updated"; readonly note_id: string; readonly snapshot_id?: string }
   // A batch or a sealed document changed: folders, rules, or many notes at

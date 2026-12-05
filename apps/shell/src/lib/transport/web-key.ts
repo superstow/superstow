@@ -17,7 +17,7 @@
  * unreadable while appearing to work.
  */
 
-import { ApiErrorResponse } from "@/lib/api/errors";
+import { ApiErrorResponse, isApiStatus } from "@/lib/api/errors";
 import type { CreateKeyWrapRequest, KdfParams, KeyWrap } from "@/lib/api/types";
 import { deriveKek } from "@/lib/crypto/kdf";
 import { generateContentKey, unwrapContentKey, wrapContentKey } from "@/lib/crypto/key-wrap";
@@ -48,10 +48,6 @@ export interface WebKeySecret {
 
 /** Attempts at uploading a first door before giving up for this sign-in. */
 const CREATE_ATTEMPTS = 3;
-
-function isConflict(err: unknown): boolean {
-  return err instanceof ApiErrorResponse && err.status === 409;
-}
 
 /** Worth trying again: the network, or the server having a bad moment. A
  *  4xx is an answer, and asking again gets the same one. */
@@ -101,7 +97,7 @@ export async function openContentKey(deps: WebKeyDeps, secret: WebKeySecret): Pr
       await deps.createPassphraseWrap(body);
       return key;
     } catch (err) {
-      if (isConflict(err)) {
+      if (isApiStatus(err, 409)) {
         // Another tab finished the signup first. Its door is the one that
         // counts; open that instead of keeping a key nothing stores.
         key.fill(0);

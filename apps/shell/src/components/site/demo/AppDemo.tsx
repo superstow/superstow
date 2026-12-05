@@ -7,7 +7,6 @@ import {
   type JSX,
   Match,
   on,
-  onCleanup,
   onMount,
   Show,
   Switch,
@@ -15,6 +14,8 @@ import {
 import { accessLevelItems } from "@/components/chrome/access-menu";
 import { InstrumentStatusLine } from "@/components/chrome/InstrumentStatusLine";
 import { NoteTabsView } from "@/components/chrome/NoteTabsView";
+import { NoticesView } from "@/components/chrome/NoticesView";
+import { PaletteBoxFace, TopBarView } from "@/components/chrome/TopBarView";
 import { AccessLineView } from "@/components/notes/AccessLineView";
 import { DocumentScroll } from "@/components/notes/DocumentScroll";
 import { DocumentSurface } from "@/components/notes/DocumentSurface";
@@ -23,7 +24,12 @@ import { NoteOriginView } from "@/components/notes/NoteOriginView";
 import { NOTE_META_LINE, NOTE_TITLE_TYPE } from "@/components/notes/note-typography";
 import { PaperSheet } from "@/components/notes/PaperSheet";
 import { ProposalPanelView } from "@/components/notes/ProposalPanelView";
-import { ToolButtonFace, ToolbarSep, toolbarButton } from "@/components/notes/ToolbarParts";
+import {
+  TOOLBAR_GROUPS,
+  ToolButtonFace,
+  ToolbarSep,
+  toolbarButton,
+} from "@/components/notes/ToolbarParts";
 import { AccessIcon, AccessLabel } from "@/components/primitives/AccessIcon";
 import { BrandLockup } from "@/components/primitives/BrandLockup";
 import { ContextMenu } from "@/components/primitives/ContextMenu";
@@ -32,13 +38,13 @@ import { NoteRow } from "@/components/primitives/NoteRow";
 import { RightPane } from "@/components/primitives/RightPane";
 import type { RuleKind } from "@/lib/api/types";
 import { storageReadout } from "@/lib/billing/storage-readout";
-import { displayCombo } from "@/lib/keyboard/registry";
 import { displayNameFromPath } from "@/lib/notes/display-name";
 import type { NoteOrigin } from "@/lib/notes/origin";
 import { type TreeNode, treeNodeKey } from "@/lib/notes/tree";
-import { isMenuKey, NARROW_QUERY } from "@/lib/ui/workspace-layout";
+import { bridgeNoticeText } from "@/lib/notices/bridge-notice-text";
+import { createNarrowLayout, isMenuKey } from "@/lib/ui/workspace-layout";
 import type { DemoBlock, DemoNote } from "./demo-data";
-import { createDemoVault, type DemoVault } from "./demo-store";
+import { createDemoVault, DEMO_NOW, type DemoVault } from "./demo-store";
 
 const MB = 1024 * 1024;
 
@@ -66,22 +72,9 @@ function demoOrigin(note: DemoNote): NoteOrigin {
     : { kind: "superstow" };
 }
 
-/** The still toolbar: the first groups of the real one, for the look. */
-const TOOLBAR: ReadonlyArray<ReadonlyArray<{ readonly icon?: string; readonly glyph?: string }>> = [
-  [
-    { icon: "i-iconoir-bold" },
-    { icon: "i-iconoir-italic" },
-    { icon: "i-iconoir-code" },
-    { icon: "i-iconoir-link" },
-  ],
-  [{ glyph: "H1" }, { glyph: "H2" }, { glyph: "H3" }],
-  [
-    { icon: "i-iconoir-list" },
-    { icon: "i-iconoir-numbered-list-left" },
-    { icon: "i-iconoir-check-circle" },
-    { icon: "i-iconoir-quote" },
-  ],
-];
+/** The still toolbar, for the look: the real one's first three groups, up to
+ *  four tools of each, so it stays short on a narrow screen. */
+const TOOLBAR = TOOLBAR_GROUPS.slice(0, 3).map((group) => group.slice(0, 4));
 
 type AccessMenu = {
   readonly x: number;
@@ -97,8 +90,8 @@ type AccessMenu = {
  * proposal panel), so it looks as the app does and follows the same theme.
  *
  * A person can open and close folders, open and close notes, change a row's
- * agent access from its menu (right-click, long press, or Shift+F10), and
- * accept or discard the agent's proposal. Nothing is saved, sent or
+ * agent access from its menu (right-click, long press, or Shift+F10), read
+ * the notices, and accept or discard the agent's proposal. Nothing is saved, sent or
  * encrypted: there is no transport, store or key behind it.
  *
  * Pass `vault` to drive it from outside (the landing page moves it through
@@ -106,31 +99,21 @@ type AccessMenu = {
  */
 export function AppDemo(props: { readonly vault?: DemoVault; readonly class?: string }) {
   const vault = props.vault ?? createDemoVault();
-  const [narrow, setNarrow] = createSignal(false);
+  // As the app starts on a phone: drawers closed.
+  const narrow = createNarrowLayout(() => {
+    vault.closeExplorer();
+    if (vault.frontmatterOpen()) vault.toggleFrontmatter();
+  });
   // False until the browser has run this: before then the server's markup
   // shows no drawer open, so a phone never paints the explorer over the page
   // and then slides it away.
   const [mounted, setMounted] = createSignal(false);
   const [menu, setMenu] = createSignal<AccessMenu | null>(null);
+  const [noticesOpen, setNoticesOpen] = createSignal(false);
   const explorerId = `demo-explorer-${createUniqueId()}`;
   // Where focus goes back to when the menu closes: the row that opened it.
   let menuOpener: HTMLElement | null = null;
 
-  onMount(() => {
-    const media = typeof window.matchMedia === "function" ? window.matchMedia(NARROW_QUERY) : null;
-    if (!media) return;
-    const sync = () => {
-      // As the app starts on a phone: drawers closed.
-      if (media.matches && !narrow()) {
-        vault.closeExplorer();
-        if (vault.frontmatterOpen()) vault.toggleFrontmatter();
-      }
-      setNarrow(media.matches);
-    };
-    sync();
-    media.addEventListener("change", sync);
-    onCleanup(() => media.removeEventListener("change", sync));
-  });
   onMount(() => setMounted(true));
 
   // As the app does when you go somewhere on a phone: the drawers close, so
@@ -139,8 +122,10 @@ export function AppDemo(props: { readonly vault?: DemoVault; readonly class?: st
     on(
       vault.scene,
       () => {
-        // A menu left open would act on the new scene's rules.
+        // A menu left open would act on the new scene's rules, and the
+        // notices would cover the page it is about.
         setMenu(null);
+        setNoticesOpen(false);
         if (!narrow()) return;
         if (vault.explorerOpen()) vault.toggleExplorer();
         if (vault.frontmatterOpen()) vault.toggleFrontmatter();
@@ -188,7 +173,14 @@ export function AppDemo(props: { readonly vault?: DemoVault; readonly class?: st
       data-testid="app-demo"
       aria-label={`Superstow demo: ${vault.owner()}, with sample notes. Nothing you do here is saved.`}
     >
-      <DemoTopBar vault={vault} frontmatterOpen={frontmatterOpen()} explorerId={explorerId} />
+      <DemoTopBar
+        vault={vault}
+        frontmatterOpen={frontmatterOpen()}
+        explorerId={explorerId}
+        noticesOpen={noticesOpen()}
+        onNoticesOpenChange={setNoticesOpen}
+        onOpenNote={openNote}
+      />
 
       <div class="app-body">
         <div
@@ -291,33 +283,27 @@ function DemoTopBar(props: {
   readonly vault: DemoVault;
   readonly frontmatterOpen: boolean;
   readonly explorerId: string;
+  readonly noticesOpen: boolean;
+  readonly onNoticesOpenChange: (open: boolean) => void;
+  readonly onOpenNote: (id: string) => void;
 }) {
   const v = props.vault;
   const label = (id: string) =>
     displayNameFromPath(v.noteById(id)?.path ?? null) ?? "Untitled note";
   return (
-    // A div, not a header: inside the page it would read as a second banner.
-    <div class="app-topbar">
-      <div class="app-topbar__brand" data-explorer={v.explorerOpen() ? "open" : "closed"}>
+    <TopBarView
+      banner={false}
+      wordmark={
         <span class="app-topbar__wordmark">
           <BrandLockup size="sm" />
         </span>
-        <button
-          type="button"
-          class="topbar-ib focus-ring"
-          onClick={() => v.toggleExplorer()}
-          aria-label={v.explorerOpen() ? "Hide explorer" : "Show explorer"}
-          aria-expanded={v.explorerOpen()}
-          aria-controls={props.explorerId}
-        >
-          <span
-            aria-hidden="true"
-            class={`${v.explorerOpen() ? "i-iconoir-fast-arrow-left" : "i-iconoir-fast-arrow-right"} icon-md`}
-          />
-        </button>
-      </div>
-
-      <div class="app-topbar__tabs">
+      }
+      explorer={{
+        open: v.explorerOpen(),
+        onToggle: () => v.toggleExplorer(),
+        controls: props.explorerId,
+      }}
+      tabs={
         <NoteTabsView
           ids={v.tabs()}
           activeId={v.active()}
@@ -325,44 +311,69 @@ function DemoTopBar(props: {
           onClose={(id) => v.closeNoteTab(id)}
           onSelect={(id) => v.openNote(id)}
         />
-      </div>
-
-      <div class="app-topbar__end">
-        {/* The palette's box, for the look: the demo has no palette. */}
-        <span class="topbar-cmdk cursor-default" aria-hidden="true">
-          <span class="i-iconoir-search icon-sm" />
-          <span class="topbar-cmdk__label">Search or run a command</span>
-          <kbd>{displayCombo("Mod+k")}</kbd>
-        </span>
-        <Show when={v.pending() > 0}>
-          <button
-            type="button"
-            class="topbar-chip topbar-chip--accent border-none cursor-pointer focus-ring"
-            onClick={() => {
-              const p = v.proposal();
-              if (p) v.openNote(p.noteId);
+      }
+      end={
+        <>
+          {/* The palette's box, for the look: the demo has no palette. */}
+          <span class="topbar-cmdk cursor-default" aria-hidden="true">
+            <PaletteBoxFace />
+          </span>
+          <NoticesView
+            notices={v.notices()}
+            unread={v.unreadNotices()}
+            text={(notice) => bridgeNoticeText(notice, notice.bridge)}
+            now={DEMO_NOW}
+            line={(line) => {
+              const id = line.notice.noteId;
+              // The app's notices lead to the queue, its history and
+              // Settings, which the demo does not have: one about a note
+              // here opens it, as the review chip does, and the rest are
+              // for reading.
+              return id === undefined ? (
+                <div class={line.class}>{line.children}</div>
+              ) : (
+                <button
+                  type="button"
+                  class={`${line.class} w-full border-none bg-transparent text-left cursor-pointer focus-ring`}
+                  onClick={() => {
+                    props.onOpenNote(id);
+                    line.close(true);
+                  }}
+                >
+                  {line.children}
+                </button>
+              );
             }}
-          >
-            <span aria-hidden="true" class="topbar-chip__dot" />
-            {v.pending()} to review
-          </button>
-        </Show>
-        <Show when={v.activeNote()}>
-          <button
-            type="button"
-            class="topbar-ib focus-ring"
-            onClick={() => v.toggleFrontmatter()}
-            aria-label={props.frontmatterOpen ? "Hide frontmatter" : "Show frontmatter"}
-            aria-expanded={props.frontmatterOpen}
-          >
-            <span
-              aria-hidden="true"
-              class={`${props.frontmatterOpen ? "i-iconoir-fast-arrow-right" : "i-iconoir-fast-arrow-left"} icon-md`}
-            />
-          </button>
-        </Show>
-      </div>
-    </div>
+            open={props.noticesOpen}
+            onOpenChange={(next) => {
+              props.onNoticesOpenChange(next);
+              if (next) v.readNotices();
+            }}
+            onClear={() => v.clearNotices()}
+          />
+          <Show when={v.pending() > 0}>
+            {/* The number alone in a narrow frame, as in the app's bar. */}
+            <button
+              type="button"
+              aria-label={`${v.pending()} to review`}
+              class="topbar-chip topbar-chip--accent border-none cursor-pointer focus-ring"
+              onClick={() => {
+                const p = v.proposal();
+                if (p) v.openNote(p.noteId);
+              }}
+            >
+              <span aria-hidden="true" class="topbar-chip__dot" />
+              <span>
+                {v.pending()}
+                <span class="topbar-chip__label"> to review</span>
+              </span>
+            </button>
+          </Show>
+        </>
+      }
+      showFrontmatter={v.activeNote() !== null}
+      frontmatter={{ open: props.frontmatterOpen, onToggle: () => v.toggleFrontmatter() }}
+    />
   );
 }
 
@@ -450,7 +461,11 @@ function DemoNotePage(props: { readonly note: DemoNote; readonly vault: DemoVaul
                   <For each={group}>
                     {(tool) => (
                       <span class={toolbarButton()}>
-                        <ToolButtonFace icon={tool.icon} glyph={tool.glyph} />
+                        <ToolButtonFace
+                          icon={tool.icon}
+                          glyph={tool.glyph}
+                          glyphSize={tool.glyphSize}
+                        />
                       </span>
                     )}
                   </For>

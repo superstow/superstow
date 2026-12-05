@@ -4,7 +4,7 @@ import { SITE } from "@/lib/site/config";
 import { Prose, Section } from "./Section";
 
 /** Bumped whenever this policy changes in substance. */
-export const PRIVACY_UPDATED = "28 November 2026";
+export const PRIVACY_UPDATED = "2 December 2026";
 
 export function Privacy() {
   return (
@@ -61,6 +61,17 @@ export function Privacy() {
             attempts. Lawful basis: the contract, and our legitimate interest in a secure service.
           </li>
           <li>
+            <strong>Notifications</strong>, if you turn them on for a device: the address your
+            browser's push service gave for that device, the keys a notification is encrypted to,
+            and your two choices of what to be told about. Each is tied to that device's signed-in
+            session and deleted with it: when the device signs out, is signed out from elsewhere or
+            its session expires, and when you delete your account. It is also deleted when you turn
+            notifications off, when the same browser turns them on under another session or account,
+            when the push service says the address is gone, and after five attempts in a row to send
+            to it fail. While the app is open, whether it is in front of you is held in memory only,
+            so that device is not sent what it already shows. Lawful basis: the contract.
+          </li>
+          <li>
             <strong>Server logs</strong> with IP addresses, kept for at most 30 days to keep the
             service running and stop abuse. Lawful basis: our legitimate interest in a secure
             service.
@@ -95,6 +106,16 @@ export function Privacy() {
             the card's brand, type, last four digits, expiry and issuing country; we do not store
             any of it. We never receive full card details.
           </li>
+          <li>
+            <strong>Your browser's push service</strong> (Google, Mozilla, Apple or Microsoft,
+            depending on your browser), if you turn on notifications. It carries each notification
+            to your device under its own privacy policy. It sees when each one is sent and how
+            often, how urgent the server marks it and how long it may hold it for your device, and
+            an opaque tag, made from the agent's bridge but not showing its name, that lets a newer
+            notification replace an older one. Every notification is padded to the same size and
+            encrypted for your device, so the push service cannot read it: not the bridge's name,
+            and never anything from a note.
+          </li>
         </ul>
         <p>We do not sell or share your data with anyone else.</p>
 
@@ -106,27 +127,33 @@ export function Privacy() {
             it goes when you sign out or your browser ends the session.
           </li>
           <li>
-            <code>__Host-superstow_device</code>, kept for up to 400 days, so the server can tell a
-            browser you have signed in from before and give it its own allowance of sign-in
-            attempts.
+            <code>__Host-superstow_device</code>, kept for up to 400 days after that browser last
+            signed in, so the server can tell a browser you have signed in from before and give it
+            its own allowance of sign-in attempts.
           </li>
         </ul>
         <p>
           Your browser also keeps, on your device: your account number and your "stay signed in"
-          choice (in local storage), a few preferences such as the theme, encrypted drafts while you
-          review agents' proposals, and a record of what this device has seen of your sharing (in
-          IndexedDB), which can hold the paths of your notes and is encrypted under your key. When a
-          bridge sends you here to approve it, the tab keeps the bridge's approval code and its
-          secret (in session storage) until you approve it. Your key itself lives only in the tab's
-          memory.
+          choice (in local storage), a few preferences such as the theme, which notices about paid
+          time ending you have seen and the day it ends (until you sign out), encrypted drafts while
+          you review agents' proposals, and a record of what this device has seen of your sharing
+          (in IndexedDB), which can hold the paths of your notes and is encrypted under your key.
+          When a bridge sends you here to approve it, the tab keeps the bridge's approval code and
+          its secret (in session storage) until you approve it. Your key itself lives only in the
+          tab's memory.
         </p>
 
         <h2>How long we keep it</h2>
         <p>
           Your account and notes stay until you delete them. Notes in the trash are erased after 30
-          days. On the free plan, earlier versions of a note are kept for 30 days; paid time keeps
-          them all. Deleting your account (Settings, Account, Delete account) erases everything in
-          it at once; backups holding it expire on their own schedule, within 30 days.
+          days. On the free plan, earlier versions of a note are kept for 7 days; paid time keeps
+          them for 90 days, and that rule lasts 30 days after paid time ends. Every version from the
+          last 24 hours is kept; older ones are kept one per editing session, and with paid time,
+          after 30 days, one per day. A version that a proposal waiting for your review, or an undo,
+          still needs is kept until that is settled. A removed version can stay in backups, which
+          expire on their own schedule, within 30 days. Deleting your account (Settings, Account,
+          Delete account) erases everything in it at once; backups holding it expire on their own
+          schedule, within 30 days.
         </p>
 
         <h2>Your rights</h2>

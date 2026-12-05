@@ -11,10 +11,10 @@
  * every call site here. That coupling ended when the browser client was cut.
  */
 
-import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
 import type {
   Access,
   Account,
+  AgentProvenance,
   AuthLoginParamsResponse,
   AuthLoginRequest,
   AuthLoginResponse,
@@ -27,15 +27,16 @@ import type {
   FolderSetting,
   Frontmatter,
   KdfParams,
-  McpPairing,
   NoteMetadata,
-  Op,
   Proposal,
+  PushStatus,
+  PushSubscriptionRequest,
   RootProposals,
   RuleKind,
   Session,
 } from "@/lib/api/types";
 import type { SamePathNarrowing } from "@/lib/folders/plan";
+import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import type { EnvelopeErrorCode } from "./errors";
 
 /**
@@ -55,8 +56,8 @@ export type Restored<T> = T & { readonly narrowed?: ReadonlyArray<SamePathNarrow
  */
 export type UnlockSecret = {
   readonly passphrase: string;
-  readonly accountId?: string;
-  readonly kdfParams?: KdfParams;
+  readonly accountId: string;
+  readonly kdfParams: KdfParams;
 };
 
 /** What changing the passphrase needs: the current one, to prove it, and the
@@ -124,6 +125,44 @@ export interface PatchBodyInput {
    *  unsaved edit put back. Text typed on a head read under the content key is
    *  not sealed under a shared key. */
   readonly typedOn?: string;
+  /** The key an earlier version's text was sealed under, when the text is that
+   *  version put back. Text only ever sealed under the content key is not
+   *  sealed under a shared key either. */
+  readonly restoredFrom?: number;
+}
+
+/** One version of a note in its history. Re-seals of one text are one version. */
+export interface NoteVersion {
+  /** The snapshot it opens from. */
+  readonly snapshotId: string;
+  /** Which text it is: every re-seal of it shares this id. */
+  readonly bodyId: string;
+  /** When the text was stored, as the server stamps times. */
+  readonly createdAt: string;
+  /** The text the note holds now. */
+  readonly current: boolean;
+  /** The agent whose accepted edit wrote it, when one did. */
+  readonly author?: AgentProvenance;
+}
+
+/** One page of a note's history, newest first. */
+export interface NoteHistoryPage {
+  readonly versions: ReadonlyArray<NoteVersion>;
+  /** Where the next page starts, or null on the last. */
+  readonly next: string | null;
+  /** Saves less than this many milliseconds apart are one editing session. */
+  readonly sessionGapMs: number;
+  /** The plan whose rule keeps these versions, and how many days back it
+   *  reaches; null where nothing is removed. */
+  readonly kept: { readonly by: "free" | "paid"; readonly days: number } | null;
+}
+
+/** What putting an earlier version back needs: the version, and the head it
+ *  goes on top of, as a save names it. */
+export interface RestoreVersionInput {
+  readonly snapshotId: string;
+  readonly previousSnapshotId: string;
+  readonly opCount: number;
 }
 
 /** Result of reading a proposal body: the plaintext, or the failure code so
@@ -178,8 +217,6 @@ export interface NotesGateway {
    *  level its folder gives it, and stop flagging it. */
   keep(noteId: string): Promise<void>;
   purge(noteId: string): Promise<void>;
-  /** Op history. */
-  opsSince(noteId: string, since: string): Promise<ReadonlyArray<Op>>;
 
   /** The note's current body. Served from this session's memory when the
    *  note has not changed since it was last read; `fresh` always asks the
@@ -206,10 +243,27 @@ export interface NotesGateway {
    * and the notes are not listed again for it.
    */
   textsForLinks(noteIds: ReadonlyArray<string>): Promise<NoteTexts>;
+  /**
+   * The text of these notes as it is now, for an export: the notes are listed
+   * again first, then every body not already read at its current head is
+   * fetched, a hundred to a request. A note that is a placeholder or will not
+   * open is left out of `bodies`.
+   */
+  readBodies(noteIds: ReadonlyArray<string>): Promise<NoteTexts>;
   createNote(input: CreateNoteInput): Promise<NoteMetadata>;
   /** Write `body` as the new head. Refuses, as a conflict, a base that is no
    *  longer the head. */
   patchBody(noteId: string, input: PatchBodyInput): Promise<DecryptedSnapshot>;
+  /** One page of the note's versions, newest first: what the server keeps for
+   *  the account's plan. Ids and times only; `readVersion` opens one. */
+  history(noteId: string, opts?: { readonly before?: string }): Promise<NoteHistoryPage>;
+  /** An earlier version's text, opened in the browser with the key it was
+   *  sealed under. Throws `EnvelopeError` when it will not open. */
+  readVersion(noteId: string, snapshotId: string): Promise<string>;
+  /** Write an earlier version's text as the note's new head: a save like any
+   *  other, through the same checks, so nothing is removed and the version
+   *  restored over stays in the history. */
+  restoreVersion(noteId: string, input: RestoreVersionInput): Promise<DecryptedSnapshot>;
 }
 
 /** A note an earlier try at accepting a proposal made, still in the notes after
@@ -315,12 +369,6 @@ export interface ResecureChoice {
   readonly pinned: boolean;
 }
 
-/** The agents a proposal can come from, in the pairing shape a proposal's
- *  `pairing_id` refers to. Read only: it labels who proposed what. */
-export interface PairingsGateway {
-  list(): Promise<ReadonlyArray<McpPairing>>;
-}
-
 /** A draft of a proposal under review: the user's in-progress edits, held
  *  client-side until Accept promotes them or Discard throws them away. */
 export interface Draft {
@@ -378,7 +426,10 @@ export interface FolderDirsGateway {
   move(from: string, to: string): Promise<Folder>;
   /** File every live note with no folder into this folder, in one change. */
   fileUnfiled(folderPath: string): Promise<Folder>;
-  purge(folderPath: string): Promise<void>;
+  /** Delete a trashed folder for good, with the trashed markers beneath it and
+   *  the trashed notes at or under it, in one change. `notes` limits the notes
+   *  to the ones the person was told would go; one no longer in the trash stays. */
+  purge(folderPath: string, opts?: { readonly notes?: ReadonlyArray<string> }): Promise<void>;
 }
 
 /**
@@ -392,7 +443,6 @@ export interface FolderSettingsGateway {
   /** Set the level on a folder or a note, or clear it with `null` so it
    *  inherits again. Answers with the rule as it now stands, or `null`. */
   set(key: string, access: Access | null, kind?: RuleKind): Promise<FolderSetting | null>;
-  delete(key: string): Promise<void>;
   /** Whether an agent may propose a new note where no rule covers its path. */
   rootProposals(): Promise<RootProposals>;
   setRootProposals(value: RootProposals): Promise<void>;
@@ -442,6 +492,16 @@ export interface BillingGateway {
   checkout(months: number): Promise<string>;
 }
 
+/** Web Push for this device's session: whether the server can send, and
+ *  this device's subscription and switches. */
+export interface PushGateway {
+  status(): Promise<PushStatus>;
+  save(body: PushSubscriptionRequest): Promise<PushStatus>;
+  remove(): Promise<void>;
+  /** Ask the server to send this device the test notification. */
+  test(): Promise<void>;
+}
+
 /** Account sign-up and sign-in. */
 export interface AuthGateway {
   signup(body: AuthSignupRequest): Promise<AuthSignupResponse>;
@@ -459,9 +519,9 @@ export interface Transport {
   readonly localPrefs: LocalSealer;
   readonly folders: FoldersGateway;
   readonly sessions: SessionsGateway;
-  readonly pairings: PairingsGateway;
   readonly bridges: BridgesGateway;
   readonly billing: BillingGateway;
+  readonly push: PushGateway;
   readonly account: AccountGateway;
   readonly auth: AuthGateway;
 

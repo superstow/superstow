@@ -20,24 +20,10 @@
 
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createApiClient } from "@/lib/api/client";
-import type { KdfParams } from "@/lib/api/types";
-import { clientIdStore } from "@/lib/client-id";
-import { createTestSessionStore } from "@/lib/session/store";
-import { createHttpTransport } from "@/lib/transport/http";
+import { createMemoryKv } from "@/lib/transport/idb-kv";
 import type { Transport } from "@/lib/transport/types";
 import { type FakeServer, installFakeServer } from "./fake-server";
-
-const KDF: KdfParams = {
-  algorithm: "argon2id",
-  v: 19,
-  t: 2,
-  m: 19456,
-  p: 1,
-  salt: "AAECAwQFBgcICQoLDA0ODw==",
-};
-const PASSPHRASE = "correct horse battery staple";
-const ACCOUNT = "ACRN-TEST-0001";
+import { TEST_KDF as KDF, unlockedHttpTransport } from "./harness";
 
 describe("a save in a tab whose rules are older than the record", () => {
   let server: FakeServer;
@@ -45,26 +31,8 @@ describe("a save in a tab whose rules are older than the record", () => {
   let b: Transport;
   const record = new Map<string, string>();
 
-  async function tab(): Promise<Transport> {
-    const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
-    const t = createHttpTransport({
-      api,
-      draftBackend: {} as never,
-      deviceBackend: {
-        get: (k: string) => Promise.resolve(record.get(k)),
-        set: (k: string, v: string) => {
-          record.set(k, v);
-          return Promise.resolve();
-        },
-        delete: (k: string) => {
-          record.delete(k);
-          return Promise.resolve();
-        },
-      },
-    } as Parameters<typeof createHttpTransport>[0]);
-    await t.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
-    return t;
-  }
+  const tab = (): Promise<Transport> =>
+    unlockedHttpTransport({ deviceBackend: createMemoryKv(record) });
 
   beforeEach(async () => {
     record.clear();

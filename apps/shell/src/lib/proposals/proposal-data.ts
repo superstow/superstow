@@ -1,0 +1,128 @@
+/**
+ * Shared types + projection used by the reviewing surface to turn the raw
+ * Proposal wire shape into something cards can render directly.
+ *
+ * Body decryption runs through `transport.proposals.readBody`, which owns the
+ * content key and AD reconstruction — card components stay presentation-only.
+ */
+
+import type { Bridge, Proposal } from "@/lib/api/types";
+import { UNKNOWN_BRIDGE, UNKNOWN_BRIDGE_OPENING } from "@/lib/bridges/label";
+import { transport } from "@/lib/transport";
+import type { BridgeNaming, EnvelopeErrorCode } from "@/lib/transport/errors";
+
+export type ProposalBadge = "new" | "edit" | "auto-accepted";
+
+export type DecryptedProposal = {
+  readonly proposal: Proposal;
+  readonly badge: ProposalBadge;
+  readonly pairingLabel: string;
+  /** The bridge's short code, as Settings shows it: two bridges on one machine
+   *  share a name. */
+  readonly pairingCode?: string;
+  /** The list of bridges does not hold it: `pairingLabel` is the stand-in. */
+  readonly bridgeUnknown?: true;
+  /** Of a proposal kept behind: its bridge is no longer connected. */
+  readonly bridgeGone?: true;
+  readonly body: string | null;
+  readonly decryptError?: EnvelopeErrorCode;
+};
+
+/**
+ * Infer the card badge from the proposal shape. Auto-accepted proposals
+ * (committed by a trusted-folder rule, surfaced only in History) get a
+ * distinct badge so the user can see which writes bypassed review. New
+ * proposals have no target (the agent is creating a note); edits target an
+ * existing note.
+ */
+function badgeFor(proposal: Proposal): ProposalBadge {
+  if (proposal.auto_accepted) return "auto-accepted";
+  return proposal.target_note_id === null ? "new" : "edit";
+}
+
+/** What a card needs of the bridge a proposal came from. */
+export type ProposalSource = Pick<Bridge, "bridge_id" | "label" | "fingerprint" | "revoked_at">;
+
+/**
+ * Open each proposal and name the bridge it came from. Each is opened here,
+ * so a caller that shows one passes only that one.
+ */
+export async function projectProposals(
+  proposals: ReadonlyArray<Proposal>,
+  bridges: ReadonlyArray<ProposalSource>,
+): Promise<ReadonlyArray<DecryptedProposal>> {
+  const byId = new Map(bridges.map((b) => [b.bridge_id, b]));
+  return Promise.all(
+    proposals.map(async (proposal) => {
+      const decrypted = await transport.proposals.readBody(proposal);
+      const bridge = byId.get(proposal.pairing_id);
+      return {
+        proposal,
+        badge: badgeFor(proposal),
+        pairingLabel: bridge?.label ?? UNKNOWN_BRIDGE,
+        ...(bridge ? {} : { bridgeUnknown: true as const }),
+        ...(bridge?.fingerprint ? { pairingCode: bridge.fingerprint } : {}),
+        ...(proposal.kept_behind && (!bridge || bridge.revoked_at)
+          ? { bridgeGone: true as const }
+          : {}),
+        body: "body" in decrypted ? decrypted.body : null,
+        decryptError: "decryptError" in decrypted ? decrypted.decryptError : undefined,
+      };
+    }),
+  );
+}
+
+/** Who proposed it: the bridge's name, and its short code when known. */
+export const bridgeName = (item: Pick<DecryptedProposal, "pairingLabel" | "pairingCode">) =>
+  item.pairingCode ? `${item.pairingLabel} (${item.pairingCode})` : item.pairingLabel;
+
+/** `bridgeName`, in both the forms a sentence needs. */
+export const bridgeNaming = (
+  item: Pick<DecryptedProposal, "pairingLabel" | "pairingCode" | "bridgeUnknown">,
+): BridgeNaming => {
+  const inline = bridgeName(item);
+  return { inline, opening: item.bridgeUnknown ? UNKNOWN_BRIDGE_OPENING : inline };
+};
+
+/**
+ * Filter + sort the projected list per the reviewing-surface controls.
+ * Pure: no side effects, no caching — the caller wraps in a createMemo.
+ */
+export function applyFilters(
+  items: ReadonlyArray<DecryptedProposal>,
+  filter: {
+    readonly sources: ReadonlySet<string>;
+    readonly badges: ReadonlySet<ProposalBadge>;
+    readonly sort: "newest" | "oldest" | "by_source";
+  },
+): ReadonlyArray<DecryptedProposal> {
+  const filtered = items.filter((item) => {
+    if (filter.sources.size > 0 && !filter.sources.has(item.proposal.pairing_id)) {
+      return false;
+    }
+    if (filter.badges.size > 0 && !filter.badges.has(item.badge)) {
+      return false;
+    }
+    return true;
+  });
+  // When it was resolved, for History: one dealt with just now is the newest,
+  // however long it waited. A pending one has only when it was made.
+  const when = (item: DecryptedProposal) => item.proposal.resolved_at ?? item.proposal.created_at;
+  const sorted = [...filtered];
+  switch (filter.sort) {
+    case "newest":
+      sorted.sort((a, b) => when(b).localeCompare(when(a)));
+      break;
+    case "oldest":
+      sorted.sort((a, b) => when(a).localeCompare(when(b)));
+      break;
+    case "by_source":
+      sorted.sort((a, b) => {
+        const cmp = a.pairingLabel.localeCompare(b.pairingLabel);
+        if (cmp !== 0) return cmp;
+        return when(b).localeCompare(when(a));
+      });
+      break;
+  }
+  return sorted;
+}

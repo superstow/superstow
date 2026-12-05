@@ -4,8 +4,7 @@
  */
 
 import { MemoryRouter, Route } from "@solidjs/router";
-import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
-import type { JSX } from "solid-js";
+import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
 import { NoteReadView } from "@/components/notes/NoteReadView";
@@ -15,18 +14,9 @@ import { _resetNotesStoreForTests, refetchNotes } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { seed, store } from "../../../support/fake-transport";
+import { renderRouted } from "../../../support/router";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 import { createWorkspaceUi, layoutParent, renderWithUi } from "../../../support/workspace-ui";
-
-// NoteReadView embeds NoteRightPane, which uses useNavigate — renders need a
-// Router context.
-function renderView(component: () => JSX.Element) {
-  return render(() => (
-    <MemoryRouter>
-      <Route path="*" component={component} />
-    </MemoryRouter>
-  ));
-}
 
 beforeEach(() => {
   sessionStore.signOut();
@@ -40,35 +30,43 @@ afterEach(() => {
   lockForTest();
 });
 
+// NoteReadView embeds NoteRightPane, which uses useNavigate, so every render
+// goes through a router.
 describe("NoteReadView", () => {
   it("renders the seeded note body", async () => {
     await unlockForTest();
-    renderView(() => <NoteReadView noteId="note-001" />);
-    await waitFor(() => expect(screen.getByText(/First capture body/)).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    renderRouted(() => <NoteReadView noteId="note-001" />);
+    await waitFor(() => expect(screen.getByText(/First capture body/)).toBeInTheDocument());
   });
 
   it("shows an embedded note's text inline, and saves the embed as written", async () => {
     await unlockForTest();
     await transport.notes.createNote({ body: "# Goals\n\nShip the embed.", path: "Plan" });
     const host = await transport.notes.createNote({ body: "Before\n\n![[Plan]]", path: "Host" });
-    renderView(() => <NoteReadView noteId={host.note_id} />);
-    await waitFor(() => expect(screen.getByText("Ship the embed.")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    renderRouted(() => <NoteReadView noteId={host.note_id} />);
+    await waitFor(() => expect(screen.getByText("Ship the embed.")).toBeInTheDocument());
     const frame = screen.getByText("Ship the embed.").closest(".mv-embed-node");
     expect(frame?.getAttribute("contenteditable")).toBe("false");
     expect(frame?.querySelector("[data-embed-open]")?.textContent).toBe("Plan");
     expect((await transport.notes.readBody(host.note_id)).body).toBe("Before\n\n![[Plan]]");
   });
 
+  it("opens the note's history beside it from the address, and closes it again", async () => {
+    await unlockForTest();
+    const { history } = renderRouted(
+      () => <NoteReadView noteId="note-001" />,
+      "/notes/note-001?history=1",
+    );
+    expect(await screen.findByRole("complementary", { name: "History" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Close history" }));
+    await waitFor(() => expect(history.get()).toBe("/notes/note-001"));
+    expect(screen.queryByRole("complementary", { name: "History" })).toBeNull();
+  });
+
   it("shows the not-found state for an unknown note id", async () => {
     await unlockForTest();
-    renderView(() => <NoteReadView noteId="note-does-not-exist" />);
-    await waitFor(() => expect(screen.getByText("Note not found.")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    renderRouted(() => <NoteReadView noteId="note-does-not-exist" />);
+    await waitFor(() => expect(screen.getByText("Note not found.")).toBeInTheDocument());
   });
 
   it("opens a trashed note as a notice, never as an editor whose saves fail", async () => {
@@ -76,22 +74,15 @@ describe("NoteReadView", () => {
     // every write to it, so an editor here would fail each save with a 404.
     await unlockForTest();
     await transport.notes.delete("note-002");
-    renderView(() => <NoteReadView noteId="note-002" />);
-    await waitFor(
-      () => expect(screen.getByText("This note is in the trash.")).toBeInTheDocument(),
-      {
-        timeout: 3000,
-      },
-    );
+    renderRouted(() => <NoteReadView noteId="note-002" />);
+    await waitFor(() => expect(screen.getByText("This note is in the trash.")).toBeInTheDocument());
     expect(screen.queryByTestId("note-editor-surface")).toBeNull();
   });
 
   it("keeps the editor, and its unsaved text, when the open note is trashed elsewhere", async () => {
     await unlockForTest();
-    renderView(() => <NoteReadView noteId="note-002" />);
-    await waitFor(() => expect(screen.getByTestId("note-editor-surface")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    renderRouted(() => <NoteReadView noteId="note-002" />);
+    await waitFor(() => expect(screen.getByTestId("note-editor-surface")).toBeInTheDocument());
     await transport.notes.delete("note-002");
     refetchNotes();
     await new Promise((r) => setTimeout(r, 300));
@@ -107,7 +98,7 @@ describe("NoteReadView", () => {
     const list = vi.spyOn(transport.notes, "list").mockResolvedValue([]);
     onTestFinished(() => list.mockRestore());
     const onUnauthorized = vi.fn();
-    renderView(() => <NoteReadView noteId="note-001" onUnauthorized={onUnauthorized} />);
+    renderRouted(() => <NoteReadView noteId="note-001" onUnauthorized={onUnauthorized} />);
     await waitFor(() => expect(onUnauthorized).toHaveBeenCalled(), { timeout: 1000 });
   });
 
@@ -118,10 +109,9 @@ describe("NoteReadView", () => {
       .spyOn(transport.notes, "readBody")
       .mockRejectedValue(new EnvelopeError("decrypt_failed", "decrypt_failed"));
     onTestFinished(() => read.mockRestore());
-    renderView(() => <NoteReadView noteId="note-001" />);
-    await waitFor(
-      () => expect(screen.getByText("Could not decrypt this note.")).toBeInTheDocument(),
-      { timeout: 3000 },
+    renderRouted(() => <NoteReadView noteId="note-001" />);
+    await waitFor(() =>
+      expect(screen.getByText("Could not decrypt this note.")).toBeInTheDocument(),
     );
     expect(screen.getByText("code: crypto.decrypt_failed")).toBeInTheDocument();
     expect(screen.queryByText(/Couldn't load this note/)).toBeNull();
@@ -131,14 +121,12 @@ describe("NoteReadView", () => {
     await unlockForTest();
     const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
     onTestFinished(() => quiet.mockRestore());
-    renderView(() => (
+    renderRouted(() => (
       <RouteErrorBoundary>
         <NoteReadView noteId="note-001" />
       </RouteErrorBoundary>
     ));
-    await waitFor(() => expect(screen.getByText(/First capture body/)).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await waitFor(() => expect(screen.getByText(/First capture body/)).toBeInTheDocument());
 
     const list = vi
       .spyOn(transport.notes, "list")
@@ -162,14 +150,12 @@ describe("NoteReadView", () => {
     onTestFinished(() => list.mockRestore());
     const update = vi.spyOn(transport.notes, "updateMetadata");
     onTestFinished(() => update.mockRestore());
-    renderView(() => (
+    renderRouted(() => (
       <RouteErrorBoundary>
         <NoteReadView noteId="note-001" />
       </RouteErrorBoundary>
     ));
-    await waitFor(() => expect(screen.getByText(/First capture body/)).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await waitFor(() => expect(screen.getByText(/First capture body/)).toBeInTheDocument());
     const rename = (name: string) => {
       const title = document.querySelector("input") as HTMLInputElement;
       fireEvent.focus(title);
@@ -212,10 +198,8 @@ describe("NoteReadView", () => {
         return real(id, patch);
       });
     onTestFinished(() => update.mockRestore());
-    renderView(() => <NoteReadView noteId="note-002" />);
-    await waitFor(() => expect(screen.getByTestId("note-breadcrumb").textContent).not.toBe(""), {
-      timeout: 3000,
-    });
+    renderRouted(() => <NoteReadView noteId="note-002" />);
+    await waitFor(() => expect(screen.getByTestId("note-breadcrumb").textContent).not.toBe(""));
     const { createNotesStore } = await import("@/lib/notes/store");
     const { createRoot } = await import("solid-js");
     const view = createRoot(() => createNotesStore());
@@ -233,131 +217,27 @@ describe("NoteReadView", () => {
     release();
   });
 
-  it("does not rewrite a note's structure from nothing while the list has failed", async () => {
+  it("saves an edit as its text alone, with no metadata write beside it", async () => {
     await unlockForTest();
-    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
-    onTestFinished(() => quiet.mockRestore());
-    const list = vi
-      .spyOn(transport.notes, "list")
-      .mockRejectedValue(new ApiErrorResponse(502, { code: "server_error", message: "deploying" }));
-    onTestFinished(() => list.mockRestore());
     const update = vi.spyOn(transport.notes, "updateMetadata");
     onTestFinished(() => update.mockRestore());
     const saved = vi.spyOn(transport.notes, "patchBody");
     onTestFinished(() => saved.mockRestore());
-    renderView(() => <NoteReadView noteId="note-001" />);
-    await waitFor(() => expect(screen.getByText(/First capture body/)).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    renderRouted(() => <NoteReadView noteId="note-001" />);
+    await waitFor(() => expect(screen.getByText(/First capture body/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("note-breadcrumb").textContent).not.toBe(""));
 
     const editable = screen
       .getByTestId("note-editor-surface")
       .querySelector<HTMLElement>("[contenteditable]") as HTMLElement;
     editable.textContent = `${editable.textContent} edited`;
     fireEvent.input(editable, { bubbles: true });
-    await waitFor(() => expect(saved).toHaveBeenCalled(), { timeout: 3000 });
+    await waitFor(() => expect(saved).toHaveBeenCalled());
     await saved.mock.results[0]?.value;
     await new Promise((resolve) => setTimeout(resolve, 20));
 
-    // The body still saves. Its section ids wait for the structure they build on.
+    expect((await transport.notes.readBody("note-001")).body).toMatch(/edited$/);
     expect(update).not.toHaveBeenCalled();
-  });
-
-  /** Type at the end of the open note and wait for its body save to land. */
-  async function editAndSave(saved: { mock: { results: Array<{ value: unknown }> } }) {
-    const editable = screen
-      .getByTestId("note-editor-surface")
-      .querySelector<HTMLElement>("[contenteditable]") as HTMLElement;
-    const before = saved.mock.results.length;
-    editable.textContent = `${editable.textContent} edited`;
-    fireEvent.input(editable, { bubbles: true });
-    await waitFor(() => expect(saved.mock.results.length).toBeGreaterThan(before), {
-      timeout: 3000,
-    });
-    await saved.mock.results.at(-1)?.value;
-  }
-
-  it("does not send a structure too large to store, and says so calmly", async () => {
-    // One long paragraph: its structure is about its own size again, past
-    // what a note's metadata may hold, while the body is well within its own.
-    const note = store.notes.get("note-001");
-    if (note) note.body = "word ".repeat(120_000);
-    await unlockForTest();
-    const update = vi.spyOn(transport.notes, "updateMetadata");
-    onTestFinished(() => update.mockRestore());
-    const saved = vi.spyOn(transport.notes, "patchBody");
-    onTestFinished(() => saved.mockRestore());
-    renderView(() => <NoteReadView noteId="note-001" />);
-    await waitFor(() => expect(screen.getByTestId("note-editor-surface")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
-    await waitFor(() => expect(screen.getByTestId("note-breadcrumb").textContent).not.toBe(""));
-
-    await editAndSave(saved);
-
-    // The decision not to send is taken when the notice appears.
-    const notice = await waitFor(() => screen.getByTestId("note-structure-unsaved"));
-    // Never sent: the server would refuse it, and nothing would say so.
-    expect(update).not.toHaveBeenCalled();
-    expect(notice).toHaveTextContent(/too large/);
-    expect(notice).toHaveTextContent(/text is saved/);
-
-    // Said once, not once a save.
-    await editAndSave(saved);
-    expect(screen.getAllByTestId("note-structure-unsaved")).toHaveLength(1);
-  });
-
-  it("says it where it cannot push the text being typed, in a live region already there", async () => {
-    await unlockForTest();
-    const update = vi
-      .spyOn(transport.notes, "updateMetadata")
-      .mockRejectedValue(new ApiErrorResponse(502, { code: "server_error", message: "deploying" }));
-    onTestFinished(() => update.mockRestore());
-    const saved = vi.spyOn(transport.notes, "patchBody");
-    onTestFinished(() => saved.mockRestore());
-    renderView(() => <NoteReadView noteId="note-001" />);
-    await waitFor(() => expect(screen.getByText(/First capture body/)).toBeInTheDocument(), {
-      timeout: 3000,
-    });
-    await waitFor(() => expect(screen.getByTestId("note-breadcrumb").textContent).not.toBe(""));
-
-    // Mounted empty before there is anything to say, so a screen reader
-    // announces the line when it arrives.
-    const region = screen.getByTestId("note-structure-status");
-    expect(region).toHaveAttribute("role", "status");
-    expect(region).toBeEmptyDOMElement();
-
-    await editAndSave(saved);
-    const notice = await waitFor(() => screen.getByTestId("note-structure-unsaved"));
-    expect(region).toContainElement(notice);
-    // Below the text, so its arrival does not move what is being typed.
-    const surface = screen.getByTestId("note-editor-surface");
-    expect(surface.compareDocumentPosition(region) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  });
-
-  it("says when a note's structure failed to save, until one saves", async () => {
-    await unlockForTest();
-    const update = vi
-      .spyOn(transport.notes, "updateMetadata")
-      .mockRejectedValue(new ApiErrorResponse(502, { code: "server_error", message: "deploying" }));
-    onTestFinished(() => update.mockRestore());
-    const saved = vi.spyOn(transport.notes, "patchBody");
-    onTestFinished(() => saved.mockRestore());
-    renderView(() => <NoteReadView noteId="note-001" />);
-    await waitFor(() => expect(screen.getByText(/First capture body/)).toBeInTheDocument(), {
-      timeout: 3000,
-    });
-    await waitFor(() => expect(screen.getByTestId("note-breadcrumb").textContent).not.toBe(""));
-
-    await editAndSave(saved);
-    await waitFor(() => expect(update).toHaveBeenCalled());
-    await waitFor(() =>
-      expect(screen.getByTestId("note-structure-unsaved")).toHaveTextContent(/next change/),
-    );
-
-    update.mockRestore();
-    await editAndSave(saved);
-    await waitFor(() => expect(screen.queryByTestId("note-structure-unsaved")).toBeNull());
   });
 
   it("offers no frontmatter to edit until the list that holds it has loaded", async () => {
@@ -371,9 +251,7 @@ describe("NoteReadView", () => {
         <Route path="*" component={() => <NoteReadView noteId="note-001" />} />
       </MemoryRouter>
     ));
-    await waitFor(() => expect(screen.getByText(/First capture body/)).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await waitFor(() => expect(screen.getByText(/First capture body/)).toBeInTheDocument());
     // Its text would stand for an empty mapping, and saving it would wipe the real one.
     expect(document.querySelector("textarea")).toBeNull();
 
@@ -389,7 +267,7 @@ describe("NoteReadView", () => {
         <Route path="*" component={() => <NoteReadView noteId="note-001" />} />
       </MemoryRouter>
     ));
-    const pane = await screen.findByTestId("right-pane", {}, { timeout: 3000 });
+    const pane = await screen.findByTestId("right-pane");
     expect(drawerMount.contains(pane)).toBe(true);
     expect(layoutParent(pane)).toBe(drawerMount);
   });
@@ -402,10 +280,8 @@ describe("NoteReadView", () => {
         new ApiErrorResponse(500, { code: "server_error", message: "Synthetic backend failure" }),
       );
     onTestFinished(() => read.mockRestore());
-    renderView(() => <NoteReadView noteId="note-001" />);
-    await waitFor(() => expect(screen.getByText(/Couldn't load this note/)).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    renderRouted(() => <NoteReadView noteId="note-001" />);
+    await waitFor(() => expect(screen.getByText(/Couldn't load this note/)).toBeInTheDocument());
     expect(screen.getByRole("button", { name: /Try again/ })).toBeInTheDocument();
   });
 });

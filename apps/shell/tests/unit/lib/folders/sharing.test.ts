@@ -7,7 +7,6 @@ import {
   accessStateOf,
   needsShareConfirmation,
   parentLevelOf,
-  privateWrite,
   resolveAccess,
   rulesFrom,
 } from "@/lib/folders/sharing";
@@ -111,16 +110,10 @@ describe("accessStateOf", () => {
   });
 });
 
-describe("parentLevelOf and privateWrite", () => {
+describe("parentLevelOf", () => {
   it("is what the row would have without its own rule", () => {
     const rules = [rule("work", "trusted"), rule("work/salaries", "private")];
     expect(parentLevelOf("work/salaries", rules)).toBe("trusted");
-  });
-
-  it("makes something private explicitly only when a parent would keep it readable", () => {
-    expect(privateWrite("work/a", [rule("work", "shared")])).toBe("private");
-    expect(privateWrite("work", [rule("work", "shared")])).toBeNull();
-    expect(privateWrite("notes/x", [rule("notes/x", "trusted", "file")], "file")).toBeNull();
   });
 });
 

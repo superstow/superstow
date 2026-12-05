@@ -2,12 +2,13 @@ import { batch, createMemo, createSignal } from "solid-js";
 import type { Access, NoteMetadata, RuleKind } from "@/lib/api/types";
 import { type AccessMarkSpec, accessMarkFor } from "@/lib/folders/access-levels";
 import { type AccessRule, accessStateOf, parentLevelOf } from "@/lib/folders/sharing";
-import { displayNameFromPath } from "@/lib/notes/display-name";
+import { folderLabel } from "@/lib/notes/display-name";
 import { closeTab, openTab } from "@/lib/notes/open-tabs";
 import { buildNoteTree, type TreeNode } from "@/lib/notes/tree";
 import {
   type DemoBlock,
   type DemoNote,
+  type DemoNotice,
   type DemoProposal,
   type DemoScene,
   SCENES,
@@ -15,6 +16,19 @@ import {
 
 /** A fixed time, so nothing in the demo depends on the clock. */
 const SAMPLE_TIME = "2026-01-01T00:00:00Z";
+
+/** The moment the demo's notices are aged from. */
+export const DEMO_NOW = new Date(SAMPLE_TIME);
+
+export type ListedDemoNotice = DemoNotice & { readonly id: string; readonly at: number };
+
+function toListed(notice: DemoNotice, index: number): ListedDemoNotice {
+  return {
+    ...notice,
+    id: `sample-${index}`,
+    at: DEMO_NOW.getTime() - notice.minutesAgo * 60_000,
+  };
+}
 
 function toMeta(note: DemoNote): NoteMetadata {
   return {
@@ -42,6 +56,7 @@ export function createDemoVault(initial: DemoScene = "private") {
   const [tabs, setTabs] = createSignal<ReadonlyArray<string>>([]);
   const [active, setActive] = createSignal<string | null>(null);
   const [proposal, setProposal] = createSignal<DemoProposal | null>(null);
+  const [notices, setNotices] = createSignal<ReadonlyArray<ListedDemoNotice>>([]);
   const [explorerOpen, setExplorerOpen] = createSignal(true);
   const [frontmatterOpen, setFrontmatterOpen] = createSignal(false);
   const [scene, setScene] = createSignal<DemoScene>(initial);
@@ -59,6 +74,7 @@ export function createDemoVault(initial: DemoScene = "private") {
     return id ? (byId().get(id) ?? null) : null;
   });
   const pending = () => (proposal() ? 1 : 0);
+  const unreadNotices = () => notices().filter((n) => n.unread).length;
 
   /** The access mark a row carries, worked out as the explorer does. */
   function markFor(key: string, kind: RuleKind): AccessMarkSpec | null {
@@ -66,7 +82,7 @@ export function createDemoVault(initial: DemoScene = "private") {
     return accessMarkFor(
       accessStateOf(key, r, kind),
       () => parentLevelOf(key, r, kind),
-      (from) => displayNameFromPath(from) ?? from,
+      folderLabel,
     );
   }
 
@@ -86,6 +102,7 @@ export function createDemoVault(initial: DemoScene = "private") {
       setTabs(s.tabs);
       setActive(s.active);
       setProposal(s.proposal);
+      setNotices(s.notices.map(toListed));
       setFrontmatterOpen(s.frontmatter);
     });
   }
@@ -160,6 +177,8 @@ export function createDemoVault(initial: DemoScene = "private") {
     activeNote,
     proposal,
     pending,
+    notices,
+    unreadNotices,
     explorerOpen,
     frontmatterOpen,
     isOpen: (path: string) => open().has(path),
@@ -174,6 +193,8 @@ export function createDemoVault(initial: DemoScene = "private") {
     setAccess,
     acceptProposal,
     discardProposal: () => setProposal(null),
+    readNotices: () => setNotices(notices().map((n) => ({ ...n, unread: false }))),
+    clearNotices: () => setNotices([]),
     toggleExplorer: () => setExplorerOpen((o) => !o),
     toggleFrontmatter: () => setFrontmatterOpen((o) => !o),
     closeExplorer: () => setExplorerOpen(false),

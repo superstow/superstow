@@ -11,7 +11,7 @@
 //! Per-IP rate limiting and `Set-Cookie` stay in the transport adapter — they
 //! need the socket address; only the account-level rules live here.
 
-use superstow_core::{
+use superstow_crypto::{
     new_account_id, new_session_id, session_id_for, stored_passphrase_hash, verify_passphrase_hash,
 };
 use superstow_db::{
@@ -52,13 +52,22 @@ const MAX_ARGON2_P: u32 = 16;
 const MIN_SALT_B64_LEN: usize = 22;
 const MAX_SALT_B64_LEN: usize = 24;
 
-/// How long a device cookie lasts, and how long an unused device is kept: the
-/// longest a browser keeps a cookie.
+/// How long a device cookie lasts from when it was last set, and how long an
+/// unused device is kept: the longest a browser keeps a cookie.
 pub const DEVICE_LIFETIME_DAYS: i64 = 400;
+/// The least time between two renewals of a device cookie, each a database
+/// write and a `Set-Cookie`, so a browser that signs in often renews it once a
+/// day rather than on every sign-in.
+const DEVICE_RENEW_INTERVAL: time::Duration = time::Duration::days(1);
 /// The most devices an account remembers; the least recently used go first.
 const MAX_DEVICES_PER_ACCOUNT: u32 = 20;
-/// The longest device cookie looked up. Ours are much shorter.
-const MAX_DEVICE_COOKIE_LEN: usize = 128;
+/// What a minted device cookie starts with, before its random secret.
+const DEVICE_COOKIE_PREFIX: &str = "dev_";
+/// The length of that secret: `random_secret` gives 32 Crockford characters.
+const DEVICE_COOKIE_SECRET_LEN: usize = 32;
+/// The least time between two writes of a session's `last_seen_at`, so a busy
+/// session is not one database write per request.
+const SESSION_LAST_SEEN_INTERVAL: time::Duration = time::Duration::minutes(10);
 
 /// The stored form of a device cookie for one account. The account id is
 /// hashed in, so one browser signed in to several accounts leaves nothing in
@@ -72,11 +81,28 @@ fn device_hash(account_id: &str, cookie: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// The upper-case Crockford base32 alphabet the server's random secrets and
+/// account numbers are written in.
+const CROCKFORD: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/// Whether `cookie` has exactly the form `remember_device` mints: the prefix
+/// and a secret of the right length in the right alphabet. Nothing else is
+/// looked up, stored or set back, so no bytes a request sent are echoed in a
+/// `Set-Cookie`.
+fn is_minted_device_cookie(cookie: &str) -> bool {
+    cookie
+        .strip_prefix(DEVICE_COOKIE_PREFIX)
+        .is_some_and(|secret| {
+            secret.len() == DEVICE_COOKIE_SECRET_LEN
+                && secret.bytes().all(|b| CROCKFORD.contains(&b))
+        })
+}
+
 /// The stored form, for `account_id`, of the device cookie a request carried,
 /// if it is one the server would have set.
 pub(crate) fn presented_device_hash(account_id: &str, device: Option<&str>) -> Option<String> {
     device
-        .filter(|c| !c.is_empty() && c.len() <= MAX_DEVICE_COOKIE_LEN)
+        .filter(|c| is_minted_device_cookie(c))
         .map(|c| device_hash(account_id, c))
 }
 
@@ -84,7 +110,6 @@ pub(crate) fn presented_device_hash(account_id: &str, device: Option<&str>) -> O
 /// of four upper-case Crockford characters, 24 in all. Checked before any
 /// database work, so a malformed id is never looked up or stored.
 fn is_account_id(id: &str) -> bool {
-    const CROCKFORD: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
     if id.len() != 24 {
         return false;
     }
@@ -184,9 +209,7 @@ impl Engine {
         let account_id = new_account_id();
         let bearer = new_session_id();
         let now_dt = OffsetDateTime::now_utc();
-        let now = now_dt
-            .format(&Rfc3339)
-            .expect("Rfc3339 formatting is infallible for OffsetDateTime");
+        let now = crate::iso(now_dt);
 
         let kdf_json = serde_json::to_string(&input.kdf_params)?;
         let account_row = AccountRow {
@@ -200,11 +223,9 @@ impl Engine {
         };
         accounts::insert(&self.db, &account_row).await?;
 
-        let expires_at = Some(
-            (now_dt + time::Duration::days(self.auth.session_duration_days))
-                .format(&Rfc3339)
-                .expect("Rfc3339 formatting is infallible for OffsetDateTime"),
-        );
+        let expires_at = Some(crate::iso(
+            now_dt + time::Duration::days(self.auth.session_duration_days),
+        ));
         let session_row = SessionRow {
             session_id: session_id_for(&bearer),
             account_id,
@@ -276,9 +297,7 @@ impl Engine {
         }
 
         let now_dt = OffsetDateTime::now_utc();
-        let now_string = now_dt
-            .format(&Rfc3339)
-            .expect("Rfc3339 formatting infallible");
+        let now_string = crate::iso(now_dt);
 
         // Spend one guess from the account's budget BEFORE comparing, so a
         // locked account gives the same answer to a right and a wrong guess.
@@ -338,11 +357,7 @@ impl Engine {
         } else {
             self.auth.short_session_days
         };
-        let expires_at = Some(
-            (now_dt + time::Duration::days(session_days))
-                .format(&Rfc3339)
-                .expect("Rfc3339 formatting is infallible for OffsetDateTime"),
-        );
+        let expires_at = Some(crate::iso(now_dt + time::Duration::days(session_days)));
         let session_row = SessionRow {
             session_id: session_id_for(&bearer),
             account_id: row.account_id.clone(),
@@ -370,12 +385,8 @@ impl Engine {
         session_id: Option<&str>,
         now_dt: OffsetDateTime,
     ) -> EngineResult<i64> {
-        let now_string = now_dt
-            .format(&Rfc3339)
-            .expect("Rfc3339 formatting infallible");
-        let window_start = (now_dt - self.auth.login_failure_window)
-            .format(&Rfc3339)
-            .expect("Rfc3339 formatting infallible");
+        let now_string = crate::iso(now_dt);
+        let window_start = crate::iso(now_dt - self.auth.login_failure_window);
         auth_failures::reserve_attempt(
             &self.db,
             account_id,
@@ -418,29 +429,35 @@ impl Engine {
 
     /// Remember this browser as one that signed in to `account_id`, after a
     /// right passphrase (or a signup). `presented` is the device cookie the
-    /// request carried. Returns a new cookie to set when it carried none
-    /// usable; the same cookie serves every account signed in from it.
+    /// request carried. Returns the cookie to set: a new one when it carried
+    /// none in the form the server mints, or the same one again, for its full
+    /// lifetime, when this account last recorded it a day or more ago. The
+    /// same cookie serves every account signed in from it.
     pub async fn remember_device(
         &self,
         account_id: &str,
         presented: Option<&str>,
     ) -> EngineResult<Option<String>> {
-        let (cookie, minted) =
-            match presented.filter(|c| !c.is_empty() && c.len() <= MAX_DEVICE_COOKIE_LEN) {
-                Some(c) => (c.to_string(), false),
-                None => (format!("dev_{}", superstow_core::random_secret()), true),
-            };
+        let cookie = match presented.filter(|c| is_minted_device_cookie(c)) {
+            Some(c) => c.to_string(),
+            None => format!(
+                "{DEVICE_COOKIE_PREFIX}{}",
+                superstow_crypto::random_secret()
+            ),
+        };
+        let now = OffsetDateTime::now_utc();
         let mut tx = self.begin().await?;
-        devices::remember(
+        let recorded = devices::remember(
             &mut tx,
             &device_hash(account_id, &cookie),
             account_id,
-            &crate::now_iso(),
+            &crate::iso(now),
+            &crate::iso(now - DEVICE_RENEW_INTERVAL),
             MAX_DEVICES_PER_ACCOUNT,
         )
         .await?;
         tx.commit().await.map_err(DbError::from)?;
-        Ok(minted.then_some(cookie))
+        Ok(recorded.then_some(cookie))
     }
 
     /// Maintenance: drop failure rows that have left the lockout window (the
@@ -448,9 +465,7 @@ impl Engine {
     /// devices unused for longer than their cookie lasts.
     /// Returns `(failures, sessions)` removed.
     pub async fn sweep_auth_records(&self) -> EngineResult<(u64, u64)> {
-        let cutoff = (OffsetDateTime::now_utc() - self.auth.login_failure_window)
-            .format(&Rfc3339)
-            .expect("Rfc3339 formatting infallible");
+        let cutoff = crate::iso(OffsetDateTime::now_utc() - self.auth.login_failure_window);
         // In batches, each its own statement, so a sweep after a flood lets
         // other writes in between rather than holding the lock to the end.
         const BATCH: u32 = 10_000;
@@ -463,9 +478,7 @@ impl Engine {
             }
         }
         let sessions = sessions::delete_expired(&self.db).await?;
-        let unused = (OffsetDateTime::now_utc() - time::Duration::days(DEVICE_LIFETIME_DAYS))
-            .format(&Rfc3339)
-            .expect("Rfc3339 formatting infallible");
+        let unused = crate::iso_in(-time::Duration::days(DEVICE_LIFETIME_DAYS));
         devices::forget_unused(&self.db, &unused).await?;
         Ok((failures, sessions))
     }
@@ -490,6 +503,25 @@ impl Engine {
     /// identity for everything that follows.
     pub async fn resolve_session(&self, bearer: &str) -> EngineResult<Option<SessionRow>> {
         Ok(sessions::get_live(&self.db, &session_id_for(bearer)).await?)
+    }
+
+    /// Record that `session` was just used, at most once per
+    /// `SESSION_LAST_SEEN_INTERVAL`: the stored `last_seen_at` is what is
+    /// compared, so nothing is held in memory per session. A stored time that
+    /// does not parse, or that is later than now (the clock was set back), is
+    /// replaced.
+    pub async fn record_session_use(&self, session: &SessionRow) -> EngineResult<()> {
+        let now = OffsetDateTime::now_utc();
+        let recent = matches!(
+            OffsetDateTime::parse(&session.last_seen_at, &Rfc3339),
+            Ok(seen) if seen <= now && now - seen < SESSION_LAST_SEEN_INTERVAL
+        );
+        if recent {
+            return Ok(());
+        }
+        let now = crate::iso(now);
+        sessions::touch_last_seen(&self.db, &session.session_id, &session.account_id, &now).await?;
+        Ok(())
     }
 
     /// Revoke one session. Returns `true` if a matching row was removed.
@@ -805,7 +837,8 @@ mod tests {
         )
         .await
         .expect("the owner's known device signs in");
-        // And the device keeps its cookie: nothing new to set.
+        // Nothing to set again: the cookie was recorded moments ago, and is
+        // renewed at most once a day.
         assert_eq!(
             e.remember_device(&acct.account_id, Some(&device))
                 .await
@@ -853,11 +886,13 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        // The browser keeps its cookie: the second account renews it, never
+        // swaps it for a new one.
         assert_eq!(
             e.remember_device(&b.account_id, Some(&device))
                 .await
                 .unwrap(),
-            None
+            Some(device.clone())
         );
         let distinct: i64 =
             sqlx::query_scalar("SELECT COUNT(DISTINCT device_hash) FROM known_devices")
@@ -916,6 +951,88 @@ mod tests {
         )
         .await
         .expect("the account's own budget is untouched");
+    }
+
+    /// Only a cookie in the form the server mints is kept: anything else a
+    /// request carries is replaced by a new one, so no bytes a request sent
+    /// are ever set back as a cookie.
+    #[tokio::test]
+    async fn a_device_cookie_not_in_the_minted_form_is_replaced() {
+        let e = engine().await;
+        let (acct, _, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        let minted = e
+            .remember_device(&acct.account_id, None)
+            .await
+            .unwrap()
+            .unwrap();
+        let body = minted.strip_prefix("dev_").expect("minted with dev_");
+        assert_eq!(body.len(), 32);
+        let foreign = [
+            "x".to_string(),
+            "made-up-device-cookie-0000000000".to_string(),
+            format!("dev_{}", &body[..31]),
+            format!("dev_{body}0"),
+            format!(
+                "dev_{}",
+                body.to_ascii_lowercase().replace(char::is_numeric, "u")
+            ),
+            format!("dev_{}U", &body[..31]),
+            format!("DEV_{body}"),
+            format!("dev-{body}"),
+        ];
+        for presented in &foreign {
+            let given = e
+                .remember_device(&acct.account_id, Some(presented))
+                .await
+                .unwrap()
+                .expect("a new cookie is set");
+            assert_ne!(&given, presented);
+            assert_ne!(given, minted);
+            assert!(given.starts_with("dev_") && given.len() == 36, "{given}");
+        }
+    }
+
+    /// A device cookie in use is renewed at most once a day: one recorded a
+    /// day ago is given again, and one recorded in the future (the clock was
+    /// set back) is renewed rather than left until the clock catches up.
+    #[tokio::test]
+    async fn a_device_cookie_in_use_is_renewed_once_a_day() {
+        let e = engine().await;
+        let (acct, _, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        let device = e
+            .remember_device(&acct.account_id, None)
+            .await
+            .unwrap()
+            .unwrap();
+        let recorded_at = |at: OffsetDateTime| {
+            let e = &e;
+            async move {
+                sqlx::query("UPDATE known_devices SET last_used_at = ?")
+                    .bind(crate::iso(at))
+                    .execute(&e.db)
+                    .await
+                    .unwrap();
+            }
+        };
+        let renew = || e.remember_device(&acct.account_id, Some(&device));
+        let now = OffsetDateTime::now_utc();
+
+        recorded_at(now - time::Duration::hours(23)).await;
+        assert_eq!(renew().await.unwrap(), None, "within the day");
+        recorded_at(now - time::Duration::hours(25)).await;
+        assert_eq!(renew().await.unwrap(), Some(device.clone()), "a day ago");
+        assert_eq!(renew().await.unwrap(), None, "just renewed");
+        recorded_at(now + time::Duration::days(3)).await;
+        assert_eq!(
+            renew().await.unwrap(),
+            Some(device.clone()),
+            "in the future"
+        );
+        assert_eq!(
+            renew().await.unwrap(),
+            None,
+            "renewed after the clock went back"
+        );
     }
 
     /// An account remembers its newest devices only, and devices unused for a

@@ -1,6 +1,8 @@
-import { createMemo, For, type JSX, Show } from "solid-js";
+import { createMemo, type JSX, Show } from "solid-js";
+import { Button } from "@/components/primitives/Button";
 import { changeCount, compactDiff } from "@/lib/diff/compact";
 import { diffInline } from "@/lib/diff/inline";
+import { DiffParts } from "./DiffParts";
 
 /**
  * An agent's proposal for the open note, as it looks above the text: who
@@ -9,8 +11,11 @@ import { diffInline } from "@/lib/diff/inline";
  * proposals, and the landing page's demo feeds it a sample one.
  */
 export function ProposalPanelView(props: {
-  /** The agent's label, e.g. its pairing name. */
+  /** The agent's label, e.g. its bridge's name. */
   readonly agent: string;
+  /** `agent` as it opens the head, when that differs (a bridge whose name is
+   *  not known takes a capital there). */
+  readonly agentOpening?: string;
   readonly model?: string | null;
   /** When it was proposed, already in words ("2 min ago"). */
   readonly when: string;
@@ -47,12 +52,14 @@ export function ProposalPanelView(props: {
         <span class="w-1.5 h-1.5 bg-accent shrink-0" aria-hidden="true" />
         <span class="text-accent-ink">PROPOSAL</span>
         {/* Who proposed it keeps its room; the model gives way first. */}
-        <span class="shrink-0 max-w-[12rem] truncate">{props.agent}</span>
+        <span class="shrink-0 max-w-[12rem] truncate">{props.agentOpening ?? props.agent}</span>
         <Show when={props.model}>
           <span class="min-w-0 text-fg-tertiary truncate">{props.model}</span>
         </Show>
-        <span aria-hidden="true">·</span>
-        <span>
+        <span class="note-proposal__sep" aria-hidden="true">
+          ·
+        </span>
+        <span class="note-proposal__count shrink-0">
           {changes() === 0 ? "no changes" : changes() === 1 ? "1 change" : `${changes()} changes`}
         </span>
         <span class="ml-auto text-fg-tertiary">{props.when}</span>
@@ -77,22 +84,7 @@ export function ProposalPanelView(props: {
         </Show>
         <Show when={changes() > 0}>
           <div class="note-proposal__body" data-testid="note-proposal-diff">
-            <For each={parts()}>
-              {(part) =>
-                part.kind === "gap" ? (
-                  <span class="text-fg-tertiary">
-                    <span aria-hidden="true">{" … "}</span>
-                    <span class="sr-only">(unchanged text left out)</span>
-                  </span>
-                ) : part.kind === "added" ? (
-                  <ins class="note-proposal__added">{part.text}</ins>
-                ) : part.kind === "removed" ? (
-                  <del class="note-proposal__removed">{part.text}</del>
-                ) : (
-                  <span>{part.text}</span>
-                )
-              }
-            </For>
+            <DiffParts parts={parts()} />
           </div>
         </Show>
       </Show>
@@ -104,24 +96,24 @@ export function ProposalPanelView(props: {
       </Show>
 
       <footer class="note-proposal__foot">
-        <button
-          type="button"
-          class="note-proposal__accept focus-ring"
+        <Button
+          variant="primary"
+          size="sm"
           disabled={props.busy || !props.canAccept || !!props.refused || props.after === null}
           title={props.refused ?? (props.canAccept ? undefined : "Wait for your changes to save")}
           onClick={() => props.onAccept()}
         >
           <span class="i-iconoir-check icon-sm" aria-hidden="true" />
           Accept
-        </button>
-        <button
-          type="button"
-          class="note-proposal__discard focus-ring"
+        </Button>
+        <Button
+          variant="secondary"
+          size="sm"
           disabled={props.busy}
           onClick={() => props.onDiscard()}
         >
           Discard
-        </button>
+        </Button>
         {props.footerEnd}
       </footer>
     </section>

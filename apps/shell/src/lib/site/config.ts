@@ -19,6 +19,9 @@
  *   Germany) and Example Storage, Inc. (backups, EU)".
  * - `VITE_MAINTAINER_NAME`: the person who builds Superstow, for the about page.
  * - `VITE_MAINTAINER_URL`: where to find out more about them.
+ * - `VITE_HELLO_URL`: where a note for the person who builds Superstow goes
+ *   (the about page's "write in"); defaults to `HELLO_EMAIL` while the source
+ *   is private, and to nothing after, so a self-hosted copy never shows ours.
  */
 
 import { SOURCE_PUBLIC } from "./source";
@@ -30,6 +33,8 @@ const opt = (v: string | undefined): string | null => (v?.trim() ? v.trim() : nu
 export const SUPPORT_EMAIL = "support@superstow.com";
 /** Where security reports go while there is no public advisory form. */
 export const SECURITY_EMAIL = "security@superstow.com";
+/** Where notes for the person who builds Superstow go. */
+export const HELLO_EMAIL = "hello@superstow.com";
 
 // Not even read while the source is private, so no page can link to it.
 const sourceUrl = SOURCE_PUBLIC ? opt(env.VITE_SOURCE_URL) : null;
@@ -50,4 +55,5 @@ export const SITE = {
   hosting: opt(env.VITE_HOSTING),
   maintainer: opt(env.VITE_MAINTAINER_NAME),
   maintainerUrl: opt(env.VITE_MAINTAINER_URL),
+  helloUrl: opt(env.VITE_HELLO_URL) ?? (SOURCE_PUBLIC ? null : `mailto:${HELLO_EMAIL}`),
 } as const;

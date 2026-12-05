@@ -3,17 +3,18 @@ import {
   type Accessor,
   createResource,
   createSignal,
-  createUniqueId,
   For,
   onMount,
   type Setter,
   Show,
 } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
+import { ArmedButton } from "@/components/primitives/ArmedButton";
+import { BridgeNameField } from "@/components/primitives/BridgeNameField";
 import { Button } from "@/components/primitives/Button";
-import { Input } from "@/components/primitives/Input";
+import { errorText } from "@/lib/api/errors";
 import type { Bridge } from "@/lib/api/types";
-import { BRIDGE_LABEL_MAX, bridgeLabelProblem, cleanBridgeLabel } from "@/lib/bridges/label";
+import { bridgeLabelProblem, cleanBridgeLabel } from "@/lib/bridges/label";
 import { BRIDGE_PACKAGE } from "@/lib/bridges/setup";
 import { newerBridgeThan } from "@/lib/bridges/version";
 import {
@@ -199,20 +200,14 @@ function BridgeRow(props: {
           >
             Rename
           </Button>
-          <Button
-            variant={props.action.armedId() === id() ? "danger" : "ghost"}
-            size="sm"
-            disabled={props.action.pendingId() === id()}
-            onClick={() => props.action.click(id())}
-          >
-            {props.action.pendingId() === id()
-              ? "Disconnecting…"
-              : props.action.armedId() === id()
-                ? "Confirm"
-                : props.bridge.revoke_unconfirmed
-                  ? "Retry"
-                  : "Disconnect"}
-          </Button>
+          <ArmedButton
+            action={props.action}
+            id={id()}
+            idleVariant="ghost"
+            label={props.bridge.revoke_unconfirmed ? "Retry" : "Disconnect"}
+            armedLabel="Confirm"
+            pendingLabel="Disconnecting…"
+          />
         </div>
       </Show>
     </li>
@@ -233,7 +228,6 @@ function RenameBridge(props: {
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const problem = () => bridgeLabelProblem(name());
-  const problemId = createUniqueId();
   let field: HTMLInputElement | undefined;
   // Selected, so typing a new name replaces the old one.
   onMount(() => {
@@ -250,7 +244,8 @@ function RenameBridge(props: {
       props.onDone(await transport.bridges.rename(props.bridge.bridge_id, label));
       return;
     } catch (err) {
-      setError(`Couldn't rename the bridge: ${err instanceof Error ? err.message : String(err)}`);
+      const why = errorText(err, "");
+      setError(why ? `Couldn't rename the bridge: ${why}` : "Couldn't rename the bridge.");
     } finally {
       setSaving(false);
     }
@@ -266,55 +261,41 @@ function RenameBridge(props: {
         void save();
       }}
     >
-      <div class="flex items-center gap-2">
-        <Input
-          value={name()}
-          onInput={(e) => setName(e.currentTarget.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              e.preventDefault();
-              props.onCancel();
-            }
-          }}
-          maxLength={BRIDGE_LABEL_MAX * 2}
-          autocomplete="off"
-          invalid={problem() !== null}
-          aria-invalid={problem() !== null}
-          aria-describedby={problem() !== null ? problemId : undefined}
-          disabled={saving()}
-          aria-label={`Name for ${props.bridge.label}`}
-          ref={field}
-        />
-        <Button
-          type="submit"
-          variant="secondary"
-          size="sm"
-          disabled={saving() || problem() !== null}
-        >
-          {saving() ? "Saving…" : "Save"}
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          disabled={saving()}
-          onClick={props.onCancel}
-        >
-          Cancel
-        </Button>
-      </div>
-      <Show when={problem()}>
-        {(why) => (
-          <span
-            id={problemId}
-            role="alert"
-            class="font-sans text-caption text-danger"
-            data-testid="bridge-name-problem"
-          >
-            {why()}
-          </span>
-        )}
-      </Show>
+      <BridgeNameField
+        value={name()}
+        onValue={setName}
+        announce
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            props.onCancel();
+          }
+        }}
+        disabled={saving()}
+        aria-label={`Name for ${props.bridge.label}`}
+        ref={field}
+        beside={
+          <>
+            <Button
+              type="submit"
+              variant="secondary"
+              size="sm"
+              disabled={saving() || problem() !== null}
+            >
+              {saving() ? "Saving…" : "Save"}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={saving()}
+              onClick={props.onCancel}
+            >
+              Cancel
+            </Button>
+          </>
+        }
+      />
       <Show when={error()}>{(msg) => <SettingMessage tone="error">{msg()}</SettingMessage>}</Show>
     </form>
   );

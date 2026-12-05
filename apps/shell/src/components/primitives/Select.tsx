@@ -1,17 +1,14 @@
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { Portal } from "solid-js/web";
+import { dismissOnPressOutside } from "@/lib/ui/dismiss";
 
 /** An option is either a bare string (value == label) or a {value,label} pair. */
 export type SelectOption = string | { readonly value: string; readonly label: string };
 
 type Props = {
-  id?: string;
   value: string;
   options: ReadonlyArray<SelectOption>;
   onChange: (value: string) => void;
-  disabled?: boolean;
-  /** De-bordered: label+value, hairline on focus only. */
-  bare?: boolean;
   /** Extra classes for the trigger (width, font, and so on). */
   class?: string;
   "aria-label"?: string;
@@ -46,7 +43,6 @@ export function Select(props: Props) {
   let triggerRef: HTMLButtonElement | undefined;
   let listRef: HTMLDivElement | undefined;
 
-  const _selectedIndex = () => props.options.findIndex((o) => optionValue(o) === props.value);
   const currentLabel = () => {
     const found = props.options.find((o) => optionValue(o) === props.value);
     // A value with no matching option is shown verbatim rather than silently
@@ -74,7 +70,6 @@ export function Select(props: Props) {
   }
 
   function openList() {
-    if (props.disabled) return;
     setRect(triggerRef?.getBoundingClientRect() ?? null);
     setOpen(true);
   }
@@ -129,12 +124,6 @@ export function Select(props: Props) {
     // Enter and Space activate the focused button natively.
   }
 
-  function onPointerDownOutside(e: PointerEvent) {
-    if (!(e.target instanceof Node)) return;
-    if (listRef?.contains(e.target) || triggerRef?.contains(e.target)) return;
-    close(false);
-  }
-
   // A dropdown anchored to an element that has scrolled away is worse than
   // one that simply closed.
   function onWindowResize() {
@@ -142,34 +131,29 @@ export function Select(props: Props) {
   }
 
   onMount(() => {
-    document.addEventListener("pointerdown", onPointerDownOutside, true);
+    dismissOnPressOutside(
+      () => [listRef, triggerRef],
+      () => close(false),
+    );
     window.addEventListener("resize", onWindowResize);
   });
   onCleanup(() => {
-    document.removeEventListener("pointerdown", onPointerDownOutside, true);
     window.removeEventListener("resize", onWindowResize);
   });
-
-  const border = () =>
-    props.bare
-      ? "border-0 border-b border-hairline-3 focus:border-hairline-1"
-      : "border border-hairline-2 rounded-sm hover:border-hairline-1 focus:border-accent-ink";
 
   return (
     <div class="relative">
       <button
         ref={triggerRef}
-        id={props.id}
         type="button"
         role="combobox"
         aria-expanded={open()}
         aria-haspopup="listbox"
         aria-label={props["aria-label"]}
-        disabled={props.disabled}
         data-testid={props["data-testid"]}
         onClick={() => (open() ? close() : openList())}
         onKeyDown={onTriggerKeyDown}
-        class={`w-full flex items-center justify-between gap-2 bg-surface-2 text-fg-secondary h-9 pl-2 pr-2 outline-none focus-ring cursor-pointer transition-colors duration-fast ease-superstow disabled:opacity-40 disabled:cursor-not-allowed ${border()} ${props.class ?? ""}`}
+        class={`w-full flex items-center justify-between gap-2 bg-surface-2 text-fg-secondary h-9 pl-2 pr-2 outline-none focus-ring cursor-pointer transition-colors duration-fast ease-superstow border border-hairline-2 rounded-sm hover:border-hairline-1 focus:border-accent-ink ${props.class ?? ""}`}
       >
         <span class="truncate">{currentLabel()}</span>
         <span

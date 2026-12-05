@@ -4,7 +4,8 @@
  * Surfaces register a scope with a list of shortcuts. The scope is
  * active for the lifetime of the calling component (push on mount,
  * pop on cleanup). A single document-level keydown listener
- * dispatches against the most-recently-mounted scope.
+ * dispatches against the most-recently-mounted scope. A scope that
+ * passes through adds its keys to the scope below instead of hiding it.
  *
  * Suppression rules:
  *   - Skip when the focused element is editable (input, textarea,
@@ -18,10 +19,11 @@
  *     owns the keyboard, so surface shortcuts never leak behind it.
  *
  * Combo format: case-insensitive key names joined with `+`. Order is
- * fixed: `Shift+`, then `Alt+`, then `Mod+` (Ctrl on Linux/Windows,
- * Cmd on macOS), then `Ctrl+`, then the key itself. Examples: `j`,
- * `Shift+D`, `?`, `Escape`, `Mod+s`, `Shift+Ctrl+k`. A shifted symbol is
- * written as the character itself: `?`, never `Shift+/` or `Shift+?`.
+ * fixed: `Shift+`, then `Alt+`, then `Mod+` (either Ctrl or Cmd, on any
+ * platform), then the key itself. Examples: `j`, `Shift+D`, `?`, `Escape`,
+ * `Mod+s`, `Shift+Mod+k`. There is no `Ctrl+`: Ctrl is read as `Mod`. A
+ * shifted symbol is written as the character itself: `?`, never `Shift+/` or
+ * `Shift+?`.
  */
 
 import { onCleanup, onMount } from "solid-js";
@@ -47,14 +49,15 @@ export type ShortcutDef = {
 type Scope = {
   readonly id: number;
   readonly shortcuts: ReadonlyArray<ShortcutDef>;
+  readonly passThrough: boolean;
 };
 
 let nextScopeId = 1;
 const scopes: Scope[] = [];
 let listenerInstalled = false;
 
-function pushScope(shortcuts: ReadonlyArray<ShortcutDef>): Scope {
-  const scope: Scope = { id: nextScopeId++, shortcuts };
+function pushScope(shortcuts: ReadonlyArray<ShortcutDef>, passThrough: boolean): Scope {
+  const scope: Scope = { id: nextScopeId++, shortcuts, passThrough };
   scopes.push(scope);
   return scope;
 }
@@ -103,8 +106,9 @@ function canonicalCombo(event: KeyboardEvent): string {
   return parts.join("+").toLowerCase();
 }
 
-function normaliseDef(combo: string): string {
-  return combo.toLowerCase();
+/** Whether `event` is the key combo `combo` (see the format above). */
+export function matchesCombo(combo: string, event: KeyboardEvent): boolean {
+  return combo.toLowerCase() === canonicalCombo(event);
 }
 
 function onKeydown(event: KeyboardEvent): void {
@@ -118,13 +122,8 @@ function onKeydown(event: KeyboardEvent): void {
   // its own keyboard story via the Modal primitive.
   if (isDialogOpen()) return;
 
-  const combo = canonicalCombo(event);
-  // Top scope handles. We don't fall through to lower scopes — a
-  // pushed scope is meant to fully own the keyboard until it pops.
-  const top = scopes[scopes.length - 1];
-  if (!top) return;
-  for (const def of top.shortcuts) {
-    if (normaliseDef(def.keys) === combo) {
+  for (const def of activeShortcuts()) {
+    if (matchesCombo(def.keys, event)) {
       if (def.preventDefault !== false) event.preventDefault();
       def.handler(event);
       return;
@@ -141,13 +140,17 @@ function ensureListener(): void {
 
 /**
  * Component hook: register a shortcut scope for the calling
- * component's lifetime. Pushes on mount, pops on cleanup.
+ * component's lifetime. Pushes on mount, pops on cleanup. `passThrough`
+ * leaves the keys it does not use to the scope below.
  */
-export function useShortcutScope(shortcuts: ReadonlyArray<ShortcutDef>): void {
+export function useShortcutScope(
+  shortcuts: ReadonlyArray<ShortcutDef>,
+  options: { readonly passThrough?: boolean } = {},
+): void {
   let scope: Scope | null = null;
   onMount(() => {
     ensureListener();
-    scope = pushScope(shortcuts);
+    scope = pushScope(shortcuts, options.passThrough ?? false);
   });
   onCleanup(() => {
     if (scope) popScope(scope);
@@ -156,13 +159,18 @@ export function useShortcutScope(shortcuts: ReadonlyArray<ShortcutDef>): void {
 }
 
 /**
- * Read the active scope's shortcut list — used by the shortcuts panel
- * to render whatever the current surface has registered. Returns a
- * snapshot at call time; callers re-read on demand.
+ * The shortcuts that answer now, first match first: the top scope's, then,
+ * while a scope passes through, those of the one below. A scope that does not
+ * fully owns the keyboard until it pops. The shortcuts panel renders this
+ * list. Returns a snapshot at call time; callers re-read on demand.
  */
 export function activeShortcuts(): ReadonlyArray<ShortcutDef> {
-  const top = scopes[scopes.length - 1];
-  return top?.shortcuts ?? [];
+  const active: ShortcutDef[] = [];
+  for (const scope of [...scopes].reverse()) {
+    active.push(...scope.shortcuts);
+    if (!scope.passThrough) break;
+  }
+  return active;
 }
 
 /**
@@ -207,7 +215,6 @@ export function displayCombo(combo: string): string {
       if (part.toLowerCase() === "mod") return isMac ? "⌘" : "Ctrl";
       if (part.toLowerCase() === "shift") return "⇧";
       if (part.toLowerCase() === "alt") return isMac ? "⌥" : "Alt";
-      if (part.toLowerCase() === "ctrl") return "Ctrl";
       if (part.toLowerCase() === " ") return "Space";
       if (part.toLowerCase() === "escape") return "Esc";
       if (part.length === 1) return part.toUpperCase();

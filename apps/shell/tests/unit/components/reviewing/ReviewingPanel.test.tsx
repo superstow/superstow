@@ -125,7 +125,7 @@ describe("ReviewingPanel — pending", () => {
 
     for (const failing of [
       vi.spyOn(transport.proposals, "list"),
-      vi.spyOn(transport.pairings, "list"),
+      vi.spyOn(transport.bridges, "list"),
     ]) {
       failing.mockRejectedValue(new Error("502"));
       publish({ type: "resync" });
@@ -973,17 +973,17 @@ describe("ReviewingPanel — conflict dialog", () => {
     const message =
       "This note's sharing changed in another tab or device. Open it again, then accept.";
     vi.spyOn(transport.proposals, "accept").mockRejectedValue(
-      new ApiErrorResponse(409, { code: "invalid_input", message }),
+      new ApiErrorResponse(409, { code: "invalid_input", message }, true),
     );
     render(() => <ReviewingPanel />);
     const accept = await screen.findAllByRole("button", { name: /^Accept$/ }, { timeout: 5000 });
     fireEvent.click(accept[0] as HTMLElement);
 
     expect(await screen.findByText(message)).toBeInTheDocument();
-    expect(screen.queryByTestId("conflict-changed-paragraphs")).toBeNull();
+    expect(screen.queryByText("Target note changed")).toBeNull();
   });
 
-  it("accepting a conflict-flagged proposal opens the ConflictDialog (without paragraph detail)", async () => {
+  it("accepting a conflict-flagged proposal opens the ConflictDialog", async () => {
     await unlockForTest();
     render(() => <ReviewingPanel />);
 
@@ -998,10 +998,6 @@ describe("ReviewingPanel — conflict dialog", () => {
 
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("Target note changed")).toBeInTheDocument();
-    // This conflict carries no paragraph list — its details ({ base, ... })
-    // fail the frontend's stricter ConflictDetails guard, so the dialog
-    // renders its detail-less fallback.
-    expect(within(dialog).queryByTestId("conflict-changed-paragraphs")).not.toBeInTheDocument();
 
     // Card was optimistically hidden during the failed accept; the
     // conflict dialog absorbs the failure (no toast), and we expect the

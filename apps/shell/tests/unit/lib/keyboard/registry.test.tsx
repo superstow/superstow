@@ -4,13 +4,17 @@ import {
   _resetShortcutRegistryForTests,
   activeShortcuts,
   displayCombo,
+  matchesCombo,
   type ShortcutDef,
   useShortcutScope,
 } from "@/lib/keyboard/registry";
 
-function mountScope(shortcuts: ReadonlyArray<ShortcutDef>) {
+function mountScope(
+  shortcuts: ReadonlyArray<ShortcutDef>,
+  options?: { readonly passThrough?: boolean },
+) {
   function Harness() {
-    useShortcutScope(shortcuts);
+    useShortcutScope(shortcuts, options);
     return null;
   }
   return render(() => <Harness />);
@@ -88,6 +92,25 @@ describe("useShortcutScope", () => {
     expect(lower).not.toHaveBeenCalled();
   });
 
+  it("a scope that passes through answers first, and leaves other keys to the one below", () => {
+    const bottom = vi.fn();
+    const lower = vi.fn();
+    const upper = vi.fn();
+    mountScope([{ keys: "x", description: "bottom", handler: bottom }]);
+    mountScope([
+      { keys: "j", description: "lower j", handler: lower },
+      { keys: "k", description: "lower k", handler: lower },
+    ]);
+    mountScope([{ keys: "j", description: "upper j", handler: upper }], { passThrough: true });
+    for (const key of ["j", "k", "x"]) {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key }));
+    }
+    expect(upper).toHaveBeenCalledOnce();
+    expect(lower).toHaveBeenCalledOnce();
+    expect(bottom).not.toHaveBeenCalled();
+    expect(activeShortcuts().map((s) => s.description)).toEqual(["upper j", "lower j", "lower k"]);
+  });
+
   it("pops the scope on cleanup so the previous one becomes active again", () => {
     const lower = vi.fn();
     const upper = vi.fn();
@@ -150,6 +173,18 @@ describe("useShortcutScope", () => {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: " ", shiftKey: true }));
     expect(tab).not.toHaveBeenCalled();
     expect(space).not.toHaveBeenCalled();
+  });
+});
+
+describe("matchesCombo", () => {
+  const key = (init: KeyboardEventInit) => new KeyboardEvent("keydown", init);
+
+  it("reads Mod as Ctrl or Cmd, and has no Ctrl+ of its own to match", () => {
+    expect(matchesCombo("Mod+k", key({ key: "k", ctrlKey: true }))).toBe(true);
+    expect(matchesCombo("Mod+K", key({ key: "k", metaKey: true }))).toBe(true);
+    expect(matchesCombo("Mod+k", key({ key: "K", ctrlKey: true, shiftKey: true }))).toBe(false);
+    expect(matchesCombo("Mod+k", key({ key: "k", ctrlKey: true, altKey: true }))).toBe(false);
+    expect(matchesCombo("Ctrl+k", key({ key: "k", ctrlKey: true }))).toBe(false);
   });
 });
 

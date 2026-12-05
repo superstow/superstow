@@ -7,8 +7,14 @@ use std::time::Duration;
 use superstow_db::DbPool;
 use superstow_engine::{AuthPolicy, Engine, FnEventSink};
 
+use tokio::sync::mpsc;
+
 use crate::billing::DodoConfig;
 use crate::event_bus::EventBus;
+use crate::push::{
+    dispatcher, Clock, Dispatcher, HttpSender, Presence, PushConfig, PushSender, PushService,
+    SystemClock,
+};
 use crate::rate_limit::{IpRateLimiter, RateLimiter};
 
 /// Resolve the engine's [`AuthPolicy`], applying deployment overrides here at
@@ -36,14 +42,35 @@ fn invite_code_from_env() -> Option<Arc<str>> {
     (!code.is_empty()).then(|| Arc::from(code))
 }
 
+/// Where the engine's events go besides the realtime connection: the push
+/// dispatcher's queue, when push is on.
+type PushQueue = mpsc::Sender<(String, Arc<String>)>;
+
 /// Build an [`Engine`] whose live event fan-out is bound to `event_bus`, so a
 /// write committed through the engine reaches the same subscribers the WS layer
 /// serves. `EventBus::publish` and `EventSink::emit` share the
 /// `(&str, Arc<String>)` shape, so the sink is a one-line forward.
-fn engine_for(db: DbPool, event_bus: &Arc<EventBus>) -> Engine {
+///
+/// With push on, an event that names a bridge is also handed to the push
+/// dispatcher, without waiting: a full queue drops it rather than hold up a
+/// write.
+fn engine_for(db: DbPool, event_bus: &Arc<EventBus>, push: Option<PushQueue>) -> Engine {
     let bus = event_bus.clone();
     let sink = Arc::new(FnEventSink(
-        move |account_id: &str, payload: Arc<String>| bus.publish(account_id, payload),
+        move |account_id: &str, payload: Arc<String>| {
+            if let Some(push) = &push {
+                if payload.contains("\"bridge_id\"") {
+                    if let Err(err) = push.try_send((account_id.to_string(), payload.clone())) {
+                        let why = match err {
+                            mpsc::error::TrySendError::Full(_) => "its queue is full",
+                            mpsc::error::TrySendError::Closed(_) => "it has stopped",
+                        };
+                        eprintln!("push: an event did not reach the dispatcher, {why}");
+                    }
+                }
+            }
+            bus.publish(account_id, payload)
+        },
     ));
     Engine::new(db, sink, auth_policy())
 }
@@ -90,6 +117,10 @@ pub struct AppState {
     /// How often the WS handler sends Ping frames. Override in tests to
     /// run the heartbeat cycle without wall-clock delays.
     pub ws_ping_interval: Duration,
+    /// Which sessions have the app open and in front of the person.
+    pub presence: Arc<Presence>,
+    /// Web Push, when this server has a VAPID key (see `push`).
+    pub push: Option<Arc<PushService>>,
 }
 
 impl AppState {
@@ -104,8 +135,36 @@ impl AppState {
             _ => println!("{line}"),
         }
         let dodo = setup.ok().map(Arc::new);
+        let push_setup = PushConfig::from_env();
+        let line = crate::push::push_status_line(&push_setup);
+        match &push_setup {
+            Ok(_) | Err(crate::push::PushOff::NoKey) => println!("{line}"),
+            Err(_) => eprintln!("{line}"),
+        }
+        let (push_queue, push_events) = match push_setup {
+            Ok(config) => {
+                let (tx, rx) = mpsc::channel(dispatcher::QUEUE);
+                (Some(tx), Some((Arc::new(config), rx)))
+            }
+            Err(_) => (None, None),
+        };
         // Plans limit anyone only where they can be paid for.
-        let engine = engine_for(db.clone(), &event_bus).with_plan_limits(dodo.is_some());
+        let engine =
+            engine_for(db.clone(), &event_bus, push_queue).with_plan_limits(dodo.is_some());
+        let presence = Arc::new(Presence::new());
+        let push = push_events.map(|(config, events)| {
+            let sender: Arc<dyn PushSender> = Arc::new(HttpSender::new(&config));
+            let dispatcher = Dispatcher::new(
+                events,
+                engine.clone(),
+                sender.clone(),
+                presence.clone(),
+                Arc::new(SystemClock::new()),
+                config.clone(),
+            );
+            tokio::spawn(dispatcher.run());
+            Arc::new(PushService::new(config, sender))
+        });
         Self {
             event_bus,
             engine,
@@ -123,6 +182,8 @@ impl AppState {
             http: reqwest::Client::new(),
             checkout_limiter: Arc::new(RateLimiter::new(10, Duration::from_secs(3600))),
             ws_ping_interval: Duration::from_secs(30),
+            presence,
+            push,
         }
     }
 
@@ -132,7 +193,7 @@ impl AppState {
     /// limiter, though [`AppState::new`] is the production default.
     pub fn for_tests(db: DbPool) -> Self {
         let event_bus = Arc::new(EventBus::new());
-        let engine = engine_for(db.clone(), &event_bus);
+        let engine = engine_for(db.clone(), &event_bus, None);
         Self {
             event_bus,
             engine,
@@ -150,6 +211,34 @@ impl AppState {
             http: reqwest::Client::new(),
             checkout_limiter: Arc::new(RateLimiter::new(10_000, Duration::from_secs(60))),
             ws_ping_interval: Duration::from_secs(30),
+            presence: Arc::new(Presence::new()),
+            push: None,
         }
+    }
+
+    /// [`Self::for_tests`] with push on, sending through `sender` and timing
+    /// bursts by `clock`. The dispatcher comes back unstarted, for the test
+    /// to drive: `pump` takes in the events the app's writes emitted, and
+    /// `due` says what to send once the clock has moved.
+    pub fn for_tests_with_push(
+        db: DbPool,
+        config: PushConfig,
+        sender: Arc<dyn PushSender>,
+        clock: Arc<dyn Clock>,
+    ) -> (Self, Dispatcher) {
+        let mut state = Self::for_tests(db.clone());
+        let (tx, rx) = mpsc::channel(dispatcher::QUEUE);
+        state.engine = engine_for(db, &state.event_bus, Some(tx));
+        let config = Arc::new(config);
+        let dispatcher = Dispatcher::new(
+            rx,
+            state.engine.clone(),
+            sender.clone(),
+            state.presence.clone(),
+            clock,
+            config.clone(),
+        );
+        state.push = Some(Arc::new(PushService::new(config, sender)));
+        (state, dispatcher)
     }
 }

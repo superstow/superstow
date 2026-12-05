@@ -1,5 +1,7 @@
 import { createEffect, createSignal, createUniqueId, type JSX, onCleanup, Show } from "solid-js";
 import { isDialogOpen } from "@/lib/keyboard/registry";
+import { dismissOnPressOutside } from "@/lib/ui/dismiss";
+import { iconButton } from "./icon-button";
 
 type InfoTipProps = {
   /** The button's accessible name and the explanation's, e.g. "About frontmatter". */
@@ -56,16 +58,12 @@ export function InfoTip(props: InfoTipProps) {
 
   createEffect(() => {
     if (!open()) return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (e.target instanceof Node && root?.contains(e.target)) return;
-      setOpen(false);
-    };
-    document.addEventListener("pointerdown", onPointerDown, true);
+    dismissOnPressOutside(
+      () => [root],
+      () => setOpen(false),
+    );
     window.addEventListener("keydown", onKeyDown, true);
-    onCleanup(() => {
-      document.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("keydown", onKeyDown, true);
-    });
+    onCleanup(() => window.removeEventListener("keydown", onKeyDown, true));
   });
 
   return (
@@ -73,7 +71,7 @@ export function InfoTip(props: InfoTipProps) {
       <button
         ref={button}
         type="button"
-        class="inline-flex p-[5px] -my-px rounded-sm bg-transparent border-none text-fg-tertiary cursor-pointer transition-colors duration-fast ease-superstow hover:text-fg aria-expanded:text-fg-secondary focus-ring"
+        class={`-my-px ${iconButton({ size: "xs", tone: "quiet" })}`}
         aria-label={props.label}
         aria-expanded={open()}
         aria-controls={panelId}

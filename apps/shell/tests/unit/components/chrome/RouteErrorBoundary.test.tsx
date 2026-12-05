@@ -3,12 +3,13 @@
  * recoverable: a message, a retry that really runs the page again, and a way out.
  */
 
-import { createMemoryHistory, MemoryRouter, Route, useNavigate } from "@solidjs/router";
-import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { Route, useNavigate } from "@solidjs/router";
+import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import { createResource, type JSX, Suspense } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
 import { WORKSPACE_HOME } from "@/lib/routes";
+import { renderRoutes } from "../../../support/router";
 
 const load = vi.fn<() => Promise<string>>();
 
@@ -26,24 +27,22 @@ function Page(): JSX.Element {
 }
 
 function renderAt(path: string, home?: string) {
-  const history = createMemoryHistory();
-  history.set({ value: path });
-  render(() => (
-    <MemoryRouter
-      history={history}
-      root={(props) => (
-        <RouteErrorBoundary home={home}>
-          <Suspense>{props.children}</Suspense>
-        </RouteErrorBoundary>
-      )}
-    >
-      <Route path="/page" component={Page} />
-      <Route path="/other" component={() => <p data-testid="other">other</p>} />
-      <Route path={WORKSPACE_HOME} component={() => <p data-testid="home">home</p>} />
-      <Route path="/" component={() => <p data-testid="landing">landing</p>} />
-    </MemoryRouter>
-  ));
-  return history;
+  return renderRoutes(
+    path,
+    () => (
+      <>
+        <Route path="/page" component={Page} />
+        <Route path="/other" component={() => <p data-testid="other">other</p>} />
+        <Route path={WORKSPACE_HOME} component={() => <p data-testid="home">home</p>} />
+        <Route path="/" component={() => <p data-testid="landing">landing</p>} />
+      </>
+    ),
+    (props) => (
+      <RouteErrorBoundary home={home}>
+        <Suspense>{props.children}</Suspense>
+      </RouteErrorBoundary>
+    ),
+  ).history;
 }
 
 const failed = () => screen.findByText("This page stopped working.");

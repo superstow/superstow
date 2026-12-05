@@ -2,7 +2,7 @@ import { A } from "@solidjs/router";
 import { type JSX, Show, splitProps } from "solid-js";
 import { cva } from "@/lib/variants";
 
-export type ButtonVariant = "primary" | "secondary" | "ghost" | "link" | "danger";
+export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
 export type ButtonSize = "sm" | "md" | "lg";
 
 type ButtonProps = {
@@ -29,26 +29,15 @@ const sizedButtonClass = cva("btn-base", {
   defaults: { variant: "primary", size: "md" },
 });
 
-// `link` bypasses the sized chrome — no border box, no height, no padding.
-const LINK_BUTTON_CLASS =
-  "btn-base bg-transparent text-accent-ink border-none underline decoration-accent-ink/40 underline-offset-3 hover:decoration-accent-ink text-ui";
-
 export function Button(props: ButtonProps) {
   const [local, rest] = splitProps(props, ["variant", "size", "class", "children"]);
   const variant = (): ButtonVariant => local.variant ?? "primary";
-  const computedClass = () =>
-    variant() === "link"
-      ? LINK_BUTTON_CLASS
-      : sizedButtonClass({
-          variant: variant() as Exclude<ButtonVariant, "link">,
-          size: local.size,
-        });
   return (
     <button
       type="button"
       data-variant={variant()}
       data-size={local.size ?? "md"}
-      class={`${computedClass()} ${local.class ?? ""}`}
+      class={`${sizedButtonClass({ variant: variant(), size: local.size })} ${local.class ?? ""}`}
       {...rest}
     >
       {local.children}
@@ -58,7 +47,7 @@ export function Button(props: ButtonProps) {
 
 type LinkButtonProps = {
   href: string;
-  variant?: Exclude<ButtonVariant, "link">;
+  variant?: ButtonVariant;
   size?: ButtonSize;
   /** A page outside the app: a plain anchor, opened without a referrer. */
   external?: boolean;

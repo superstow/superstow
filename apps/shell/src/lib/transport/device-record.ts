@@ -32,6 +32,7 @@ import {
   decodeRulesSettings,
   type VaultDocName,
 } from "@/lib/folders/vault-docs";
+import { createIdbKv, type Kv } from "./idb-kv";
 
 /** A Disconnect, or a pin the person's Disconnect took with it. */
 export type RevokeMarks = {
@@ -285,65 +286,29 @@ export function decodeRecord(text: string): DeviceRecord {
 /* ───────────────────────────── where it is kept ───────────────────────────── */
 
 /** Opaque strings by name: the record is sealed before it gets here. */
-export interface DeviceBackend {
-  get(name: string): Promise<string | undefined>;
-  set(name: string, value: string): Promise<void>;
-  delete(name: string): Promise<void>;
-}
+export type DeviceBackend = Kv;
 
-/** Apart from the drafts' database: erasing drafts leaves this. */
-const DB_NAME = "superstow-device";
-const STORE_NAME = "records";
-
-function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 1);
-    req.onupgradeneeded = () => {
-      req.result.createObjectStore(STORE_NAME);
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-    req.onblocked = () => reject(new Error("the device record is blocked"));
-  });
-}
-
-/** Plain IndexedDB. Resolves when the transaction commits, not when the request
- *  succeeds: a write has to be there before what it records is sent. Its first
- *  write asks the browser to keep the origin's storage: evicted (or Safari's
- *  seven-day wipe), the record is gone and this is silently a new device. Only
- *  asked: a refusal changes nothing the record does. */
+/** Plain IndexedDB, apart from the drafts' database: erasing drafts leaves this.
+ *  Its first write asks the browser to keep the origin's storage: evicted (or
+ *  Safari's seven-day wipe), the record is gone and this is silently a new device.
+ *  Only asked: a refusal changes nothing the record does. */
 export function createIdbBackend(): DeviceBackend {
+  const kv = createIdbKv(
+    "superstow-device",
+    "records",
+    () => new Error("the device record is blocked"),
+  );
   let askedToPersist = false;
   function askToPersist(): void {
     if (askedToPersist) return;
     askedToPersist = true;
     globalThis.navigator?.storage?.persist?.().catch(() => undefined);
   }
-  async function tx<T>(
-    mode: IDBTransactionMode,
-    run: (store: IDBObjectStore) => IDBRequest<T>,
-  ): Promise<T> {
-    const db = await openDb();
-    try {
-      return await new Promise<T>((resolve, reject) => {
-        const transaction = db.transaction(STORE_NAME, mode);
-        const req = run(transaction.objectStore(STORE_NAME));
-        transaction.oncomplete = () => resolve(req.result);
-        transaction.onabort = () => reject(transaction.error);
-        transaction.onerror = () => reject(transaction.error);
-      });
-    } finally {
-      db.close();
-    }
-  }
   return {
-    get: (name) => tx("readonly", (s) => s.get(name) as IDBRequest<string | undefined>),
-    set: async (name, value) => {
+    ...kv,
+    set: (name, value) => {
       askToPersist();
-      await tx("readwrite", (s) => s.put(value, name));
-    },
-    delete: async (name) => {
-      await tx("readwrite", (s) => s.delete(name));
+      return kv.set(name, value);
     },
   };
 }

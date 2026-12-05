@@ -1,7 +1,6 @@
 import { createResource, For, Show } from "solid-js";
+import { ArmedButton } from "@/components/primitives/ArmedButton";
 import { Badge } from "@/components/primitives/Badge";
-import { Button } from "@/components/primitives/Button";
-import type { Session } from "@/lib/api/types";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
 import { transport } from "@/lib/transport";
 import { createArmedAction } from "@/lib/ui/armed-action";
@@ -22,8 +21,7 @@ export function SessionsList(props: Props) {
     await transport.sessions.revoke(sessionId);
     await refetch();
   }, "Couldn't revoke session.");
-  const { armedId, pendingId, error } = revoke;
-  const onRevokeClick = (session: Session) => revoke.click(session.session_id);
+  const { error } = revoke;
 
   return (
     <SettingsCard title="Sessions">
@@ -60,18 +58,13 @@ export function SessionsList(props: Props) {
                     </span>
                   </div>
                   <Show when={!session.is_current}>
-                    <Button
-                      variant={armedId() === session.session_id ? "danger" : "secondary"}
-                      size="sm"
-                      disabled={pendingId() === session.session_id}
-                      onClick={() => onRevokeClick(session)}
-                    >
-                      {pendingId() === session.session_id
-                        ? "Revoking…"
-                        : armedId() === session.session_id
-                          ? "Click again to revoke"
-                          : "Revoke"}
-                    </Button>
+                    <ArmedButton
+                      action={revoke}
+                      id={session.session_id}
+                      label="Revoke"
+                      armedLabel="Click again to revoke"
+                      pendingLabel="Revoking…"
+                    />
                   </Show>
                 </li>
               )}

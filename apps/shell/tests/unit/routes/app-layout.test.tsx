@@ -4,8 +4,8 @@
  * background reads never reaches the page's error state.
  */
 
-import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
-import { render, screen, waitFor } from "@solidjs/testing-library";
+import { Route } from "@solidjs/router";
+import { screen, waitFor } from "@solidjs/testing-library";
 import { createResource } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiErrorResponse } from "@/lib/api/errors";
@@ -16,6 +16,7 @@ import { transport } from "@/lib/transport";
 import AppLayout from "@/routes/(app)";
 import NoteRoute from "@/routes/(app)/notes/[id]";
 import { seed } from "../../support/fake-transport";
+import { renderRoutes } from "../../support/router";
 import { lockForTest, unlockForTest } from "../../support/unlock";
 
 function FailingPage() {
@@ -41,14 +42,10 @@ afterEach(() => {
 
 describe("the workspace layout", () => {
   it("shows a failing page's error inside the shell, with the explorer still there", async () => {
-    const history = createMemoryHistory();
-    history.set({ value: "/failing" });
-    render(() => (
-      <MemoryRouter history={history}>
-        <Route path="/" component={AppLayout}>
-          <Route path="/failing" component={FailingPage} />
-        </Route>
-      </MemoryRouter>
+    renderRoutes("/failing", () => (
+      <Route path="/" component={AppLayout}>
+        <Route path="/failing" component={FailingPage} />
+      </Route>
     ));
 
     await screen.findByText("This page stopped working.", {}, { timeout: 5000 });
@@ -63,14 +60,10 @@ describe("the workspace layout", () => {
     vi.spyOn(transport.notes, "readBody").mockRejectedValue(
       new ApiErrorResponse(401, { code: "not_authenticated", message: "invalid session" }),
     );
-    const history = createMemoryHistory();
-    history.set({ value: "/notes/note-001" });
-    render(() => (
-      <MemoryRouter history={history}>
-        <Route path="/" component={AppLayout}>
-          <Route path="/notes/:id" component={NoteRoute} />
-        </Route>
-      </MemoryRouter>
+    const { history } = renderRoutes("/notes/note-001", () => (
+      <Route path="/" component={AppLayout}>
+        <Route path="/notes/:id" component={NoteRoute} />
+      </Route>
     ));
 
     await waitFor(() => expect(history.get()).toMatch(/^\/unlock\?return=/), { timeout: 5000 });

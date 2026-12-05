@@ -30,11 +30,13 @@ export type {
   Draft,
   DraftsGateway,
   LeftNote,
+  NoteHistoryPage,
   NotesGateway,
-  PairingsGateway,
+  NoteVersion,
   PatchBodyInput,
   ProposalBodyResult,
   ProposalsGateway,
+  RestoreVersionInput,
   Transport,
 } from "./types";
 

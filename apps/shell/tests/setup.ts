@@ -3,7 +3,7 @@ import { cleanup, configure } from "@solidjs/testing-library";
 import { afterEach, beforeEach } from "vitest";
 import { transport } from "@/lib/transport";
 import { setDeviceBackendFactory } from "@/lib/transport/device-record";
-import { createMemoryDeviceBackend } from "./support/device-record";
+import { createMemoryKv } from "@/lib/transport/idb-kv";
 import { seed } from "./support/fake-transport";
 import { installLockQueue } from "./support/web-locks";
 
@@ -21,9 +21,23 @@ if (typeof navigator !== "undefined" && !("locks" in navigator)) {
   beforeEach(installLockQueue);
 }
 
+// The app shows every toast in one stack at its root. Mount it once here, as
+// the app does, so a component a test renders alone still shows its toasts. A
+// component's toasts go when testing-library's cleanup disposes it. Loaded
+// only where there is a DOM: the stack's module registers Solid's click
+// delegation on `window` as it loads (a node-environment suite fails to import
+// it statically), and rendering it needs a document.
+if (typeof document !== "undefined") {
+  const { createComponent, render } = await import("solid-js/web");
+  const { ToastHost } = await import("@/components/primitives/Toast");
+  render(() => createComponent(ToastHost, {}), document.createElement("div"));
+}
+
 // Each transport a test makes is a device of its own, with its own record. A test of
-// a reload or a second tab hands two transports one store.
-setDeviceBackendFactory(createMemoryDeviceBackend);
+// a reload or a second tab hands two transports one store. The shipped code never
+// falls back to memory: where there is no store it refuses shared writes. The real
+// IndexedDB code runs in `device-record-store.test.ts`, on fake-indexeddb.
+setDeviceBackendFactory(() => createMemoryKv());
 
 // The component suites run over the in-memory fake transport, seeded fresh.
 // Suites that need arranged state re-seed or poke the store in beforeEach.

@@ -6,7 +6,6 @@
  */
 
 import {
-  createDecipheriv,
   createHmac,
   createPrivateKey,
   createPublicKey,
@@ -16,24 +15,23 @@ import {
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
-import { createApiClient } from "@/lib/api/client";
-import type { KdfParams } from "@/lib/api/types";
-import { clientIdStore } from "@/lib/client-id";
 import {
   adForVaultDoc,
   decryptEnvelope,
-  deriveKek,
   encryptEnvelope,
   fingerprintOf,
   sealSharedKeyForBridge,
   sharedKeyFor,
-  unwrapContentKey,
 } from "@/lib/crypto";
 import { decodeBridges } from "@/lib/folders/vault-docs";
-import { createTestSessionStore } from "@/lib/session/store";
-import { createHttpTransport } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
 import { type FakeServer, installFakeServer } from "./fake-server";
+import {
+  TEST_ACCOUNT as ACCOUNT,
+  contentKey,
+  TEST_KDF as KDF,
+  unlockedHttpTransport,
+} from "./harness";
 
 const vectors = JSON.parse(
   readFileSync(resolve(process.cwd(), "../../fixtures/bridge-wrap-auth-vectors.json"), "utf8"),
@@ -155,17 +153,6 @@ describe("the shared vectors", () => {
   });
 });
 
-const KDF: KdfParams = {
-  algorithm: "argon2id",
-  v: 19,
-  t: 2,
-  m: 19456,
-  p: 1,
-  salt: "AAECAwQFBgcICQoLDA0ODw==",
-};
-const ACCOUNT = "ACRN-TEST-0001";
-const PASSPHRASE = "correct horse battery staple";
-
 describe("a stored pin", () => {
   const stored = (pin: unknown) =>
     new TextEncoder().encode(JSON.stringify({ v: 3, shared_key_version: 1, pins: [pin] }));
@@ -195,21 +182,12 @@ describe("what the browser sends", () => {
   beforeEach(async () => {
     server = installFakeServer(KDF);
     server.requireExactBridges();
-    const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
-    transport = createHttpTransport({ api, draftBackend: {} as never });
-    await transport.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
+    transport = await unlockedHttpTransport();
   });
   afterEach(() => {
     transport.lock();
     vi.restoreAllMocks();
   });
-
-  async function contentKey(): Promise<Uint8Array> {
-    const door = server.wraps[0];
-    if (!door) throw new Error("the account has no door");
-    const kek = await deriveKek(PASSPHRASE, door.kdf_params);
-    return unwrapContentKey(door.wrapped_key, kek, ACCOUNT);
-  }
 
   async function approveTheVectorBridge() {
     const b64 = PUBLIC_KEY.toString("base64url");
@@ -238,7 +216,7 @@ describe("what the browser sends", () => {
     const row = server.bridges.find((b) => b.bridge_id === bridge.bridge_id);
     const opened = bridgeOpens(row?.wrapped as string, ACCOUNT, 1);
 
-    expect(opened?.equals(Buffer.from(sharedKeyFor(await contentKey(), 1)))).toBe(true);
+    expect(opened?.equals(Buffer.from(sharedKeyFor(await contentKey(server), 1)))).toBe(true);
   });
 
   it("a rotation's wrap is one too, for the next key, and the pin holds the secret", async () => {
@@ -260,12 +238,12 @@ describe("what the browser sends", () => {
 
     const row = server.bridges.find((b) => b.bridge_id === kept.bridge_id);
     const opened = bridgeOpens(row?.wrapped as string, ACCOUNT, 2);
-    expect(opened?.equals(Buffer.from(sharedKeyFor(await contentKey(), 2)))).toBe(true);
+    expect(opened?.equals(Buffer.from(sharedKeyFor(await contentKey(server), 2)))).toBe(true);
 
     const doc = server.docs.get("bridges");
     if (!doc) throw new Error("no document");
     const pins = decodeBridges(
-      decryptEnvelope(doc.payload, await contentKey(), adForVaultDoc("bridges", doc.version)),
+      decryptEnvelope(doc.payload, await contentKey(server), adForVaultDoc("bridges", doc.version)),
     ).pins;
     expect(pins).toEqual([
       { bridge_id: kept.bridge_id, key: PUBLIC_KEY.toString("base64url"), auth: APPROVAL },
@@ -321,7 +299,7 @@ describe("what the browser sends", () => {
   it("a bridge connected before approval secrets gets no wrap, until it is disconnected and approved again", async () => {
     await transport.folders.settings.set("work", "shared");
     const old = await approveTheVectorBridge();
-    const key = await contentKey();
+    const key = await contentKey(server);
     // The same bridge in a document from before pins held a secret.
     const doc = server.docs.get("bridges");
     if (!doc) throw new Error("no document");

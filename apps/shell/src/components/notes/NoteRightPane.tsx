@@ -2,7 +2,6 @@ import { useNavigate } from "@solidjs/router";
 import {
   createEffect,
   createMemo,
-  createResource,
   createSignal,
   createUniqueId,
   For,
@@ -15,6 +14,7 @@ import { FrontmatterYamlField } from "@/components/notes/FrontmatterYamlField";
 import { NoteOriginView } from "@/components/notes/NoteOriginView";
 import { RightPane } from "@/components/primitives/RightPane";
 import type { AgentProvenance, Frontmatter } from "@/lib/api/types";
+import { useBridgeDirectory } from "@/lib/bridges/directory";
 import { groupBackrefs, mentionedIn, referencedBy } from "@/lib/notes/backrefs";
 import { createLinkedNote, LinkedNoteError } from "@/lib/notes/create-linked";
 import { noteDisplayName } from "@/lib/notes/display-name";
@@ -22,7 +22,7 @@ import { type Link, linkIndex, outgoingLinks } from "@/lib/notes/links";
 import { type BridgeLookup, noteOrigin } from "@/lib/notes/origin";
 import { createNotesStore } from "@/lib/notes/store";
 import { refreshTextLinks, textLinksState } from "@/lib/notes/text-link-index";
-import { transport } from "@/lib/transport";
+import { noteHref } from "@/lib/routes";
 
 /** How long the notes must sit still before their text is read again. */
 const TEXT_LINKS_SETTLE_MS = 250;
@@ -47,21 +47,16 @@ type Props = {
 export function NoteRightPane(props: Props) {
   const store = createNotesStore();
 
-  // Resolve the origin bridge's current name. Fetch only when an agent made the
-  // note; read `.latest` (never the suspending accessor) per the explorer
-  // reactivity rule, since this pane renders under the shell's Suspense.
-  const [pairings] = createResource(
-    () => (props.origin ? "origin" : null),
-    () => transport.pairings.list(),
-    { initialValue: [] },
-  );
-  const bridges = (): BridgeLookup =>
-    // `.latest` throws on an errored resource, so the error is asked first.
-    pairings.error
-      ? { state: "failed" }
-      : pairings.loading
-        ? { state: "loading" }
-        : { state: "ready", pairings: pairings.latest };
+  // Resolve the origin bridge's current name, from the bridges read while an
+  // agent's note is shown (and only then).
+  const fromAgent = createMemo(() => props.origin !== undefined);
+  const directory = createMemo(() => (fromAgent() ? useBridgeDirectory() : null));
+  const bridges = (): BridgeLookup => {
+    const known = directory();
+    if (!known) return { state: "loading" };
+    const state = known.state();
+    return state === "ready" ? { state, find: known.find } : { state };
+  };
   const origin = () => noteOrigin({ origin: props.origin, imported: props.imported }, bridges());
 
   // Notes whose frontmatter links resolve to this one, grouped by key. Pure
@@ -112,7 +107,7 @@ export function NoteRightPane(props: Props) {
     setCreateError(null);
     try {
       const made = await createLinkedNote(link);
-      navigate(`/notes/${made.note_id}`);
+      navigate(noteHref(made.note_id));
     } catch (err) {
       setCreateError(err instanceof LinkedNoteError ? err.message : "Couldn't make that note.");
     } finally {
@@ -156,7 +151,7 @@ export function NoteRightPane(props: Props) {
                   disabled={out.note === null && creating()}
                   onClick={() => {
                     const to = out.note;
-                    if (to) navigate(`/notes/${to.note_id}`);
+                    if (to) navigate(noteHref(to.note_id));
                     else void createLinked(out.link);
                   }}
                 >
@@ -190,7 +185,7 @@ export function NoteRightPane(props: Props) {
                     <button
                       type="button"
                       class="w-full text-left px-3 py-[5px] font-sans text-[12.5px] text-fg-secondary cursor-pointer bg-transparent transition-colors duration-fast ease-superstow hover:text-fg hover:bg-surface focus-ring"
-                      onClick={() => navigate(`/notes/${note.note_id}`)}
+                      onClick={() => navigate(noteHref(note.note_id))}
                       data-testid="referenced-by-row"
                     >
                       {noteDisplayName(note)}
@@ -208,7 +203,7 @@ export function NoteRightPane(props: Props) {
                   <button
                     type="button"
                     class="w-full text-left px-3 py-[5px] cursor-pointer bg-transparent transition-colors duration-fast ease-superstow hover:bg-surface focus-ring group"
-                    onClick={() => navigate(`/notes/${mention.note.note_id}`)}
+                    onClick={() => navigate(noteHref(mention.note.note_id))}
                     data-testid="mentioned-in-row"
                   >
                     <span class="block truncate font-sans text-[12.5px] text-fg-secondary group-hover:text-fg">

@@ -12,6 +12,7 @@ pub mod billing;
 pub mod client_ip;
 pub mod error;
 pub mod event_bus;
+pub mod push;
 pub mod rate_limit;
 pub mod routes;
 pub mod state;
@@ -33,7 +34,8 @@ const BATCH_BODY_LIMIT: usize = 32 * 1024 * 1024;
 /// One note write: its sealed body, the ops that produced it (a large paste is
 /// about as big again) and its sealed metadata, each held to the engine's own
 /// caps, plus room for the JSON around them. Without this the notes routes
-/// keep axum's 2 MB default, far below the 8 MB body the engine stores.
+/// and a proposal's accept keep axum's 2 MB default, far below the 8 MB body
+/// the engine stores.
 const NOTE_BODY_LIMIT: usize = 2 * superstow_engine::sealed::MAX_SNAPSHOT_BYTES
     + superstow_engine::sealed::MAX_META_BYTES
     + 256 * 1024;
@@ -84,8 +86,17 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/notes/:id/ops", get(routes::notes::list_ops))
         .route(
+            "/api/v1/notes/:id/versions",
+            get(routes::notes::list_versions),
+        )
+        .route(
+            "/api/v1/notes/:id/versions/:snapshot_id",
+            get(routes::notes::get_version),
+        )
+        .route(
             "/api/v1/proposals/:id/accept",
-            post(routes::proposals::accept),
+            // An accepted edit carries a whole note body, as a save does.
+            post(routes::proposals::accept).layer(DefaultBodyLimit::max(NOTE_BODY_LIMIT)),
         )
         .route(
             "/api/v1/proposals/:id/reject",
@@ -94,6 +105,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/proposals/:id", delete(routes::proposals::dismiss))
         .route("/api/v1/proposals/:id/undo", post(routes::proposals::undo))
         .route("/api/v1/ws", get(ws::handler))
+        .route("/api/v1/push", get(routes::push::get))
+        .route(
+            "/api/v1/push/subscription",
+            put(routes::push::save).delete(routes::push::delete),
+        )
+        .route("/api/v1/push/test", post(routes::push::test))
         .route("/api/v1/bridges", get(routes::bridge::list))
         .route(
             "/api/v1/bridges/:id",

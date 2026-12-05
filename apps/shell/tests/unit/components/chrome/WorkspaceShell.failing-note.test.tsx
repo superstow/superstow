@@ -4,8 +4,7 @@
  * failure shown on the note alone, never a whole app stuck on loading.
  */
 
-import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
-import { render, screen, waitFor } from "@solidjs/testing-library";
+import { screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Sidebar } from "@/components/chrome/Sidebar";
 import { WorkspaceShell } from "@/components/chrome/WorkspaceShell";
@@ -17,6 +16,7 @@ import { sessionStore } from "@/lib/session";
 import { applyExpandedFolders } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 import { seed } from "../../../support/fake-transport";
+import { renderRouted } from "../../../support/router";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 beforeEach(async () => {
@@ -42,24 +42,16 @@ describe("a note that fails to load after unlock", () => {
         new ApiErrorResponse(500, { code: "server_error", message: "Synthetic backend failure" }),
       );
     onTestFinished(() => read.mockRestore());
-    const history = createMemoryHistory();
-    history.set({ value: "/notes/note-001" });
-    render(() => (
-      <MemoryRouter history={history}>
-        <Route
-          path="*"
-          component={() => (
-            <WorkspaceShell sidebar={<Sidebar />}>
-              <NoteReadView noteId="note-001" />
-            </WorkspaceShell>
-          )}
-        />
-      </MemoryRouter>
-    ));
+    renderRouted(
+      () => (
+        <WorkspaceShell sidebar={<Sidebar />}>
+          <NoteReadView noteId="note-001" />
+        </WorkspaceShell>
+      ),
+      "/notes/note-001",
+    );
 
-    await waitFor(() => expect(screen.getByText(/Couldn't load this note/)).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await waitFor(() => expect(screen.getByText(/Couldn't load this note/)).toBeInTheDocument());
     expect(screen.getByRole("button", { name: /Try again/ })).toBeInTheDocument();
     // The explorer rendered its tree, so the user can open something else.
     await waitFor(() => expect(screen.getByTestId("sidebar")).toHaveTextContent(/captures/));

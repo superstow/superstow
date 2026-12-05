@@ -4,8 +4,8 @@
  * workspace, which would only send them through unlock and sign-in.
  */
 
-import { createMemoryHistory, MemoryRouter, Route, type RouteSectionProps } from "@solidjs/router";
-import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { Route, type RouteSectionProps } from "@solidjs/router";
+import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SITE_HOME } from "@/lib/routes";
@@ -13,14 +13,15 @@ import SiteRoutes from "@/routes/(site)";
 import SigninRoute from "@/routes/signin";
 import SignupRoute from "@/routes/signup";
 import UnlockRoute from "@/routes/unlock";
+import { renderRoutes } from "../../support/router";
 
 const boom = (): JSX.Element => {
   throw new Error("boom");
 };
 
-vi.mock("@/components/auth/WebSigninScreen", () => ({ default: () => boom() }));
-vi.mock("@/components/signup/WebSignupScreen", () => ({ default: () => boom() }));
-vi.mock("@/components/auth/WebUnlockScreen", () => ({ default: () => boom() }));
+vi.mock("@/components/auth/LoginForm", () => ({ LoginForm: () => boom() }));
+vi.mock("@/components/signup/SignupShell", () => ({ SignupShell: () => boom() }));
+vi.mock("@/components/auth/UnlockForm", () => ({ UnlockForm: () => boom() }));
 
 const SitePage = () => (
   <SiteRoutes {...({} as RouteSectionProps)}>
@@ -43,13 +44,11 @@ describe("routes outside the workspace", () => {
     ["unlock", UnlockRoute],
     ["a public page", SitePage],
   ])("%s shows a recoverable state, and Go home leads to the public site", async (_, page) => {
-    const history = createMemoryHistory();
-    history.set({ value: "/page" });
-    render(() => (
-      <MemoryRouter history={history}>
+    renderRoutes("/page", () => (
+      <>
         <Route path="/page" component={page} />
         <Route path={SITE_HOME} component={() => <p data-testid="landing">landing</p>} />
-      </MemoryRouter>
+      </>
     ));
     await screen.findByText("This page stopped working.");
     fireEvent.click(screen.getByRole("button", { name: "Go home" }));

@@ -2,9 +2,8 @@ import { createEffect, createResource, createSignal, Show } from "solid-js";
 import { AuthPassphraseRow } from "@/components/auth/AuthPassphraseRow";
 import { EncryptionCue } from "@/components/auth/EncryptionCue";
 import { loadRememberChoice } from "@/lib/auth/remember";
+import { signInWithPassphrase } from "@/lib/auth/sign-in";
 import { NO_KEY_WRAP_COPY, unlockErrorCode } from "@/lib/auth/unlock-error";
-import { computePassphraseHash } from "@/lib/crypto";
-import { beginSession } from "@/lib/session";
 import { releaseSignedIn, signedInElsewhere } from "@/lib/session/signed-in-tabs";
 import { transport } from "@/lib/transport";
 
@@ -91,20 +90,13 @@ export function UnlockForm(props: Props) {
             : (await transport.sessions.list()).find((s) => s.is_current)?.session_id,
         )
         .catch(() => undefined);
-      const params = await transport.auth.loginParams(current.account_id);
-      const hash = await computePassphraseHash(passphrase(), params.kdf_params);
-      const response = await transport.auth.login({
-        account_id: current.account_id,
-        passphrase_hash: hash,
-        remember: loadRememberChoice(),
-      });
-      beginSession(response.bearer_token, current.account_id);
-      if (previous) void transport.sessions.revoke(previous).catch(() => undefined);
-      // The transport opens + holds the content key; no key bytes here.
-      await transport.unlock({
-        passphrase: passphrase(),
+      await signInWithPassphrase({
         accountId: current.account_id,
-        kdfParams: params.kdf_params,
+        passphrase: passphrase(),
+        remember: loadRememberChoice,
+        onSession: () => {
+          if (previous) void transport.sessions.revoke(previous).catch(() => undefined);
+        },
       });
       props.onUnlocked();
     } catch (err) {

@@ -142,8 +142,62 @@ where
 #[derive(Debug, Clone, Deserialize)]
 struct Rule {
     folder_path: String,
-    access: String,
+    access: Access,
     kind: String,
+}
+
+/// An agent access level, ordered from most private to most open as the
+/// browser orders them. Read from text, anything unknown counts as private,
+/// the safe end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(from = "String")]
+pub enum Access {
+    Private,
+    Shared,
+    Trusted,
+}
+
+impl Access {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Access::Private => "private",
+            Access::Shared => "shared",
+            Access::Trusted => "trusted",
+        }
+    }
+
+    /// Whether an agent may see what is at this level.
+    pub fn is_open(self) -> bool {
+        self >= Access::Shared
+    }
+}
+
+impl From<&str> for Access {
+    fn from(level: &str) -> Self {
+        match level {
+            "shared" => Access::Shared,
+            "trusted" => Access::Trusted,
+            _ => Access::Private,
+        }
+    }
+}
+
+impl From<String> for Access {
+    fn from(level: String) -> Self {
+        Access::from(level.as_str())
+    }
+}
+
+impl std::fmt::Display for Access {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Whether `path` is `folder` or lies below it.
+pub(crate) fn at_or_under(path: &str, folder: &str) -> bool {
+    path.strip_prefix(folder)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// What a note's body and head are, as read.
@@ -591,7 +645,7 @@ impl Vault {
     /// reads them: a cached copy could still trust a folder the person has
     /// just taken off trusted. With no covering rule, private.
     #[cfg(test)]
-    pub fn level_at(&mut self, path: &str) -> Result<String, VaultError> {
+    pub fn level_at(&mut self, path: &str) -> Result<Access, VaultError> {
         self.rules_at = None;
         Ok(resolve(path, self.rules()?))
     }
@@ -610,10 +664,10 @@ impl Vault {
         match covering(path, &self.rules) {
             None if self.root_blocked => Err(VaultError::Invalid(PROPOSAL_REFUSED.into())),
             None => Ok(Placement::Unshared),
-            Some(rule) => match openness(&rule.access) {
-                2 => Ok(Placement::Trusted),
-                1 => Ok(Placement::Review),
-                _ => Err(VaultError::Invalid(PROPOSAL_REFUSED.into())),
+            Some(rule) => match rule.access {
+                Access::Trusted => Ok(Placement::Trusted),
+                Access::Shared => Ok(Placement::Review),
+                Access::Private => Err(VaultError::Invalid(PROPOSAL_REFUSED.into())),
             },
         }
     }
@@ -740,8 +794,8 @@ impl Vault {
         let ruled = note
             .path
             .as_deref()
-            .map_or_else(|| "private".to_string(), |p| resolve(p, rules));
-        if (note.access == "trusted") != (ruled == "trusted") {
+            .map_or(Access::Private, |p| resolve(p, rules));
+        if (Access::from(note.access.as_str()) == Access::Trusted) != (ruled == Access::Trusted) {
             eprintln!(
                 "superstow-bridge: the server lists {} as {} but the sealed rules say {}; sending the edit for review",
                 note.note_id, note.access, ruled
@@ -854,16 +908,6 @@ pub struct Provenance {
     pub session_id: Option<String>,
 }
 
-/// A level's place from most private to most open, as the browser orders
-/// them. Anything unknown counts as private, the safe end.
-fn openness(access: &str) -> u8 {
-    match access {
-        "shared" => 1,
-        "trusted" => 2,
-        _ => 0,
-    }
-}
-
 /// Where a new note would go, as the rules say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Placement {
@@ -888,15 +932,15 @@ fn covering<'a>(path: &str, rules: &'a [Rule]) -> Option<&'a Rule> {
             if r.kind == "file" {
                 r.folder_path == path
             } else {
-                path == r.folder_path || path.starts_with(&format!("{}/", r.folder_path))
+                at_or_under(path, &r.folder_path)
             }
         })
-        .min_by_key(|r| (Reverse(r.folder_path.len()), openness(&r.access)))
+        .min_by_key(|r| (Reverse(r.folder_path.len()), r.access))
 }
 
 /// The nearest covering rule's level (see [`covering`]), or private with none.
-fn resolve(path: &str, rules: &[Rule]) -> String {
-    covering(path, rules).map_or_else(|| "private".to_string(), |r| r.access.clone())
+fn resolve(path: &str, rules: &[Rule]) -> Access {
+    covering(path, rules).map_or(Access::Private, |r| r.access)
 }
 
 /// The folder rules a bridge holds (note rules left out: they cover one note,
@@ -906,7 +950,7 @@ pub struct FolderLevels(Vec<Rule>);
 impl FolderLevels {
     /// The level the rules give the folder at `path`: the nearest covering
     /// folder rule's, or private with none.
-    pub fn level(&self, path: &str) -> String {
+    pub fn level(&self, path: &str) -> Access {
         resolve(path, &self.0)
     }
 
@@ -915,7 +959,7 @@ impl FolderLevels {
     pub fn open(&self) -> impl Iterator<Item = &str> {
         self.0
             .iter()
-            .filter(|r| r.access == "shared" || r.access == "trusted")
+            .filter(|r| r.access.is_open())
             .map(|r| r.folder_path.as_str())
     }
 
@@ -940,19 +984,31 @@ impl FolderLevels {
 /// level is plain text it could change; the rules are sealed. An unfiled
 /// note has no path for a rule to cover, so it is never trusted.
 fn lands_directly(server_access: &str, path: Option<&str>, rules: &[Rule]) -> bool {
-    server_access == "trusted" && path.is_some_and(|p| resolve(p, rules) == "trusted")
+    Access::from(server_access) == Access::Trusted
+        && path.is_some_and(|p| resolve(p, rules) == Access::Trusted)
+}
+
+/// The longest path, in characters (Unicode scalar values), as the browser
+/// counts it.
+const PATH_MAX_CHARS: usize = 512;
+
+/// A control character, as the browser refuses it: C0 (U+0000 to U+001F),
+/// DEL (U+007F) and C1 (U+0080 to U+009F).
+const fn is_path_control(c: char) -> bool {
+    matches!(c, '\u{0}'..='\u{1f}' | '\u{7f}'..='\u{9f}')
 }
 
 /// The path rules the server used to enforce and the browser now does.
+/// `fixtures/path-cases.json` pins both sides to the same answers.
 pub fn check_path(path: &str) -> Result<(), VaultError> {
     let bad = |why: &str| Err(VaultError::Invalid(format!("path {why}")));
-    if path.is_empty() || path.len() > 512 {
-        return bad("must be 1 to 512 characters");
+    if path.is_empty() || path.chars().nth(PATH_MAX_CHARS).is_some() {
+        return bad(&format!("must be 1 to {PATH_MAX_CHARS} characters"));
     }
     if path.starts_with('/') || path.ends_with('/') {
         return bad("must not start or end with /");
     }
-    if path.trim() != path || path.chars().any(char::is_control) {
+    if path.trim() != path || path.chars().any(is_path_control) {
         return bad("must not have surrounding spaces or control characters");
     }
     if path
@@ -999,11 +1055,11 @@ pub(crate) mod tests {
             rule("capture/journal", "private", "folder"),
             rule("capture/journal/ok", "trusted", "file"),
         ];
-        assert_eq!(resolve("capture/idea", &rules), "trusted");
-        assert_eq!(resolve("capture/journal/day", &rules), "private");
-        assert_eq!(resolve("capture/journal/ok", &rules), "trusted");
-        assert_eq!(resolve("captured/x", &rules), "private");
-        assert_eq!(resolve("elsewhere", &rules), "private");
+        assert_eq!(resolve("capture/idea", &rules), Access::Trusted);
+        assert_eq!(resolve("capture/journal/day", &rules), Access::Private);
+        assert_eq!(resolve("capture/journal/ok", &rules), Access::Trusted);
+        assert_eq!(resolve("captured/x", &rules), Access::Private);
+        assert_eq!(resolve("elsewhere", &rules), Access::Private);
     }
 
     /// The web app's resolver reads the same cases, so the two cannot drift.
@@ -1043,8 +1099,8 @@ pub(crate) mod tests {
             let got = case
                 .path
                 .as_deref()
-                .map_or_else(|| "private".to_string(), |p| resolve(p, &rules));
-            assert_eq!(got, case.expect, "{}", case.name);
+                .map_or(Access::Private, |p| resolve(p, &rules));
+            assert_eq!(got.as_str(), case.expect, "{}", case.name);
         }
     }
 
@@ -1069,19 +1125,9 @@ pub(crate) mod tests {
         let server = crate::api::fake::serve(vec![(
             "GET",
             "/bridge/session".into(),
-            json!({ "bridge_id": "pair_1", "account_id": "acct_theirs",
-                    "shared_key_version": 1, "wrapped_shared_key": wrap })
-            .to_string(),
+            crate::api::fake::session_json("acct_theirs", 1, &wrap).to_string(),
         )]);
-        let open = |bound| {
-            Vault::open(
-                Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
-                &pair,
-                bound,
-                0,
-                Some(APPROVED),
-            )
-        };
+        let open = |bound| open_as(&server, &pair, bound, 0, Some(APPROVED));
         assert!(
             open(None).is_ok(),
             "an unbound bridge binds on its first open"
@@ -1104,24 +1150,15 @@ pub(crate) mod tests {
             (
                 "GET",
                 "/bridge/session".into(),
-                json!({ "bridge_id": "pair_1", "account_id": "acct_mine",
-                        "shared_key_version": 1, "wrapped_shared_key": wrap })
-                .to_string(),
+                crate::api::fake::session_json("acct_mine", 1, &wrap).to_string(),
             ),
             ("GET", "/bridge/rules".into(), "null".into()),
         ]);
-        let mut vault = Vault::open(
-            Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
-            &pair,
-            None,
-            0,
-            Some(APPROVED),
-        )
-        .expect("opens");
+        let mut vault = open_vault(&server, &pair);
         // Cached a moment ago, before the person took inbox off trusted.
         vault.rules = vec![rule("inbox", "trusted", "folder")];
         vault.rules_at = Some(Instant::now());
-        assert_eq!(vault.level_at("inbox/y").unwrap(), "private");
+        assert_eq!(vault.level_at("inbox/y").unwrap(), Access::Private);
     }
 
     /// The sealed rules for bridges, trusting `inbox`, as the browser seals them
@@ -1151,14 +1188,7 @@ pub(crate) mod tests {
                 json!({ "payload": sealed, "version": version }).to_string(),
             )],
         );
-        Vault::open(
-            Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
-            pair,
-            None,
-            0,
-            Some(APPROVED),
-        )
-        .expect("opens")
+        open_vault(&server, pair)
     }
 
     /// The rules for bridges open only under the version they were sealed for: an
@@ -1184,14 +1214,14 @@ pub(crate) mod tests {
         let pair = BridgeKeyPair::generate();
         let sealed = trusted_inbox_rules(3);
         let mut fresh = vault_with_rules(&pair, &sealed, 3);
-        assert_eq!(fresh.level_at("inbox/y").unwrap(), "trusted");
+        assert_eq!(fresh.level_at("inbox/y").unwrap(), Access::Trusted);
         assert_eq!(fresh.rules_version(), 3, "the mark moves to what opened");
 
         let mut same = vault_with_rules(&pair, &sealed, 3).with_rules_floor(3);
-        assert_eq!(same.level_at("inbox/y").unwrap(), "trusted");
+        assert_eq!(same.level_at("inbox/y").unwrap(), Access::Trusted);
 
         let mut behind = vault_with_rules(&pair, &sealed, 3).with_rules_floor(4);
-        assert_eq!(behind.level_at("inbox/y").unwrap(), "private");
+        assert_eq!(behind.level_at("inbox/y").unwrap(), Access::Private);
         assert_eq!(behind.rules_version(), 4, "an older copy moves nothing");
     }
 
@@ -1215,24 +1245,32 @@ pub(crate) mod tests {
         crate::api::fake::serve(vec![(
             "GET",
             "/bridge/session".into(),
-            json!({ "bridge_id": "pair_1", "account_id": "acct_mine",
-                    "shared_key_version": version, "wrapped_shared_key": wrap })
-            .to_string(),
+            crate::api::fake::session_json("acct_mine", version, wrap).to_string(),
         )])
     }
 
-    fn open_with(
-        pair: &BridgeKeyPair,
+    /// Open `pair`'s vault on `server` with the bridge's token, as a run bound
+    /// to `bound` that has opened shared key `highest` before, checking the
+    /// wrap with `secret`.
+    pub(crate) fn open_as(
         server: &str,
+        pair: &BridgeKeyPair,
+        bound: Option<&str>,
+        highest: u32,
         secret: Option<&str>,
     ) -> Result<Vault, VaultError> {
         Vault::open(
             Client::new(server, Some("pair_1.secret".into())).expect("loopback"),
             pair,
-            None,
-            0,
+            bound,
+            highest,
             secret,
         )
+    }
+
+    /// A new bridge's vault on `server`, approved with `APPROVED`, opened.
+    pub(crate) fn open_vault(server: &str, pair: &BridgeKeyPair) -> Vault {
+        open_as(server, pair, None, 0, Some(APPROVED)).expect("opens")
     }
 
     /// The server can seal anything to the bridge's public key. A bare key is
@@ -1246,7 +1284,7 @@ pub(crate) mod tests {
             &superstow_crypto::ad_for_bridge_wrap("acct_mine", 1),
         )
         .expect("seals");
-        let refused = open_with(&pair, &serve_wrap(&forged, 1), Some(APPROVED))
+        let refused = open_as(&serve_wrap(&forged, 1), &pair, None, 0, Some(APPROVED))
             .err()
             .expect("refused");
         assert!(matches!(refused, VaultError::UnverifiedKey));
@@ -1264,7 +1302,7 @@ pub(crate) mod tests {
         )
         .expect("seals");
         assert!(matches!(
-            open_with(&pair, &serve_wrap(&forged, 1), Some(APPROVED)),
+            open_as(&serve_wrap(&forged, 1), &pair, None, 0, Some(APPROVED)),
             Err(VaultError::UnverifiedKey)
         ));
     }
@@ -1275,7 +1313,13 @@ pub(crate) mod tests {
         let pair = BridgeKeyPair::generate();
         let wrap = wrap_for(&pair, "acct_mine", 1);
         assert!(matches!(
-            open_with(&pair, &serve_wrap(&wrap, 1), Some("ZZZZZZZZZZZZZZZZ")),
+            open_as(
+                &serve_wrap(&wrap, 1),
+                &pair,
+                None,
+                0,
+                Some("ZZZZZZZZZZZZZZZZ")
+            ),
             Err(VaultError::UnverifiedKey)
         ));
     }
@@ -1287,7 +1331,7 @@ pub(crate) mod tests {
         let pair = BridgeKeyPair::generate();
         let wrap = wrap_for(&pair, "acct_mine", 1);
         assert!(matches!(
-            open_with(&pair, &serve_wrap(&wrap, 1), None),
+            open_as(&serve_wrap(&wrap, 1), &pair, None, 0, None),
             Err(VaultError::UnverifiedKey)
         ));
     }
@@ -1299,7 +1343,7 @@ pub(crate) mod tests {
         let pair = BridgeKeyPair::generate();
         let wrap = wrap_for(&pair, "acct_mine", 1);
         assert!(matches!(
-            open_with(&pair, &serve_wrap(&wrap, 2), Some(APPROVED)),
+            open_as(&serve_wrap(&wrap, 2), &pair, None, 0, Some(APPROVED)),
             Err(VaultError::KeyUnopenable)
         ));
     }
@@ -1342,7 +1386,7 @@ pub(crate) mod tests {
             &superstow_crypto::ad_for_bridge_wrap("acct_mine", 1),
         )
         .expect("seals");
-        let text = open_with(&pair, &serve_wrap(&forged, 1), Some(APPROVED))
+        let text = open_as(&serve_wrap(&forged, 1), &pair, None, 0, Some(APPROVED))
             .err()
             .expect("refused")
             .to_string();
@@ -1361,9 +1405,7 @@ pub(crate) mod tests {
         let mut all = vec![(
             "GET",
             "/bridge/session".into(),
-            json!({ "bridge_id": "pair_1", "account_id": "acct_mine",
-                    "shared_key_version": version, "wrapped_shared_key": wrap })
-            .to_string(),
+            crate::api::fake::session_json("acct_mine", version, &wrap).to_string(),
         )];
         all.extend(routes);
         crate::api::fake::serve(all)
@@ -1430,9 +1472,9 @@ pub(crate) mod tests {
             let batch_gone = std::sync::Arc::clone(&no_batch);
             let rules = std::sync::Arc::new(std::sync::Mutex::new(Value::Null));
             let rules_served = std::sync::Arc::clone(&rules);
-            let session = json!({ "bridge_id": "pair_1", "account_id": "acct_mine",
-                "shared_key_version": 1, "wrapped_shared_key": wrap_for(&pair, "acct_mine", 1) })
-            .to_string();
+            let session =
+                crate::api::fake::session_json("acct_mine", 1, &wrap_for(&pair, "acct_mine", 1))
+                    .to_string();
             let asked = std::sync::atomic::AtomicUsize::new(0);
             let (url, seen) = crate::api::fake::serve_headed(move |method, path, whole| {
                 if asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= budget {
@@ -1551,14 +1593,7 @@ pub(crate) mod tests {
 
         /// A bridge's vault on this server, opened.
         pub(crate) fn open(&self) -> Vault {
-            Vault::open(
-                Client::new(&self.url, Some("pair_1.secret".into())).expect("loopback"),
-                &self.pair,
-                None,
-                0,
-                Some(APPROVED),
-            )
-            .expect("opens")
+            open_vault(&self.url, &self.pair)
         }
 
         /// How many requests it has been asked.
@@ -1762,14 +1797,8 @@ pub(crate) mod tests {
     fn a_rotation_the_bridge_was_not_told_of_goes_unnoticed_here() {
         let pair = BridgeKeyPair::generate();
         let server = serve_at(&pair, 1, vec![]);
-        let vault = Vault::open(
-            Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
-            &pair,
-            None,
-            1,
-            Some(APPROVED),
-        )
-        .expect("the same version opens");
+        let vault =
+            open_as(&server, &pair, None, 1, Some(APPROVED)).expect("the same version opens");
         assert_eq!(vault.key_version(), 1);
     }
 
@@ -1780,15 +1809,7 @@ pub(crate) mod tests {
     fn a_session_below_the_highest_key_used_is_refused() {
         let pair = BridgeKeyPair::generate();
         let server = serve_at(&pair, 1, vec![]);
-        let open = |highest| {
-            Vault::open(
-                Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
-                &pair,
-                None,
-                highest,
-                Some(APPROVED),
-            )
-        };
+        let open = |highest| open_as(&server, &pair, None, highest, Some(APPROVED));
         assert!(matches!(open(2), Err(VaultError::OlderKey)));
         assert_eq!(open(1).expect("the same key opens").key_version(), 1);
         assert!(open(0).is_ok(), "a bridge that has opened nothing yet");
@@ -1814,14 +1835,7 @@ pub(crate) mod tests {
                 ("POST", "/bridge/proposals".into(), "{}".into()),
             ],
         );
-        let mut vault = Vault::open(
-            Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
-            &pair,
-            None,
-            0,
-            Some(APPROVED),
-        )
-        .expect("opens");
+        let mut vault = open_vault(&server, &pair);
         let sent = vault.propose_note(
             "inbox/x",
             "agent text",
@@ -1855,6 +1869,14 @@ pub(crate) mod tests {
                 "n_shape",
                 json!({ "v": 1, "path": null, "frontmatter": { "t": 1 },
                                    "structure": { "headings": [] } })
+            ),
+            // An outline of the note's sections, as earlier browser versions
+            // sealed on every save: read past, never required to be null.
+            row(
+                "n_outline",
+                json!({ "v": 1, "path": "h", "frontmatter": {},
+                        "structure": { "sections": [{ "id": "s1", "heading": "Plan",
+                            "paragraphs": [{ "id": "p1", "content_hash": "text" }] }] } })
             ),
             // The browser marks an imported note inside its sealed metadata; an
             // extra field is read past, not refused.
@@ -1895,14 +1917,7 @@ pub(crate) mod tests {
             1,
             vec![("GET", "/bridge/notes".into(), rows.to_string())],
         );
-        let mut vault = Vault::open(
-            Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
-            &pair,
-            None,
-            0,
-            Some(APPROVED),
-        )
-        .expect("opens");
+        let mut vault = open_vault(&server, &pair);
         let mut listed: Vec<String> = vault
             .notes()
             .expect("lists")
@@ -1910,7 +1925,7 @@ pub(crate) mod tests {
             .map(|n| n.note_id.clone())
             .collect();
         listed.sort();
-        assert_eq!(listed, ["n_imported", "n_ok", "n_shape"]);
+        assert_eq!(listed, ["n_imported", "n_ok", "n_outline", "n_shape"]);
     }
 
     /// A name with link syntax could never be linked to: refused before
@@ -1919,14 +1934,7 @@ pub(crate) mod tests {
     fn a_proposed_name_with_link_syntax_is_refused() {
         let pair = BridgeKeyPair::generate();
         let server = serve_at(&pair, 1, vec![]);
-        let mut vault = Vault::open(
-            Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
-            &pair,
-            None,
-            0,
-            Some(APPROVED),
-        )
-        .expect("opens");
+        let mut vault = open_vault(&server, &pair);
         for bad in ["inbox/a#b", "inbox/[x]", "a|b", "a^b"] {
             let sent = vault.propose_note(bad, "text", Map::new(), None, &Provenance::default());
             match sent {
@@ -1963,14 +1971,7 @@ pub(crate) mod tests {
             1,
             vec![("GET", "/bridge/notes".into(), rows.to_string())],
         );
-        let mut vault = Vault::open(
-            Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
-            &pair,
-            None,
-            0,
-            Some(APPROVED),
-        )
-        .expect("opens");
+        let mut vault = open_vault(&server, &pair);
         let sent = vault.propose_note(
             "inbox/idea",
             "agent text",
@@ -1987,13 +1988,30 @@ pub(crate) mod tests {
         }
     }
 
+    /// The web app's path check reads the same cases, so the two cannot drift.
     #[test]
-    fn paths_follow_the_browser_rules() {
-        for ok in ["a", "a/b c", "notes/2026-10-10"] {
-            assert!(check_path(ok).is_ok(), "{ok}");
+    fn paths_match_the_shared_cases() {
+        #[derive(Deserialize)]
+        struct Case {
+            name: String,
+            path: String,
+            times: Option<usize>,
+            ok: bool,
         }
-        for bad in ["", "/a", "a/", "a//b", "../x", "a/./b", " a", "a\u{7}"] {
-            assert!(check_path(bad).is_err(), "{bad:?}");
+        #[derive(Deserialize)]
+        struct Cases {
+            cases: Vec<Case>,
+        }
+
+        let raw = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/path-cases.json"
+        ));
+        let cases: Cases = serde_json::from_str(raw).expect("fixture parses");
+        assert!(!cases.cases.is_empty());
+        for case in cases.cases {
+            let path = case.path.repeat(case.times.unwrap_or(1));
+            assert_eq!(check_path(&path).is_ok(), case.ok, "{}", case.name);
         }
     }
 

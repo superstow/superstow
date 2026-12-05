@@ -1,10 +1,8 @@
 //! Proposal review endpoints: list, accept, reject, dismiss, undo.
 //!
 //! The write handlers are thin adapters over [`superstow_engine::Engine`], which
-//! owns the resolve transactions and event emission. Each write handler supplies
-//! a closure that projects the resolved proposal row into the event payload (the
-//! wire `Proposal` shape stays a transport concern). `list` is a read and stays
-//! here, including its hint computation.
+//! owns the resolve transactions and event emission, the events' payloads
+//! included. `list` is a read and stays here, including its hint computation.
 
 use axum::{
     body::Bytes,
@@ -12,7 +10,7 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use superstow_db::{proposals::ProposalRow, ProposalStatus};
+use superstow_db::ProposalStatus;
 use superstow_engine::{
     ProposalAcceptInput, ProposalStatusFilter, ProposalUndoInput, ProposalWithTarget,
 };
@@ -22,44 +20,6 @@ use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::wire::{Proposal, ProposalHint, ProposalListQuery, ProposalRejectRequest};
 
-fn proposal_from_row(row: &ProposalRow) -> Proposal {
-    Proposal {
-        proposal_id: row.proposal_id.clone(),
-        target_note_id: row.target_note_id.clone(),
-        pairing_id: row.pairing_id.clone(),
-        body_ciphertext: row.body_ciphertext.clone(),
-        nonce: row.nonce.clone(),
-        associated_data: row.associated_data.clone(),
-        status: row.status,
-        created_at: row.created_at.clone(),
-        resolved_at: row.resolved_at.clone(),
-        resolution_reason_ciphertext: row.resolution_reason_ciphertext.clone(),
-        hints: None,
-        auto_accepted: row.auto_accepted,
-        frontmatter: row
-            .frontmatter_json
-            .as_deref()
-            .and_then(|s| serde_json::from_str(s).ok()),
-        model: row.model.clone(),
-        prompt_hint: row.prompt_hint.clone(),
-        summary: row.summary.clone(),
-        session_id: row.session_id.clone(),
-        base_snapshot_id: row.base_snapshot_id.clone(),
-        seal_key: 0,
-        meta: None,
-    }
-}
-
-/// Build the `{ "type": <event_type>, "proposal": <Proposal> }` event payload
-/// the WS layer delivers. Passed to the engine so the wire DTO projection stays
-/// in the transport layer while the engine owns emission timing.
-fn proposal_event(event_type: &str, row: &ProposalRow) -> serde_json::Value {
-    serde_json::json!({
-        "type": event_type,
-        "proposal": proposal_from_row(row),
-    })
-}
-
 fn proposal_with_hints(item: &ProposalWithTarget) -> Proposal {
     let row = &item.proposal;
 
@@ -67,36 +27,24 @@ fn proposal_with_hints(item: &ProposalWithTarget) -> Proposal {
     // `hints: null`; pending ones serialise `[]` even when empty, so this early
     // return is load-bearing for the wire shape.
     if row.status != ProposalStatus::Pending {
-        return proposal_from_row(row);
+        return Proposal::from(row);
     }
 
-    let mut hints: Vec<ProposalHint> = vec![];
-
-    // Merge stored hints, if any were written. Unparseable or retired kinds
-    // are dropped silently.
-    if let Some(ref hj) = row.hints_json {
-        if let Ok(stored) = serde_json::from_str::<Vec<serde_json::Value>>(hj) {
-            for v in stored {
-                if let Ok(hint) = serde_json::from_value::<ProposalHint>(v) {
-                    hints.push(hint);
-                }
-            }
-        }
-    }
-
-    // stale_read: appended AFTER the stored hints. The engine derives both
-    // the verdict and the payload; this is only the wire projection.
-    if let Some(hint) = item.stale_read_hint() {
-        hints.push(ProposalHint::StaleRead {
+    // The engine derives both the verdict and the payload; this is only the
+    // wire projection. The path is sealed, so the server sends it empty.
+    let hints = item
+        .stale_read_hint()
+        .map(|hint| ProposalHint::StaleRead {
             note_id: hint.note_id,
-            note_path: hint.note_path,
+            note_path: String::new(),
             changed_paragraph_id: None,
-        });
-    }
+        })
+        .into_iter()
+        .collect();
 
     Proposal {
         hints: Some(hints),
-        ..proposal_from_row(row)
+        ..Proposal::from(row)
     }
 }
 
@@ -109,8 +57,7 @@ pub async fn list(
 ) -> ApiResult<Json<Vec<Proposal>>> {
     // The engine owns the pending-vs-resolved predicate, the deduplicated batch
     // fetch of target notes, and the staleness rule. What stays here is the wire
-    // projection: the stored-hint merge, the hint order, and the
-    // Some(vec)/None shape.
+    // projection: the hints and their Some(vec)/None shape.
     let filter = ProposalStatusFilter::from_query(query.status.as_deref())
         .ok_or_else(|| ApiError::invalid_input("status must be pending or resolved"))?;
     let items = state
@@ -147,14 +94,12 @@ pub async fn accept(
     Path(proposal_id): Path<String>,
     Json(input): Json<ProposalAcceptInput>,
 ) -> ApiResult<Json<Proposal>> {
-    super::account::require_key_wrap(&state, &ctx.account_id).await?;
+    state.engine.require_key_wrap(&ctx.account_id).await?;
     let updated = state
         .engine
-        .accept_proposal(&ctx.account_id, &proposal_id, input, |row| {
-            proposal_event("proposal.resolved", row)
-        })
+        .accept_proposal(&ctx.account_id, &proposal_id, input)
         .await?;
-    Ok(Json(proposal_from_row(&updated)))
+    Ok(Json(Proposal::from(&updated)))
 }
 
 pub async fn reject(
@@ -169,10 +114,9 @@ pub async fn reject(
             &ctx.account_id,
             &proposal_id,
             req.reason_ciphertext.as_deref(),
-            |row| proposal_event("proposal.resolved", row),
         )
         .await?;
-    Ok(Json(proposal_from_row(&updated)))
+    Ok(Json(Proposal::from(&updated)))
 }
 
 pub async fn dismiss(
@@ -182,9 +126,7 @@ pub async fn dismiss(
 ) -> ApiResult<StatusCode> {
     state
         .engine
-        .dismiss_proposal(&ctx.account_id, &proposal_id, |row| {
-            proposal_event("proposal.resolved", row)
-        })
+        .dismiss_proposal(&ctx.account_id, &proposal_id)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -206,9 +148,7 @@ pub async fn undo(
     };
     let updated = state
         .engine
-        .undo_proposal(&ctx.account_id, &proposal_id, input, |row| {
-            proposal_event("proposal.created", row)
-        })
+        .undo_proposal(&ctx.account_id, &proposal_id, input)
         .await?;
-    Ok(Json(proposal_from_row(&updated)))
+    Ok(Json(Proposal::from(&updated)))
 }

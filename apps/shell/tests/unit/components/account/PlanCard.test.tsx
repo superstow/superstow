@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { describe, expect, it, vi } from "vitest";
 import type { BillingSummary } from "@/lib/api/types";
+import { shortDate } from "@/lib/format/datetime";
 
 let summary: BillingSummary = {
   enabled: true,
@@ -23,6 +24,7 @@ vi.mock("@/lib/transport", async (importOriginal) => {
 });
 
 const { PlanCard } = await import("@/components/account/PlanCard");
+const { refreshBillingSummary } = await import("@/lib/billing/use-billing-summary");
 
 describe("PlanCard", () => {
   it("shows the plan and usage, and sends the chosen duration to checkout", async () => {
@@ -55,6 +57,29 @@ describe("PlanCard", () => {
     vi.unstubAllGlobals();
   });
 
+  const DAY = 24 * 60 * 60 * 1000;
+  it.each([
+    ["well before the end", { plan: "paid", days: 8 }, null],
+    ["in the last week", { plan: "paid", days: 3 }, "ends"],
+    ["after the end", { plan: "free", days: -1 }, "ended"],
+    ["long after the end", { plan: "free", days: -400 }, "ended"],
+    ["on a server without plans", { plan: "free", days: -1, enabled: false }, null],
+    ["with a date that is not one", { plan: "free", days: Number.NaN }, null],
+  ] as const)("says when paid time ends or ended: %s", async (_when, at, says) => {
+    const enabled = !("enabled" in at);
+    const end = Number.isNaN(at.days) ? "" : new Date(Date.now() + at.days * DAY).toISOString();
+    billing.summary.mockResolvedValueOnce({
+      ...summary,
+      enabled,
+      plan: at.plan,
+      paid_through_at: end,
+    });
+    render(() => <PlanCard />);
+    const card = await screen.findByTestId("plan-card");
+    if (says) expect(card).toHaveTextContent(`Your paid time ${says} on ${shortDate(end)}.`);
+    else expect(card).not.toHaveTextContent("Your paid time");
+  });
+
   it("says so when the server takes no payments", async () => {
     summary = { ...summary, enabled: false };
     render(() => <PlanCard />);
@@ -62,5 +87,33 @@ describe("PlanCard", () => {
       expect(screen.getByText(/does not take payments, and limits nothing/)).toBeInTheDocument(),
     );
     expect(screen.queryByRole("button", { name: "Add time" })).toBeNull();
+  });
+
+  it("stays current after a write that changes usage, such as an accept", async () => {
+    summary = { ...summary, enabled: true, storage_used: 10 * 1024 * 1024 };
+    render(() => <PlanCard />);
+    await waitFor(() => expect(screen.getByText(/10 MB of 100 MB/)).toBeInTheDocument());
+    summary = { ...summary, storage_used: 12 * 1024 * 1024 };
+    refreshBillingSummary();
+    await waitFor(() => expect(screen.getByText(/12 MB of 100 MB/)).toBeInTheDocument());
+  });
+
+  it("keeps the last summary when a later read fails", async () => {
+    summary = { ...summary, enabled: true, storage_used: 10 * 1024 * 1024 };
+    render(() => <PlanCard />);
+    await waitFor(() => expect(screen.getByText(/10 MB of 100 MB/)).toBeInTheDocument());
+    const asked = billing.summary.mock.calls.length;
+    billing.summary.mockRejectedValueOnce(new Error("502"));
+    refreshBillingSummary();
+    await waitFor(() => expect(billing.summary.mock.calls.length).toBe(asked + 1));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByText("Couldn't load your plan.")).toBeNull();
+    expect(screen.getByText(/10 MB of 100 MB/)).toBeInTheDocument();
+  });
+
+  it("says so when the plan cannot be read", async () => {
+    billing.summary.mockRejectedValueOnce(new Error("502"));
+    render(() => <PlanCard />);
+    expect(await screen.findByText("Couldn't load your plan.")).toBeInTheDocument();
   });
 });

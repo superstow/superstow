@@ -1,5 +1,6 @@
-import { ApiErrorResponse } from "@/lib/api/errors";
+import { ApiErrorResponse, errorText } from "@/lib/api/errors";
 import type { Frontmatter } from "@/lib/api/types";
+import { pushInto } from "@/lib/collections";
 import { isAbort, isServerError, retryDelayMs, waitForNetwork } from "@/lib/notes/import-retry";
 import { frontmatterLinks, type LinkNote, linkIndex, resolveLink } from "@/lib/notes/links";
 import {
@@ -94,6 +95,9 @@ export type ImportApplyDeps = {
    *  ends early when `signal` aborts. */
   readonly wait?: (ms: number, signal?: AbortSignal) => Promise<void>;
 };
+
+/** A note that did not import, when nothing this app wrote says why. */
+const IMPORT_FAILED_MESSAGE = "Couldn't import this note.";
 
 /** What a note the run stopped on, after a try that may have landed, is
  *  reported with: it may be there, and this run cannot say. */
@@ -262,7 +266,7 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
         break;
       }
       failed++;
-      failures.push({ path: note.sourcePath, message: errorMessage(err) });
+      failures.push({ path: note.sourcePath, message: errorText(err, IMPORT_FAILED_MESSAGE) });
     }
     // Reported for every note, including a failed one: progress that stalls on
     // the first failure would be a worse lie than no progress at all.
@@ -300,9 +304,7 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
         refsResolved++;
         continue;
       }
-      const list = missing.get(key);
-      if (list) list.push(link.target);
-      else missing.set(key, [link.target]);
+      pushInto(missing, key, link.target);
     }
     for (const [field, targets] of missing) {
       unresolvedRefs.push({ path: note.sourcePath, field, targets });
@@ -321,9 +323,4 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
     notImported: plan.stats.notImported,
     renamed,
   };
-}
-
-function errorMessage(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  return String(err);
 }

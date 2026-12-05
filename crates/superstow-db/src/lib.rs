@@ -28,8 +28,14 @@
 //! [`run_migrations`] applies all files in `migrations/*.sql` ordered by
 //! filename prefix. The set is embedded at compile time via
 //! `sqlx::migrate!`, so adding a new migration file requires a rebuild.
+//! [`pending_migrations`] lists the ones a database has not applied yet
+//! without changing it.
 
 #![forbid(unsafe_code)]
+
+// First, so its macro is in scope in every module below.
+#[macro_use]
+mod sql;
 
 pub mod accounts;
 pub mod auth_failures;
@@ -38,14 +44,14 @@ pub mod bridges;
 pub mod devices;
 pub mod error;
 pub mod events;
-pub mod folder_settings;
-pub mod folders;
+pub mod history;
 pub mod key_wraps;
 pub mod notes;
 pub mod ops;
 pub mod pairings;
 pub mod pool;
 pub mod proposals;
+pub mod push_subscriptions;
 pub mod sealed;
 pub mod server_secrets;
 pub mod sessions;
@@ -54,5 +60,8 @@ pub mod trash;
 pub mod types;
 
 pub use error::DbError;
-pub use pool::{begin, connect, ping, run_migrations, DbPool};
+pub use pool::{
+    begin, connect, connect_read_only, pending_migrations, ping, run_migrations, DbPool,
+    PendingMigration,
+};
 pub use types::{AccountStatus, ProposalStatus};

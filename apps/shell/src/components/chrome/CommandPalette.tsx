@@ -1,4 +1,4 @@
-import { useLocation, useNavigate } from "@solidjs/router";
+import { useNavigate } from "@solidjs/router";
 import {
   createEffect,
   createMemo,
@@ -13,12 +13,13 @@ import {
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import type { NoteMetadata } from "@/lib/api/types";
 import { displayCombo } from "@/lib/keyboard/registry";
-import { createEmptyNote } from "@/lib/notes/create-note";
 import { noteDisplayName } from "@/lib/notes/display-name";
-import { isUnderPath } from "@/lib/notes/paths";
+import { isUnderPath, parentFolder } from "@/lib/notes/paths";
 import { createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
+import { noteHistoryHref, noteHref, useActiveNoteId } from "@/lib/routes";
 import { applyTheme, getOpenTabs } from "@/lib/theme";
 import { transport } from "@/lib/transport";
+import { createListNav } from "@/lib/ui/list-nav";
 
 /** Something the palette can do. */
 type Command = {
@@ -37,15 +38,10 @@ type Option =
   | { readonly kind: "command"; readonly command: Command }
   | { readonly kind: "note"; readonly note: NoteMetadata };
 
-const NOTE_ROUTE = /^\/notes\/([^/?#]+)/;
 const MAX_NOTES = 20;
 
-/** The folder a path sits in, or null at the top level. */
-function folderOf(path: string | null): string | null {
-  if (!path) return null;
-  const i = path.lastIndexOf("/");
-  return i > 0 ? path.slice(0, i) : null;
-}
+/** The folder a path sits in, or null at the top level (a leading "/" too). */
+const folderOf = (path: string | null): string | null => parentFolder(path) || null;
 
 /** How well a name answers the query: 3 exact, 2 starts with it, 1 has it. */
 function matchScore(name: string, query: string): number {
@@ -82,10 +78,16 @@ export function CommandPalette(props: {
   onClose: () => void;
   /** Absent where the vault cannot be locked. */
   onLockVault?: () => void;
+  /**
+   * Make a note and open it. Held by the palette's host, which outlives the
+   * palette: the palette closes before its command runs, and a failure is
+   * still said while the workspace is open, and not once it has gone.
+   */
+  createNote: (folderPath: string | null, liveNotes: ReadonlyArray<NoteMetadata>) => unknown;
 }) {
   const ui = useWorkspaceUi();
   const navigate = useNavigate();
-  const location = useLocation();
+  const activeNoteId = useActiveNoteId();
   const store = createNotesStore();
   onMount(() => enableNotesOnClient());
 
@@ -94,12 +96,11 @@ export function CommandPalette(props: {
   const [found, setFound] = createSignal<ReadonlyArray<NoteMetadata>>([]);
   // The last search could not read every note (the server failed or was too slow).
   const [incomplete, setIncomplete] = createSignal(false);
-  const [active, setActive] = createSignal(0);
   let input: HTMLInputElement | undefined;
 
   const byId = createMemo(() => new Map(store.allNotes().map((n) => [n.note_id, n])));
   const currentNote = createMemo(() => {
-    const id = NOTE_ROUTE.exec(location.pathname)?.[1];
+    const id = activeNoteId();
     return id ? (byId().get(id) ?? null) : null;
   });
   const here = () => folderOf(currentNote()?.path ?? null);
@@ -127,8 +128,7 @@ export function CommandPalette(props: {
         icon: "i-iconoir-page-plus",
         chip: chipFor(folder),
         keys: "Mod+n",
-        run: () =>
-          void createEmptyNote(folder, store.liveNotes()).then((id) => navigate(`/notes/${id}`)),
+        run: () => void props.createNote(folder, store.liveNotes()),
       },
     ];
     if (explorer) {
@@ -150,6 +150,14 @@ export function CommandPalette(props: {
           run: () => explorer.moveNote(note.note_id),
         });
       }
+    }
+    if (note) {
+      list.push({
+        id: "history",
+        label: "Show history",
+        icon: "i-iconoir-clock-rotate-right",
+        run: () => navigate(noteHistoryHref(note.note_id)),
+      });
     }
     list.push(
       {
@@ -281,25 +289,19 @@ export function CommandPalette(props: {
       ? [...noteOptions(), ...commandOptions()]
       : [...commandOptions(), ...noteOptions()],
   );
-  createEffect(on([query, scope], () => setActive(0)));
+  const nav = createListNav(() => options().length);
+  const active = nav.active;
+  createEffect(on([query, scope], () => nav.reset()));
 
   function choose(option: Option | undefined) {
     if (!option) return;
     if (option.kind === "command") runAndClose(option.command.run);
-    else runAndClose(() => navigate(`/notes/${option.note.note_id}`));
+    else runAndClose(() => navigate(noteHref(option.note.note_id)));
   }
 
   function onKeyDown(e: KeyboardEvent) {
-    const n = options().length;
+    if (nav.key(e)) return;
     switch (e.key) {
-      case "ArrowDown":
-        e.preventDefault();
-        if (n) setActive((active() + 1) % n);
-        break;
-      case "ArrowUp":
-        e.preventDefault();
-        if (n) setActive((active() - 1 + n) % n);
-        break;
       case "Enter":
         e.preventDefault();
         choose(options()[active()]);
@@ -343,7 +345,7 @@ export function CommandPalette(props: {
         tabIndex={-1}
         aria-selected={i() === active()}
         class="palette-option"
-        onMouseMove={() => setActive(i())}
+        onMouseMove={() => nav.pick(i())}
         onClick={() => choose(p.option)}
       >
         {p.children}

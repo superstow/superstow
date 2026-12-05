@@ -4,8 +4,8 @@
  * in the first note, the second must show its own text, not the first's.
  */
 
-import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
-import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { Route } from "@solidjs/router";
+import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { markNewNote } from "@/lib/notes/new-note";
 import { _resetNotesStoreForTests, refetchNotes } from "@/lib/notes/store";
@@ -13,6 +13,7 @@ import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import NoteRoute from "@/routes/(app)/notes/[id]";
 import { seed, store } from "../../support/fake-transport";
+import { renderRoutes } from "../../support/router";
 import { lockForTest, unlockForTest } from "../../support/unlock";
 
 beforeEach(async () => {
@@ -33,49 +34,33 @@ const surfaceText = () => screen.getByTestId("note-editor-surface").textContent 
 describe("note route", () => {
   it("shows the next note's own text after a save in the last one", async () => {
     const saved = vi.spyOn(transport.notes, "patchBody");
-    const history = createMemoryHistory();
-    history.set({ value: "/notes/note-001" });
-    render(() => (
-      <MemoryRouter history={history}>
-        <Route path="/notes/:id" component={NoteRoute} />
-      </MemoryRouter>
+    const { history } = renderRoutes("/notes/note-001", () => (
+      <Route path="/notes/:id" component={NoteRoute} />
     ));
 
-    await waitFor(() => expect(surfaceText()).toContain("First capture body"), { timeout: 3000 });
+    await waitFor(() => expect(surfaceText()).toContain("First capture body"));
     const editable = screen
       .getByTestId("note-editor-surface")
       .querySelector<HTMLElement>("[contenteditable]");
     if (!editable) throw new Error("no editor");
     editable.textContent = `${editable.textContent} edited`;
     fireEvent.input(editable, { bubbles: true });
-    await waitFor(() => expect(saved).toHaveBeenCalled(), { timeout: 3000 });
+    await waitFor(() => expect(saved).toHaveBeenCalled());
     await saved.mock.results[0]?.value;
 
     history.set({ value: "/notes/note-002" });
-    await waitFor(() => expect(surfaceText()).toContain("Mock-layer pattern body"), {
-      timeout: 3000,
-    });
+    await waitFor(() => expect(surfaceText()).toContain("Mock-layer pattern body"));
     expect(surfaceText()).not.toContain("First capture");
   });
 
   function renderRoute(path: string) {
-    const history = createMemoryHistory();
-    history.set({ value: path });
-    render(() => (
-      <MemoryRouter history={history}>
-        <Route path="/notes/:id" component={NoteRoute} />
-      </MemoryRouter>
-    ));
+    renderRoutes(path, () => <Route path="/notes/:id" component={NoteRoute} />);
   }
 
   it("focuses the title of a note just made, with its name selected", async () => {
     markNewNote("note-001");
     renderRoute("/notes/note-001");
-    const title = (await screen.findByTestId(
-      "note-title",
-      {},
-      { timeout: 3000 },
-    )) as HTMLInputElement;
+    const title = (await screen.findByTestId("note-title")) as HTMLInputElement;
     await waitFor(() => expect(document.activeElement).toBe(title));
     expect(title.selectionStart).toBe(0);
     expect(title.selectionEnd).toBe(title.value.length);
@@ -92,18 +77,14 @@ describe("note route", () => {
     // Marked for another note: this one was not just made.
     markNewNote("note-002");
     renderRoute("/notes/note-001");
-    const title = await screen.findByTestId("note-title", {}, { timeout: 3000 });
+    const title = await screen.findByTestId("note-title");
     await waitFor(() => expect(surfaceText()).toContain("First capture body"));
     expect(document.activeElement).not.toBe(title);
   });
 
   /** Type `value` into the title of the open note and press Enter. */
   async function retitle(value: string) {
-    const title = (await screen.findByTestId(
-      "note-title",
-      {},
-      { timeout: 3000 },
-    )) as HTMLInputElement;
+    const title = (await screen.findByTestId("note-title")) as HTMLInputElement;
     await waitFor(() => expect(title.value).not.toBe(""));
     title.focus();
     fireEvent.input(title, { target: { value } });

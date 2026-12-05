@@ -10,12 +10,12 @@
 use serde::Deserialize;
 use serde_json::json;
 use superstow_db::{
-    folder_settings::Access,
     sealed::{self, DocName, NoteChange, SealedNoteRow, VaultDocRow},
     snapshots::{self, SnapshotRow},
-    DbError,
+    types::Access,
 };
 
+use crate::events::EventBatch;
 use crate::{
     error::{EngineError, EngineResult},
     now_iso, Engine,
@@ -36,6 +36,31 @@ pub const MAX_DOC_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_BATCH_NOTES: usize = 10_000;
 /// The largest re-sealed note body, matching what a body write accepts.
 pub const MAX_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
+
+/// Why a write that would seal under the shared key is refused while a
+/// revoked bridge still holds it.
+pub(crate) const ROTATE_FIRST: &str =
+    "a disconnected bridge still holds the shared key; rotate it first";
+
+/// The refusal for a write while a revoked bridge still holds the shared key:
+/// a conflict whose details say a rotation is owed.
+fn rotation_owed(message: &str) -> EngineError {
+    EngineError::conflict(message, json!({ "rotation_owed": true }))
+}
+
+/// Refuse with `message` (see [`rotation_owed`]) while a revoked bridge still
+/// holds the account's current shared key: nothing new may be sealed under it
+/// until the key rotates.
+pub(crate) async fn ensure_rotation_not_owed(
+    conn: &mut sqlx::SqliteConnection,
+    account_id: &str,
+    message: &str,
+) -> EngineResult<()> {
+    if superstow_db::bridges::rotation_owed(conn, account_id).await? {
+        return Err(rotation_owed(message));
+    }
+    Ok(())
+}
 
 /// One note's change inside a batch, or on its own.
 #[derive(Debug, Clone, Deserialize)]
@@ -297,14 +322,14 @@ impl Engine {
         let mut tx = self.begin().await?;
         // A revoked bridge holds the current shared key: nothing new may be
         // sealed under it until the key rotates (this batch may be that).
+        // Not `ensure_rotation_not_owed`: here an owed rotation refuses only
+        // a batch that seals under the shared key, and the cheap owed check
+        // runs before the batch scan.
         if batch.rotation.is_none()
             && superstow_db::bridges::rotation_owed(&mut *tx, account_id).await?
             && seals_under_shared_key(&mut tx, account_id, &batch).await?
         {
-            return Err(EngineError::conflict(
-                "a disconnected bridge still holds the shared key; rotate it first",
-                json!({ "rotation_owed": true }),
-            ));
+            return Err(rotation_owed(ROTATE_FIRST));
         }
         // Charged: only what new metadata adds over what it replaces. Re-sealed
         // heads and documents are not charged, so a full account can still move,
@@ -473,7 +498,7 @@ impl Engine {
             .filter(|c| !c.purge)
             .map(|c| c.note_id.as_str())
             .collect();
-        let mismatched = keys_out_of_step(&mut tx, account_id, &touched).await?;
+        let mismatched = sealed::keys_out_of_step(&mut tx, account_id, &touched).await?;
         if !mismatched.is_empty() {
             drop(tx);
             return Err(EngineError::invalid_input(format!(
@@ -481,12 +506,11 @@ impl Engine {
                 mismatched.join(", ")
             )));
         }
-        let event_id =
-            superstow_db::events::insert(&mut *tx, account_id, "vault.changed", &payload, &now)
-                .await?;
-        tx.commit().await.map_err(DbError::from)?;
-        self.emit_committed(account_id, vec![(event_id, payload)])
-            .await;
+        let mut events = EventBatch::default();
+        events
+            .record(&mut tx, account_id, "vault.changed", payload, &now)
+            .await?;
+        self.commit_and_emit(tx, account_id, events).await?;
         Ok(result)
     }
 
@@ -560,15 +584,9 @@ impl Engine {
             rotation.shared_key_version,
         )
         .await?;
-        let (left,): (i64,) = sqlx::query_as(
-            "SELECT count(*) FROM notes WHERE account_id = ? AND deleted_at IS NULL \
-             AND seal_key > 0 AND seal_key <> ?",
-        )
-        .bind(account_id)
-        .bind(rotation.shared_key_version)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(DbError::from)?;
+        let left =
+            sealed::count_shared_not_under(&mut **tx, account_id, rotation.shared_key_version)
+                .await?;
         if left > 0 {
             return Err(EngineError::invalid_input(format!(
                 "{left} shared notes were not re-sealed under the new key"
@@ -597,10 +615,6 @@ fn reseal_fits(head: &SnapshotRow, snapshot_id: &str, payload: &str) -> bool {
     decoded_len(payload) <= decoded_len(&head.payload) + room
 }
 
-/// Live notes among `ids` whose key does not fit their level: a private note
-/// must be under the content key (0), and a shared or trusted one under the
-/// account's current shared key. Holding this per batch is what lets the
-/// bridge routes trust the column.
 /// Refuse a body sealed under a key other than the note's current one, or under
 /// a shared key a revoked bridge still holds. A body that names no key is held to
 /// the note's own.
@@ -619,11 +633,8 @@ pub(crate) async fn require_seal_key(
             json!({ "seal_key": current }),
         ));
     }
-    if current > 0 && superstow_db::bridges::rotation_owed(&mut **tx, account_id).await? {
-        return Err(EngineError::conflict(
-            "a disconnected bridge still holds the shared key; rotate it first",
-            json!({ "rotation_owed": true }),
-        ));
+    if current > 0 {
+        ensure_rotation_not_owed(tx, account_id, ROTATE_FIRST).await?;
     }
     Ok(())
 }
@@ -655,38 +666,6 @@ async fn seals_under_shared_key(
         }
     }
     Ok(false)
-}
-
-pub(crate) async fn keys_out_of_step(
-    tx: &mut sqlx::Transaction<'static, sqlx::Sqlite>,
-    account_id: &str,
-    ids: &[&str],
-) -> EngineResult<Vec<String>> {
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let version = superstow_db::bridges::shared_key_version(&mut **tx, account_id).await?;
-    let mut out = Vec::new();
-    for chunk in ids.chunks(500) {
-        let placeholders = vec!["?"; chunk.len()].join(", ");
-        let sql = format!(
-            "SELECT note_id FROM notes WHERE account_id = ? AND deleted_at IS NULL \
-             AND note_id IN ({placeholders}) \
-             AND ((access = 'private' AND seal_key <> 0) \
-               OR (access <> 'private' AND seal_key <> ?))"
-        );
-        let mut q = sqlx::query_as::<_, (String,)>(&sql).bind(account_id);
-        for id in chunk {
-            q = q.bind(*id);
-        }
-        let rows = q
-            .bind(version)
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(DbError::from)?;
-        out.extend(rows.into_iter().map(|(id,)| id));
-    }
-    Ok(out)
 }
 
 #[cfg(test)]

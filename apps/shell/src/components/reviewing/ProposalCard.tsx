@@ -3,11 +3,10 @@ import { Badge } from "@/components/primitives/Badge";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
-import { shortSessionId } from "@/lib/format/id";
+import { bridgeName, type DecryptedProposal } from "@/lib/proposals/proposal-data";
 import { FrontmatterChanges } from "./FrontmatterChanges";
 import { KeptBehindNotice } from "./KeptBehindNotice";
 import { ProposalHint } from "./ProposalHint";
-import { bridgeName, type DecryptedProposal } from "./proposal-data";
 
 type Props = {
   item: DecryptedProposal;
@@ -36,7 +35,6 @@ type Props = {
 const BADGE_LABEL: Record<DecryptedProposal["badge"], string> = {
   new: "new note",
   edit: "edit",
-  delete: "delete",
   "auto-accepted": "auto-accepted (trusted)",
 };
 
@@ -59,7 +57,6 @@ export function ProposalCard(props: Props) {
     <Card
       elevation="flat"
       padding="md"
-      tone={props.item.badge === "delete" ? "danger" : "default"}
       class="gap-3"
       classList={{ "ring-1 ring-accent-ink shadow-popover": !!props.selected }}
       data-testid="proposal-card"
@@ -100,14 +97,6 @@ export function ProposalCard(props: Props) {
             </>
           )}
         </Show>
-        <Show when={props.item.proposal.session_id}>
-          {(s) => (
-            <>
-              <span aria-hidden="true">·</span>
-              <span class="text-fg-secondary">{shortSessionId(s())}</span>
-            </>
-          )}
-        </Show>
         <Show when={props.item.proposal.target_note_id}>
           <span aria-hidden="true">·</span>
           <span>target</span>
@@ -133,15 +122,8 @@ export function ProposalCard(props: Props) {
         {(changes) => <FrontmatterChanges changes={changes()} />}
       </Show>
 
-      <Show when={props.item.proposal.summary || props.item.proposal.prompt_hint}>
-        <div class="flex flex-col gap-0.5">
-          <Show when={props.item.proposal.summary}>
-            {(s) => <p class="font-sans text-caption text-fg-secondary">{s()}</p>}
-          </Show>
-          <Show when={props.item.proposal.prompt_hint}>
-            {(h) => <p class="font-sans text-caption text-fg-tertiary italic">{h()}</p>}
-          </Show>
-        </div>
+      <Show when={props.item.proposal.summary}>
+        {(s) => <p class="font-sans text-caption text-fg-secondary">{s()}</p>}
       </Show>
 
       <Show when={(props.item.proposal.hints?.length ?? 0) > 0}>

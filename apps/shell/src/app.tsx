@@ -1,7 +1,8 @@
-import { Router } from "@solidjs/router";
+import { Router, useNavigate } from "@solidjs/router";
 import { FileRoutes } from "@solidjs/start/router";
 import { onCleanup, onMount, Suspense } from "solid-js";
-import { createToastStack, ToastStack } from "@/components/primitives/Toast";
+import { createToastStack, ToastHost } from "@/components/primitives/Toast";
+import { listenForNotificationTaps } from "@/lib/push/notification-taps";
 import { registerServiceWorker } from "@/lib/pwa";
 import { getThemePreference, resolveTheme, watchSystemTheme } from "@/lib/theme";
 import "virtual:uno.css";
@@ -11,11 +12,15 @@ import "./styles/tokens-roles.css";
 import "./styles/themes/superstow-dark.css";
 import "./styles/themes/superstow-light.css";
 import "./styles/global.css";
+import "./styles/editor.css";
+import "./styles/proposal.css";
+import "./styles/history.css";
 import "./styles/shell.css";
 import "./styles/site.css";
 
 export default function App() {
   // App-wide notices that belong to no one screen: a new version waiting.
+  // Shown, with every screen's toasts, by the one stack below.
   const notices = createToastStack();
 
   onMount(() => {
@@ -38,10 +43,25 @@ export default function App() {
 
   return (
     <>
-      <Router root={(props) => <Suspense>{props.children}</Suspense>}>
+      <Router
+        root={(props) => (
+          <>
+            <NotificationTaps />
+            <Suspense>{props.children}</Suspense>
+          </>
+        )}
+      >
         <FileRoutes />
       </Router>
-      <ToastStack toasts={notices.toasts()} onDismiss={notices.dismiss} />
+      <ToastHost />
     </>
   );
+}
+
+/** A tap on a notification, shown in this window by routing, never a page
+ *  load, which would lock the app (see `notification-taps.ts`). */
+function NotificationTaps() {
+  const navigate = useNavigate();
+  onMount(() => onCleanup(listenForNotificationTaps((path) => navigate(path))));
+  return null;
 }

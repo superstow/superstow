@@ -5,7 +5,7 @@
 //! the same shape as everything else here — the engine is ciphertext-shaped, and
 //! the adapter holding the key does the crypto.
 
-use superstow_core::{stored_passphrase_hash, verify_passphrase_hash};
+use superstow_crypto::{stored_passphrase_hash, verify_passphrase_hash};
 use superstow_db::key_wraps::{self, KeyWrapRow, WrapMethod};
 use superstow_db::{accounts, auth_failures, sessions, AccountStatus, DbError};
 use time::OffsetDateTime;
@@ -83,6 +83,16 @@ impl Engine {
     /// closes.
     pub async fn account_has_key_wrap(&self, account_id: &str) -> EngineResult<bool> {
         Ok(key_wraps::account_has_any(&self.db, account_id).await?)
+    }
+
+    /// Refuse a note write from an account with no key wrap: this is what
+    /// turns an unfinished signup into a clear error instead of silent loss.
+    pub async fn require_key_wrap(&self, account_id: &str) -> EngineResult<()> {
+        if self.account_has_key_wrap(account_id).await? {
+            Ok(())
+        } else {
+            Err(EngineError::NoKeyWrap)
+        }
     }
 
     /// Change the passphrase, in one transaction:
@@ -435,7 +445,7 @@ mod tests {
     /// test reads the same file.
     #[test]
     fn wrap_parity_vectors_open_in_rust() {
-        use superstow_core::{ad_for_key_wrap, decrypt_envelope, encrypt_envelope};
+        use superstow_crypto::{ad_for_key_wrap, decrypt_envelope, encrypt_envelope};
         let v: serde_json::Value = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../fixtures/key-wrap-vectors.json"

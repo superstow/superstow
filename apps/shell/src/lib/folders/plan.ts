@@ -14,7 +14,7 @@ import type { Access, Folder, FolderSetting, RuleKind } from "@/lib/api/types";
 import { noteDisplayName } from "@/lib/notes/display-name";
 import { noteAlreadyThere, takenPath } from "@/lib/notes/links";
 import { isUnderPath, parentFolder, rewriteDescendantPath } from "@/lib/notes/paths";
-import { validatePath } from "@/lib/notes/validate";
+import { pathError } from "@/lib/notes/validate";
 import { ACCESS_RANK, mayRead, resolveAccess, rulesFrom } from "./sharing";
 
 /** What the planner needs to know about a note. */
@@ -42,9 +42,9 @@ export class PlanError extends Error {
 export const FOLDER_TRASH_RETENTION_DAYS = 30;
 
 function requireFolderPath(path: string, label: string): void {
-  const issue = validatePath(path)[0];
+  const issue = pathError(path);
   if (path.length === 0 || issue) {
-    throw new PlanError("invalid", `${label}: ${issue?.reason ?? "a folder path is required"}`);
+    throw new PlanError("invalid", `${label}: ${issue ?? "a folder path is required"}`);
   }
 }
 
@@ -347,7 +347,7 @@ export function planNotesRestore(
 }
 
 /** Remove a trashed folder for good, with the trashed markers beneath it.
- *  Notes inside stay in the trash, to be purged on their own. */
+ *  Its trashed notes go in the same write: see `planFolderPurgeNotes`. */
 export function planFolderPurge(
   folders: ReadonlyArray<Folder>,
   path: string,
@@ -356,6 +356,26 @@ export function planFolderPurge(
     throw new PlanError("not_found", "folder not found");
   }
   return folders.filter((f) => !(f.deleted_at !== null && isUnderPath(f.folder_path, path)));
+}
+
+/**
+ * The trashed notes a permanent delete of the folder at `path` takes: every
+ * note in the trash at or under it, the same notes trashing it took and
+ * restoring it brings back, and a note trashed on its own under that path too.
+ * `only` narrows that to the notes the person was told about when they armed
+ * the delete. A live note never goes, whatever the list says.
+ */
+export function planFolderPurgeNotes(
+  notes: ReadonlyArray<PlanNote>,
+  path: string,
+  only?: ReadonlyArray<string>,
+): ReadonlyArray<string> {
+  const told = only ? new Set(only) : null;
+  return notes
+    .filter(
+      (n) => n.deleted_at !== null && isUnderPath(n.path, path) && (told?.has(n.note_id) ?? true),
+    )
+    .map((n) => n.note_id);
 }
 
 /** Drop folders that have sat in the trash past retention. */

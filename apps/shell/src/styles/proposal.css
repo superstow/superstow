@@ -1,0 +1,83 @@
+/* ── Proposal panel ──────────────────────────────────────────────────────────
+ * An agent's proposal for the open note, above the text: a plain bordered
+ * panel, with the change shown as an inline diff (struck out, underlined in).
+ * The review queue lists the same proposals. */
+.note-proposal {
+  border: 1px solid var(--hairline-2);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  /* The header's narrow layout follows the panel's width, not the screen's:
+   * the landing page's demo draws the panel narrower than the screen. */
+  container-type: inline-size;
+}
+.note-proposal__head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  /* One line in a wide panel, where only the model gives way. A narrow
+   * panel wraps whole labels instead (below). */
+  white-space: nowrap;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--hairline-2);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  color: var(--color-text-secondary);
+}
+/* A narrow panel (a phone, the landing page's demo) has no room for every
+ * label on one line: the header wraps whole labels onto further lines, so
+ * the change count and the time stay in view, and the separator, which could
+ * end or start a line, goes. */
+@container (max-width: 32rem) {
+  .note-proposal__head {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .note-proposal__sep {
+    display: none;
+  }
+}
+.note-proposal__summary {
+  margin: 12px 20px 0;
+  font-family: var(--font-sans);
+  font-size: var(--type-caption);
+  color: var(--color-text-secondary);
+}
+.note-proposal__body {
+  margin: 0;
+  padding: 12px 20px 14px;
+  font-family: var(--body-font);
+  font-size: var(--type-prose);
+  line-height: 1.7;
+  white-space: pre-wrap;
+  color: var(--color-text-secondary);
+  max-height: 16rem;
+  overflow-y: auto;
+}
+.note-proposal__added {
+  color: var(--color-text);
+  text-decoration: underline;
+  text-decoration-color: var(--accent-ink);
+  text-underline-offset: 3px;
+}
+.note-proposal__removed {
+  color: var(--color-text-tertiary);
+  text-decoration: line-through;
+  text-decoration-color: var(--ink-32);
+}
+.note-proposal__foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 14px 12px 20px;
+}
+.note-proposal__open {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-text-tertiary);
+  text-decoration: none;
+}
+.note-proposal__open:hover {
+  color: var(--color-text);
+}

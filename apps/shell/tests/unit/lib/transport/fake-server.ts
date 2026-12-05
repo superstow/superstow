@@ -42,9 +42,11 @@ type FakeNote = {
     seal_key: number;
     /** On a re-seal: the snapshot that first wrote this text, as on the server. */
     body_of?: string;
+    /** When it was written; a seeded or created head has the fixed stamp. */
+    created_at?: string;
   };
-  /** Plaintext from before sealing, served only by the fake's legacy route. */
-  legacy?: { path: string | null; frontmatter: Record<string, unknown> };
+  /** The snapshots the head replaced, oldest first: the note's history. */
+  earlier?: Array<FakeNote["snapshot"]>;
   /** Set on a note a bridge created. */
   origin?: { pairing_id: string };
   /** False for a note a bridge filed until the browser writes its level. */
@@ -62,8 +64,6 @@ export function installFakeServer(initialKdf: KdfParams) {
   const calls: Recorded[] = [];
   const notes = new Map<string, FakeNote>();
   const docs = new Map<string, FakeDoc>();
-  let legacyFolders: Array<{ folder_path: string; deleted_at: string | null }> = [];
-  let legacyRules: Array<{ folder_path: string; access: Access; kind: string }> = [];
   let substitute: string | null = null;
   // Proposals waiting for review, as the server lists them. A test files them.
   const waiting: Array<Record<string, unknown>> = [];
@@ -140,19 +140,43 @@ export function installFakeServer(initialKdf: KdfParams) {
   const rotationOwed = () =>
     bridges.some((b) => b.revoked_at !== null && b.shared_key_version === sharedKeyVersion);
 
+  const snapshotWire = (noteId: string, snap: FakeNote["snapshot"]) => ({
+    note_id: substitute ?? noteId,
+    snapshot_id: snap.snapshot_id,
+    ciphertext: snap.payload,
+    seal_key: snap.seal_key,
+    nonce: "",
+    associated_data: "",
+    op_count: snap.op_count,
+    created_at: snap.created_at ?? STAMP,
+  });
   const snapshotOf = (noteId: string) => {
     const n = notes.get(noteId);
-    if (!n) return null;
-    return {
-      note_id: substitute ?? noteId,
-      snapshot_id: n.snapshot.snapshot_id,
-      ciphertext: n.snapshot.payload,
-      seal_key: n.snapshot.seal_key,
-      nonce: "",
-      associated_data: "",
-      op_count: n.snapshot.op_count,
-      created_at: STAMP,
-    };
+    return n ? snapshotWire(noteId, n.snapshot) : null;
+  };
+  /** A new head, the old one kept in the note's history, as on the server. */
+  const moveHead = (n: FakeNote, next: FakeNote["snapshot"]) => {
+    n.earlier ??= [];
+    n.earlier.push(n.snapshot);
+    n.snapshot = { ...next, created_at: nextStamp() };
+  };
+  /** The note's versions as the server lists them on a server without plans:
+   *  one per text, newest first, dated by its first copy and opened from its
+   *  newest. */
+  const versionsOf = (n: FakeNote) => {
+    const byBody = new Map<string, { first: string; newest: string }>();
+    for (const snap of [...(n.earlier ?? []), n.snapshot]) {
+      const body = snap.body_of ?? snap.snapshot_id;
+      const seen = byBody.get(body);
+      if (seen) seen.newest = snap.snapshot_id;
+      else byBody.set(body, { first: snap.created_at ?? STAMP, newest: snap.snapshot_id });
+    }
+    return [...byBody].reverse().map(([body, v]) => ({
+      snapshot_id: v.newest,
+      body_id: body,
+      created_at: v.first,
+      current: body === bodyOf(n),
+    }));
   };
   const snapshotResponse = (noteId: string) => {
     const snap = snapshotOf(noteId);
@@ -262,10 +286,7 @@ export function installFakeServer(initialKdf: KdfParams) {
         out.notes.push({ note_id: id, meta_version: null });
         continue;
       }
-      if (typeof c.meta === "string") {
-        n.meta = c.meta;
-        delete n.legacy;
-      }
+      if (typeof c.meta === "string") n.meta = c.meta;
       if (typeof c.access === "string") {
         n.access = c.access as Access;
         n.level_confirmed = (c.level_confirmed as boolean | undefined) ?? true;
@@ -274,13 +295,13 @@ export function installFakeServer(initialKdf: KdfParams) {
         n.seal_key = c.seal_key;
         const snap = c.snapshot as Record<string, string> | undefined;
         if (snap) {
-          n.snapshot = {
+          moveHead(n, {
             snapshot_id: snap.snapshot_id as string,
             payload: snap.payload as string,
             op_count: n.snapshot.op_count,
             seal_key: c.seal_key,
             body_of: bodyOf(n),
-          };
+          });
         }
       }
       if (c.trashed === true) n.deleted_at ??= now;
@@ -387,14 +408,26 @@ export function installFakeServer(initialKdf: KdfParams) {
       if (n.seal_key > 0 && rotationOwed()) return conflict({ rotation_owed: true });
       // No details on this one, as on the server.
       if (body?.previous_snapshot_id !== n.snapshot.snapshot_id) return conflict(null);
-      n.snapshot = {
+      moveHead(n, {
         snapshot_id: snap.snapshot_id as string,
         payload: snap.payload as string,
         op_count: (snap.op_count as number) + 1,
         seal_key: n.seal_key,
-      };
+      });
       n.updated_at = nextStamp();
       return snapshotResponse(noteId);
+    }
+    const history = path.match(/^\/notes\/([^/]+)\/versions(?:\/([^/]+))?$/);
+    if (history && method === "GET") {
+      const n = notes.get(history[1] as string);
+      if (!n || n.deleted_at !== null) return json(404, { code: "not_found", message: "no note" });
+      if (history[2] === undefined) {
+        return json(200, { versions: versionsOf(n), session_gap_seconds: 600 });
+      }
+      const snap = [...(n.earlier ?? []), n.snapshot].find((s) => s.snapshot_id === history[2]);
+      return snap
+        ? json(200, snapshotWire(n.note_id, snap))
+        : json(404, { code: "not_found", message: "no version" });
     }
 
     if (path === "/account/proposals" && method === "GET") {
@@ -561,24 +594,6 @@ export function installFakeServer(initialKdf: KdfParams) {
         [...docs].map(([name, d]) => ({ name, ...d, updated_at: STAMP })),
       );
     }
-    // The real server no longer serves this route. The fake keeps it as a
-    // hostile server would, so a browser that starts reading it again is
-    // caught by the test that seeds it.
-    if (path === "/account/legacy-metadata" && method === "GET") {
-      return json(200, {
-        notes: [...notes.values()]
-          .filter((n) => n.legacy)
-          .map((n) => ({ note_id: n.note_id, ...n.legacy, structure: null })),
-        folders: legacyFolders,
-        rules: legacyRules,
-      });
-    }
-    if (path === "/account/legacy-metadata" && method === "DELETE") {
-      if ([...notes.values()].some((n) => n.legacy)) return conflict(null);
-      legacyFolders = [];
-      legacyRules = [];
-      return new Response(null, { status: 204 });
-    }
     if (path === "/auth/login-params" && method === "GET") return json(200, { kdf_params: kdf });
     if (path === "/account/passphrase" && method === "POST") {
       kdf = body?.new_kdf_params as KdfParams;
@@ -623,8 +638,8 @@ export function installFakeServer(initialKdf: KdfParams) {
     capHeads(n: number) {
       headsCap = n;
     },
-    /** Pretend a note exists on the account, written before sealing. */
-    seedLegacyNote(noteId: string, legacy: FakeNote["legacy"] = { path: null, frontmatter: {} }) {
+    /** Pretend a note exists on the account, with no sealed details. */
+    seedUnsealedNote(noteId: string) {
       notes.set(noteId, {
         note_id: noteId,
         meta: null,
@@ -635,12 +650,7 @@ export function installFakeServer(initialKdf: KdfParams) {
         updated_at: STAMP,
         // A placeholder body: the fake holds no real ciphertext to re-seal.
         snapshot: { snapshot_id: "s", payload: "", op_count: 0, seal_key: 0 },
-        legacy,
       });
-    },
-    seedLegacyDocs(folders: typeof legacyFolders, rules: typeof legacyRules) {
-      legacyFolders = folders;
-      legacyRules = rules;
     },
     /** Refuse a rotation that does not wrap for exactly the active bridges,
      *  or, with `false`, play a server that lists a bridge it no longer holds

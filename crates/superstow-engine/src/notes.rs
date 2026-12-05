@@ -3,29 +3,81 @@
 //! that previously lived inline in the HTTP note handlers.
 //!
 //! Every write that touches more than one row runs in a single transaction
-//! ([`Engine::begin`]); the durable `events::insert` for an emitted event goes
-//! in that same transaction, and the live fan-out fires only after commit (via
-//! [`Engine::emit_committed`]).
+//! ([`Engine::begin`]); the durable insert for an emitted event goes in that
+//! same transaction, and the live fan-out fires only after commit (via
+//! `Engine::commit_and_emit`).
 //!
 //! Reads live here too. They return `superstow_db` row types verbatim — the
 //! engine defines no wire shapes, so each adapter projects rows into its own
 //! transport format. Reads are always account-scoped by the db layer; a row
 //! belonging to another account reads as absent, never as an error.
 
+use std::collections::{HashMap, HashSet};
+
 use serde_json::{json, Value};
-use superstow_core::{new_note_id, new_snapshot_id};
+use superstow_crypto::{new_note_id, new_snapshot_id};
 use superstow_db::{
-    events,
+    bridges,
+    history::{self, NoteHistory},
     notes::{self, NoteRow},
     ops::{self, OpRow},
-    snapshots::{self, SnapshotRow},
+    snapshots::{self, HeadSize, SealedSnapshot, SnapshotRow},
     DbError,
 };
 
 use crate::error::{EngineError, EngineResult};
+use crate::events::EventBatch;
 use crate::input::{NoteCreateInput, NotePatchInput};
-use crate::ops::{build_op_rows, OpProvenance};
+use crate::ops::{build_op_rows, validate_op_sizes, OpProvenance};
 use crate::{now_iso, validation, Engine};
+
+/// Whose rules a read of several heads follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadReader {
+    /// The account's own browser: any of its notes, as `get_head_snapshot`
+    /// reads one.
+    Account,
+    /// A bridge: a live shared or trusted note whose head is sealed under the
+    /// shared key, as `bridge_shared_head` reads one.
+    Bridge,
+}
+
+/// What [`Engine::read_heads`] read: the heads found, in the order asked, and
+/// the ids it did not get to because the bodies reached their budget first.
+#[derive(Debug)]
+pub struct TakenHeads {
+    pub heads: Vec<SealedSnapshot>,
+    pub remaining: Vec<String>,
+}
+
+/// Which of the heads `found` (by note id) a response takes: in the order of
+/// `note_ids`, each id once, until their sizes reach `budget`, with the ids
+/// after that point never looked at. A note not found costs nothing.
+fn take_within<'h>(
+    note_ids: &[String],
+    found: &HashMap<&str, &'h HeadSize>,
+    budget: usize,
+) -> (Vec<&'h HeadSize>, Vec<String>) {
+    let mut seen = HashSet::new();
+    let mut taken = Vec::new();
+    let mut bytes = 0;
+    let mut ids = note_ids.iter();
+    for note_id in ids.by_ref() {
+        if !seen.insert(note_id.as_str()) {
+            continue;
+        }
+        let Some(head) = found.get(note_id.as_str()) else {
+            continue;
+        };
+        bytes += usize::try_from(head.size).unwrap_or(0);
+        taken.push(*head);
+        if bytes >= budget {
+            break;
+        }
+    }
+    let remaining = ids.filter(|id| seen.insert(id.as_str())).cloned().collect();
+    (taken, remaining)
+}
 
 impl Engine {
     /// Create a note with its initial head snapshot and any initial ops, in one
@@ -55,6 +107,7 @@ impl Engine {
         if let Some(meta) = &input.meta {
             crate::sealed::validate_meta(meta)?;
         }
+        validate_op_sizes("initial_ops", &input.initial_ops)?;
 
         let now = now_iso();
 
@@ -83,9 +136,6 @@ impl Engine {
         let note_row = NoteRow {
             note_id: note_id.clone(),
             account_id: account_id.to_string(),
-            path: None,
-            frontmatter: "{}".to_string(),
-            structure: None,
             created_at: now.clone(),
             updated_at: now.clone(),
             deleted_at: None,
@@ -116,13 +166,13 @@ impl Engine {
         let incoming =
             snapshot_row.payload.len() as i64 + input.meta.as_ref().map_or(0, |m| m.len() as i64);
         self.check_storage(&mut tx, account_id, incoming).await?;
-        if input.seal_key.is_some_and(|k| k > 0)
-            && superstow_db::bridges::rotation_owed(&mut *tx, account_id).await?
-        {
-            return Err(EngineError::conflict(
-                "a disconnected bridge still holds the shared key; rotate it first",
-                json!({ "rotation_owed": true }),
-            ));
+        if input.seal_key.is_some_and(|k| k > 0) {
+            crate::sealed::ensure_rotation_not_owed(
+                &mut tx,
+                account_id,
+                crate::sealed::ROTATE_FIRST,
+            )
+            .await?;
         }
         if let Some(version) = input.rules_version {
             let current = superstow_db::sealed::doc_version_is(
@@ -161,7 +211,8 @@ impl Engine {
             ops::insert_batch(&mut *tx, &op_rows).await?;
         }
         if input.access.is_some() || input.seal_key.is_some() {
-            let wrong = crate::sealed::keys_out_of_step(&mut tx, account_id, &[&note_id]).await?;
+            let wrong =
+                superstow_db::sealed::keys_out_of_step(&mut tx, account_id, &[&note_id]).await?;
             if !wrong.is_empty() {
                 return Err(EngineError::invalid_input(
                     "the note is sealed under the wrong key for its level",
@@ -192,6 +243,7 @@ impl Engine {
             return Err(EngineError::invalid_input("snapshot.payload is required"));
         }
         crate::sealed::validate_body("snapshot.payload", &input.snapshot.payload)?;
+        validate_op_sizes("ops", &input.ops)?;
         if input.previous_snapshot_id.is_empty() {
             return Err(EngineError::invalid_input(
                 "previous_snapshot_id is required",
@@ -264,12 +316,11 @@ impl Engine {
             ops::insert_batch(&mut *tx, &op_rows).await?;
         }
         notes::touch_updated_at(&mut *tx, note_id, account_id, &now).await?;
-        let event_id =
-            events::insert(&mut *tx, account_id, "note.updated", &payload_str, &now).await?;
-        tx.commit().await.map_err(DbError::from)?;
-
-        self.emit_committed(account_id, vec![(event_id, payload_str)])
-            .await;
+        let mut events = EventBatch::default();
+        events
+            .record(&mut tx, account_id, "note.updated", payload_str, &now)
+            .await?;
+        self.commit_and_emit(tx, account_id, events).await?;
 
         Ok(snapshot_row)
     }
@@ -294,6 +345,95 @@ impl Engine {
         note_id: &str,
     ) -> EngineResult<Option<SnapshotRow>> {
         Ok(snapshots::get_latest_for_note(&self.db, note_id, account_id).await?)
+    }
+
+    /// The heads of `note_ids` that `reader` may read, in the order asked,
+    /// each once however often it is asked for, with the key each was sealed
+    /// under. A note it may not read is left out exactly as a missing one is.
+    /// The heads stop once their sealed bodies reach `budget` bytes; then
+    /// `remaining` names the ids not yet looked at, and only those, so it says
+    /// nothing about whether any of them exists.
+    ///
+    /// Two statements in one read whatever the number of notes: the heads and
+    /// their sizes first, then the bodies of only those within the budget, so
+    /// a request for many large notes never holds more than about `budget`
+    /// of them in memory.
+    pub async fn read_heads(
+        &self,
+        account_id: &str,
+        note_ids: &[String],
+        reader: HeadReader,
+        budget: usize,
+    ) -> EngineResult<TakenHeads> {
+        let mut unique = HashSet::new();
+        let asked: Vec<&str> = note_ids
+            .iter()
+            .map(String::as_str)
+            .filter(|id| unique.insert(*id))
+            .collect();
+        if asked.is_empty() {
+            return Ok(TakenHeads {
+                heads: Vec::new(),
+                remaining: Vec::new(),
+            });
+        }
+        // A deferred transaction: both statements read the same state, so a
+        // body is the one of the head just found.
+        let mut tx = self.db.begin().await.map_err(DbError::from)?;
+        let found = match reader {
+            HeadReader::Account => snapshots::head_sizes(&mut tx, account_id, &asked).await?,
+            HeadReader::Bridge => bridges::shared_head_sizes(&mut tx, account_id, &asked).await?,
+        };
+        let by_note: HashMap<&str, &HeadSize> =
+            found.iter().map(|h| (h.note_id.as_str(), h)).collect();
+        let (taken, remaining) = take_within(note_ids, &by_note, budget);
+        let wanted: Vec<&str> = taken.iter().map(|h| h.snapshot_id.as_str()).collect();
+        let mut bodies: HashMap<String, SealedSnapshot> =
+            snapshots::sealed_by_ids(&mut tx, account_id, &wanted)
+                .await?
+                .into_iter()
+                .map(|s| (s.row.snapshot_id.clone(), s))
+                .collect();
+        tx.commit().await.map_err(DbError::from)?;
+        let heads = taken
+            .iter()
+            .filter_map(|h| bodies.remove(&h.snapshot_id))
+            .collect();
+        Ok(TakenHeads { heads, remaining })
+    }
+
+    /// The note's versions as History lists them, newest first: what the
+    /// history rule keeps for the account's plan, or every version on a
+    /// server without plans. `None` for a note that is not the account's, or
+    /// is in the trash.
+    pub async fn note_history(
+        &self,
+        account_id: &str,
+        note_id: &str,
+    ) -> EngineResult<Option<NoteHistory>> {
+        let retention = self
+            .plan_limits
+            .then_some(&crate::billing::HISTORY_RETENTION);
+        Ok(history::list_versions(
+            &self.db,
+            account_id,
+            note_id,
+            retention,
+            time::OffsetDateTime::now_utc(),
+        )
+        .await?)
+    }
+
+    /// One version of a live note, sealed, with the key it was sealed under,
+    /// as History opens it. `None` when the note is not the account's, is in
+    /// the trash, or has no such snapshot.
+    pub async fn get_note_version(
+        &self,
+        account_id: &str,
+        note_id: &str,
+        snapshot_id: &str,
+    ) -> EngineResult<Option<SealedSnapshot>> {
+        Ok(snapshots::get_for_note(&self.db, account_id, note_id, snapshot_id).await?)
     }
 
     /// Ops for a note strictly newer than `since`, ascending. Pass `""` for the

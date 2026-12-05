@@ -3,6 +3,7 @@ import { Badge } from "@/components/primitives/Badge";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import type { NoteMetadata } from "@/lib/api/types";
+import { UNKNOWN_BRIDGE_OPENING } from "@/lib/bridges/label";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
 import { keptBehindMessage } from "@/lib/transport/errors";
 
@@ -10,6 +11,8 @@ type Props = {
   note: NoteMetadata;
   /** The bridge that filed it, by the label it was approved under. */
   pairingLabel: string;
+  /** The list of bridges does not hold it: `pairingLabel` is the stand-in. */
+  bridgeUnknown?: boolean;
   busy?: boolean;
   onKeep: (noteId: string) => void;
   onRemove: (noteId: string) => void;
@@ -57,7 +60,13 @@ export function LandedOutsideCard(props: Props) {
             }
           >
             <p class="m-0 font-sans text-body text-danger" role="alert" data-testid="kept-behind">
-              {keptBehindMessage(props.pairingLabel, "note")}
+              {keptBehindMessage(
+                {
+                  inline: props.pairingLabel,
+                  opening: props.bridgeUnknown ? UNKNOWN_BRIDGE_OPENING : props.pairingLabel,
+                },
+                "note",
+              )}
             </p>
           </Show>
         }

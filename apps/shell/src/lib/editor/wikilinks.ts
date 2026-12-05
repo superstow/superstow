@@ -10,6 +10,7 @@ import {
   type Transaction,
 } from "prosemirror-state";
 import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
+import { NOT_IN_TYPED_LINK } from "./link-syntax";
 import { schema } from "./schema";
 
 /**
@@ -55,11 +56,11 @@ const key = new PluginKey<LinkState>("wikilinks");
 
 /** Text that is one link, as typed or as unwrapped for editing. Not after an
  *  `!` (an embed) or a `\` (escaped). */
-const LINK_TEXT = /(?<![!\\])\[\[([^[\]\n]+)\]\]/g;
+const LINK_TEXT = new RegExp(String.raw`(?<![!\\])\[\[([^${NOT_IN_TYPED_LINK}]+)\]\]`, "g");
 
 /** `[[Name]]` typed becomes a link. */
 export const wikilinkRule = new InputRule(
-  /(?<![!\\])\[\[([^[\]\n]+)\]\]$/,
+  new RegExp(`${LINK_TEXT.source}$`),
   (state, match, start, end) => {
     const inner = match[1];
     if (!inner?.trim()) return null;
@@ -337,16 +338,17 @@ export function refreshLinks(view: EditorView): void {
 }
 
 /**
- * A transaction passing each link's inner text through `relink` (null leaves
- * it), kept out of undo history: it follows a rename made elsewhere, which
- * undo here should not take back. Null when no link changes.
+ * A transaction passing each link's and embed's inner text through `relink`
+ * (null leaves it), kept out of undo history: it follows a rename made
+ * elsewhere, which undo here should not take back. Null when none changes.
  */
 export function relinkDoc(
   state: EditorState,
   relink: (inner: string) => string | null,
 ): Transaction | null {
   let tr: Transaction | null = null;
-  linksBetween(state.doc, 0, state.doc.content.size, (node, pos) => {
+  state.doc.descendants((node, pos) => {
+    if (node.type !== schema.nodes.wikilink && node.type !== schema.nodes.embed) return;
     const next = relink(node.attrs.inner as string);
     if (next === null || next === node.attrs.inner) return;
     tr ??= state.tr;
@@ -355,27 +357,46 @@ export function relinkDoc(
   return tr === null ? null : (tr as Transaction).setMeta("addToHistory", false);
 }
 
+/** A heading in a document: the node, where it starts, and its index in its parent. */
+export type HeadingAt = { readonly node: Node; readonly pos: number; readonly index: number };
+
 /**
- * Put the caret at the start of the heading whose text is `heading` (case and
- * surrounding space ignored; for `A#B`, a heading `B` too) and scroll it to the
- * top. False when there is none.
+ * The heading a link to `heading` names: its text matched with case and
+ * surrounding space ignored, and for `A#B` a heading `B` too, the whole text
+ * tried first. `topLevel` looks at the document's own blocks only; otherwise a
+ * heading inside a quote, list or callout counts too. Null when there is none.
  */
-export function scrollToHeading(view: EditorView, heading: string): boolean {
+export function findHeading(doc: Node, heading: string, topLevel = false): HeadingAt | null {
   const wanted = [heading, heading.slice(heading.lastIndexOf("#") + 1)].map((h) =>
     h.trim().toLowerCase(),
   );
-  let found = -1;
   for (const want of wanted) {
-    view.state.doc.descendants((node, pos) => {
-      if (found >= 0) return false;
-      if (node.type === schema.nodes.heading && node.textContent.trim().toLowerCase() === want) {
-        found = pos;
-      }
-      return node.isBlock && !node.isTextblock;
-    });
-    if (found >= 0) break;
+    const named = (node: Node) =>
+      node.type === schema.nodes.heading && node.textContent.trim().toLowerCase() === want;
+    let found = null as HeadingAt | null;
+    if (topLevel) {
+      doc.forEach((node, pos, index) => {
+        if (found === null && named(node)) found = { node, pos, index };
+      });
+    } else {
+      doc.descendants((node, pos, _parent, index) => {
+        if (found !== null) return false;
+        if (named(node)) found = { node, pos, index };
+        return node.isBlock && !node.isTextblock;
+      });
+    }
+    if (found !== null) return found;
   }
-  if (found < 0) return false;
+  return null;
+}
+
+/**
+ * Put the caret at the start of the heading `heading` names (see `findHeading`)
+ * and scroll it to the top. False when there is none.
+ */
+export function scrollToHeading(view: EditorView, heading: string): boolean {
+  const found = findHeading(view.state.doc, heading)?.pos;
+  if (found === undefined) return false;
   view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, found + 1)));
   const dom = view.nodeDOM(found);
   if (dom instanceof HTMLElement) dom.scrollIntoView?.({ block: "start" });

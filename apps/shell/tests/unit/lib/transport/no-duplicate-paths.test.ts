@@ -5,27 +5,13 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
-import { createApiClient } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import type { KdfParams, Proposal } from "@/lib/api/types";
-import { clientIdStore } from "@/lib/client-id";
-import { adForProposal, deriveKek, encryptEnvelope, unwrapContentKey } from "@/lib/crypto";
-import { createTestSessionStore } from "@/lib/session/store";
-import { createHttpTransport } from "@/lib/transport/http";
+import type { Proposal } from "@/lib/api/types";
+import { adForProposal, encryptEnvelope } from "@/lib/crypto";
+import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import type { Transport } from "@/lib/transport/types";
 import { type FakeServer, installFakeServer } from "./fake-server";
-
-const KDF: KdfParams = {
-  algorithm: "argon2id",
-  v: 19,
-  t: 2,
-  m: 19456,
-  p: 1,
-  salt: "AAECAwQFBgcICQoLDA0ODw==",
-};
-const PASSPHRASE = "correct horse battery staple";
-const ACCOUNT = "ACRN-TEST-0001";
+import { contentKey, TEST_KDF as KDF, unlockedHttpTransport } from "./harness";
 
 describe("no two live notes at one path", () => {
   let server: FakeServer;
@@ -33,9 +19,7 @@ describe("no two live notes at one path", () => {
 
   beforeEach(async () => {
     server = installFakeServer(KDF);
-    const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
-    transport = createHttpTransport({ api, draftBackend: {} as never });
-    await transport.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
+    transport = await unlockedHttpTransport();
   });
 
   afterEach(() => {
@@ -218,15 +202,8 @@ describe("no two live notes at one path", () => {
   });
 
   describe("accepting an agent's new note", () => {
-    async function contentKey(): Promise<Uint8Array> {
-      const door = server.wraps[0];
-      if (!door) throw new Error("the account has no door");
-      const kek = await deriveKek(PASSPHRASE, door.kdf_params);
-      return unwrapContentKey(door.wrapped_key, kek, ACCOUNT);
-    }
-
     async function proposalAt(path: string): Promise<DecryptedProposal> {
-      const key = await contentKey();
+      const key = await contentKey(server);
       const p = {
         proposal_id: "prop_1",
         target_note_id: null,

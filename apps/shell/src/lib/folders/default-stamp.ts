@@ -14,6 +14,7 @@
  */
 
 import type { Access, FolderSetting, RuleKind } from "@/lib/api/types";
+import { isInSubtree, withAncestors } from "@/lib/notes/paths";
 import { accessStateOf, rulesFrom } from "./sharing";
 
 /** What is known of the vault where a stamp is planned. */
@@ -31,8 +32,6 @@ export type StampPlace = { readonly path: string; readonly kind: RuleKind };
 /** `noteOnly`: a note gets a rule of its own, never one on a folder it brings. */
 export type StampOptions = { readonly noteOnly?: boolean };
 
-const within = (path: string, folder: string) => path === folder || path.startsWith(`${folder}/`);
-
 /** The folders above `path`, top first, and `path` itself when it is a folder. */
 function foldersOf({ path, kind }: StampPlace): string[] {
   const parts = path.split("/");
@@ -42,20 +41,13 @@ function foldersOf({ path, kind }: StampPlace): string[] {
   return out;
 }
 
-/** Add `path` and every folder above it to `into`. */
-function occupy(into: Set<string>, path: string): void {
-  for (const f of foldersOf({ path, kind: "folder" })) into.add(f);
-}
-
 /**
  * Every place something was: the path of each note, live or in the trash, and of
  * each folder declared, live or in the trash, with every folder above them. A
  * folder in it is not new. Pass every note but the one being made.
  */
 export function occupiedBy(paths: Iterable<string | null>): Set<string> {
-  const out = new Set<string>();
-  for (const p of paths) if (p !== null) occupy(out, p);
-  return out;
+  return withAncestors([...paths].filter((p): p is string => p !== null));
 }
 
 const isNew = (folder: string, ctx: StampContext) =>
@@ -107,7 +99,7 @@ export function previewStamps(
   const stamped: FolderSetting[] = [];
   const sharedFolders = new Set<string>();
   const stampedFolder = (f: string) =>
-    stamped.some((s) => s.kind === "folder" && within(f, s.folder_path));
+    stamped.some((s) => s.kind === "folder" && isInSubtree(s.folder_path, f));
   let notes = 0;
   for (const path of paths) {
     const stamp = defaultStamp({ path, kind: "file" }, level, { ...ctx, rules, occupied });
@@ -115,7 +107,7 @@ export function previewStamps(
       stamped.push(stamp);
       rules.push(stamp);
     }
-    occupy(occupied, path);
+    for (const f of withAncestors([path])) occupied.add(f);
     const folders = foldersOf({ path, kind: "file" }).filter(stampedFolder);
     // Shared by a stamp: its own, or a folder's this run stamped.
     if (stamp?.kind === "file" || folders.length > 0) {

@@ -1,8 +1,8 @@
 /**
- * Session module entry point. State lives in the encapsulated `SessionStore`
- * (see ./session/store); this file re-exports the production singleton plus the
- * one cross-cutting teardown (`endSession`) that also resets the content key,
- * notes store, and client id.
+ * Session module entry point. The session's state lives in ./session/store,
+ * re-exported here as `sessionStore`; this file adds the cross-cutting
+ * sign-in (`beginSession`) and teardown (`endSession`), which also reset the
+ * content key, notes store, and client id.
  *
  * Sign-in goes through `beginSession` and sign-out through `endSession`
  * (or `signOutOfServer` on the web). Nothing here is persisted in JavaScript — a page reload loses the
@@ -12,23 +12,20 @@
  */
 
 import { resetBillingSummary } from "./billing/use-billing-summary";
+import { resetBridgeDirectory } from "./bridges/directory";
 import { clientIdStore } from "./client-id";
 import { resetFolderSettingsStore } from "./folders/settings-store";
 import { discardImport, stopImportForLock } from "./notes/import-run";
 import { resetNotesStore } from "./notes/store";
 import { claimUnsavedEdits, forgetUnsavedEdits } from "./notes/unsaved-edits";
+import { pendingProposals } from "./proposals/store";
+import { turnOffPush } from "./push/push";
 import { holdSignedIn, releaseSignedIn } from "./session/signed-in-tabs";
-import {
-  createTestSessionStore,
-  type SessionStatus,
-  type SessionStore,
-  sessionStore,
-} from "./session/store";
+import * as sessionStore from "./session/store";
 import { forgetVaultPrefs } from "./theme";
 import { transport } from "./transport";
 
-export type { SessionStatus, SessionStore };
-export { createTestSessionStore, sessionStore };
+export { sessionStore };
 
 /**
  * Drop all session-scoped state. Used by the explicit lock, sign-out and any
@@ -52,6 +49,10 @@ export function endSession(opts: { readonly keepImport?: boolean } = {}): void {
   resetNotesStore();
   resetFolderSettingsStore();
   resetBillingSummary();
+  // Proposals carry paths, frontmatter and summaries; neither they nor the
+  // bridges' names outlive the session, even before the workspace unmounts.
+  pendingProposals.reset();
+  resetBridgeDirectory();
   forgetUnsavedEdits();
   clientIdStore.reset();
 }
@@ -80,6 +81,9 @@ export function beginSession(bearer: string, accountId: string): void {
  * expires on its own schedule.
  */
 export async function signOutOfServer(): Promise<void> {
+  // First, while the session can still remove its subscription: the next
+  // person to sign in on this browser starts with notifications off.
+  await turnOffPush();
   try {
     await transport.auth.signOut();
   } catch {

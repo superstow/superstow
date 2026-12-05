@@ -1,7 +1,9 @@
-import { defaultMarkdownParser } from "prosemirror-markdown";
 // Extends the shared tokenizer in place: links are read here exactly as the
 // editor reads them, by the same rule.
 import "@/lib/editor/markdown-extensions";
+import { lineStarts } from "@/lib/editor/line-starts";
+import { wikilinkEnd } from "@/lib/editor/link-syntax";
+import { tokenizer } from "@/lib/editor/tokenizer";
 
 /**
  * Links in a note's text, as the editor reads them: a `wikilink` token from
@@ -10,7 +12,9 @@ import "@/lib/editor/markdown-extensions";
  * by scanning the lines its block came from, and kept only where that scan
  * finds exactly the links the tokenizer did: a block the scan cannot account
  * for (a link inside math, a comment or raw HTML) still lists its links, but
- * is never rewritten.
+ * is never rewritten. Embeds (an `embed` token) are read and pinned the same
+ * way, on their own so that one never holds back the links beside it, and only
+ * for rewriting: an embed is not listed as a link.
  */
 
 /** One link in a note's text. */
@@ -25,55 +29,63 @@ export type TextLink = {
   readonly at: { readonly start: number; readonly end: number; readonly cell: boolean } | null;
 };
 
-type MdToken = {
-  type: string;
-  content: string;
-  map: [number, number] | null;
-  children: MdToken[] | null;
-};
-
-const tokenizer = defaultMarkdownParser.tokenizer as unknown as {
-  parse(src: string, env: object): MdToken[];
-};
+/** A link or an embed, as it is written: the tokens the rewrite reads. */
+type Kind = "wikilink" | "embed";
+type Read = { readonly kind: Kind; readonly inner: string };
+type Written = { readonly kind: Kind; readonly link: TextLink };
 
 /** Every link in `body`, in order. */
 export function textLinks(body: string): ReadonlyArray<TextLink> {
+  return written(body)
+    .filter((w) => w.kind === "wikilink")
+    .map((w) => w.link);
+}
+
+/** Every link and embed in `body`. Those pinned down are in order, and so are
+ *  those of one kind. */
+function written(body: string): ReadonlyArray<Written> {
   // Most notes hold no link at all: no tokenizing for them.
   if (!body.includes("[[")) return [];
+  // Each line's start, as the tokenizer counts lines. Past the last line,
+  // readers take `body.length + 1`, so the last line ends where the text does.
   const starts = lineStarts(body);
-  const out: TextLink[] = [];
-  let table: { map: [number, number]; inners: string[] } | null = null;
+  const out: Written[] = [];
+  let table: { map: [number, number]; reads: Read[] } | null = null;
   for (const token of tokenizer.parse(body, {})) {
     if (token.type === "table_open" && token.map) {
-      table = { map: token.map, inners: [] };
+      table = { map: token.map, reads: [] };
       continue;
     }
     if (token.type === "table_close") {
-      if (table) place(body, starts, table.map, table.inners, true, out);
+      if (table) place(body, starts, table.map, table.reads, true, out);
       table = null;
       continue;
     }
     if (token.type !== "inline") continue;
-    const inners = (token.children ?? [])
-      .filter((c) => c.type === "wikilink")
-      .map((c) => c.content);
-    if (inners.length === 0) continue;
-    if (table) table.inners.push(...inners);
-    else if (token.map) place(body, starts, token.map, inners, false, out);
-    else for (const inner of inners) out.push({ inner, line: tidyLine(token.content), at: null });
+    const reads: Read[] = [];
+    for (const { type, content } of token.children ?? []) {
+      if (type === "wikilink" || type === "embed") reads.push({ kind: type, inner: content });
+    }
+    if (reads.length === 0) continue;
+    if (table) table.reads.push(...reads);
+    else if (token.map) place(body, starts, token.map, reads, false, out);
+    else {
+      const line = tidyLine(token.content);
+      for (const { kind, inner } of reads) out.push({ kind, link: { inner, line, at: null } });
+    }
   }
   return out;
 }
 
 /**
- * `body` with each link passed through `relink`, which gives a link's new
+ * `body` with each link and embed passed through `relink`, which gives its new
  * inner text or null to leave it. Null when nothing changed. Code is never
  * touched, nor a link whose place in the text is not certain.
  */
 export function relinkText(body: string, relink: (inner: string) => string | null): string | null {
   let out = "";
   let from = 0;
-  for (const link of textLinks(body)) {
+  for (const { link } of written(body)) {
     // Out of order would splice text twice: such a link is left as it is.
     if (!link.at || link.at.start < from) continue;
     const next = relink(link.inner);
@@ -86,61 +98,67 @@ export function relinkText(body: string, relink: (inner: string) => string | nul
   return from === 0 ? null : out + body.slice(from);
 }
 
-/** The offset each line of `body` starts at, and its length past the end. */
-function lineStarts(body: string): number[] {
-  const starts = [0];
-  for (let i = body.indexOf("\n"); i !== -1; i = body.indexOf("\n", i + 1)) starts.push(i + 1);
-  starts.push(body.length + 1);
-  return starts;
-}
-
-/** Push `inners`, the links of the block on lines `map`, pinned to where the
- *  scan of those lines finds them, or unpinned when it finds others. */
+/** Push `reads`, the links and embeds of the block on lines `map`, each kind
+ *  pinned to where the scan of those lines finds it, or unpinned when it finds
+ *  others. */
 function place(
   body: string,
   starts: ReadonlyArray<number>,
   map: [number, number],
-  inners: ReadonlyArray<string>,
+  reads: ReadonlyArray<Read>,
   cell: boolean,
-  out: TextLink[],
+  out: Written[],
 ): void {
   const from = starts[map[0]] ?? 0;
   const to = Math.min(body.length, (starts[map[1]] ?? body.length + 1) - 1);
   const found = scan(body, from, to);
   const read = (raw: string) => (cell ? raw.replace(/\\\|/g, "|") : raw);
-  const same = found.length === inners.length && found.every((f, i) => read(f.inner) === inners[i]);
-  if (!same) {
-    const line = tidyLine(body.slice(from, lineEnd(body, from, to)));
-    for (const inner of inners) out.push({ inner, line, at: null });
-    return;
+  const pinned = (kind: Kind) => {
+    const theirs = reads.filter((r) => r.kind === kind);
+    const ours = found.filter((f) => f.kind === kind);
+    return (
+      ours.length === theirs.length && ours.every((f, i) => read(f.inner) === theirs[i]?.inner)
+    );
+  };
+  const pins = { wikilink: pinned("wikilink"), embed: pinned("embed") };
+  const first = tidyLine(lineText(body, starts, map[0], to));
+  for (const { kind, inner } of reads) {
+    if (!pins[kind]) out.push({ kind, link: { inner, line: first, at: null } });
   }
-  for (const [i, f] of found.entries()) {
-    const start = body.lastIndexOf("\n", f.start - 1) + 1;
+  // They come in order, so the line each sits on only moves forward.
+  let k = map[0];
+  for (const { kind, inner, start, end } of found) {
+    if (!pins[kind]) continue;
+    while ((starts[k + 1] ?? Number.POSITIVE_INFINITY) <= start) k++;
     out.push({
-      inner: inners[i] ?? read(f.inner),
-      line: tidyLine(body.slice(start, lineEnd(body, f.start, to))),
-      at: { start: f.start, end: f.end, cell },
+      kind,
+      link: {
+        inner: read(inner),
+        line: tidyLine(lineText(body, starts, k, to)),
+        at: { start, end, cell },
+      },
     });
   }
 }
 
-function lineEnd(body: string, at: number, limit: number): number {
-  const end = body.indexOf("\n", at);
-  return end === -1 || end > limit ? limit : end;
+/** Line `k` of `body` without its line ending, cut at `limit`. */
+function lineText(body: string, starts: ReadonlyArray<number>, k: number, limit: number): string {
+  const end = (starts[k + 1] ?? body.length + 1) - 1;
+  return body.slice(starts[k] ?? body.length, Math.min(limit, end));
 }
 
 /**
- * The links written in `body[from, to)`, as the tokenizer's link rule reads
- * them: `[[` to the first `]]` on the same line, not empty. A backslash
- * escapes the next character, a code span (a run of backticks to the next run
- * of the same length) is skipped, and so is an embed (`![[`).
+ * The links and embeds (`![[`) written in `body[from, to)`, as the tokenizer's
+ * link rule reads them: `[[` to the first `]]` on the same line, not empty, and
+ * `start` after an embed's `!`. A backslash escapes the next character, and a
+ * code span (a run of backticks to the next run of the same length) is skipped.
  */
 function scan(
   body: string,
   from: number,
   to: number,
-): Array<{ start: number; end: number; inner: string }> {
-  const out: Array<{ start: number; end: number; inner: string }> = [];
+): Array<Read & { readonly start: number; readonly end: number }> {
+  const out: Array<Read & { readonly start: number; readonly end: number }> = [];
   let i = from;
   while (i < to) {
     const c = body.charCodeAt(i);
@@ -154,12 +172,13 @@ function scan(
       i = close === -1 ? run : close + ticks.length;
     } else if (body.startsWith("[[", i) || body.startsWith("![[", i)) {
       const open = body.charCodeAt(i) === 0x21 ? i + 1 : i;
-      const end = linkEnd(body, open + 2, to);
+      const end = wikilinkEnd(body, open + 2, to);
       if (end === -1) {
         i = open + 1;
         continue;
       }
-      if (open === i) out.push({ start: i, end: end + 2, inner: body.slice(i + 2, end) });
+      const kind = open === i ? "wikilink" : "embed";
+      out.push({ kind, start: open, end: end + 2, inner: body.slice(open + 2, end) });
       i = end + 2;
     } else {
       i++;
@@ -175,17 +194,6 @@ function closingRun(body: string, ticks: string, from: number, to: number): numb
     while (run < to && body.charCodeAt(run) === 0x60) run++;
     if (run - at === ticks.length) return at;
     at = run;
-  }
-  return -1;
-}
-
-/** Where the `]]` closing a link whose text starts at `start` is, or -1 when
- *  it is empty or the line ends first. */
-function linkEnd(body: string, start: number, to: number): number {
-  for (let i = start; i < to - 1; i++) {
-    const c = body.charCodeAt(i);
-    if (c === 0x0a) return -1;
-    if (c === 0x5d && body.charCodeAt(i + 1) === 0x5d) return i === start ? -1 : i;
   }
   return -1;
 }

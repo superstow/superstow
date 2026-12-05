@@ -1,6 +1,7 @@
-import { defaultMarkdownParser } from "prosemirror-markdown";
 import type { Node } from "prosemirror-model";
+import { lineStarts } from "./line-starts";
 import { COMMENT_OPENER, docToMarkdown, loadsAs, markdownToDoc, shapeOf } from "./serialise";
+import { tokenizer } from "./tokenizer";
 
 /**
  * Source-preserving save. The serializer cannot write back the syntax a note
@@ -50,32 +51,19 @@ export type SourceMap = {
   fallback: boolean;
 };
 
-type BlockToken = {
-  block: boolean;
-  level: number;
-  nesting: number;
-  type: string;
-  map: [number, number] | null;
-};
 type Sink = {
   blockMaps?: Array<[number, number]>;
   blockTypes?: string[];
   /** Filled by markdown-it: each reference definition, by normalised label. */
   references?: Record<string, unknown>;
 };
-type CoreState = { tokens: BlockToken[]; env: Sink | undefined };
-type Core = { core: { ruler: { push(name: string, rule: (state: CoreState) => void): void } } };
 
 // Report each top-level block's line range (or type) to the caller that asked
 // for it, so a load does not tokenize the note a second time. Pushed last, after the rules
 // that rewrite tokens (callouts), which keep their ranges.
-const tokenizer = defaultMarkdownParser.tokenizer as unknown as Core & {
-  __mvBlockMaps?: boolean;
-  parse(src: string, env: object): unknown;
-};
 if (!tokenizer.__mvBlockMaps) {
   tokenizer.core.ruler.push("mv_block_maps", (state) => {
-    const env = state.env;
+    const env: Sink | undefined = state.env;
     if (!env?.blockMaps && !env?.blockTypes) return;
     for (const tok of state.tokens) {
       if (!tok.block || tok.level !== 0 || tok.nesting === -1 || !tok.map) continue;
@@ -84,16 +72,6 @@ if (!tokenizer.__mvBlockMaps) {
     }
   });
   tokenizer.__mvBlockMaps = true;
-}
-
-/** Where each line starts, ending lines as markdown-it does: at `\n`, `\r\n` or a lone `\r`. */
-function lineStarts(src: string): number[] {
-  const starts = [0];
-  for (let i = 0; i < src.length; i++) {
-    const c = src.charCodeAt(i);
-    if (c === 10 || (c === 13 && src.charCodeAt(i + 1) !== 10)) starts.push(i + 1);
-  }
-  return starts;
 }
 
 /** A note's reference definitions, in a form two notes can be compared by. */

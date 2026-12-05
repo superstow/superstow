@@ -2,17 +2,13 @@
 //! the test plays the bridge (its key pair, opening its wrap) and the browser
 //! (deriving the shared key, sealing it to the bridge).
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+mod common;
 
-use axum::{
-    body::Body,
-    extract::ConnectInfo,
-    http::{header, Method, Request, StatusCode},
-};
+use axum::http::{header, Method, StatusCode};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use http_body_util::BodyExt;
+use common::*;
 use serde_json::{json, Value};
-use superstow_core::{
+use superstow_crypto::{
     ad::ad_for_bridge_wrap,
     bridge_wrap::{fingerprint, open_sealed, seal_to, BridgeKeyPair},
 };
@@ -20,244 +16,10 @@ use superstow_db::pool::test_pool;
 use superstow_server::{build_router, AppState};
 use tower::ServiceExt;
 
-const FAKE_HASH: &str = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
-
-enum Auth<'a> {
-    None,
-    Session(&'a str),
-    /// A session from one tab, named by the client id it sends.
-    SessionFromTab(&'a str, &'a str),
-    Bridge(&'a str),
-}
-
-async fn send(
-    app: &axum::Router,
-    method: Method,
-    uri: &str,
-    auth: Auth<'_>,
-    body: Option<Value>,
-) -> (StatusCode, Value) {
-    let mut req = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header(header::CONTENT_TYPE, "application/json");
-    match auth {
-        Auth::None => {}
-        Auth::Session(t) => req = req.header(header::AUTHORIZATION, format!("Bearer {t}")),
-        Auth::SessionFromTab(t, tab) => {
-            req = req
-                .header(header::AUTHORIZATION, format!("Bearer {t}"))
-                .header("x-client-id", tab);
-        }
-        Auth::Bridge(t) => req = req.header(header::AUTHORIZATION, format!("Bridge {t}")),
-    }
-    let mut req = req
-        .body(body.map_or_else(Body::empty, |b| Body::from(b.to_string())))
-        .unwrap();
-    req.extensions_mut().insert(ConnectInfo(SocketAddr::new(
-        IpAddr::V4(Ipv4Addr::LOCALHOST),
-        9,
-    )));
-    let res = app.clone().oneshot(req).await.unwrap();
-    let status = res.status();
-    let bytes = res.into_body().collect().await.unwrap().to_bytes();
-    (
-        status,
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-    )
-}
-
-async fn signup(app: &axum::Router) -> (String, String) {
-    let kdf = json!({ "algorithm": "argon2id", "v": 19, "t": 2, "m": 19456, "p": 1,
-                      "salt": "AAAAAAAAAAAAAAAAAAAAAA==" });
-    let (_, body) = send(
-        app,
-        Method::POST,
-        "/api/v1/auth/signup",
-        Auth::None,
-        Some(json!({ "passphrase_hash": FAKE_HASH, "kdf_params": kdf })),
-    )
-    .await;
-    let token = body["bearer_token"].as_str().unwrap().to_string();
-    let account = body["account"]["account_id"].as_str().unwrap().to_string();
-    send(
-        app,
-        Method::PUT,
-        "/api/v1/account/key-wraps/passphrase",
-        Auth::Session(&token),
-        Some(json!({ "wrapped_key": "dGVzdC13cmFw", "kdf_params": kdf })),
-    )
-    .await;
-    (token, account)
-}
-
-/// Create a note at a level. Shared notes are sealed under shared key v1.
-async fn note(app: &axum::Router, session: &str, id: &str, access: &str) {
-    let seal_key = if access == "private" { 0 } else { 1 };
-    let (status, body) = send(
-        app,
-        Method::POST,
-        "/api/v1/notes",
-        Auth::Session(session),
-        Some(json!({
-            "note_id": id, "meta": "bWV0YQ", "access": access, "seal_key": seal_key,
-            // Long enough that a test's re-seal under a shorter snapshot id fits
-            // in it: a re-seal may not carry more than the head's text.
-            "initial_snapshot": { "payload": "Ym9keSB0ZXh0IGxvbmcgZW5vdWdoIHRvIHJlLXNlYWw=", "nonce": "", "associated_data": "", "op_count": 0 },
-            "initial_ops": []
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-}
-
-/// Change a note through the browser's batch write, at its current version.
-async fn change(app: &axum::Router, session: &str, id: &str, fields: Value) {
-    let (_, all) = send(
-        app,
-        Method::GET,
-        "/api/v1/account/notes",
-        Auth::Session(session),
-        None,
-    )
-    .await;
-    let version = all
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|n| n["note_id"] == json!(id))
-        .unwrap()["meta_version"]
-        .clone();
-    let mut change = json!({ "note_id": id, "expected_version": version });
-    change
-        .as_object_mut()
-        .unwrap()
-        .extend(fields.as_object().unwrap().clone());
-    let (status, body) = send(
-        app,
-        Method::POST,
-        "/api/v1/notes/batch",
-        Auth::Session(session),
-        Some(json!({ "notes": [change] })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-}
-
-async fn paid_until_2099(db: &superstow_db::DbPool, account: &str) {
-    sqlx::query(
-        "UPDATE accounts SET paid_through_at = '2099-01-01T00:00:00Z' WHERE account_id = ?",
-    )
-    .bind(account)
-    .execute(db)
-    .await
-    .unwrap();
-}
-
-/// Request, approve and collect: returns the bridge's key pair and token.
-async fn approved_bridge(
-    app: &axum::Router,
-    session: &str,
-    account: &str,
-) -> (BridgeKeyPair, String) {
-    approved_bridge_named(app, session, account, None).await
-}
-
-/// As `approved_bridge`, with the name the person gave it when approving it,
-/// if they gave one.
-async fn approved_bridge_named(
-    app: &axum::Router,
-    session: &str,
-    account: &str,
-    name: Option<&str>,
-) -> (BridgeKeyPair, String) {
-    let pair = BridgeKeyPair::generate();
-    let public = URL_SAFE_NO_PAD.encode(pair.public);
-    let (status, created) = send(
-        app,
-        Method::POST,
-        "/api/v1/bridge/requests",
-        Auth::None,
-        Some(json!({ "public_key": public, "label": "test laptop" })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{created}");
-    let fp = created["fingerprint"].as_str().unwrap().to_string();
-    assert_eq!(fp, fingerprint(&pair.public));
-
-    // The browser finds the request by the code and checks the key itself.
-    let (_, found) = send(
-        app,
-        Method::GET,
-        &format!("/api/v1/bridges/requests?fingerprint={fp}"),
-        Auth::Session(session),
-        None,
-    )
-    .await;
-    let relayed: [u8; 32] = URL_SAFE_NO_PAD
-        .decode(found[0]["public_key"].as_str().unwrap())
-        .unwrap()
-        .try_into()
-        .unwrap();
-    assert_eq!(fingerprint(&relayed), fp);
-    let wrap = seal_to(&relayed, &[0x5a; 32], &ad_for_bridge_wrap(account, 1)).unwrap();
-    let request_id = created["request_id"].as_str().unwrap();
-    let mut approval = json!({
-        "bridge_id": format!("pair_{}", &public[..20]),
-        "wrapped_shared_key": wrap,
-        "shared_key_version": 1,
-    });
-    if let Some(name) = name {
-        approval["label"] = json!(name);
-    }
-    let (status, approved) = send(
-        app,
-        Method::POST,
-        &format!("/api/v1/bridges/requests/{request_id}/approve"),
-        Auth::Session(session),
-        Some(approval),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{approved}");
-
-    let poll = |secret: &str| json!({ "poll_secret": secret });
-    let secret = created["poll_secret"].as_str().unwrap();
-    // Someone without the secret learns nothing.
-    let (status, _) = send(
-        app,
-        Method::POST,
-        &format!("/api/v1/bridge/requests/{request_id}/poll"),
-        Auth::None,
-        Some(poll("WRONGSECRETWRONGSECRETWRONGSECRE")),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    let (_, polled) = send(
-        app,
-        Method::POST,
-        &format!("/api/v1/bridge/requests/{request_id}/poll"),
-        Auth::None,
-        Some(poll(secret)),
-    )
-    .await;
-    assert_eq!(polled["status"], json!("approved"));
-    // The token is handed over once.
-    let (status, _) = send(
-        app,
-        Method::POST,
-        &format!("/api/v1/bridge/requests/{request_id}/poll"),
-        Auth::None,
-        Some(poll(secret)),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    (pair, polled["token"].as_str().unwrap().to_string())
-}
-
 #[tokio::test]
 async fn a_bridge_reads_shared_notes_and_nothing_private() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, account) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     note(&app, &session, "note_private01", "private").await;
     note(&app, &session, "note_shared01", "shared").await;
     let (pair, token) = approved_bridge(&app, &session, &account).await;
@@ -339,9 +101,8 @@ async fn a_bridge_reads_shared_notes_and_nothing_private() {
 
 #[tokio::test]
 async fn revoking_stops_the_bridge_and_rotation_must_cover_the_rest() {
-    let db = test_pool().await;
-    let app = build_router(AppState::for_tests(db.clone()));
-    let (session, account) = signup(&app).await;
+    let (app, db) = test_app_and_db().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     // Two bridges at once is a paid-plan thing.
     paid_until_2099(&db, &account).await;
     note(&app, &session, "note_shared02", "shared").await;
@@ -447,8 +208,8 @@ async fn revoking_stops_the_bridge_and_rotation_must_cover_the_rest() {
 
 #[tokio::test]
 async fn trusted_edits_land_and_everything_else_waits_for_review() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, account) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     note(&app, &session, "note_trusted01", "trusted").await;
     note(&app, &session, "note_shared03", "shared").await;
     note(&app, &session, "note_private02", "private").await;
@@ -567,8 +328,8 @@ async fn trusted_edits_land_and_everything_else_waits_for_review() {
 /// knows it is current without asking for it again.
 #[tokio::test]
 async fn the_listing_names_each_notes_head() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, account) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     note(&app, &session, "note_trusted05", "trusted").await;
     let (_, token) = approved_bridge(&app, &session, &account).await;
     let get = |uri: &'static str| {
@@ -607,8 +368,8 @@ async fn the_listing_names_each_notes_head() {
 /// change the person made since is never written over.
 #[tokio::test]
 async fn a_trusted_edit_lands_its_record_with_its_body_only_over_the_version_read() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, account) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     note(&app, &session, "note_fm01", "trusted").await;
     let (_, token) = approved_bridge(&app, &session, &account).await;
     let listed = || async {
@@ -690,13 +451,15 @@ async fn a_trusted_edit_lands_its_record_with_its_body_only_over_the_version_rea
 /// answer cannot tell them apart.
 #[tokio::test]
 async fn a_bridge_reads_several_heads_and_nothing_it_may_not() {
-    let db = test_pool().await;
-    let app = build_router(AppState::for_tests(db.clone()));
-    let (session, account) = signup(&app).await;
+    let (app, db) = test_app_and_db().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     note(&app, &session, "note_shared21", "shared").await;
     note(&app, &session, "note_trusted21", "trusted").await;
     note(&app, &session, "note_private21", "private").await;
-    let (other_session, _) = signup(&app).await;
+    let Signup {
+        session: other_session,
+        ..
+    } = signup_with_door(&app).await;
     note(&app, &other_session, "note_theirs21", "shared").await;
     // Shared, then put in the trash.
     note(&app, &session, "note_trashed21", "shared").await;
@@ -805,8 +568,8 @@ async fn a_bridge_reads_several_heads_and_nothing_it_may_not() {
 /// did not get to, so the bridge can ask again for them.
 #[tokio::test]
 async fn a_full_heads_response_names_the_ids_it_did_not_reach() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, account) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     // Each under axum's default request limit; five pass the response budget.
     let large = "A".repeat(1_900_000);
     let ids: Vec<String> = (0..6).map(|i| format!("note_large{i:02}")).collect();
@@ -853,13 +616,13 @@ async fn a_full_heads_response_names_the_ids_it_did_not_reach() {
 /// names.
 #[tokio::test]
 async fn a_batch_of_heads_costs_one_request() {
-    let mut state = AppState::for_tests(test_pool().await);
+    let mut state = test_state().await;
     state.bridge_limiter = std::sync::Arc::new(superstow_server::rate_limit::RateLimiter::new(
         2,
         std::time::Duration::from_secs(60),
     ));
     let app = build_router(state);
-    let (session, account) = signup(&app).await;
+    let Signup { session, account } = signup_with_door(&app).await;
     for i in 0..3 {
         note(&app, &session, &format!("note_budget{i:02}"), "shared").await;
     }
@@ -889,20 +652,21 @@ async fn a_batch_of_heads_costs_one_request() {
 /// the error's details alike.
 #[tokio::test]
 async fn a_limited_bridge_is_told_when_to_try_again() {
-    let mut state = AppState::for_tests(test_pool().await);
+    let mut state = test_state().await;
     state.bridge_limiter = std::sync::Arc::new(superstow_server::rate_limit::RateLimiter::new(
         1,
         std::time::Duration::from_secs(60),
     ));
     let app = build_router(state);
-    let (session, account) = signup(&app).await;
+    let Signup { session, account } = signup_with_door(&app).await;
     let (_, token) = approved_bridge(&app, &session, &account).await;
     let ask = || {
-        Request::builder()
-            .uri("/api/v1/bridge/notes")
-            .header(header::AUTHORIZATION, format!("Bridge {token}"))
-            .body(Body::empty())
-            .unwrap()
+        request(
+            Method::GET,
+            "/api/v1/bridge/notes",
+            Auth::Bridge(&token),
+            None,
+        )
     };
     assert_eq!(
         app.clone().oneshot(ask()).await.unwrap().status(),
@@ -916,8 +680,7 @@ async fn a_limited_bridge_is_told_when_to_try_again() {
         .parse()
         .unwrap();
     assert!((1..=60).contains(&header), "{header}");
-    let bytes = res.into_body().collect().await.unwrap().to_bytes();
-    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let body = read_json(res.into_body()).await;
     assert_eq!(body["code"], json!("rate_limited"));
     // The bridge tells this limit from the others by this message.
     assert_eq!(body["message"], json!("too many requests from this bridge"));
@@ -929,8 +692,8 @@ async fn a_limited_bridge_is_told_when_to_try_again() {
 /// `length()`, which counts characters and stops at a NUL.
 #[tokio::test]
 async fn a_bridge_body_or_apply_payload_that_is_not_encoded_is_refused() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, account) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     note(&app, &session, "note_trusted09", "trusted").await;
     let (_, token) = approved_bridge(&app, &session, &account).await;
     let (_, h) = send(
@@ -982,8 +745,8 @@ async fn a_bridge_body_or_apply_payload_that_is_not_encoded_is_refused() {
 
 #[tokio::test]
 async fn a_body_under_the_wrong_key_and_sharing_before_a_rotation_are_refused() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, account) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     note(&app, &session, "note_private03", "private").await;
     let (_, head) = send(
         &app,
@@ -1059,7 +822,7 @@ async fn trusted_writes_land_only_with_paid_time() {
     let mut state = AppState::for_tests(db.clone());
     state.engine = state.engine.clone().with_plan_limits(true);
     let app = build_router(state);
-    let (session, account) = signup(&app).await;
+    let Signup { session, account } = signup_with_door(&app).await;
     note(&app, &session, "note_trusted04", "trusted").await;
     let (_, token) = approved_bridge(&app, &session, &account).await;
     let head = || {
@@ -1177,12 +940,141 @@ async fn trusted_writes_land_only_with_paid_time() {
     assert_eq!(kept["access"], json!("trusted"));
 }
 
+/// Lowering a trusted folder needs neither paid time nor room: an account
+/// whose paid time has ended, storing more than the free plan holds, can move
+/// one to shared, to private, or back to what it inherits (here private, with
+/// no rule above it). Each is the browser's batch: the rules rewritten, and the
+/// note's level, re-sealed under the content key when it becomes private.
 #[tokio::test]
-async fn the_free_plan_connects_one_bridge() {
-    let mut state = AppState::for_tests(test_pool().await);
+async fn a_lapsed_account_over_its_limit_can_lower_a_trusted_folder() {
+    let db = test_pool().await;
+    let mut state = AppState::for_tests(db.clone());
     state.engine = state.engine.clone().with_plan_limits(true);
     let app = build_router(state);
-    let (session, account) = signup(&app).await;
+    let Signup { session, account } = signup_with_door(&app).await;
+    for id in ["note_trusted60", "note_trusted61", "note_trusted62"] {
+        note(&app, &session, id, "trusted").await;
+    }
+    approved_bridge(&app, &session, &account).await;
+
+    sqlx::query(
+        "UPDATE accounts SET paid_through_at = '2020-01-01T00:00:00Z', storage_bytes = ? \
+         WHERE account_id = ?",
+    )
+    .bind(superstow_engine::billing::FREE_STORAGE_BYTES * 2)
+    .bind(&account)
+    .execute(&db)
+    .await
+    .unwrap();
+    let charged = || {
+        let app = app.clone();
+        let session = session.clone();
+        async move {
+            send(
+                &app,
+                Method::POST,
+                "/api/v1/notes",
+                Auth::Session(&session),
+                Some(json!({
+                    "note_id": "note_private60", "meta": "bWV0YQ",
+                    "initial_snapshot": { "payload": "Ym9keQ", "nonce": "", "associated_data": "", "op_count": 0 },
+                    "initial_ops": []
+                })),
+            )
+            .await
+            .0
+        }
+    };
+    assert_eq!(charged().await, StatusCode::PAYMENT_REQUIRED);
+
+    let listed = |id: &'static str| {
+        let app = app.clone();
+        let session = session.clone();
+        async move {
+            let (_, all) = send(
+                &app,
+                Method::GET,
+                "/api/v1/account/notes",
+                Auth::Session(&session),
+                None,
+            )
+            .await;
+            all.as_array()
+                .unwrap()
+                .iter()
+                .find(|n| n["note_id"] == json!(id))
+                .unwrap()
+                .clone()
+        }
+    };
+    let lower = |id: &'static str, rules_version: i64, private: bool| {
+        let app = app.clone();
+        let session = session.clone();
+        async move {
+            let row = listed(id).await;
+            let mut change = json!({
+                "note_id": id, "expected_version": row["meta_version"],
+                "access": if private { "private" } else { "shared" },
+            });
+            if private {
+                let (_, head) = send(
+                    &app,
+                    Method::GET,
+                    &format!("/api/v1/notes/{id}"),
+                    Auth::Session(&session),
+                    None,
+                )
+                .await;
+                // The same text sealed again: metadata no longer than before.
+                change["meta"] = json!("cHJpdg");
+                change["seal_key"] = json!(0);
+                change["snapshot"] = json!({ "snapshot_id": format!("snap_low_{id}"),
+                                             "payload": "eA",
+                                             "previous_snapshot_id": head["snapshot_id"] });
+            }
+            let rules = |name: &str| json!({ "name": name, "payload": "cnVsZXM", "expected_version": rules_version });
+            let (status, body) = send(
+                &app,
+                Method::POST,
+                "/api/v1/notes/batch",
+                Auth::Session(&session),
+                Some(json!({
+                    "notes": [change],
+                    "docs": [rules("access_rules"), rules("shared_rules")],
+                })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{id}: {body}");
+        }
+    };
+
+    // To shared, to private, and to inherit.
+    lower("note_trusted60", 0, false).await;
+    lower("note_trusted61", 1, true).await;
+    lower("note_trusted62", 2, true).await;
+
+    for (id, access, seal_key) in [
+        ("note_trusted60", "shared", 1),
+        ("note_trusted61", "private", 0),
+        ("note_trusted62", "private", 0),
+    ] {
+        let row = listed(id).await;
+        assert_eq!(
+            (row["access"].clone(), row["seal_key"].clone()),
+            (json!(access), json!(seal_key)),
+            "{id}"
+        );
+    }
+    // Still over the limit, and still lapsed: lowering was never charged.
+    assert_eq!(charged().await, StatusCode::PAYMENT_REQUIRED);
+}
+
+#[tokio::test]
+async fn the_free_plan_connects_one_bridge() {
+    let mut state = test_state().await;
+    state.engine = state.engine.clone().with_plan_limits(true);
+    let app = build_router(state);
+    let Signup { session, account } = signup_with_door(&app).await;
     approved_bridge(&app, &session, &account).await;
     let pair = BridgeKeyPair::generate();
     let (_, created) = send(
@@ -1211,6 +1103,14 @@ async fn the_free_plan_connects_one_bridge() {
     .await;
     assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{body}");
     assert_eq!(body["code"], json!("quota_exceeded"));
+    // One bridge is one computer, not one app: every app there shares it.
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("one bridge, which every app on one computer shares"),
+        "{body}"
+    );
 }
 
 /// A pairing request belongs to no account until one approves it, and anyone
@@ -1221,10 +1121,14 @@ async fn the_free_plan_connects_one_bridge() {
 /// the request waits.
 #[tokio::test]
 async fn another_account_cannot_deny_a_bridge_and_the_source_ip_lives_only_while_pending() {
-    let db = test_pool().await;
-    let app = build_router(AppState::for_tests(db.clone()));
-    let (session_a, account_a) = signup(&app).await;
-    let (session_b, _) = signup(&app).await;
+    let (app, db) = test_app_and_db().await;
+    let Signup {
+        session: session_a,
+        account: account_a,
+    } = signup_with_door(&app).await;
+    let Signup {
+        session: session_b, ..
+    } = signup_with_door(&app).await;
 
     let pair = BridgeKeyPair::generate();
     let (_, created) = send(
@@ -1300,13 +1204,13 @@ async fn another_account_cannot_deny_a_bridge_and_the_source_ip_lives_only_while
 async fn approvals_are_rate_limited_and_the_source_is_compared() {
     use std::{sync::Arc, time::Duration};
 
-    let mut state = AppState::for_tests(test_pool().await);
+    let mut state = test_state().await;
     state.bridge_approve_limiter = Arc::new(superstow_server::rate_limit::RateLimiter::new(
         1,
         Duration::from_secs(3600),
     ));
     let app = build_router(state);
-    let (session, account) = signup(&app).await;
+    let Signup { session, account } = signup_with_door(&app).await;
 
     let pair = BridgeKeyPair::generate();
     send(
@@ -1332,25 +1236,21 @@ async fn approvals_are_rate_limited_and_the_source_is_compared() {
 
     // The same lookup from a browser elsewhere (the proxy names it) is told
     // the request came from another address.
-    let mut elsewhere = Request::builder()
-        .method(Method::GET)
-        .uri(format!(
+    let elsewhere = request(
+        Method::GET,
+        &format!(
             "/api/v1/bridges/requests?fingerprint={}",
             fingerprint(&pair.public)
-        ))
-        .header(header::AUTHORIZATION, format!("Bearer {session}"))
-        .header("x-forwarded-for", "198.51.100.7")
-        .body(Body::empty())
+        ),
+        Auth::Session(&session),
+        None,
+    );
+    let res = app
+        .clone()
+        .oneshot(forwarded_for(elsewhere, "198.51.100.7"))
+        .await
         .unwrap();
-    elsewhere
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::new(
-            IpAddr::V4(Ipv4Addr::LOCALHOST),
-            9,
-        )));
-    let res = app.clone().oneshot(elsewhere).await.unwrap();
-    let bytes = res.into_body().collect().await.unwrap().to_bytes();
-    let found_elsewhere: Value = serde_json::from_slice(&bytes).unwrap();
+    let found_elsewhere = read_json(res.into_body()).await;
     assert_eq!(
         found_elsewhere[0]["from_this_address"],
         json!(false),
@@ -1381,8 +1281,8 @@ async fn approvals_are_rate_limited_and_the_source_is_compared() {
 /// until the browser has confirmed its level. An edit before then queues.
 #[tokio::test]
 async fn an_edit_to_a_bridge_note_the_browser_has_not_confirmed_waits() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, account) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     let (_, token) = approved_bridge(&app, &session, &account).await;
     let propose = |body: Value| {
         let app = app.clone();
@@ -1416,8 +1316,8 @@ async fn an_edit_to_a_bridge_note_the_browser_has_not_confirmed_waits() {
 
 #[tokio::test]
 async fn the_note_list_says_whether_the_browser_has_confirmed_a_level() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, account) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     let (_, token) = approved_bridge(&app, &session, &account).await;
     let (_, created) = send(
         &app,
@@ -1516,8 +1416,8 @@ async fn approve_pair(
 /// touched by any of this.
 #[tokio::test]
 async fn a_save_under_a_shared_key_waits_for_an_owed_rotation() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, account) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     note(&app, &session, "note_shared10", "shared").await;
     note(&app, &session, "note_private10", "private").await;
     let (_, token) = approved_bridge(&app, &session, &account).await;
@@ -1595,8 +1495,8 @@ async fn a_save_under_a_shared_key_waits_for_an_owed_rotation() {
 /// key, so it waits for an owed rotation too, and the proposal stays pending.
 #[tokio::test]
 async fn an_accept_under_a_shared_key_waits_for_an_owed_rotation() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, account) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     note(&app, &session, "note_shared11", "shared").await;
     let (_, proposer) = approved_bridge(&app, &session, &account).await;
     let (_, revoked) = approved_bridge(&app, &session, &account).await;
@@ -1669,8 +1569,8 @@ async fn an_accept_under_a_shared_key_waits_for_an_owed_rotation() {
 /// again once the browser has rotated.
 #[tokio::test]
 async fn a_bridge_proposal_waits_for_an_owed_rotation() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, account) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     note(&app, &session, "note_trusted12", "trusted").await;
     note(&app, &session, "note_shared12", "shared").await;
     let (_, proposer) = approved_bridge(&app, &session, &account).await;
@@ -1757,8 +1657,8 @@ async fn a_bridge_proposal_waits_for_an_owed_rotation() {
 /// can connect again.
 #[tokio::test]
 async fn a_key_already_connected_cannot_be_approved_again() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, account) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     let pair = BridgeKeyPair::generate();
     let (status, body) = approve_pair(&app, &session, &account, &pair, "pair_first").await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -1792,8 +1692,8 @@ async fn a_key_already_connected_cannot_be_approved_again() {
 /// bridge's id. The server records that id, and refuses a used or malformed one.
 #[tokio::test]
 async fn an_approve_records_the_id_the_browser_chose() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, account) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     let (status, body) = approve_pair(
         &app,
         &session,
@@ -1827,8 +1727,8 @@ async fn an_approve_records_the_id_the_browser_chose() {
 /// a rename still counts.
 #[tokio::test]
 async fn a_rotation_is_not_an_edit_to_a_pending_proposal() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, account) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     note(&app, &session, "note_shared12", "shared").await;
     note(&app, &session, "note_shared13", "shared").await;
     let (_, proposer) = approved_bridge(&app, &session, &account).await;
@@ -1956,8 +1856,8 @@ async fn a_rotation_is_not_an_edit_to_a_pending_proposal() {
 /// An edit to the body still refuses it.
 #[tokio::test]
 async fn a_reseal_or_rename_is_not_an_edit_to_a_proposal_that_read_the_body() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, account) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     let ids = ["note_shared40", "note_shared41", "note_shared42"];
     for id in ids {
         note(&app, &session, id, "shared").await;
@@ -2065,8 +1965,8 @@ async fn a_reseal_or_rename_is_not_an_edit_to_a_proposal_that_read_the_body() {
 /// so an undo would change nothing: it is refused and says why.
 #[tokio::test]
 async fn an_undo_after_a_reseal_is_refused() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, account) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     note(&app, &session, "note_shared43", "shared").await;
     let (_, proposer) = approved_bridge(&app, &session, &account).await;
     let head = || {
@@ -2139,8 +2039,8 @@ async fn an_undo_after_a_reseal_is_refused() {
 /// while reporting success. It is refused and says why.
 #[tokio::test]
 async fn an_undo_after_a_later_edit_is_refused() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, account) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     note(&app, &session, "note_shared44", "shared").await;
     let (_, proposer) = approved_bridge(&app, &session, &account).await;
     let head = || {
@@ -2228,9 +2128,8 @@ async fn an_undo_after_a_later_edit_is_refused() {
 /// the next save lands, with no rotation first.
 #[tokio::test]
 async fn a_bridge_never_collected_owes_no_rotation_when_it_expires() {
-    let db = test_pool().await;
-    let app = build_router(AppState::for_tests(db.clone()));
-    let (session, account) = signup(&app).await;
+    let (app, db) = test_app_and_db().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     note(&app, &session, "note_shared14", "shared").await;
     let (status, body) = approve_pair(
         &app,
@@ -2298,8 +2197,8 @@ async fn a_bridge_never_collected_owes_no_rotation_when_it_expires() {
 /// What takes sharing away runs: an un-share has to, while one is owed.
 #[tokio::test]
 async fn metadata_and_shared_rules_wait_for_an_owed_rotation() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, account) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     note(&app, &session, "note_shared20", "shared").await;
     note(&app, &session, "note_shared21", "shared").await;
     note(&app, &session, "note_shared22", "shared").await;
@@ -2405,9 +2304,8 @@ async fn metadata_and_shared_rules_wait_for_an_owed_rotation() {
 /// disconnected bridge may hold.
 #[tokio::test]
 async fn a_rotation_can_move_past_versions_but_never_back() {
-    let db = test_pool().await;
-    let app = build_router(AppState::for_tests(db.clone()));
-    let (session, account) = signup(&app).await;
+    let (app, db) = test_app_and_db().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     note(&app, &session, "note_shared30", "shared").await;
     let (_, head) = send(
         &app,
@@ -2482,8 +2380,8 @@ async fn a_rotation_can_move_past_versions_but_never_back() {
 /// browser reads again on, not a 400 for the note it could not re-seal.
 #[tokio::test]
 async fn a_rotation_with_a_stale_note_answers_conflict() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, _) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, .. } = signup_with_door(&app).await;
     note(&app, &session, "note_shared31", "shared").await;
     let (_, head) = send(
         &app,
@@ -2527,8 +2425,8 @@ async fn a_rotation_with_a_stale_note_answers_conflict() {
 /// old key. So a proposal filed while a rotation is being prepared sends it back.
 #[tokio::test]
 async fn a_rotation_refuses_to_leave_out_a_proposal_waiting_under_its_key() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, account) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     let (_, proposer) = approved_bridge(&app, &session, &account).await;
     let kept = proposer.split('.').next().unwrap().to_string();
     let (status, body) = send(
@@ -2586,8 +2484,8 @@ async fn a_rotation_refuses_to_leave_out_a_proposal_waiting_under_its_key() {
 /// could not tell it from one a bridge kept on an old key has just filed.
 #[tokio::test]
 async fn a_proposal_under_a_key_that_moved_on_cannot_be_undone() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, account) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     let (_, proposer) = approved_bridge(&app, &session, &account).await;
     let kept = proposer.split('.').next().unwrap().to_string();
     for id in ["prop_undo_old", "prop_undo_new"] {
@@ -2656,22 +2554,19 @@ async fn a_proposal_under_a_key_that_moved_on_cannot_be_undone() {
 
 /// A bridge's session read with a chosen `User-Agent`, or none.
 async fn session_as(app: &axum::Router, token: &str, user_agent: Option<&str>) -> Value {
-    let mut req = Request::builder()
-        .method(Method::GET)
-        .uri("/api/v1/bridge/session")
-        .header(header::AUTHORIZATION, format!("Bridge {token}"));
+    let mut req = request(
+        Method::GET,
+        "/api/v1/bridge/session",
+        Auth::Bridge(token),
+        None,
+    );
     if let Some(ua) = user_agent {
-        req = req.header(header::USER_AGENT, ua);
+        req.headers_mut()
+            .insert(header::USER_AGENT, ua.parse().unwrap());
     }
-    let mut req = req.body(Body::empty()).unwrap();
-    req.extensions_mut().insert(ConnectInfo(SocketAddr::new(
-        IpAddr::V4(Ipv4Addr::LOCALHOST),
-        9,
-    )));
     let res = app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
-    let bytes = res.into_body().collect().await.unwrap().to_bytes();
-    serde_json::from_slice(&bytes).unwrap()
+    read_json(res.into_body()).await
 }
 
 async fn listed_client_version(app: &axum::Router, session: &str) -> Value {
@@ -2688,8 +2583,8 @@ async fn listed_client_version(app: &axum::Router, session: &str) -> Value {
 
 #[tokio::test]
 async fn a_bridge_version_is_recorded_from_its_user_agent() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, account) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     let (_, token) = approved_bridge(&app, &session, &account).await;
 
     // Nothing is known before the bridge calls with a version.
@@ -2729,8 +2624,8 @@ async fn a_bridge_version_is_recorded_from_its_user_agent() {
 
 #[tokio::test]
 async fn a_bridge_session_names_the_latest_bridge() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, account) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     let (_, token) = approved_bridge(&app, &session, &account).await;
     let me = session_as(&app, &token, None).await;
     assert_eq!(
@@ -2781,9 +2676,8 @@ async fn rename(
 
 #[tokio::test]
 async fn a_bridge_is_stored_under_the_name_given_at_approval() {
-    let db = test_pool().await;
-    let app = build_router(AppState::for_tests(db.clone()));
-    let (session, account) = signup(&app).await;
+    let (app, db) = test_app_and_db().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     paid_until_2099(&db, &account).await;
 
     // Named when approved, trimmed; the bridge learns the name from its session.
@@ -2809,8 +2703,8 @@ async fn a_bridge_is_stored_under_the_name_given_at_approval() {
 
 #[tokio::test]
 async fn an_approval_with_an_unusable_name_is_refused() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, account) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     for name in [
         String::new(),
         "   ".into(),
@@ -2857,8 +2751,8 @@ async fn an_approval_with_an_unusable_name_is_refused() {
 
 #[tokio::test]
 async fn the_owner_can_rename_a_bridge() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, account) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     let (_, token) = approved_bridge(&app, &session, &account).await;
     let id = bridge_id_of(&token);
 
@@ -2879,8 +2773,8 @@ async fn the_owner_can_rename_a_bridge() {
 
 #[tokio::test]
 async fn a_rename_to_an_unusable_name_is_refused_and_changes_nothing() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, account) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     let (_, token) = approved_bridge(&app, &session, &account).await;
     let id = bridge_id_of(&token);
     for label in [
@@ -2910,9 +2804,12 @@ async fn a_rename_to_an_unusable_name_is_refused_and_changes_nothing() {
 
 #[tokio::test]
 async fn only_the_owner_can_rename_a_bridge_and_only_while_connected() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, account) = signup(&app).await;
-    let (other_session, _) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, account } = signup_with_door(&app).await;
+    let Signup {
+        session: other_session,
+        ..
+    } = signup_with_door(&app).await;
     let (_, token) = approved_bridge(&app, &session, &account).await;
     let id = bridge_id_of(&token);
 
@@ -2973,8 +2870,8 @@ async fn listed_origin(app: &axum::Router, session: &str, note_id: &str) -> Valu
 /// its origin, as a note the bridge wrote directly does. An undo takes it off.
 #[tokio::test]
 async fn an_accepted_new_note_lists_the_agent_that_proposed_it() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, account) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     let (_, token) = approved_bridge(&app, &session, &account).await;
     let (status, proposed) = send(
         &app,
@@ -3055,8 +2952,8 @@ async fn an_accepted_new_note_lists_the_agent_that_proposed_it() {
 /// An undo with no body, as an older client sends it, still undoes.
 #[tokio::test]
 async fn an_undo_with_no_body_still_undoes() {
-    let app = build_router(AppState::for_tests(test_pool().await));
-    let (session, account) = signup(&app).await;
+    let app = test_app().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     let (_, token) = approved_bridge(&app, &session, &account).await;
     let (status, proposed) = send(
         &app,
@@ -3094,9 +2991,8 @@ async fn an_undo_with_no_body_still_undoes() {
 /// that connects or disconnects one, names the bridge and nothing from a note.
 #[tokio::test]
 async fn bridge_events_name_the_bridge_and_nothing_from_a_note() {
-    let db = test_pool().await;
-    let app = build_router(AppState::for_tests(db.clone()));
-    let (session, account) = signup(&app).await;
+    let (app, db) = test_app_and_db().await;
+    let Signup { session, account } = signup_with_door(&app).await;
     note(&app, &session, "note_trusted05", "trusted").await;
     note(&app, &session, "note_shared05", "shared").await;
     let (_, token) = approved_bridge(&app, &session, &account).await;

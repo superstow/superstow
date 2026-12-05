@@ -69,6 +69,39 @@ fn stamp(payload: &str, event_id: i64, replayed: bool) -> String {
     }
 }
 
+/// The events one write recorded in its transaction, each with the ring id its
+/// insert returned, in the order they are to be sent once it commits (see
+/// `Engine::commit_and_emit`).
+#[derive(Debug, Default)]
+pub(crate) struct EventBatch(Vec<(i64, String)>);
+
+impl EventBatch {
+    /// Record `payload` as an event of `event_type` in the write's
+    /// transaction, and queue it to be sent after the commit.
+    pub(crate) async fn record(
+        &mut self,
+        conn: &mut sqlx::SqliteConnection,
+        account_id: &str,
+        event_type: &str,
+        payload: String,
+        now: &str,
+    ) -> crate::EngineResult<()> {
+        let event_id =
+            superstow_db::events::insert(conn, account_id, event_type, &payload, now).await?;
+        self.0.push((event_id, payload));
+        Ok(())
+    }
+
+    /// Queue the events another batch recorded, after these.
+    pub(crate) fn append(&mut self, other: EventBatch) {
+        self.0.extend(other.0);
+    }
+
+    pub(crate) fn into_inner(self) -> Vec<(i64, String)> {
+        self.0
+    }
+}
+
 impl crate::Engine {
     /// Replay durable events for an account, newer than `since_event_id`.
     ///

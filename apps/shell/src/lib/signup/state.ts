@@ -131,11 +131,6 @@ export function createSignupState(inviteCode = inviteFromLocation()) {
     setState("step", step);
   }
 
-  function reset(): void {
-    // The invite came with the link, not with this attempt: keep it.
-    setState({ ...initialState, inviteCode: state.inviteCode });
-  }
-
   return {
     state,
     setState,
@@ -147,7 +142,6 @@ export function createSignupState(inviteCode = inviteFromLocation()) {
     attemptVerify,
     step4CanAdvance,
     goTo,
-    reset,
   };
 }
 

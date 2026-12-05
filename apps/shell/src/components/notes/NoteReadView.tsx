@@ -1,4 +1,4 @@
-import { useLocation } from "@solidjs/router";
+import { useLocation, useSearchParams } from "@solidjs/router";
 import {
   createEffect,
   createMemo,
@@ -7,7 +7,6 @@ import {
   For,
   type JSX,
   Match,
-  on,
   onCleanup,
   onMount,
   Show,
@@ -18,9 +17,9 @@ import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { NoteAccessLine } from "@/components/notes/NoteAccessLine";
 import { NoteProposals } from "@/components/notes/NoteProposals";
 import { NoteTitleField } from "@/components/notes/NoteTitleField";
+import { PaperNotice } from "@/components/notes/PaperNotice";
 import { Button } from "@/components/primitives/Button";
-import { Card } from "@/components/primitives/Card";
-import type { FolderSetting, Frontmatter, NoteStructure } from "@/lib/api/types";
+import type { FolderSetting, Frontmatter } from "@/lib/api/types";
 import { planNoteMoveRules } from "@/lib/folders/plan";
 import {
   createFolderSettingsStore,
@@ -28,7 +27,6 @@ import {
 } from "@/lib/folders/settings-store";
 import { displayNameFromPath, noteDisplayName } from "@/lib/notes/display-name";
 import { nameRefusal, noteAlreadyThere, takenPath } from "@/lib/notes/links";
-import { structureOverLimit } from "@/lib/notes/note-limits";
 import { withLeaf } from "@/lib/notes/paths";
 import {
   applyNoteMetadata,
@@ -40,7 +38,8 @@ import {
   reconcileNotes,
   refetchNotes,
 } from "@/lib/notes/store";
-import { validatePath } from "@/lib/notes/validate";
+import { pathError } from "@/lib/notes/validate";
+import { HISTORY_PARAM } from "@/lib/routes";
 import {
   ApiErrorResponse,
   type DecryptedSnapshot,
@@ -50,6 +49,7 @@ import {
 import { EnvelopeError, type EnvelopeErrorCode } from "@/lib/transport/errors";
 import { loadedLatest } from "@/lib/ui/held-latest";
 import { NoteEditor } from "./NoteEditor";
+import { NoteHistoryPanel } from "./NoteHistoryPanel";
 import { NoteRightPane } from "./NoteRightPane";
 import { createNoteLinks, linkedHeading } from "./note-links";
 import { UnreadableNote } from "./UnreadableNote";
@@ -110,43 +110,6 @@ async function fetchAndDecrypt(noteId: string): Promise<ReadResult> {
 function PaperGutter(props: { children: JSX.Element }) {
   return <div class="mx-auto w-full max-w-[var(--paper-width)] px-6 py-12">{props.children}</div>;
 }
-
-/** Why a note's section structure is not saved: too large for its metadata,
- *  or the last write of it failed. */
-type StructureUnsaved = "too_large" | "failed";
-
-/**
- * Said once, quietly, while a note's section structure is not saved. Nothing
- * the person wrote is at risk, so it is a line of text, not a warning. It sits
- * below the text so its arrival never moves the line being typed, and the
- * live region is mounted empty so a screen reader announces the line when it
- * arrives.
- */
-function StructureUnsavedNote(props: { why: StructureUnsaved | null }) {
-  return (
-    <div
-      role="status"
-      class="font-sans text-caption text-fg-tertiary"
-      data-testid="note-structure-status"
-    >
-      <Show when={props.why}>
-        {(why) => (
-          <p class="m-0 mt-8" data-testid="note-structure-unsaved">
-            {why() === "too_large"
-              ? "This note is too large to also save the outline of its sections. Your text is saved as normal."
-              : "The outline of this note's sections was not saved this time. Your text is saved, and the outline is saved again with your next change."}
-          </p>
-        )}
-      </Show>
-    </div>
-  );
-}
-
-/**
- * A note is backed by a file another program can change at any moment — that
- * is what files-first means — so the conflict decision is always offered.
- */
-const CAN_OVERWRITE_A_FILE = true;
 
 export function NoteReadView(props: Props) {
   const ui = useWorkspaceUi();
@@ -229,6 +192,12 @@ export function NoteReadView(props: Props) {
   });
   const showTrashedNotice = () => trashed() && editorShownFor() !== props.noteId;
 
+  // The note's history, beside it while the address asks for it (the palette
+  // and the explorer's menu link there), for a note that can be written.
+  const [search, setSearch] = useSearchParams();
+  const historyOpen = () => search[HISTORY_PARAM] !== undefined;
+  const closeHistory = () => setSearch({ [HISTORY_PARAM]: undefined });
+
   // Mono meta line under the title: `status · date`. Only the parts that
   // exist are shown; the separator dots sit between them.
   // Where the note is: its folders and name, as the mono line above the title.
@@ -283,49 +252,6 @@ export function NoteReadView(props: Props) {
     });
   }
 
-  // Why the note's section structure is not saved, while it is not. The text
-  // is saved either way.
-  const [structureUnsaved, setStructureUnsaved] = createSignal<StructureUnsaved | null>(null);
-  createEffect(
-    on(
-      () => props.noteId,
-      () => setStructureUnsaved(null),
-      { defer: true },
-    ),
-  );
-  // Only the newest structure write's answer counts: an older one settling late
-  // says nothing about what is stored now.
-  let structureWrite = 0;
-
-  // Persist the structure a body save recomputed. Optimistic and in the
-  // background: it must not refetch the list or re-render the tree on each save.
-  function saveStructure(next: NoteStructure) {
-    // Merged against nothing until the list has loaded: every id would be new.
-    // The next save merges against the real one.
-    const current = metadata();
-    if (!current) return;
-    const noteId = props.noteId;
-    const attempt = ++structureWrite;
-    const settle = (state: StructureUnsaved | null) => {
-      if (attempt === structureWrite && noteId === props.noteId) setStructureUnsaved(state);
-    };
-    // The server refuses metadata past its limit, so a long note's structure
-    // is not sent at all. The note works without it: the ids only carry over
-    // from one save to the next.
-    if (structureOverLimit(current, next)) {
-      setStructureUnsaved("too_large");
-      return;
-    }
-    applyNoteMetadata(noteId, { structure: next });
-    void transport.notes.updateMetadata(noteId, { structure: next }).then(
-      () => settle(null),
-      () => {
-        clearNoteOverlay(noteId);
-        settle("failed");
-      },
-    );
-  }
-
   // Rename from the in-paper title. The title edits the leaf name; reattach the
   // current parent folder to form the full path so the note stays put (folder
   // moves happen via the sidebar's full-path rename). Validate, then persist
@@ -343,7 +269,7 @@ export function NoteReadView(props: Props) {
     const refused = nameRefusal(nextLeaf);
     if (refused) return refused;
     const nextPath = withLeaf(current.path ?? null, nextLeaf);
-    if (validatePath(nextPath).length > 0) return null;
+    if (pathError(nextPath) !== null) return null;
     const taken = takenPath(notesStore.allNotes(), new Map([[props.noteId, nextPath]]));
     if (taken !== null) return noteAlreadyThere(taken);
     // Links to it from other notes follow, on screen as in the write, planned
@@ -388,24 +314,18 @@ export function NoteReadView(props: Props) {
 
           <Match when={showTrashedNotice()}>
             <PaperGutter>
-              <Card elevation="flat" tone="warning" padding="md">
-                <h2 class="font-serif text-h3 text-fg">This note is in the trash.</h2>
-                <p class="font-sans text-body text-fg-secondary mt-2">
-                  Restore it from Trash in the sidebar to read or edit it again.
-                </p>
-              </Card>
+              <PaperNotice tone="warning" title="This note is in the trash.">
+                Restore it from Trash in the sidebar to read or edit it again.
+              </PaperNotice>
             </PaperGutter>
           </Match>
 
           <Match when={readError()?.kind === "not_found"}>
             <PaperGutter>
-              <Card elevation="flat" tone="warning" padding="md">
-                <h2 class="font-serif text-h3 text-fg">Note not found.</h2>
-                <p class="font-sans text-body text-fg-secondary mt-2">
-                  No note with id <code class="font-mono">{props.noteId}</code> exists, or it's been
-                  deleted.
-                </p>
-              </Card>
+              <PaperNotice tone="warning" title="Note not found.">
+                No note with id <code class="font-mono">{props.noteId}</code> exists, or it's been
+                deleted.
+              </PaperNotice>
             </PaperGutter>
           </Match>
 
@@ -428,15 +348,17 @@ export function NoteReadView(props: Props) {
 
           <Match when={readError()?.kind === "network"}>
             <PaperGutter>
-              <Card elevation="flat" tone="danger" padding="md">
-                <h2 class="font-serif text-h3 text-fg">Couldn't load this note.</h2>
-                <p class="font-sans text-body text-fg-secondary mt-2 mb-4">
-                  Check your connection and try again.
-                </p>
-                <Button variant="secondary" size="sm" onClick={() => refetch()}>
-                  Try again
-                </Button>
-              </Card>
+              <PaperNotice
+                tone="danger"
+                title="Couldn't load this note."
+                action={
+                  <Button variant="secondary" size="sm" onClick={() => refetch()}>
+                    Try again
+                  </Button>
+                }
+              >
+                Check your connection and try again.
+              </PaperNotice>
             </PaperGutter>
           </Match>
 
@@ -445,7 +367,6 @@ export function NoteReadView(props: Props) {
               <Show when={transport.isUnlocked()}>
                 <NoteEditor
                   initialSnapshot={liveSnapshot() ?? data()}
-                  structure={metadata()?.structure ?? null}
                   lastSavedAt={lastWritten()}
                   title={(focusBody) => (
                     <NoteTitleField
@@ -494,24 +415,31 @@ export function NoteReadView(props: Props) {
                       />
                     </>
                   }
-                  afterBody={<StructureUnsavedNote why={structureUnsaved()} />}
                   onSavedStateChange={setAllSaved}
-                  onStructureChange={saveStructure}
                   onSaved={(s) => setLiveSnapshot(s)}
                   onEncryptError={(code) => setEncryptError(code)}
                   onConflictReload={() => {
                     setLiveSnapshot(null);
                     refetch();
                   }}
-                  // Only this build has a file that could have been changed
-                  // under it, so only this build can offer to overwrite one.
-                  onConflictKeepMine={CAN_OVERWRITE_A_FILE}
                 />
               </Show>
             )}
           </Match>
         </Switch>
       </div>
+
+      <Show when={historyOpen() && !trashed() && resource.state === "ready" && resource()}>
+        {(data) => (
+          <NoteHistoryPanel
+            noteId={props.noteId}
+            current={liveSnapshot() ?? data()}
+            canRestore={allSaved()}
+            onRestored={() => void reloadInPlace()}
+            onClose={closeHistory}
+          />
+        )}
+      </Show>
 
       {/* The frontmatter is the shell's right column. */}
       <RightDrawerPortal>

@@ -11,24 +11,15 @@
  * down, after this tab's own write, or once the last read is old.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createApiClient } from "@/lib/api/client";
-import type { KdfParams } from "@/lib/api/types";
-import { clientIdStore } from "@/lib/client-id";
-import { createTestSessionStore } from "@/lib/session/store";
-import { createHttpTransport } from "@/lib/transport/http";
+import { createMemoryKv } from "@/lib/transport/idb-kv";
 import type { Transport } from "@/lib/transport/types";
 import { type FakeServer, installFakeServer } from "./fake-server";
-
-const KDF: KdfParams = {
-  algorithm: "argon2id",
-  v: 19,
-  t: 2,
-  m: 19456,
-  p: 1,
-  salt: "AAECAwQFBgcICQoLDA0ODw==",
-};
-const PASSPHRASE = "correct horse battery staple";
-const ACCOUNT = "ACRN-TEST-0001";
+import {
+  TEST_ACCOUNT as ACCOUNT,
+  TEST_KDF as KDF,
+  TEST_PASSPHRASE as PASSPHRASE,
+  unlockedHttpTransport,
+} from "./harness";
 
 describe("plain reads of the vault documents", () => {
   let server: FakeServer;
@@ -40,25 +31,15 @@ describe("plain reads of the vault documents", () => {
   let refuseRecord = false;
 
   async function tab(changes?: () => number | null): Promise<Transport> {
-    const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
-    const t = createHttpTransport({
-      api,
-      draftBackend: {} as never,
+    const kept = createMemoryKv(record);
+    const t = await unlockedHttpTransport({
       deviceBackend: {
-        get: (k: string) => Promise.resolve(record.get(k)),
-        set: (k: string, v: string) => {
-          if (refuseRecord) return Promise.reject(new Error("storage refused"));
-          record.set(k, v);
-          return Promise.resolve();
-        },
-        delete: (k: string) => {
-          record.delete(k);
-          return Promise.resolve();
-        },
+        ...kept,
+        set: (k, v) =>
+          refuseRecord ? Promise.reject(new Error("storage refused")) : kept.set(k, v),
       },
       ...(changes ? { vaultChanges: changes } : {}),
-    } as Parameters<typeof createHttpTransport>[0]);
-    await t.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
+    });
     open.push(t);
     return t;
   }

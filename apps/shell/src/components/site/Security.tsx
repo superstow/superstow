@@ -83,6 +83,11 @@ export function Security() {
             Your plan, the date your paid time ends, what each order cost, and the payment
             provider's id for it.
           </li>
+          <li>
+            Which devices have notifications on: for each, its push service address, the keys
+            notifications are encrypted to, and which of the two kinds it wants. While the app is
+            open, whether it is in front of you, held in memory only.
+          </li>
         </ul>
         <p>
           Because every record is sealed with your key, the server can't change your notes or make
@@ -178,6 +183,20 @@ export function Security() {
           buyer's name, email, phone number if given, billing address, the name on the card, and the
           card's brand, type, last four digits, expiry and issuing country. The server keeps only
           the order's payment id, length, amount, currency and date, none of those.
+        </p>
+
+        <h2>Notifications</h2>
+        <p>
+          If you turn on notifications for a device, the server sends them through that browser's
+          push service (Google, Mozilla, Apple or Microsoft). The push service sees when each one is
+          sent and how often, how urgent the server marks it and how long it may hold it for the
+          device, and an opaque tag, made from the agent's bridge but not showing its name, that
+          lets a newer notification replace an older one. Every notification is padded to the same
+          size and encrypted for that device, so the push service cannot read it. A notification
+          holds the name of the agent's bridge and a count, never anything from a note: with
+          Superstow closed, nothing on your device holds the key that opens your notes. Once shown,
+          it appears like any other notification, on the lock screen and in the notification
+          history, unless your device's settings hide it.
         </p>
 
         <h2>Hosting and source</h2>

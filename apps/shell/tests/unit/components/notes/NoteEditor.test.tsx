@@ -6,7 +6,6 @@
  * seam test; here we only assert the editor hands over the right plaintext.)
  */
 
-import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { createSignal, type JSX, Show } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -17,6 +16,7 @@ import { forgetUnsavedEdits, unsavedEdit } from "@/lib/notes/unsaved-edits";
 import { beginSession, sessionStore } from "@/lib/session";
 import { useSessionNav } from "@/lib/session-nav";
 import { type DecryptedSnapshot, type PatchBodyInput, transport } from "@/lib/transport";
+import { renderRouted } from "../../../support/router";
 
 const NOTE_ID = "note-test";
 const INITIAL_SNAPSHOT_ID = "snap-initial";
@@ -55,20 +55,11 @@ function holdSaves(spy: { mockImplementation: (fn: unknown) => unknown }): Held[
 
 /** Render `children` under a router and hand back the session nav. */
 function renderWithNav(children: () => JSX.Element) {
-  const history = createMemoryHistory();
-  history.set({ value: "/notes/note-test" });
   let nav!: ReturnType<typeof useSessionNav>;
-  render(() => (
-    <MemoryRouter history={history}>
-      <Route
-        path="*"
-        component={() => {
-          nav = useSessionNav();
-          return children();
-        }}
-      />
-    </MemoryRouter>
-  ));
+  renderRouted(() => {
+    nav = useSessionNav();
+    return children();
+  }, "/notes/note-test");
   return nav;
 }
 
@@ -112,7 +103,7 @@ describe("NoteEditor", () => {
       }),
     );
 
-    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />);
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
 
     typeInEditor(" world");
     expect(patchSpy).not.toHaveBeenCalled();
@@ -137,7 +128,7 @@ describe("NoteEditor", () => {
     );
     const body =
       "Setext title\n============\n\n_em_ and __strong__\n\n1) one\n2) two\n\nType here.\n\nSee [x][ref].\n\n[ref]: https://example.com\n";
-    render(() => <NoteEditor initialSnapshot={makeSnapshot(body)} structure={null} />);
+    render(() => <NoteEditor initialSnapshot={makeSnapshot(body)} />);
 
     const surface = screen.getByTestId("note-editor-surface");
     const para = [...surface.querySelectorAll("p")].find((p) => p.textContent === "Type here.");
@@ -160,7 +151,7 @@ describe("NoteEditor", () => {
       body: "a",
     } satisfies DecryptedSnapshot);
 
-    render(() => <NoteEditor initialSnapshot={makeSnapshot("a")} structure={null} />);
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("a")} />);
 
     typeInEditor("b");
     typeInEditor("c");
@@ -169,15 +160,37 @@ describe("NoteEditor", () => {
     await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
   });
 
-  it("says the note was deleted, rather than a bare failure, on a 404 save", async () => {
-    patchSpy.mockRejectedValue(new ApiErrorResponse(404, { code: "not_found", message: "gone" }));
+  it.each([
+    {
+      why: "the note was deleted",
+      error: new ApiErrorResponse(404, { code: "not_found", message: "gone" }),
+      notice: "editor-gone",
+      status: "Not saved: note deleted",
+      says: undefined,
+    },
+    {
+      why: "there is no room left",
+      error: new ApiErrorResponse(402, { code: "quota_exceeded", message: "Your plan is full" }),
+      notice: "editor-full",
+      status: "Not saved: out of room",
+      says: "Your plan is full",
+    },
+  ])("says so, rather than a bare failure, when a save is refused because $why", async ({
+    error,
+    notice,
+    status,
+    says,
+  }) => {
+    patchSpy.mockRejectedValue(error);
 
-    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />);
+    // The full notice links to the plan, so it needs a router.
+    renderRouted(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />, "/notes/note-test");
 
     typeInEditor(" world");
     await vi.advanceTimersByTimeAsync(1500);
-    await waitFor(() => expect(screen.getByTestId("editor-gone")).toBeInTheDocument());
-    expect(screen.getByText("Not saved: note deleted")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId(notice)).toBeInTheDocument());
+    if (says) expect(screen.getByTestId(notice)).toHaveTextContent(says);
+    expect(screen.getByText(status)).toBeInTheDocument();
     expect(screen.queryByText("Save failed")).toBeNull();
   });
 
@@ -188,7 +201,7 @@ describe("NoteEditor", () => {
       new ApiErrorResponse(400, { code: "invalid_input", message: why }, true),
     );
 
-    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />);
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
 
     typeInEditor(" world");
     await vi.advanceTimersByTimeAsync(1500);
@@ -205,7 +218,7 @@ describe("NoteEditor", () => {
       }),
     );
 
-    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />);
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
 
     typeInEditor(" world");
     await vi.advanceTimersByTimeAsync(1500);
@@ -219,7 +232,7 @@ describe("NoteEditor", () => {
       new ApiErrorResponse(500, { code: "server_error", message: "boom" }),
     );
 
-    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />);
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
 
     typeInEditor(" world");
     await vi.advanceTimersByTimeAsync(1500);
@@ -233,11 +246,7 @@ describe("NoteEditor", () => {
     const onEncryptError = vi.fn();
 
     render(() => (
-      <NoteEditor
-        initialSnapshot={makeSnapshot("Hello")}
-        structure={null}
-        onEncryptError={onEncryptError}
-      />
+      <NoteEditor initialSnapshot={makeSnapshot("Hello")} onEncryptError={onEncryptError} />
     ));
 
     typeInEditor(" world");
@@ -255,11 +264,7 @@ describe("NoteEditor", () => {
     const onConflictReload = vi.fn();
 
     render(() => (
-      <NoteEditor
-        initialSnapshot={makeSnapshot("Hello")}
-        structure={null}
-        onConflictReload={onConflictReload}
-      />
+      <NoteEditor initialSnapshot={makeSnapshot("Hello")} onConflictReload={onConflictReload} />
     ));
 
     typeInEditor(" world");
@@ -279,14 +284,7 @@ describe("NoteEditor", () => {
   it("says the user's version is not lost, and offers to keep it", async () => {
     patchSpy.mockRejectedValue(new ApiErrorResponse(409, { code: "conflict", message: "stale" }));
 
-    render(() => (
-      <NoteEditor
-        initialSnapshot={makeSnapshot("Hello")}
-        structure={null}
-        onConflictReload={vi.fn()}
-        onConflictKeepMine
-      />
-    ));
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} onConflictReload={vi.fn()} />);
 
     typeInEditor(" world");
     await vi.advanceTimersByTimeAsync(1500);
@@ -307,14 +305,7 @@ describe("NoteEditor", () => {
       body: "Theirs",
     });
 
-    render(() => (
-      <NoteEditor
-        initialSnapshot={makeSnapshot("Hello")}
-        structure={null}
-        onConflictReload={vi.fn()}
-        onConflictKeepMine
-      />
-    ));
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} onConflictReload={vi.fn()} />);
 
     typeInEditor(" world");
     await vi.advanceTimersByTimeAsync(1500);
@@ -346,14 +337,7 @@ describe("NoteEditor", () => {
       }),
     );
     const [snapshot, setSnapshot] = createSignal(makeSnapshot("Hello"));
-    render(() => (
-      <NoteEditor
-        initialSnapshot={snapshot()}
-        structure={null}
-        onConflictReload={vi.fn()}
-        onConflictKeepMine
-      />
-    ));
+    render(() => <NoteEditor initialSnapshot={snapshot()} onConflictReload={vi.fn()} />);
     typeInEditor(" mine");
     await vi.advanceTimersByTimeAsync(100);
     setSnapshot({ noteId: NOTE_ID, snapshotId: "snap-theirs", opCount: 1, body: "Theirs" });
@@ -386,14 +370,7 @@ describe("NoteEditor", () => {
         answer = r;
       }),
     );
-    render(() => (
-      <NoteEditor
-        initialSnapshot={makeSnapshot("Hello")}
-        structure={null}
-        onConflictReload={vi.fn()}
-        onConflictKeepMine
-      />
-    ));
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} onConflictReload={vi.fn()} />);
     typeInEditor(" mine");
     await vi.advanceTimersByTimeAsync(1500);
     await screen.findByText(/still here, unsaved/i);
@@ -423,14 +400,7 @@ describe("NoteEditor", () => {
     } satisfies DecryptedSnapshot);
     const readSpy = vi.spyOn(transport.notes, "readBody").mockRejectedValue(new Error("offline"));
 
-    render(() => (
-      <NoteEditor
-        initialSnapshot={makeSnapshot("Hello")}
-        structure={null}
-        onConflictReload={vi.fn()}
-        onConflictKeepMine
-      />
-    ));
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} onConflictReload={vi.fn()} />);
 
     typeInEditor(" world");
     await vi.advanceTimersByTimeAsync(1500);
@@ -472,12 +442,7 @@ describe("NoteEditor", () => {
     patchSpy.mockRejectedValue(new ApiErrorResponse(409, { code: "conflict", message: "stale" }));
     vi.spyOn(transport.notes, "readBody").mockRejectedValue(new Error("offline"));
     const { unmount } = render(() => (
-      <NoteEditor
-        initialSnapshot={makeSnapshot("Hello")}
-        structure={null}
-        onConflictReload={vi.fn()}
-        onConflictKeepMine
-      />
+      <NoteEditor initialSnapshot={makeSnapshot("Hello")} onConflictReload={vi.fn()} />
     ));
     typeInEditor(" world");
     await vi.advanceTimersByTimeAsync(1500);
@@ -499,14 +464,7 @@ describe("NoteEditor", () => {
       }),
     );
     const readSpy = vi.spyOn(transport.notes, "readBody");
-    render(() => (
-      <NoteEditor
-        initialSnapshot={makeSnapshot("Hello")}
-        structure={null}
-        onConflictReload={vi.fn()}
-        onConflictKeepMine
-      />
-    ));
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} onConflictReload={vi.fn()} />);
     typeInEditor(" world");
     await vi.advanceTimersByTimeAsync(1500);
     await screen.findByText(/still here, unsaved/i);
@@ -526,14 +484,7 @@ describe("NoteEditor", () => {
       }),
     );
     const [snapshot, setSnapshot] = createSignal(makeSnapshot("Hello"));
-    render(() => (
-      <NoteEditor
-        initialSnapshot={snapshot()}
-        structure={null}
-        onConflictReload={vi.fn()}
-        onConflictKeepMine
-      />
-    ));
+    render(() => <NoteEditor initialSnapshot={snapshot()} onConflictReload={vi.fn()} />);
     typeInEditor(" world");
     await vi.advanceTimersByTimeAsync(1500);
     await screen.findByText(/sharing changed somewhere else/i);
@@ -553,9 +504,7 @@ describe("NoteEditor", () => {
       body: "Hello world",
     } satisfies DecryptedSnapshot);
 
-    const { unmount } = render(() => (
-      <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />
-    ));
+    const { unmount } = render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
     typeInEditor(" world");
     // ProseMirror reads typed DOM a moment later; stay inside the debounce.
     await vi.advanceTimersByTimeAsync(100);
@@ -594,11 +543,7 @@ describe("NoteEditor", () => {
 
     const allSaved = vi.fn();
     render(() => (
-      <NoteEditor
-        initialSnapshot={makeSnapshot("Hello")}
-        structure={null}
-        onSavedStateChange={allSaved}
-      />
+      <NoteEditor initialSnapshot={makeSnapshot("Hello")} onSavedStateChange={allSaved} />
     ));
 
     typeInEditor(" FIRST");
@@ -629,16 +574,14 @@ describe("NoteEditor", () => {
   it("keeps an edit whose save failed after leaving, and offers it back on return", async () => {
     patchSpy.mockRejectedValue(new ApiErrorResponse(409, { code: "conflict", message: "moved" }));
 
-    const first = render(() => (
-      <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />
-    ));
+    const first = render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
     typeInEditor(" lost words");
     await vi.advanceTimersByTimeAsync(200);
     first.unmount();
     await vi.advanceTimersByTimeAsync(0);
     expect(patchSpy).toHaveBeenCalledTimes(1);
 
-    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />);
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
     expect(screen.getByTestId("editor-unsaved-on-leave")).toHaveTextContent(/not saved/i);
     const surface = screen.getByTestId("note-editor-surface");
     expect(surface.textContent).not.toContain("lost words");
@@ -652,9 +595,7 @@ describe("NoteEditor", () => {
   /// every save of it names the head, and so does the edit kept if it fails again.
   it("an edit put back names the head it was typed on", async () => {
     patchSpy.mockRejectedValue(new ApiErrorResponse(409, { code: "conflict", message: "moved" }));
-    const first = render(() => (
-      <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />
-    ));
+    const first = render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
     typeInEditor(" lost words");
     await vi.advanceTimersByTimeAsync(200);
     first.unmount();
@@ -667,7 +608,7 @@ describe("NoteEditor", () => {
     );
 
     const newer = { ...makeSnapshot("Hello"), snapshotId: "snap-newer" };
-    const second = render(() => <NoteEditor initialSnapshot={newer} structure={null} />);
+    const second = render(() => <NoteEditor initialSnapshot={newer} />);
     fireEvent.click(screen.getByRole("button", { name: /put it back/i }));
     await vi.advanceTimersByTimeAsync(1500);
 
@@ -690,20 +631,7 @@ describe("NoteEditor", () => {
       }),
     );
     const lockSpy = vi.spyOn(transport, "lock");
-    const history = createMemoryHistory();
-    history.set({ value: "/notes/note-test" });
-    let nav!: ReturnType<typeof useSessionNav>;
-    render(() => (
-      <MemoryRouter history={history}>
-        <Route
-          path="*"
-          component={() => {
-            nav = useSessionNav();
-            return <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />;
-          }}
-        />
-      </MemoryRouter>
-    ));
+    const nav = renderWithNav(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
 
     typeInEditor(" before lock");
     await vi.advanceTimersByTimeAsync(200);
@@ -723,9 +651,7 @@ describe("NoteEditor", () => {
   it("holds Lock vault until the save in flight returns", async () => {
     const held = holdSaves(patchSpy);
     const lockSpy = vi.spyOn(transport, "lock");
-    const nav = renderWithNav(() => (
-      <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />
-    ));
+    const nav = renderWithNav(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
 
     typeInEditor(" held");
     await vi.advanceTimersByTimeAsync(200);
@@ -742,9 +668,7 @@ describe("NoteEditor", () => {
   it("locks anyway once a save has gone 5 seconds unanswered", async () => {
     patchSpy.mockImplementation(() => new Promise<DecryptedSnapshot>(() => {}));
     const lockSpy = vi.spyOn(transport, "lock");
-    const nav = renderWithNav(() => (
-      <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />
-    ));
+    const nav = renderWithNav(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
 
     typeInEditor(" stuck");
     await vi.advanceTimersByTimeAsync(200);
@@ -763,7 +687,7 @@ describe("NoteEditor", () => {
     const [open, setOpen] = createSignal(true);
     const nav = renderWithNav(() => (
       <Show when={open()}>
-        <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />
+        <NoteEditor initialSnapshot={makeSnapshot("Hello")} />
       </Show>
     ));
 
@@ -793,9 +717,7 @@ describe("NoteEditor", () => {
   /// given up on, the closed editor keeps the text like any other failure.
   it("keeps the text when the save sent on leaving never answers", async () => {
     patchSpy.mockImplementation(() => new Promise<DecryptedSnapshot>(() => {}));
-    const first = render(() => (
-      <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />
-    ));
+    const first = render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
     typeInEditor(" on a dead link");
     await vi.advanceTimersByTimeAsync(200);
     first.unmount();
@@ -809,7 +731,7 @@ describe("NoteEditor", () => {
   /// beside it would carry the same base and conflict with its own save.
   it("keeps waiting on a slow save while open, then builds on it", async () => {
     const held = holdSaves(patchSpy);
-    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />);
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
 
     typeInEditor(" slow");
     await vi.advanceTimersByTimeAsync(1500);
@@ -827,7 +749,7 @@ describe("NoteEditor", () => {
 
   it("says a save is taking a long time, without sending a second one beside it", async () => {
     const held = holdSaves(patchSpy);
-    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />);
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
 
     typeInEditor(" slow");
     await vi.advanceTimersByTimeAsync(1500);
@@ -850,7 +772,7 @@ describe("NoteEditor", () => {
 
   it("sends the text again when the person retries a stalled save", async () => {
     const held = holdSaves(patchSpy);
-    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />);
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
     typeInEditor(" slow");
     await vi.advanceTimersByTimeAsync(1500);
     await vi.advanceTimersByTimeAsync(SAVE_STALL_MS);
@@ -874,9 +796,7 @@ describe("NoteEditor", () => {
   /// Closing the editor on a save already stalled keeps the text at once.
   it("keeps the text at once when closed on a save already stalled", async () => {
     patchSpy.mockImplementation(() => new Promise<DecryptedSnapshot>(() => {}));
-    const first = render(() => (
-      <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />
-    ));
+    const first = render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
     typeInEditor(" stalled");
     await vi.advanceTimersByTimeAsync(1500);
     await vi.advanceTimersByTimeAsync(SAVE_STALL_MS);
@@ -894,7 +814,7 @@ describe("NoteEditor", () => {
     const [open, setOpen] = createSignal(true);
     const nav = renderWithNav(() => (
       <Show when={open()}>
-        <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />
+        <NoteEditor initialSnapshot={makeSnapshot("Hello")} />
       </Show>
     ));
     typeInEditor(" kept words");
@@ -930,7 +850,6 @@ describe("NoteEditor", () => {
       <Show when={open()}>
         <NoteEditor
           initialSnapshot={makeSnapshot("Hello")}
-          structure={null}
           onConflictReload={() => setOpen(false)}
         />
       </Show>
@@ -953,26 +872,19 @@ describe("NoteEditor", () => {
   /// saved since, the card says that is what it will do.
   it("warns that putting kept text back replaces a newer version", async () => {
     patchSpy.mockRejectedValue(new ApiErrorResponse(409, { code: "conflict", message: "moved" }));
-    const first = render(() => (
-      <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />
-    ));
+    const first = render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
     typeInEditor(" lost words");
     await vi.advanceTimersByTimeAsync(200);
     first.unmount();
     await vi.advanceTimersByTimeAsync(0);
     expect(unsavedEdit(NOTE_ID)?.baseSnapshotId).toBe(INITIAL_SNAPSHOT_ID);
 
-    const same = render(() => (
-      <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />
-    ));
+    const same = render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
     expect(screen.getByTestId("editor-unsaved-on-leave")).not.toHaveTextContent(/saved since/i);
     same.unmount();
 
     render(() => (
-      <NoteEditor
-        initialSnapshot={{ ...makeSnapshot("Theirs"), snapshotId: "snap-theirs" }}
-        structure={null}
-      />
+      <NoteEditor initialSnapshot={{ ...makeSnapshot("Theirs"), snapshotId: "snap-theirs" }} />
     ));
     expect(screen.getByTestId("editor-unsaved-on-leave")).toHaveTextContent(
       /saved since, so putting yours back replaces the newer version/i,
@@ -981,7 +893,7 @@ describe("NoteEditor", () => {
 
   it("does not replace unsaved typing with a version from elsewhere", async () => {
     const [snapshot, setSnapshot] = createSignal(makeSnapshot("Hello"));
-    render(() => <NoteEditor initialSnapshot={snapshot()} structure={null} />);
+    render(() => <NoteEditor initialSnapshot={snapshot()} />);
 
     typeInEditor(" mine");
     await vi.advanceTimersByTimeAsync(100);
@@ -1000,11 +912,7 @@ describe("NoteEditor", () => {
     const onSavedStateChange = vi.fn();
     const [snapshot, setSnapshot] = createSignal(makeSnapshot("Hello"));
     render(() => (
-      <NoteEditor
-        initialSnapshot={snapshot()}
-        structure={null}
-        onSavedStateChange={onSavedStateChange}
-      />
+      <NoteEditor initialSnapshot={snapshot()} onSavedStateChange={onSavedStateChange} />
     ));
 
     setSnapshot({ noteId: NOTE_ID, snapshotId: "snap-theirs", opCount: 1, body: "Theirs" });
@@ -1026,14 +934,7 @@ describe("NoteEditor", () => {
   ])("keeps the typing when a new head follows a save that failed with %s", async (_, err) => {
     patchSpy.mockRejectedValue(err);
     const [snapshot, setSnapshot] = createSignal(makeSnapshot("Hello"));
-    render(() => (
-      <NoteEditor
-        initialSnapshot={snapshot()}
-        structure={null}
-        onConflictReload={vi.fn()}
-        onConflictKeepMine
-      />
-    ));
+    render(() => <NoteEditor initialSnapshot={snapshot()} onConflictReload={vi.fn()} />);
     typeInEditor(" mine");
     await vi.advanceTimersByTimeAsync(1500);
     await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
@@ -1088,9 +989,7 @@ describe("NoteEditor", () => {
     render(() => (
       <NoteEditor
         initialSnapshot={snapshot()}
-        structure={null}
         onConflictReload={vi.fn()}
-        onConflictKeepMine
         onSaved={(s) => setSnapshot(s)}
       />
     ));
@@ -1151,7 +1050,7 @@ describe("NoteEditor", () => {
       opCount: 1,
       body: landed,
     }));
-    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />);
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
     typeInEditor(" slow");
     await vi.advanceTimersByTimeAsync(1500);
     landed = (patchSpy.mock.calls[0]?.[1] as PatchBodyInput).body;
@@ -1196,7 +1095,7 @@ describe("NoteEditor", () => {
       opCount: 1,
       body: landed,
     }));
-    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />);
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
     typeInEditor(" slow");
     await vi.advanceTimersByTimeAsync(1500);
     landed = (patchSpy.mock.calls[0]?.[1] as PatchBodyInput).body;
@@ -1229,7 +1128,7 @@ describe("NoteEditor", () => {
       opCount: 1,
       body: "Theirs",
     });
-    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />);
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
     typeInEditor(" slow");
     await vi.advanceTimersByTimeAsync(1500);
     await vi.advanceTimersByTimeAsync(SAVE_STALL_MS);

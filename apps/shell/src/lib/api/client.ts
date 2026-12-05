@@ -3,13 +3,10 @@
  *
  * Only the web transport uses it: components go through `lib/transport` and
  * never construct URLs or hand-roll request shapes.
- *
- * The client now receives session and client-id stores via dependency injection
- * for better testability.
  */
 
-import { type ClientIdStore, clientIdStore } from "@/lib/client-id/store";
-import { type SessionStore, sessionStore } from "@/lib/session/store";
+import { clientIdStore } from "@/lib/client-id";
+import { getBearer } from "@/lib/session/store";
 import { type ApiError, ApiErrorResponse } from "./errors";
 import type {
   Account,
@@ -31,11 +28,13 @@ import type {
   NotePatchRequest,
   NoteRecord,
   NoteSnapshot,
-  Op,
+  NoteVersionsPage,
   Proposal,
   ProposalAcceptRequest,
   ProposalRejectRequest,
   ProposalUndoRequest,
+  PushStatus,
+  PushSubscriptionRequest,
   Session,
   VaultDoc,
 } from "./types";
@@ -57,8 +56,9 @@ export const READ_TIMEOUT_MS = 30_000;
  * fail and let go. Abandoned, it may still land, so what follows must allow for
  * that: a batch's versions refuse the next write and it re-plans, a late rotation
  * is read like another device's, a revoke with no answer owes a rotation, and a
- * new note's accept with no answer keeps its note (`http.ts`). The bound is per
- * request. Long, since a rotation carries every shared note's head in one request.
+ * new note's accept with no answer keeps its note (`transport/proposals.ts`). The
+ * bound is per request. Long, since a rotation carries every shared note's head in
+ * one request.
  */
 export const LOCKED_WRITE_TIMEOUT_MS = 120_000;
 
@@ -120,19 +120,8 @@ async function readText(body: ReadableStream<Uint8Array>, onChunk: () => void): 
   }
 }
 
-/**
- * Configuration for creating an API client with dependency injection.
- */
-export interface ApiClientConfig {
-  sessionStore: SessionStore;
-  clientIdStore: ClientIdStore;
-}
-
-/**
- * Create an API client with injected dependencies.
- * This enables proper testing with isolated session and client-id stores.
- */
-export function createApiClient(config: ApiClientConfig) {
+/** An API client that signs each request with the tab's session and client id. */
+export function createApiClient() {
   async function request<T>(
     method: string,
     path: string,
@@ -145,10 +134,10 @@ export function createApiClient(config: ApiClientConfig) {
   ): Promise<T> {
     // Stamps the originating tab so the server can skip echoing this client
     // its own `note.updated` events (see lib/client-id.ts).
-    const headers: Record<string, string> = { "x-client-id": config.clientIdStore.get() };
+    const headers: Record<string, string> = { "x-client-id": clientIdStore.get() };
     if (body !== undefined) headers["content-type"] = "application/json";
 
-    const bearer = config.sessionStore.getBearer();
+    const bearer = getBearer();
     if (bearer) headers.authorization = `Bearer ${bearer}`;
 
     // Outside the try below: a body or URL that will not build is a bug, and
@@ -191,9 +180,11 @@ export function createApiClient(config: ApiClientConfig) {
         throw new ApiErrorResponse(res.status, payload);
       }
 
+      // A success with no body (204, or a 202 that only says it was taken)
+      // resolves with nothing rather than failing to parse.
       if (res.status === 204) return undefined as T;
-      if (whileArriving && res.body) return JSON.parse(await readText(res.body, arm)) as T;
-      return (await res.json()) as T;
+      const text = whileArriving && res.body ? await readText(res.body, arm) : await res.text();
+      return (text.trim() === "" ? undefined : JSON.parse(text)) as T;
     } catch (err) {
       // The caller's own abort is not a timeout: it says so as itself.
       if (signal?.aborted && !(err instanceof ApiErrorResponse)) throw abortError(signal);
@@ -261,6 +252,15 @@ export function createApiClient(config: ApiClientConfig) {
           READ_TIMEOUT_MS,
           true,
         ),
+      /** One page of a note's earlier versions, newest first: ids and times. */
+      versions: (noteId: string, before?: string) =>
+        request<NoteVersionsPage>(
+          "GET",
+          `/notes/${noteId}/versions${before ? `?before=${encodeURIComponent(before)}` : ""}`,
+        ),
+      /** One earlier version, sealed, as `get` returns a head. */
+      version: (noteId: string, snapshotId: string) =>
+        request<NoteSnapshot>("GET", `/notes/${noteId}/versions/${snapshotId}`),
       /** `signal` aborts it; abandoned, it may still land (see `LOCKED_WRITE_TIMEOUT_MS`). */
       create: (body: NoteCreateRequest, signal?: AbortSignal) =>
         request<NoteRecord>("POST", "/notes", body, LOCKED_WRITE_TIMEOUT_MS, false, signal),
@@ -270,14 +270,17 @@ export function createApiClient(config: ApiClientConfig) {
       /** The same request made while holding the sharing lock, so it has to let go. */
       patchLocked: (noteId: string, body: NotePatchRequest) =>
         request<NoteSnapshot>("PATCH", `/notes/${noteId}`, body, LOCKED_WRITE_TIMEOUT_MS),
-      opsSince: (noteId: string, since: string) =>
-        request<ReadonlyArray<Op>>(
-          "GET",
-          `/notes/${noteId}/ops?since=${encodeURIComponent(since)}`,
-        ),
       /** Note changes and document writes, all or nothing (409 if any is stale). */
       batch: (body: BatchRequest) =>
         request<BatchResponse>("POST", "/notes/batch", body, LOCKED_WRITE_TIMEOUT_MS),
+    },
+
+    push: {
+      status: () => request<PushStatus>("GET", "/push"),
+      save: (body: PushSubscriptionRequest) =>
+        request<PushStatus>("PUT", "/push/subscription", body),
+      remove: () => request<void>("DELETE", "/push/subscription"),
+      test: () => request<void>("POST", "/push/test"),
     },
 
     billing: {
@@ -341,5 +344,5 @@ export function createApiClient(config: ApiClientConfig) {
   } as const;
 }
 
-// Production singleton, wired to the production session and client-id stores.
-export const api = createApiClient({ sessionStore, clientIdStore });
+// Production singleton.
+export const api = createApiClient();

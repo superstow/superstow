@@ -8,42 +8,18 @@ import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoteEditor } from "@/components/notes/NoteEditor";
-import { createApiClient } from "@/lib/api/client";
-import type { KdfParams } from "@/lib/api/types";
-import { clientIdStore } from "@/lib/client-id";
-import {
-  adForNoteMeta,
-  adForSnapshot,
-  deriveKek,
-  encryptEnvelope,
-  sharedKeyFor,
-  unwrapContentKey,
-} from "@/lib/crypto";
+import { adForNoteMeta, adForSnapshot, encryptEnvelope, sharedKeyFor } from "@/lib/crypto";
 import { encodeMeta } from "@/lib/notes/sealed-meta";
 import { forgetUnsavedEdits } from "@/lib/notes/unsaved-edits";
-import { createTestSessionStore } from "@/lib/session/store";
 import { transport } from "@/lib/transport";
-import { createHttpTransport } from "@/lib/transport/http";
+import { createMemoryKv } from "@/lib/transport/idb-kv";
 import type { DecryptedSnapshot, Transport } from "@/lib/transport/types";
 import { type FakeServer, installFakeServer } from "../../lib/transport/fake-server";
-
-const KDF: KdfParams = {
-  algorithm: "argon2id",
-  v: 19,
-  t: 2,
-  m: 19456,
-  p: 1,
-  salt: "AAECAwQFBgcICQoLDA0ODw==",
-};
-const PASSPHRASE = "correct horse battery staple";
-const ACCOUNT = "ACRN-TEST-0001";
-
-async function webTab(): Promise<Transport> {
-  const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
-  const tab = createHttpTransport({ api, draftBackend: {} as never });
-  await tab.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
-  return tab;
-}
+import {
+  contentKey,
+  TEST_KDF as KDF,
+  unlockedHttpTransport as webTab,
+} from "../../lib/transport/harness";
 
 function typeInEditor(text: string) {
   const editable = screen
@@ -103,14 +79,7 @@ describe("Keep mine on the web", () => {
 
   async function openAndConflict() {
     const opened = await mine.notes.readBody(noteId, { opened: true });
-    render(() => (
-      <NoteEditor
-        initialSnapshot={opened}
-        structure={null}
-        onConflictReload={vi.fn()}
-        onConflictKeepMine
-      />
-    ));
+    render(() => <NoteEditor initialSnapshot={opened} onConflictReload={vi.fn()} />);
     await theyWrite(theirs, noteId, "Their version");
     typeInEditor(" mine");
     await screen.findByText(/still here, unsaved/i, undefined, SAVE_WAIT);
@@ -137,14 +106,7 @@ describe("Keep mine on the web", () => {
       if (opts?.overwriting) await slow;
       return mine.notes.readBody(id, opts);
     });
-    render(() => (
-      <NoteEditor
-        initialSnapshot={snap()}
-        structure={null}
-        onConflictReload={vi.fn()}
-        onConflictKeepMine
-      />
-    ));
+    render(() => <NoteEditor initialSnapshot={snap()} onConflictReload={vi.fn()} />);
     await theyWrite(theirs, noteId, "Their version");
     typeInEditor(" mine");
     await screen.findByText(/still here, unsaved/i, undefined, SAVE_WAIT);
@@ -166,14 +128,7 @@ describe("Keep mine on the web", () => {
   it("209: a newer version reaching the page while the card is up keeps my typing", async () => {
     const opened = await mine.notes.readBody(noteId, { opened: true });
     const [snap, setSnap] = createSignal<DecryptedSnapshot>(opened);
-    render(() => (
-      <NoteEditor
-        initialSnapshot={snap()}
-        structure={null}
-        onConflictReload={vi.fn()}
-        onConflictKeepMine
-      />
-    ));
+    render(() => <NoteEditor initialSnapshot={snap()} onConflictReload={vi.fn()} />);
     await theyWrite(theirs, noteId, "Their version");
     typeInEditor(" mine");
     await screen.findByText(/still here, unsaved/i, undefined, SAVE_WAIT);
@@ -239,24 +194,7 @@ describe("Keep mine on a note the server says was shared behind its back", () =>
 
   beforeEach(async () => {
     server = installFakeServer(KDF);
-    const data = new Map<string, string>();
-    const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
-    tab = createHttpTransport({
-      api,
-      draftBackend: {} as never,
-      deviceBackend: {
-        get: (k: string) => Promise.resolve(data.get(k)),
-        set: (k: string, v: string) => {
-          data.set(k, v);
-          return Promise.resolve();
-        },
-        delete: (k: string) => {
-          data.delete(k);
-          return Promise.resolve();
-        },
-      },
-    } as Parameters<typeof createHttpTransport>[0]);
-    await tab.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
+    tab = await webTab({ deviceBackend: createMemoryKv(new Map()) });
     vi.spyOn(transport.notes, "patchBody").mockImplementation((id, input) =>
       tab.notes.patchBody(id, input),
     );
@@ -276,21 +214,8 @@ describe("Keep mine on a note the server says was shared behind its back", () =>
     const note = await tab.notes.createNote({ body: "secret", path: "own/a" });
     await tab.notes.list();
     const opened = await tab.notes.readBody(note.note_id, { fresh: true, opened: true });
-    render(() => (
-      <NoteEditor
-        initialSnapshot={opened}
-        structure={null}
-        onConflictReload={vi.fn()}
-        onConflictKeepMine
-      />
-    ));
-    const door = server.wraps[0];
-    if (!door) throw new Error("no door");
-    const content = unwrapContentKey(
-      door.wrapped_key,
-      await deriveKek(PASSPHRASE, door.kdf_params),
-      ACCOUNT,
-    );
+    render(() => <NoteEditor initialSnapshot={opened} onConflictReload={vi.fn()} />);
+    const content = await contentKey(server);
     const key = sharedKeyFor(content, 1);
     const row = server.notes.get(note.note_id);
     if (!row) throw new Error("no row");
@@ -339,26 +264,9 @@ describe("Keep mine on a note re-sealed under the shared key since it was opened
   let mine: Transport;
   let other: Transport | undefined;
 
-  async function device(index: number): Promise<Transport> {
+  function device(index: number): Promise<Transport> {
     const data = records[index] as Map<string, string>;
-    const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
-    const tab = createHttpTransport({
-      api,
-      draftBackend: {} as never,
-      deviceBackend: {
-        get: (k: string) => Promise.resolve(data.get(k)),
-        set: (k: string, v: string) => {
-          data.set(k, v);
-          return Promise.resolve();
-        },
-        delete: (k: string) => {
-          data.delete(k);
-          return Promise.resolve();
-        },
-      },
-    } as Parameters<typeof createHttpTransport>[0]);
-    await tab.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
-    return tab;
+    return webTab({ deviceBackend: createMemoryKv(data) });
   }
 
   beforeEach(async () => {
@@ -382,14 +290,7 @@ describe("Keep mine on a note re-sealed under the shared key since it was opened
   });
 
   function edit(opened: Awaited<ReturnType<Transport["notes"]["readBody"]>>) {
-    render(() => (
-      <NoteEditor
-        initialSnapshot={opened}
-        structure={null}
-        onConflictReload={vi.fn()}
-        onConflictKeepMine
-      />
-    ));
+    render(() => <NoteEditor initialSnapshot={opened} onConflictReload={vi.fn()} />);
   }
 
   const sharedSeals = () =>

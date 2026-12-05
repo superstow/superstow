@@ -1,4 +1,4 @@
-import { defaultMarkdownParser, MarkdownParser } from "prosemirror-markdown";
+import { MarkdownParser } from "prosemirror-markdown";
 import { Fragment, type Mark, type Node, type NodeType, Slice } from "prosemirror-model";
 // Importing markdown-extensions extends the shared markdown-it instance in place
 // (strikethrough/highlight rules) and gives us the matching token map + serializer.
@@ -9,12 +9,13 @@ import {
   writeMarkdown,
 } from "./markdown-extensions";
 import { schema } from "./schema";
+import { tokenizer } from "./tokenizer";
 
 // The parser must target our (href-sanitizing, strikethrough/highlight-bearing)
 // schema rather than prosemirror-markdown's default — otherwise parsed docs carry
 // the default schema and mismatch the editor view. Reuse the (now extended)
 // tokenizer; use our extended token map so `~~`/`==` map to their marks.
-const parser = new MarkdownParser(schema, defaultMarkdownParser.tokenizer, markdownTokens);
+const parser = new MarkdownParser(schema, tokenizer, markdownTokens);
 
 // A soft line break stays a "\n" in the text, so a note written one sentence
 // per line keeps its lines on save (the default handler makes it a space). The
@@ -283,8 +284,4 @@ export function markdownToDoc(markdown: string, env?: object): Node {
   const parsed = parser.parse(markdown, env);
   if (!parsed) return schema.topNodeType.createAndFill()!;
   return stampTableSources(parsed);
-}
-
-export function emptyDoc(): Node {
-  return schema.topNodeType.createAndFill()!;
 }

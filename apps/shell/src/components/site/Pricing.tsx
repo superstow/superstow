@@ -57,6 +57,13 @@ const LEVEL_ROWS: ReadonlyArray<{
   },
 ];
 
+/** A plan's bridges, as the table puts them: one bridge serves every app on
+ *  its computer, and `null` is no limit. */
+export function computersCell(bridges: number | null): string {
+  if (bridges === null) return "No limit";
+  return bridges === 1 ? "1 computer, all its apps" : `${bridges} computers, all their apps`;
+}
+
 const ROWS: ReadonlyArray<Row> = [
   {
     label: "Notes, folders, editor, search",
@@ -73,14 +80,14 @@ const ROWS: ReadonlyArray<Row> = [
   },
   {
     label: "Connected agents (bridges)",
-    free: String(PLANS.free.bridges),
-    paid: "No limit",
+    free: computersCell(PLANS.free.bridges),
+    paid: computersCell(PLANS.paid.bridges),
     self: "No limit",
   },
   {
     label: "Earlier versions of a note",
-    free: "30 days",
-    paid: "All of them",
+    free: "7 days",
+    paid: "90 days",
     self: "All of them",
   },
   { label: "Import and export", free: "Yes", paid: "Yes", self: "Yes" },
@@ -92,7 +99,7 @@ const FAQ: ReadonlyArray<{ readonly q: string; readonly a: () => JSX.Element }> 
   {
     q: "What happens when my time runs out?",
     a: () =>
-      "Your account goes back to the free limits. Your notes stay, but as on the free plan, earlier versions of a note older than 30 days are removed; each note's latest version is always kept. Agents' writes to folders you trusted wait for your review until you add time. If you store more than the free plan holds, you can still read, move, share, shorten, export and delete; anything that adds text waits until there is room or you add time.",
+      "Your account goes back to the free limits. Your notes stay. For 30 days after your time runs out, the paid plan's rule for earlier versions still applies (up to 90 days back). After that the free plan's applies: earlier versions of a note older than 7 days are removed, and each note's latest version is always kept. Every version from the last 24 hours is kept; older ones are kept one per editing session, and with paid time, after 30 days, one per day. Agents' writes to folders you trusted wait for your review until you add time. If you store more than the free plan holds, you can still read, move, share, shorten, export and delete; anything that adds text waits until there is room or you add time.",
   },
   {
     q: "Is it a subscription?",
@@ -119,7 +126,7 @@ const FAQ: ReadonlyArray<{ readonly q: string; readonly a: () => JSX.Element }> 
   {
     q: "Do I need to pay to use agents?",
     a: () =>
-      `No. On the free plan an agent reads what you share and proposes changes for you to review, through one connected bridge. Paid time lets you mark folders trusted, so an agent's writes land straight away, and connects every agent you use.${SELF ? " A self-hosted copy does both, free." : ""}`,
+      `No. On the free plan an agent reads what you share and proposes changes for you to review, through one connected bridge, which every app on one computer can use. Paid time lets you mark folders trusted, so an agent's writes land straight away, and connects agents on every computer you use.${SELF ? " A self-hosted copy does both, free." : ""}`,
   },
 ];
 
@@ -146,7 +153,7 @@ export function Pricing() {
       <Section
         eyebrow="Pricing"
         title="Free to use. Pay for room and for trusted agents, never for privacy."
-        lead={`${SELF ? "Self-hosting is free and has every feature, with no limits. On the hosted service, both" : "Both"} plans are the same app with the same encryption; paid time buys more room, every agent you use, and trusted folders.`}
+        lead={`${SELF ? "Self-hosting is free and has every feature, with no limits. On the hosted service, both" : "Both"} plans are the same app with the same encryption; paid time buys more room, agents on every computer you use, and trusted folders.`}
       >
         <div class="overflow-x-auto">
           <table class="w-full border-collapse font-sans text-ui">
@@ -254,7 +261,9 @@ export function Pricing() {
         </div>
         <p class="font-sans text-caption text-fg-tertiary mt-4 mb-0">
           If your paid time runs out, folders you trusted stay marked. Agents' writes to them wait
-          for your review until you add time.
+          for your review until you add time. For 30 days after your time runs out, the paid plan's
+          rule for earlier versions still applies (up to 90 days back); then the free plan's 7 days
+          apply.
         </p>
       </Section>
 

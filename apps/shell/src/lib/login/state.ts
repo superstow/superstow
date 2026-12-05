@@ -64,10 +64,6 @@ export function createLoginState() {
     });
   }
 
-  function reset() {
-    setState({ ...initial });
-  }
-
   function canSubmit(): boolean {
     return (
       state.status !== "submitting" &&
@@ -82,7 +78,6 @@ export function createLoginState() {
     setPassphrase,
     beginSubmit,
     failWith,
-    reset,
     canSubmit,
   };
 }

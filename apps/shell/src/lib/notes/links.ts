@@ -1,4 +1,6 @@
 import type { Frontmatter, FrontmatterValue, NoteMetadata } from "@/lib/api/types";
+import { pushInto } from "@/lib/collections";
+import { LINK_BRACKETS } from "@/lib/editor/link-syntax";
 import { type AccessRule, mayRead, resolveAccess } from "@/lib/folders/sharing";
 import { displayNameFromPath } from "@/lib/notes/display-name";
 import { IMPORT_RAW_KEY } from "@/lib/notes/frontmatter-yaml";
@@ -45,7 +47,7 @@ export type LinkNote = Pick<NoteMetadata, "note_id" | "path" | "deleted_at"> & {
 export type LinkSource = LinkNote & { readonly frontmatter: Frontmatter };
 
 /** The whole value is one link, nothing around it. */
-const LINK = /^\[\[([^[\]]*)\]\]$/;
+const LINK = new RegExp(String.raw`^\[\[([^${LINK_BRACKETS}]*)\]\]$`);
 
 /** `value` as a link, or null when it is not exactly one. */
 export function parseLink(value: unknown): Link | null {
@@ -67,6 +69,14 @@ export function parseLink(value: unknown): Link | null {
   }
   const target = cleanTarget(inner);
   return target ? { target, heading, shown } : null;
+}
+
+/** `value` as an embed, a link with `!` in front, or null when it is not
+ *  exactly one. Only a rewrite reads these: an embed is not a link. */
+function parseEmbed(value: unknown): Link | null {
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  return text.startsWith("![[") ? parseLink(text.slice(1)) : null;
 }
 
 /** A target as it is matched: no surrounding space, trailing slash or `.md`,
@@ -183,19 +193,14 @@ export function linkIndex(notes: ReadonlyArray<LinkNote>): LinkIndex {
   const byName = new Map<string, LinkNote[]>();
   const byRootName = new Map<string, LinkNote[]>();
   const byId = new Map<string, LinkNote>();
-  const add = (map: Map<string, LinkNote[]>, key: string, note: LinkNote) => {
-    const list = map.get(key);
-    if (list) list.push(note);
-    else map.set(key, [note]);
-  };
   for (const note of notes) {
     if (note.deleted_at !== null) continue;
     byId.set(note.note_id, note);
-    if (note.path) add(byPath, note.path.toLowerCase(), note);
+    if (note.path) pushInto(byPath, note.path.toLowerCase(), note);
     const name = linkName(note);
     if (name) {
-      add(byName, name.toLowerCase(), note);
-      if (parentFolder(note.path) === null) add(byRootName, name.toLowerCase(), note);
+      pushInto(byName, name.toLowerCase(), note);
+      if (parentFolder(note.path) === null) pushInto(byRootName, name.toLowerCase(), note);
     }
   }
   const index: LinkIndex = { byPath, byName, byRootName, byId };
@@ -297,10 +302,7 @@ export function sharedPathRenames(
   for (const note of notes) {
     if (note.deleted_at !== null || !note.path) continue;
     const key = note.path.toLowerCase();
-    const entry = { note, path: note.path };
-    const group = groups.get(key);
-    if (group) group.push(entry);
-    else groups.set(key, [entry]);
+    pushInto(groups, key, { note, path: note.path });
   }
   const out = new Map<string, string>();
   const taken = new TakenPaths(groups.keys());
@@ -349,6 +351,30 @@ export function resolveLink(
   let best: LinkNote | null = null;
   for (const c of candidates) if (best === null || before(c, best, home)) best = c;
   return best;
+}
+
+/** What a link's inner text names: a heading in the note it is written in, a
+ *  note (at a heading or not), or a note that is not there. */
+export type InnerTarget =
+  | { readonly kind: "here"; readonly heading: string }
+  | { readonly kind: "note"; readonly note: LinkNote; readonly heading: string | null }
+  | { readonly kind: "missing"; readonly link: Link };
+
+/**
+ * What the text between a link's brackets names, seen from a note at
+ * `fromPath` (null: unfiled). Null when it is no link at all.
+ */
+export function resolveInner(
+  inner: string,
+  fromPath: string | null,
+  index: LinkIndex,
+): InnerTarget | null {
+  const own = sameNoteHeading(inner);
+  if (own !== null) return { kind: "here", heading: own };
+  const link = parseInner(inner);
+  if (!link) return null;
+  const note = resolveLink(link.target, fromPath, index);
+  return note ? { kind: "note", note, heading: link.heading } : { kind: "missing", link };
 }
 
 /** The notes a cleaned, lower-cased target could name. */
@@ -462,7 +488,8 @@ function exposesPrivate(
  * no target could reach are left alone. So is a link from a note agents can
  * read to a private note that only its path would reach: the path would tell
  * them where it is, so the link keeps its old text, even if that now points
- * elsewhere or nowhere. Keyed by note id; only notes that change are in it.
+ * elsewhere or nowhere. An embed is rewritten as a link is, keeping its `!`.
+ * Keyed by note id; only notes that change are in it.
  */
 export function planLinkRewrites(
   before: ReadonlyArray<LinkSource>,
@@ -476,11 +503,12 @@ export function planLinkRewrites(
   for (const note of after) {
     if (note.deleted_at !== null) continue;
     const prior = beforeById.get(note.note_id);
-    if (!prior || frontmatterLinks(note.frontmatter).length === 0) continue;
+    if (!prior) continue;
     const next = mapStrings(note.frontmatter, (value) => {
-      const link = parseLink(value);
+      const embed = parseEmbed(value);
+      const link = embed ?? parseLink(value);
       const next = link && relinkTarget(link, prior.path, note.path, was, now, rules);
-      return link && next !== null ? formatLink(next, link) : value;
+      return link && next !== null ? `${embed ? "!" : ""}${formatLink(next, link)}` : value;
     });
     if (next) out.set(note.note_id, next);
   }
@@ -531,10 +559,10 @@ export type LinkMove = {
 
 /**
  * `planLinkRewrites` for the links in notes' text: for a note as it is after
- * `move`, how to rewrite each link written in it, by the same rules as a
- * frontmatter link (a heading and shown text are kept, and a private note's
- * path is never written into a note agents can read). Null for a note no
- * link of which could need it: trashed, or new since.
+ * `move`, how to rewrite each link or embed written in it, by the same rules
+ * as a frontmatter link (a heading and shown text are kept, and a private
+ * note's path is never written into a note agents can read). Null for a note
+ * no link of which could need it: trashed, or new since.
  */
 export function textRelinker(move: LinkMove): (note: LinkNote) => Relink | null {
   const was = linkIndex(move.before);

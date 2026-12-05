@@ -13,11 +13,20 @@ import {
 import { createStore } from "solid-js/store";
 import { Card } from "@/components/primitives/Card";
 import { PageHeader } from "@/components/primitives/PageHeader";
-import { createToastStack, ToastStack } from "@/components/primitives/Toast";
-import type { ConflictDetails, NoteMetadata, ProposalStatus } from "@/lib/api/types";
+import { createToastStack } from "@/components/primitives/Toast";
+import { errorText, isConflict } from "@/lib/api/errors";
+import type { NoteMetadata } from "@/lib/api/types";
 import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
+import {
+  type BridgeDirectory,
+  loadBridgeDirectory,
+  useBridgeDirectory,
+} from "@/lib/bridges/directory";
+import { UNKNOWN_BRIDGE } from "@/lib/bridges/label";
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { refetchNotes } from "@/lib/notes/store";
+import { applyFilters, projectProposals } from "@/lib/proposals/proposal-data";
+import { pendingProposals, useOpenedPending } from "@/lib/proposals/store";
 import { realtime } from "@/lib/realtime";
 import { ApiErrorResponse, type LeftNote, transport } from "@/lib/transport";
 import { heldLatest } from "@/lib/ui/held-latest";
@@ -28,37 +37,7 @@ import { DEFAULT_FILTER_STATE, FilterBar, type FilterState } from "./FilterBar";
 import { LandedOutsideCard } from "./LandedOutsideCard";
 import { leftNoteMessage, takeCarried } from "./left-note";
 import { ProposalCard } from "./ProposalCard";
-import { applyFilters, projectProposals } from "./proposal-data";
 import { ShortcutsPanel } from "./ShortcutsPanel";
-
-/**
- * Shape check for a proposal id arriving over the realtime transport.
- * The wire format is server-defined (UUID-segment prefixed by `prop-`),
- * but until the prod parser exists we treat anything from the bus as
- * untrusted. The regex rejects prototype-tampering keys (`__proto__`,
- * `constructor`) and any non-conforming string.
- */
-function isValidProposalId(id: unknown): id is string {
-  return typeof id === "string" && /^prop-[a-z0-9-]+$/i.test(id);
-}
-
-function asConflictDetails(value: unknown): ConflictDetails | null {
-  if (!value || typeof value !== "object") return null;
-  const v = value as Record<string, unknown>;
-  if (typeof v.current_head_op_id !== "string" || !Array.isArray(v.changed_paragraphs)) {
-    return null;
-  }
-  // Validate each entry too — a malformed array slipping through here
-  // would render `undefined` strings in the dialog. Server is the trust
-  // boundary, but the cast above claims a fully-typed shape so we owe
-  // the runtime check.
-  for (const entry of v.changed_paragraphs) {
-    if (!entry || typeof entry !== "object") return null;
-    const e = entry as Record<string, unknown>;
-    if (typeof e.paragraph_id !== "string" || typeof e.preview !== "string") return null;
-  }
-  return value as ConflictDetails;
-}
 
 type Props = {
   view?: "pending" | "history";
@@ -75,6 +54,11 @@ type Props = {
 type LoadError = "unauthorized" | "network";
 type LoadResult = Awaited<ReturnType<typeof projectProposals>>;
 
+/** An ended server session sends the person to sign in; anything else is a
+ *  failed load. */
+const loadErrorOf = (err: unknown): LoadError =>
+  err instanceof ApiErrorResponse && err.code === "not_authenticated" ? "unauthorized" : "network";
+
 /** Duration the user has to undo an action before it's committed. */
 const UNDO_TIMEOUT_MS = 10_000;
 
@@ -82,41 +66,28 @@ const UNDO_TIMEOUT_MS = 10_000;
  *  recently resolved. Older ones are not listed, so cannot be undone from here. */
 export const HISTORY_LIMIT = 200;
 
-async function loadProposals(args: {
-  status: ProposalStatus | "pending" | "resolved";
-}): Promise<LoadResult> {
+/** The resolved proposals History lists, opened and named. The bridges are
+ *  read alongside; without them the list does not load. */
+async function loadHistory(bridges: BridgeDirectory): Promise<LoadResult> {
   try {
-    const [proposals, pairings] = await Promise.all([
-      transport.proposals.list(args.status as "pending" | "resolved"),
-      transport.pairings.list(),
+    const [proposals, named] = await Promise.all([
+      transport.proposals.list("resolved"),
+      loadBridgeDirectory(),
     ]);
-    return await projectProposals(proposals, pairings);
+    if (!named) throw bridges.error() ?? new Error("The bridges did not load.");
+    return await projectProposals(proposals, bridges.bridges());
   } catch (err) {
-    if (err instanceof ApiErrorResponse && err.code === "not_authenticated") {
-      throw "unauthorized" satisfies LoadError;
-    }
-    throw "network" satisfies LoadError;
+    throw loadErrorOf(err);
   }
 }
 
 /** Notes a bridge filed without review outside a trusted folder or on an old
- *  key, and notes this browser cannot open, with the label of the bridge that
- *  filed each. Listing
- *  notes is also what demotes them (see the transport's level reconcile). */
-async function loadLanded(): Promise<
-  ReadonlyArray<{ readonly note: NoteMetadata; readonly pairingLabel: string }>
-> {
-  const notes = (await transport.notes.list()).filter(
+ *  key, and notes this browser cannot open. Listing notes is also what demotes
+ *  them (see the transport's level reconcile). */
+async function loadLanded(): Promise<ReadonlyArray<NoteMetadata>> {
+  return (await transport.notes.list()).filter(
     (n) => n.landed_outside_trusted || n.unreadable || n.kept_behind,
   );
-  if (notes.length === 0) return [];
-  const labels = new Map(
-    (await transport.pairings.list()).map((p) => [p.pairing_id, p.label] as const),
-  );
-  return notes.map((note) => ({
-    note,
-    pairingLabel: labels.get(note.origin?.pairing_id ?? "") ?? "Unknown client",
-  }));
 }
 
 export function ReviewingPanel(props: Props) {
@@ -133,15 +104,31 @@ export function ReviewingPanel(props: Props) {
     if (!transport.isUnlocked()) props.onUnauthorized?.();
   });
 
-  const [resource, { refetch }] = createResource(() => {
-    if (!transport.isUnlocked()) return null;
-    return { status: isHistory() ? "resolved" : "pending" } as const;
-  }, loadProposals);
+  // The view and the lock are read once: the route remounts the panel for the
+  // other view, and the panel is only shown unlocked.
+  const unlocked = transport.isUnlocked();
+  // History reads the names with its list; the queue, through its own hold.
+  const bridges = useBridgeDirectory({ read: "none" });
+  // The queue is the shared pending list, opened here; it follows proposals as
+  // they arrive and resolve. History is a read of its own, made once.
+  const pending =
+    !isHistory() && unlocked
+      ? useOpenedPending((list, known) => projectProposals(list, known))
+      : null;
+  const [history, { refetch: refetchHistory }] = createResource(
+    () => (isHistory() && unlocked ? true : null),
+    () => loadHistory(bridges),
+  );
   // Reading an errored resource throws, which would take the page down. A failed
-  // refetch keeps the queue already shown; a failed first load leaves this
+  // refetch keeps the list already shown; a failed first load leaves this
   // undefined, and the load error is shown (or, for an ended session, routed)
   // below instead.
-  const proposals = heldLatest<LoadResult | undefined>(resource, undefined);
+  const heldHistory = heldLatest<LoadResult | undefined>(history, undefined);
+  const proposals = (): LoadResult | undefined => (pending ? pending.opened() : heldHistory());
+  const loading = () => (pending ? pending.loading() : history.loading);
+  /** Read the list again, and resolve once it has landed. */
+  const reload = (): Promise<unknown> =>
+    pending ? pendingProposals.refresh() : Promise.resolve(refetchHistory());
   const [landed, { refetch: refetchLanded }] = createResource(
     () => (!isHistory() && transport.isUnlocked() ? true : null),
     loadLanded,
@@ -161,10 +148,7 @@ export function ReviewingPanel(props: Props) {
   const [focusedIndex, setFocusedIndex] = createSignal(0);
   // Single-active conflict dialog. v1 funnels conflicts one-at-a-time
   // through this dialog; bulk-conflict surfaces are out of scope.
-  const [conflict, setConflict] = createSignal<{
-    proposalId: string;
-    details: ConflictDetails | null;
-  } | null>(null);
+  const [conflict, setConflict] = createSignal<{ proposalId: string } | null>(null);
   const toasts = createToastStack();
   /** Tell the person about a note a discard left, until they close it. */
   const tellLeft = (left: LeftNote | null) => {
@@ -183,66 +167,19 @@ export function ReviewingPanel(props: Props) {
     }
   });
 
-  // Subscribe to realtime events for the lifetime of the surface.
-  // History view doesn't subscribe — it's a static read of resolved
-  // proposals; live mutations there aren't useful and would just churn
-  // the resource. Dispatching by `event.type` keeps the handler
-  // exhaustive against the WsEvent union; the `_exhaustive` const in
-  // the default branch surfaces a missing case as a type error when
-  // WsEvent gains a variant.
+  // The pending store follows the proposals themselves. The landed notes are
+  // read again when a proposal arrives or resolves (a bridge's auto-accepted
+  // new note arrives as a resolved one), or when events were missed. History
+  // is a static read and follows nothing.
   onMount(() => {
     if (isHistory()) return;
     const unsubscribe = realtime.subscribeToEvents((event) => {
-      switch (event.type) {
-        // Events were missed while disconnected: the queue may be stale.
-        case "resync":
-        case "proposal.created":
-          void refetchLanded();
-          // A new pending proposal appeared (real backend on agent
-          // submission, mock via undo or the dev affordance). Refetch
-          // is honest, cheap, and survives whatever normalisation the
-          // server applies. Splicing optimistically would risk drift.
-          void refetch();
-          break;
-        case "proposal.resolved": {
-          // A bridge's auto-accepted new note arrives as a resolved proposal.
-          void refetchLanded();
-          // Skip refetch for proposals we're already optimistically
-          // hiding — our own action loop is the source of truth and a
-          // refetch would race the undo toast. Other tabs / other
-          // sources will not appear in `hidden`, so they refetch.
-          //
-          // Defensive: validate the id shape before using it as a
-          // Solid store key. A wire-supplied `"__proto__"` or
-          // `"constructor"` would otherwise resolve to a truthy
-          // prototype lookup and bypass the refetch. Mock-only path
-          // today (ids are crypto-UUIDs), but the prod WS transport
-          // will land this same code path against untrusted frames.
-          const id = event.proposal.proposal_id;
-          if (!isValidProposalId(id)) {
-            void refetch();
-            break;
-          }
-          if (hidden[id]) break;
-          void refetch();
-          break;
-        }
-        case "note.updated":
-        case "vault.changed":
-          // Handled centrally by the notes store's own realtime subscription
-          // (lib/notes/store.ts) — it reconciles the optimistic overlay on
-          // remote note changes. No per-surface refetch needed here.
-          break;
-        case "bridge.connected":
-        case "bridge.disconnected":
-          // A bridge coming or going changes no proposal: the notices say so.
-          break;
-        default: {
-          // Exhaustiveness guard — a new WsEvent variant will fail
-          // type-checking here until a case is added above.
-          const _exhaustive: never = event;
-          void _exhaustive;
-        }
+      if (
+        event.type === "resync" ||
+        event.type === "proposal.created" ||
+        event.type === "proposal.resolved"
+      ) {
+        void refetchLanded();
       }
     });
     onCleanup(unsubscribe);
@@ -282,17 +219,12 @@ export function ReviewingPanel(props: Props) {
       setHidden(proposalId, false);
       // 409 conflicts route through the dedicated dialog so the user
       // can pick edit-first / discard / cancel against the changed
-      // target paragraphs. No toast — the dialog carries the message.
-      if (err instanceof ApiErrorResponse && err.code === "conflict") {
-        setConflict({ proposalId, details: asConflictDetails(err.details) });
+      // target note. No toast: the dialog carries the message.
+      if (isConflict(err)) {
+        setConflict({ proposalId });
         return;
       }
-      const msg =
-        err instanceof ApiErrorResponse
-          ? err.message
-          : err instanceof Error
-            ? err.message
-            : "Action failed.";
+      const msg = errorText(err, "Action failed.");
       toasts.push({ message: msg, tone: "danger", durationMs: 4_000 });
     } finally {
       setBusy(proposalId, false);
@@ -312,12 +244,7 @@ export function ReviewingPanel(props: Props) {
       refetchNotes();
       await refetchLanded();
     } catch (err) {
-      const msg =
-        err instanceof ApiErrorResponse
-          ? err.message
-          : err instanceof Error
-            ? err.message
-            : "Action failed.";
+      const msg = errorText(err, "Action failed.");
       toasts.push({ message: msg, tone: "danger", durationMs: 4_000 });
     } finally {
       setBusy(noteId, false);
@@ -344,15 +271,10 @@ export function ReviewingPanel(props: Props) {
       // An undone accept takes back what it stored. (An undone discard
       // stored nothing; it costs one spare request.)
       refreshBillingSummary();
-      await refetch();
+      await reload();
       setHidden(proposalId, false);
     } catch (err) {
-      const msg =
-        err instanceof ApiErrorResponse
-          ? err.message
-          : err instanceof Error
-            ? err.message
-            : "Undo failed.";
+      const msg = errorText(err, "Undo failed.");
       toasts.push({ message: msg, tone: "danger", durationMs: 4_000 });
     } finally {
       setBusy(proposalId, false);
@@ -416,10 +338,8 @@ export function ReviewingPanel(props: Props) {
     return applyFilters(unhidden, filter());
   });
 
-  // Sources for the filter bar: dedupe by pairing_id across the
-  // resource. The pairings list itself isn't exposed by the existing
-  // load path (it's projected into pairingLabel), so we collect from
-  // the visible items.
+  // Sources for the filter bar: the bridges the listed proposals came from,
+  // once each, by the label each was projected with.
   const filterSources = createMemo(() => {
     const items = proposals() ?? [];
     const seen = new Map<string, string>();
@@ -647,7 +567,7 @@ export function ReviewingPanel(props: Props) {
   async function bulkUndo(ids: ReadonlyArray<string>): Promise<void> {
     setBulkBusy(true);
     const results = await Promise.allSettled(ids.map((id) => transport.proposals.undo(id)));
-    await refetch();
+    await reload();
     // Clear `hidden` regardless of outcome — a failed undo leaves the
     // proposal stuck server-side as discarded, but stranding the card
     // permanently hidden gives the user no recourse. Surfacing it with
@@ -669,11 +589,18 @@ export function ReviewingPanel(props: Props) {
 
   // `.latest` throws on an errored resource, and the queue below does not depend
   // on this list: failing to read it must not take the queue down with it.
-  const landedItems = () => (landed.error ? [] : (landed.latest ?? []));
+  // Only once this page has the bridges: a note is named by the one that filed it.
+  const landedItems = () => (landed.error || !pending?.named() ? [] : (landed.latest ?? []));
+  /** The name of the bridge that filed a landed note, as it is now. */
+  const filedBy = (note: NoteMetadata) => bridges.nameOf(note.origin?.pairing_id ?? "");
 
   const loadError = createMemo<LoadError | null>(() => {
+    if (pending) {
+      const err = pending.failure();
+      return err === undefined ? null : loadErrorOf(err);
+    }
     // Solid hands a thrown string back wrapped in an Error, as its message.
-    const err = (resource.error as Error | undefined)?.message;
+    const err = (history.error as Error | undefined)?.message;
     if (err === "unauthorized" || err === "network") return err;
     return null;
   });
@@ -699,14 +626,15 @@ export function ReviewingPanel(props: Props) {
       <Show when={!isHistory() && landedItems().length > 0}>
         <ul class="flex flex-col gap-4 list-none pl-0" data-testid="landed-outside-queue">
           <For each={landedItems()}>
-            {(item) => (
+            {(note) => (
               <li class="list-none">
                 <LandedOutsideCard
-                  note={item.note}
-                  pairingLabel={item.pairingLabel}
-                  busy={busy[item.note.note_id]}
+                  note={note}
+                  pairingLabel={filedBy(note) ?? UNKNOWN_BRIDGE}
+                  bridgeUnknown={filedBy(note) === null}
+                  busy={busy[note.note_id]}
                   onKeep={onKeepLanded}
-                  onRemove={() => onRemoveLanded(item.note)}
+                  onRemove={() => onRemoveLanded(note)}
                 />
               </li>
             )}
@@ -715,7 +643,7 @@ export function ReviewingPanel(props: Props) {
       </Show>
 
       <Switch>
-        <Match when={resource.loading}>
+        <Match when={loading()}>
           <p class="font-sans text-caption text-fg-tertiary">Loading…</p>
         </Match>
 
@@ -782,11 +710,8 @@ export function ReviewingPanel(props: Props) {
         </Match>
       </Switch>
 
-      <ToastStack toasts={toasts.toasts()} onDismiss={toasts.dismiss} />
-
       <ConflictDialog
         open={conflict() !== null}
-        details={conflict()?.details ?? null}
         onEditFirst={onConflictEditFirst}
         onDiscard={onConflictDiscard}
         onCancel={onConflictCancel}

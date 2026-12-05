@@ -1,74 +1,54 @@
 /**
- * Semantic role tokens — the theme contract.
+ * Semantic role tokens: the theme contract.
  *
- * Components reference ONLY these names. Per-theme CSS files under
- * styles/themes/ supply the values via `[data-theme="<id>"] { ... }` blocks.
+ * Components reference the role names. Each theme file under styles/themes/
+ * supplies the palette (--base, --skin, --raised, --t1 to --t4, --hair,
+ * --accent, --accent-hi, --accent-ink, --on-accent, --glow, --warn) and the
+ * roles whose values differ between themes: --hairline-1, --hairline-3, the
+ * accent tints, --color-warning-soft, the --color-diff-* tones, the shadows,
+ * the app frame, the ink washes and color-scheme. The dark theme also writes into `:root`, as the
+ * fallback before any data-theme is set.
  *
- * This file declares the names so the contract is grep-able in one place.
- * The actual default values are inherited from themes/superstow-dark.css
- * (which also writes into `:root` as the no-data-theme fallback).
+ * The roles below read the same on every theme, so they are aliased once,
+ * here. They sit on `[data-theme]` as well as `:root` so that each var()
+ * resolves against the palette of the element that names the theme.
  */
 
-:root {
-  /* ── Canonical achromatic palette ──────────────────────────────
-     The source of truth. Every --color-* role token below is an alias of
-     one of these (or a hairline derived from them); supplied per-theme. */
-  --base: initial; /* app background, drawers */
-  --skin: initial; /* the editor canvas and filled surfaces */
-  --raised: initial; /* popovers, menus, raised surfaces */
-  --t1: initial; /* primary text */
-  --t2: initial; /* secondary text, active labels */
-  --t3: initial; /* tertiary, metadata, placeholders */
-  --t4: initial; /* faint labels, eyebrows, disabled */
-  --hair: initial; /* structural hairlines */
-  --warn: initial; /* warning / over-threshold only */
-  --accent: initial; /* the brand sand: active states, primary fills, focus */
-  --accent-hi: initial; /* the accent fill on hover */
-  --accent-ink: initial; /* the accent as text, edges and rings */
-  --on-accent: initial; /* text on an accent fill */
-
-  /* ── Surfaces (alias --base/--skin/--raised) ───────────────── */
-  --color-bg: initial;
-  --color-surface: initial;
-  --color-surface-2: initial;
-  --color-surface-raised: initial;
-  --color-sidebar-bg: initial;
-  /* The "paper" sheet the note body floats on, above the page canvas. */
-  --color-paper: initial;
+:root,
+[data-theme] {
+  /* ── Surfaces ──────────────────────────────────────────────── */
+  --color-bg: var(--base);
+  --color-surface: var(--skin);
+  --color-surface-2: var(--skin);
+  --color-surface-raised: var(--raised);
+  --color-sidebar-bg: var(--base);
 
   /* ── Text ──────────────────────────────────────────────────── */
-  --color-text: initial;
-  --color-text-secondary: initial;
-  --color-text-tertiary: initial;
+  --color-text: var(--t1);
+  --color-text-secondary: var(--t2);
+  --color-text-tertiary: var(--t3);
 
-  /* ── Hairlines (borders, dividers) ─────────────────────────── */
-  --hairline-1: initial;
-  --hairline-2: initial;
-  --hairline-3: initial;
+  /* ── Hairlines ─────────────────────────────────────────────────
+     --hairline-1 is the raised focus/active rule, --hairline-2 the
+     structural default, --hairline-3 the faintest. Only the default
+     is the same on every theme. */
+  --hairline-2: var(--hair);
 
   /* ── Accent ────────────────────────────────────────────────── */
-  --color-accent: initial;
-  --color-accent-soft: initial;
-  --color-accent-soft-2: initial;
-  /* The accent as a hairline (block edges, focused fields). */
-  --color-accent-line: initial;
-  /* Text selection. */
-  --color-accent-sel: initial;
+  --color-accent: var(--accent);
 
-  /* ── Status ────────────────────────────────────────────────── */
-  --color-danger: initial;
-  --color-danger-soft: initial;
-  --color-success: initial;
-  --color-success-soft: initial;
-  --color-warning: initial;
-  --color-warning-soft: initial;
+  /* ── Status ────────────────────────────────────────────────────
+     Achromatic except warning (and the diff's own tones, which are not a
+     status). A state that is not a warning is carried
+     by label and placement, not by colour. */
+  --color-danger: var(--t1);
+  --color-danger-soft: var(--hair);
+  --color-success: var(--t2);
+  --color-success-soft: var(--hair);
+  --color-warning: var(--warn);
+}
 
-  /* ── Elevation (shadows for floating surfaces) ─────────────── */
-  --shadow-popover: initial;
-  --shadow-modal: initial;
-  /* Soft float for the note "paper" sheet on the page canvas. */
-  --shadow-paper: initial;
-
+:root {
   /* ── Layer stack (z-index) ─────────────────────────────────── */
   --z-topbar: 30;
   --z-toast: 40;
@@ -77,12 +57,4 @@
 
   /* ── Effects ───────────────────────────────────────────────── */
   --blur-topbar: 8px;
-
-  /* ── App frame ────────────────────────────────────────────────
-     Theme-valued so the lines and the phone drawer's shadow read
-     correctly on light as well as dark. */
-  --frame: initial; /* the one surface behind the top bar, explorer, page and frontmatter */
-  --frame-line: initial; /* the lines between them */
-  --drawer-shadow: initial; /* a drawer over the page on a narrow screen */
-  --palette-scrim: initial; /* the dim behind the command palette */
 }

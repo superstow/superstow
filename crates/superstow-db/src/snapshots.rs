@@ -6,9 +6,10 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
-use sqlx::{Executor, FromRow};
+use sqlx::{Executor, FromRow, SqliteConnection};
 
 use crate::error::DbError;
+use crate::sql::{bind_in, fetch_in, placeholders};
 
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
 pub struct SnapshotRow {
@@ -82,16 +83,17 @@ pub async fn body_moved_from(
     note_id: &str,
     base: &str,
 ) -> Result<bool, DbError> {
-    let (moved,): (bool,) = sqlx::query_as(
+    let (moved,): (bool,) = sqlx::query_as(concat!(
         "SELECT COALESCE( \
            (SELECT COALESCE(s.body_of, s.snapshot_id) FROM snapshots s \
             JOIN notes n ON s.note_id = n.note_id \
-            WHERE s.note_id = ?1 AND n.account_id = ?2 \
-            ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1), '') \
+            WHERE s.note_id = ?1 AND n.account_id = ?2 ",
+        head_first!("s"),
+        "), '') \
          IS NOT COALESCE( \
            (SELECT COALESCE(body_of, snapshot_id) FROM snapshots \
             WHERE snapshot_id = ?3 AND note_id = ?1), ?3)",
-    )
+    ))
     .bind(note_id)
     .bind(account_id)
     .bind(base)
@@ -127,19 +129,118 @@ pub async fn get_latest_for_note(
     note_id: &str,
     account_id: &str,
 ) -> Result<Option<SnapshotRow>, DbError> {
-    let row = sqlx::query_as::<_, SnapshotRow>(
+    let row = sqlx::query_as::<_, SnapshotRow>(concat!(
         "SELECT s.snapshot_id, s.note_id, s.payload, s.nonce, \
                 s.associated_data, s.op_count, s.created_at \
          FROM snapshots s \
          JOIN notes n ON s.note_id = n.note_id \
-         WHERE s.note_id = ? AND n.account_id = ? \
-         ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1",
-    )
+         WHERE s.note_id = ? AND n.account_id = ? ",
+        head_first!("s"),
+    ))
     .bind(note_id)
     .bind(account_id)
     .fetch_optional(executor)
     .await?;
     Ok(row)
+}
+
+/// A snapshot with the key it was sealed under: 0 the content key, n shared
+/// key version n.
+#[derive(Debug, Clone, FromRow)]
+pub struct SealedSnapshot {
+    #[sqlx(flatten)]
+    pub row: SnapshotRow,
+    pub seal_key: i64,
+}
+
+/// One snapshot of a live note, `snapshot_id`, with its key, if the note is
+/// `account_id`'s and the snapshot is one of its own: an earlier version as
+/// History opens it. A note in the trash has none to show. One read, so the
+/// key is the row's own.
+pub async fn get_for_note(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    account_id: &str,
+    note_id: &str,
+    snapshot_id: &str,
+) -> Result<Option<SealedSnapshot>, DbError> {
+    Ok(sqlx::query_as::<_, SealedSnapshot>(
+        "SELECT s.snapshot_id, s.note_id, s.payload, s.nonce, \
+                s.associated_data, s.op_count, s.created_at, s.seal_key \
+         FROM snapshots s JOIN notes n ON s.note_id = n.note_id \
+         WHERE s.snapshot_id = ? AND s.note_id = ? AND n.account_id = ? \
+           AND n.deleted_at IS NULL",
+    )
+    .bind(snapshot_id)
+    .bind(note_id)
+    .bind(account_id)
+    .fetch_optional(executor)
+    .await?)
+}
+
+/// A note's head as a read of several first finds it: which snapshot, and
+/// how many bytes its sealed body holds, without reading the body.
+#[derive(Debug, Clone, FromRow, PartialEq, Eq)]
+pub struct HeadSize {
+    pub note_id: String,
+    pub snapshot_id: String,
+    pub size: i64,
+}
+
+/// The head of each of `note_ids` that is `account_id`'s, as
+/// `get_latest_for_note` reads one, without its body. A note with no head, or
+/// another account's, is left out.
+pub async fn head_sizes(
+    conn: &mut SqliteConnection,
+    account_id: &str,
+    note_ids: &[&str],
+) -> Result<Vec<HeadSize>, DbError> {
+    head_sizes_where(conn, account_id, note_ids, "").await
+}
+
+/// `head_sizes`, keeping only the heads that also meet `rule`, a condition on
+/// the note `n` and its head `s` (empty, or starting with `AND`). The head is
+/// picked first and the rule checked after, so a note whose head fails it is
+/// left out rather than answered with an older snapshot that passes.
+pub(crate) async fn head_sizes_where(
+    conn: &mut SqliteConnection,
+    account_id: &str,
+    note_ids: &[&str],
+    rule: &'static str,
+) -> Result<Vec<HeadSize>, DbError> {
+    fetch_in(conn, account_id, note_ids, |n| {
+        format!(
+            concat!(
+                "SELECT n.note_id, s.snapshot_id, octet_length(s.payload) AS size \
+                 FROM notes n JOIN snapshots s ON s.snapshot_id = ( \
+                   SELECT h.snapshot_id FROM snapshots h WHERE h.note_id = n.note_id ",
+                head_first!("h"),
+                ") WHERE n.account_id = ? AND n.note_id IN ({}) {}"
+            ),
+            placeholders(n),
+            rule
+        )
+    })
+    .await
+}
+
+/// Each of `snapshot_ids` that belongs to one of `account_id`'s notes, with
+/// the key it was sealed under, in no particular order. One not found is left
+/// out.
+pub async fn sealed_by_ids(
+    conn: &mut SqliteConnection,
+    account_id: &str,
+    snapshot_ids: &[&str],
+) -> Result<Vec<SealedSnapshot>, DbError> {
+    fetch_in(conn, account_id, snapshot_ids, |n| {
+        format!(
+            "SELECT s.snapshot_id, s.note_id, s.payload, s.nonce, \
+                    s.associated_data, s.op_count, s.created_at, s.seal_key \
+             FROM snapshots s JOIN notes n ON s.note_id = n.note_id \
+             WHERE n.account_id = ? AND s.snapshot_id IN ({})",
+            placeholders(n)
+        )
+    })
+    .await
 }
 
 /// The text each note in `note_ids` holds at its head, as a body id: the
@@ -172,19 +273,14 @@ pub async fn body_ids(
     if snapshot_ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let placeholders = std::iter::repeat_n("?", snapshot_ids.len())
-        .collect::<Vec<_>>()
-        .join(", ");
     let sql = format!(
         "SELECT s.snapshot_id, s.note_id, COALESCE(s.body_of, s.snapshot_id) \
          FROM snapshots s JOIN notes n ON s.note_id = n.note_id \
-         WHERE n.account_id = ? AND s.snapshot_id IN ({placeholders})"
+         WHERE n.account_id = ? AND s.snapshot_id IN ({})",
+        placeholders(snapshot_ids.len())
     );
-    let mut query = sqlx::query_as::<_, (String, String, String)>(&sql).bind(account_id);
-    for id in snapshot_ids {
-        query = query.bind(id);
-    }
-    Ok(query
+    let query = sqlx::query_as::<_, (String, String, String)>(&sql).bind(account_id);
+    Ok(bind_in(query, snapshot_ids)
         .fetch_all(executor)
         .await?
         .into_iter()
@@ -207,22 +303,20 @@ async fn latest_snapshot_rows(
     if note_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let placeholders = std::iter::repeat_n("?", note_ids.len())
-        .collect::<Vec<_>>()
-        .join(", ");
     let sql = format!(
-        "SELECT n.note_id, \
-                (SELECT COALESCE(s.body_of, s.snapshot_id) FROM snapshots s \
-                 WHERE s.note_id = n.note_id \
-                 ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1) AS head \
-         FROM notes n \
-         WHERE n.account_id = ? AND n.note_id IN ({placeholders}) AND head IS NOT NULL"
+        concat!(
+            "SELECT n.note_id, \
+                    (SELECT COALESCE(s.body_of, s.snapshot_id) FROM snapshots s \
+                     WHERE s.note_id = n.note_id ",
+            head_first!("s"),
+            ") AS head \
+             FROM notes n \
+             WHERE n.account_id = ? AND n.note_id IN ({}) AND head IS NOT NULL"
+        ),
+        placeholders(note_ids.len())
     );
-    let mut query = sqlx::query_as::<_, (String, String)>(&sql).bind(account_id);
-    for id in note_ids {
-        query = query.bind(id);
-    }
-    Ok(query.fetch_all(executor).await?)
+    let query = sqlx::query_as::<_, (String, String)>(&sql).bind(account_id);
+    Ok(bind_in(query, note_ids).fetch_all(executor).await?)
 }
 
 /// Delete snapshots for a note created at exactly `at`. Used by proposal-undo to
@@ -330,7 +424,10 @@ mod tests {
         .await
         .unwrap();
 
-        assert!(notes::purge(&pool, "note_c", "ACRN-OWN").await.unwrap());
+        // The live purge path; a fresh note's metadata version is 0.
+        assert!(crate::sealed::purge_note(&pool, "ACRN-OWN", "note_c", 0)
+            .await
+            .unwrap());
         assert!(get_latest_for_note(&pool, "note_c", "ACRN-OWN")
             .await
             .unwrap()

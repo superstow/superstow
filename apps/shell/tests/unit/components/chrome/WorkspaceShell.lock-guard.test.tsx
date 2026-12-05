@@ -4,22 +4,21 @@
  * secret must not be in it, even if the location still held one.
  */
 
-import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
-import { render, waitFor } from "@solidjs/testing-library";
+import { Route } from "@solidjs/router";
+import { waitFor } from "@solidjs/testing-library";
 import { describe, expect, it } from "vitest";
 import { WorkspaceShell } from "@/components/chrome/WorkspaceShell";
+import { renderRoutes } from "../../../support/router";
 
 const Locked = () => <WorkspaceShell sidebar={null} onLockVault={() => {}} />;
 
 async function guardFrom(url: string): Promise<string> {
-  const history = createMemoryHistory();
-  history.set({ value: url });
-  render(() => (
-    <MemoryRouter history={history}>
+  const { history } = renderRoutes(url, () => (
+    <>
       <Route path="/connect" component={Locked} />
       <Route path="/settings" component={Locked} />
       <Route path="/unlock" component={() => null} />
-    </MemoryRouter>
+    </>
   ));
   await waitFor(() => expect(history.get()).toContain("/unlock?return="));
   return decodeURIComponent(history.get());

@@ -21,7 +21,7 @@ const STEPS = [
     // setup goes to invited users, and the landing shows none.
     body: BRIDGE_PUBLISHED
       ? "In Claude Desktop, paste a short setup into its settings. In a coding agent, paste one line. Either way, it starts a small bridge on your computer."
-      : "Claude Desktop takes a short setup in its settings, a coding agent one line. Either way, the app starts a small bridge on your computer. Invited users get setup details by email.",
+      : "Claude Desktop takes a short setup in its settings, a coding agent one line. Either way, the app starts a small bridge on your computer. Invited users get setup details with their invite.",
   },
   {
     title: "2. Approve the code",

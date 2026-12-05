@@ -9,48 +9,10 @@
  * minted. The next try goes out under the same id, and a refusal for that id
  * means the earlier try landed: that note is the answer.
  */
-import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
-import { createApiClient } from "@/lib/api/client";
-import type { KdfParams } from "@/lib/api/types";
-import { clientIdStore } from "@/lib/client-id";
-import { createTestSessionStore } from "@/lib/session/store";
-import { createHttpTransport } from "@/lib/transport/http";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CreateAttempt, Transport } from "@/lib/transport/types";
 import { type FakeServer, installFakeServer } from "./fake-server";
-
-const KDF: KdfParams = {
-  algorithm: "argon2id",
-  v: 19,
-  t: 2,
-  m: 19456,
-  p: 1,
-  salt: "AAECAwQFBgcICQoLDA0ODw==",
-};
-const PASSPHRASE = "correct horse battery staple";
-const ACCOUNT = "ACRN-TEST-0001";
-
-const json = (status: number, body: unknown) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-
-/** Wrap the fake server: `answer` sees each request first, and may call the server. */
-function intercept(
-  answer: (
-    method: string,
-    path: string,
-    init: RequestInit | undefined,
-    inner: () => Promise<Response>,
-  ) => Promise<Response | null> | Response | null,
-): () => void {
-  const spy = globalThis.fetch as unknown as MockInstance<typeof fetch>;
-  const inner = spy.getMockImplementation();
-  if (!inner) throw new Error("fake server not installed");
-  spy.mockImplementation(async (input, init) => {
-    const method = init?.method ?? "GET";
-    const path = new URL(String(input)).pathname.replace(/^\/api\/v1/, "");
-    return (await answer(method, path, init, () => inner(input, init))) ?? inner(input, init);
-  });
-  return () => spy.mockImplementation(inner);
-}
+import { intercept, json, TEST_KDF as KDF, unlockedHttpTransport } from "./harness";
 
 const isCreate = (method: string, path: string) => method === "POST" && path === "/notes";
 
@@ -60,9 +22,7 @@ describe("a create tried again", () => {
 
   beforeEach(async () => {
     server = installFakeServer(KDF);
-    const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
-    transport = createHttpTransport({ api, draftBackend: {} as never });
-    await transport.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
+    transport = await unlockedHttpTransport();
   });
   afterEach(() => {
     transport.lock();
@@ -73,7 +33,7 @@ describe("a create tried again", () => {
 
   it("returns the note an earlier try made when only its answer was lost (a gateway's 502)", async () => {
     let lose = true;
-    const stop = intercept(async (method, path, _init, inner) => {
+    const stop = intercept(async (method, path, _body, inner) => {
       if (!isCreate(method, path) || !lose) return null;
       lose = false;
       await inner(); // it lands
@@ -94,7 +54,7 @@ describe("a create tried again", () => {
 
   it("returns the note an earlier try made when the connection dropped after it landed", async () => {
     let drop = true;
-    const stop = intercept(async (method, path, _init, inner) => {
+    const stop = intercept(async (method, path, _body, inner) => {
       if (!isCreate(method, path) || !drop) return null;
       drop = false;
       await inner();
@@ -139,7 +99,7 @@ describe("a create tried again", () => {
     const inFlight = new Promise<void>((r) => {
       started = r;
     });
-    const stop = intercept((method, path, init) => {
+    const stop = intercept((method, path, _body, _send, init) => {
       if (!isCreate(method, path)) return null;
       started();
       // An answer that never comes, unless the request is aborted.

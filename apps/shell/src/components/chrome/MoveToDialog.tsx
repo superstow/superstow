@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Modal } from "@/components/primitives/Modal";
 import { rankByFuzzy } from "@/lib/notes/fuzzy";
+import { createListNav } from "@/lib/ui/list-nav";
 
 type Props = {
   /** What is being moved, for the dialog's title. */
@@ -32,7 +33,6 @@ const ROOT_LABEL = "Vault root";
  */
 export function MoveToDialog(props: Props) {
   const [query, setQuery] = createSignal("");
-  const [index, setIndex] = createSignal(0);
 
   const candidates = createMemo(() => {
     const disallowed = props.disallowed ?? new Set<string>();
@@ -45,6 +45,9 @@ export function MoveToDialog(props: Props) {
     // "unfile this" is one keystroke away.
     return query().trim().length === 0 ? [null, ...ranked] : [...ranked, null];
   });
+
+  // The highlight stops at either end of the list rather than wrapping.
+  const nav = createListNav(() => candidates().length, { wrap: false });
 
   /** The typed path, when it is a plausible new folder nobody has yet. */
   const creatable = createMemo(() => {
@@ -65,18 +68,15 @@ export function MoveToDialog(props: Props) {
   };
 
   function onKeyDown(e: KeyboardEvent) {
-    const list = candidates();
-    if (e.key === "ArrowDown") {
+    // A composition's keys are the input method's, its Enter included.
+    if (e.isComposing || nav.key(e)) return;
+    if (e.key === "Enter") {
       e.preventDefault();
-      setIndex((i) => Math.min(i + 1, list.length - 1));
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      setIndex((i) => Math.max(i - 1, 0));
-    } else if (e.key === "Enter") {
-      e.preventDefault();
+      // The Enter that opened the dialog, still held down, repeats in here.
+      if (e.repeat) return;
       const target = creatable();
       if (e.shiftKey && target) props.onCreateAndMove(target);
-      else choose(list[index()] ?? null);
+      else choose(candidates()[nav.active()] ?? null);
     }
   }
 
@@ -95,7 +95,7 @@ export function MoveToDialog(props: Props) {
         value={query()}
         onInput={(e) => {
           setQuery(e.currentTarget.value);
-          setIndex(0);
+          nav.reset();
         }}
         onKeyDown={onKeyDown}
         data-testid="move-to-query"
@@ -112,8 +112,8 @@ export function MoveToDialog(props: Props) {
                 type="button"
                 class="w-full text-left px-2 py-1.5 font-mono text-[12.5px] rounded-sm hover:bg-ink-06"
                 classList={{
-                  "bg-ink-08 text-fg": i() === index(),
-                  "text-fg-secondary": i() !== index(),
+                  "bg-ink-08 text-fg": i() === nav.active(),
+                  "text-fg-secondary": i() !== nav.active(),
                 }}
                 onClick={() => choose(folder)}
                 data-testid={`move-to-option-${folder ?? "__root__"}`}

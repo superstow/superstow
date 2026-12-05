@@ -1,7 +1,7 @@
 import type { Folder, NoteMetadata } from "@/lib/api/types";
 import { noteDisplayName } from "@/lib/notes/display-name";
 import { frontmatterLinks, linkIndex, resolveLink } from "@/lib/notes/links";
-import { isUnderPath } from "@/lib/notes/paths";
+import { isUnderPath, leafName } from "@/lib/notes/paths";
 
 /**
  * Pure utilities for building a sidebar tree from `NoteMetadata.path`.
@@ -131,24 +131,6 @@ function byDeletedAtDesc(a: TrashItem, b: TrashItem): number {
 }
 
 /**
- * Every distinct folder path in the live tree, depth-first, parents before
- * children (so `captures` precedes `captures/2026-06`). Used by the agent
- * access card to offer the user's real folders. The Unfiled bucket is
- * excluded — it isn't a real path, so no rule can be keyed on it.
- */
-export function folderPaths(notes: ReadonlyArray<NoteMetadata>): ReadonlyArray<string> {
-  const { live } = buildNoteTree(notes);
-  const paths: string[] = [];
-  const walk = (node: TreeNode) => {
-    if (node.kind !== "folder") return;
-    if (node.path !== "" && node.name !== UNFILED) paths.push(node.path);
-    for (const child of node.children) walk(child);
-  };
-  for (const node of live) walk(node);
-  return paths;
-}
-
-/**
  * Live notes whose frontmatter links resolve to `noteId`: the inbound links a
  * delete would leave dangling. Excludes the target itself and soft-deleted
  * notes.
@@ -199,12 +181,6 @@ function linkingInto(
 
 /* ─────────────────────── Internals ─────────────────────── */
 
-function pushInto<T>(map: Map<string, T[]>, key: string, value: T): void {
-  const list = map.get(key);
-  if (list) list.push(value);
-  else map.set(key, [value]);
-}
-
 type MutFolder = {
   name: string;
   path: string;
@@ -250,11 +226,10 @@ function makeTrashNote(note: NoteMetadata): TrashItem {
 
 function makeTrashFolder(folder: Folder): TrashItem {
   const path = folder.folder_path;
-  const name = path.split("/").pop() ?? path;
   return {
     kind: "folder",
     path,
-    name,
+    name: leafName(path),
     deleted_at: folder.deleted_at ?? "",
   };
 }

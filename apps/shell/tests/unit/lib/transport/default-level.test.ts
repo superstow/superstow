@@ -5,35 +5,20 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
-import { createApiClient } from "@/lib/api/client";
-import type { KdfParams, Proposal } from "@/lib/api/types";
-import { clientIdStore } from "@/lib/client-id";
+import type { Proposal } from "@/lib/api/types";
 import {
   adForProposal,
   adForVaultDoc,
   decryptEnvelope,
-  deriveKek,
   encryptEnvelope,
   sharedKeyFor,
-  unwrapContentKey,
 } from "@/lib/crypto";
 import { decodeRulesDoc, encodeRules, VaultDocError } from "@/lib/folders/vault-docs";
-import { createTestSessionStore } from "@/lib/session/store";
-import { createHttpTransport } from "@/lib/transport/http";
+import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
+import { createMemoryKv } from "@/lib/transport/idb-kv";
 import type { Transport } from "@/lib/transport/types";
 import { type FakeServer, installFakeServer } from "./fake-server";
-
-const KDF: KdfParams = {
-  algorithm: "argon2id",
-  v: 19,
-  t: 2,
-  m: 19456,
-  p: 1,
-  salt: "AAECAwQFBgcICQoLDA0ODw==",
-};
-const PASSPHRASE = "correct horse battery staple";
-const ACCOUNT = "ACRN-TEST-0001";
+import { contentKey, TEST_KDF as KDF, TEST_SECRET, unlockedHttpTransport } from "./harness";
 
 describe("the rules document's default level", () => {
   it("reads a document without the field as private", () => {
@@ -63,23 +48,7 @@ describe("the default level in the web transport", () => {
   const open: Transport[] = [];
 
   async function tab(): Promise<Transport> {
-    const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
-    const t = createHttpTransport({
-      api,
-      draftBackend: {} as never,
-      deviceBackend: {
-        get: (k: string) => Promise.resolve(record.get(k)),
-        set: (k: string, v: string) => {
-          record.set(k, v);
-          return Promise.resolve();
-        },
-        delete: (k: string) => {
-          record.delete(k);
-          return Promise.resolve();
-        },
-      },
-    } as Parameters<typeof createHttpTransport>[0]);
-    await t.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
+    const t = await unlockedHttpTransport({ deviceBackend: createMemoryKv(record) });
     open.push(t);
     return t;
   }
@@ -95,13 +64,6 @@ describe("the default level in the web transport", () => {
     vi.restoreAllMocks();
   });
 
-  async function contentKey(): Promise<Uint8Array> {
-    const door = server.wraps[0];
-    if (!door) throw new Error("the account has no door");
-    const kek = await deriveKek(PASSPHRASE, door.kdf_params);
-    return unwrapContentKey(door.wrapped_key, kek, ACCOUNT);
-  }
-
   function opened(name: "access_rules" | "shared_rules", key: Uint8Array) {
     const doc = server.docs.get(name);
     if (!doc) throw new Error(`no ${name} document`);
@@ -114,7 +76,7 @@ describe("the default level in the web transport", () => {
   }
 
   async function bothCopies() {
-    const content = await contentKey();
+    const content = await contentKey(server);
     return {
       mine: opened("access_rules", content),
       bridges: opened("shared_rules", sharedKeyFor(content, server.sharedKeyVersion())),
@@ -250,6 +212,26 @@ describe("the default level in the web transport", () => {
       expect(held(lapsed.note_id)).toEqual({ access: "private", shared: false });
     });
 
+    // An unlock starts a new session, over an open one too: the plan it read is
+    // not reused, so time that lapsed meanwhile stamps nothing.
+    it.each([
+      [
+        "after a lock",
+        (t: Transport) => {
+          t.lock();
+          return t.unlock(TEST_SECRET);
+        },
+      ],
+      ["over the open session", (t: Transport) => t.unlock(TEST_SECRET)],
+    ])("reads the plan again on an unlock %s", async (_when, unlockAgain) => {
+      await transport.notes.createNote({ body: "x", path: "a", stampDefault: true });
+      server.setPlan("free");
+      await unlockAgain(transport);
+      const lapsed = await transport.notes.createNote({ body: "y", path: "b", stampDefault: true });
+      expect(held(lapsed.note_id)).toEqual({ access: "private", shared: false });
+      expect(await rules()).not.toContainEqual(["b", "file", "shared"]);
+    });
+
     it("stamps on a server without plans", async () => {
       server.setPlan("no plans");
       await transport.notes.createNote({ body: "x", path: "idea", stampDefault: true });
@@ -265,7 +247,7 @@ describe("the default level in the web transport", () => {
     });
 
     it("stamps a new note an accepted proposal makes", async () => {
-      const key = await contentKey();
+      const key = await contentKey(server);
       const p = {
         proposal_id: "prop_1",
         target_note_id: null,
@@ -292,7 +274,7 @@ describe("the default level in the web transport", () => {
     });
 
     it("stamps only the note an accepted proposal makes, never the folder it brings", async () => {
-      const key = await contentKey();
+      const key = await contentKey(server);
       const p = {
         proposal_id: "prop_2",
         target_note_id: null,

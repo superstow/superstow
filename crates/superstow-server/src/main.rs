@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use superstow_server::{build_router, AppState};
-use time::{format_description::well_known::Rfc3339, Duration as TimeDuration, OffsetDateTime};
+use time::Duration as TimeDuration;
 
 const DEFAULT_TRASH_RETENTION_DAYS: u64 = 30;
 const DEFAULT_SWEEP_INTERVAL_HOURS: u64 = 24;
@@ -12,8 +12,6 @@ const DEFAULT_SWEEP_INTERVAL_HOURS: u64 = 24;
 /// ever holds about one window's worth of rows, however many distinct account
 /// numbers a flood sends.
 const DEFAULT_AUTH_SWEEP_INTERVAL_MINUTES: u64 = 10;
-/// How long the free plan keeps earlier versions of a note.
-const FREE_HISTORY_DAYS: i64 = 30;
 
 fn parse_env_u64(name: &str, default: u64) -> u64 {
     env::var(name)
@@ -24,10 +22,7 @@ fn parse_env_u64(name: &str, default: u64) -> u64 {
 }
 
 fn trash_cutoff(retention_days: u64) -> String {
-    let cutoff = OffsetDateTime::now_utc() - TimeDuration::days(retention_days as i64);
-    cutoff
-        .format(&Rfc3339)
-        .expect("Rfc3339 formatting is infallible")
+    superstow_engine::iso_in(-TimeDuration::days(retention_days as i64))
 }
 
 async fn sweep_task(engine: superstow_engine::Engine, retention_days: u64) {
@@ -37,17 +32,17 @@ async fn sweep_task(engine: superstow_engine::Engine, retention_days: u64) {
 
     loop {
         let cutoff = trash_cutoff(retention_days);
-        match engine.prune_free_history(FREE_HISTORY_DAYS).await {
+        match engine
+            .prune_history(&superstow_engine::billing::HISTORY_RETENTION)
+            .await
+        {
             Ok(n) if n > 0 => println!("history prune: {n} old versions dropped"),
             Ok(_) => {}
             Err(err) => eprintln!("history prune failed: {err}"),
         }
         match engine.sweep_trash(&cutoff).await {
             Ok(result) => {
-                println!(
-                    "trash sweep complete: {} notes purged, {} folders purged",
-                    result.notes_purged, result.folders_purged
-                );
+                println!("trash sweep complete: {} notes purged", result.notes_purged);
             }
             Err(err) => {
                 eprintln!("trash sweep failed: {err}");
@@ -103,8 +98,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let immediate_cutoff = trash_cutoff(retention_days);
     match state.engine.sweep_trash(&immediate_cutoff).await {
         Ok(result) => println!(
-            "initial trash sweep complete: {} notes purged, {} folders purged",
-            result.notes_purged, result.folders_purged
+            "initial trash sweep complete: {} notes purged",
+            result.notes_purged
         ),
         Err(err) => eprintln!("initial trash sweep failed: {err}"),
     }

@@ -9,12 +9,10 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
-import { createApiClient } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { KdfParams, Proposal } from "@/lib/api/types";
-import { clientIdStore } from "@/lib/client-id";
 import {
+  adForNoteMeta,
   adForOpUnderProposal,
   adForProposal,
   adForProposalMeta,
@@ -23,40 +21,29 @@ import {
   deriveKek,
   encryptEnvelope,
   sharedKeyFor,
-  unwrapContentKey,
   WrongPassphraseError,
 } from "@/lib/crypto";
-import { createTestSessionStore } from "@/lib/session/store";
+import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import { TransportLockedError } from "@/lib/transport";
 import { EnvelopeError } from "@/lib/transport/errors";
-import { createHttpTransport } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
 import { MissingKeyWrapError } from "@/lib/transport/web-key";
 import { type FakeServer, installFakeServer } from "./fake-server";
-
-/** The client's floor: anything cheaper is refused (see the KDF test below). */
-const KDF: KdfParams = {
-  algorithm: "argon2id",
-  v: 19,
-  t: 2,
-  m: 19456,
-  p: 1,
-  salt: "AAECAwQFBgcICQoLDA0ODw==",
-};
-const PASSPHRASE = "correct horse battery staple";
-const ACCOUNT = "ACRN-TEST-0001";
+import {
+  TEST_ACCOUNT as ACCOUNT,
+  contentKey,
+  intercept,
+  TEST_KDF as KDF,
+  makeHttpTransport as makeTransport,
+  TEST_PASSPHRASE as PASSPHRASE,
+  unlockedHttpTransport,
+} from "./harness";
 
 /** Request bodies the Rust suite deserialises with unknown fields refused. */
 const fixtures: {
   create_passphrase_wrap_request: Record<string, unknown> & { kdf_params: object };
   change_passphrase_request: Record<string, unknown>;
 } = JSON.parse(readFileSync(resolve(process.cwd(), "../../fixtures/wire/key-wraps.json"), "utf8"));
-
-function makeTransport(): Transport {
-  const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
-  // A draft backend is never touched here; any value satisfies the factory.
-  return createHttpTransport({ api, draftBackend: {} as never });
-}
 
 function proposal(overrides: Partial<Proposal>, body: string, key: Uint8Array) {
   const base = {
@@ -87,18 +74,13 @@ describe("HttpTransport", () => {
 
   beforeEach(async () => {
     server = installFakeServer(KDF);
-    transport = makeTransport();
-    await transport.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
+    transport = await unlockedHttpTransport();
   });
 
   /** The content key the transport holds, recovered the way a second device
    *  would: from the door the server stores. */
-  async function contentKeyFromServer(passphrase = PASSPHRASE): Promise<Uint8Array> {
-    const door = server.wraps[0];
-    if (!door) throw new Error("the account has no door");
-    const kek = await deriveKek(passphrase, door.kdf_params);
-    return unwrapContentKey(door.wrapped_key, kek, ACCOUNT);
-  }
+  const contentKeyFromServer = (passphrase = PASSPHRASE): Promise<Uint8Array> =>
+    contentKey(server, { passphrase, accountId: ACCOUNT });
 
   it("downloads the notes and vault documents once when many surfaces list at once", async () => {
     // Unlock mounts several notes lists, the folder tree and the access check
@@ -211,7 +193,7 @@ describe("HttpTransport", () => {
 
   it("refuses to mint a fresh key for an account that has notes but no door", async () => {
     server.wraps.splice(0);
-    server.seedLegacyNote("note_existing");
+    server.seedUnsealedNote("note_existing");
     const fresh = makeTransport();
     const puts = () => server.calls.filter((c) => c.method === "PUT").length;
     const before = puts();
@@ -286,28 +268,54 @@ describe("HttpTransport", () => {
     expect(read.body).toBe("round trip");
   });
 
-  it("seals a note's structure with its path, never sending either readable", async () => {
-    const meta = await transport.notes.createNote({ body: "x", path: "inbox/draft" });
-    const updated = await transport.notes.updateMetadata(meta.note_id, {
-      structure: {
-        sections: [
-          {
-            id: "s1",
-            heading: "Private heading",
-            paragraphs: [{ id: "p1", content_hash: "the paragraph itself" }],
-          },
-        ],
-      },
-      path: "inbox/thought",
-    });
-    expect(updated.path).toBe("inbox/thought");
-    expect(updated.structure?.sections[0]?.heading).toBe("Private heading");
+  /** An outline of a note's sections, as earlier versions sealed one with its path. */
+  const OUTLINE = {
+    sections: [
+      { id: "s1", heading: "Plan", paragraphs: [{ id: "p1", content_hash: "the paragraph" }] },
+    ],
+  };
 
-    const wire = JSON.stringify(server.calls.map((c) => c.body));
-    for (const secret of ["paragraph itself", "Private heading", "inbox", "thought", "draft"]) {
-      expect(wire).not.toContain(secret);
-      expect(server.stored()).not.toContain(secret);
+  it.each([
+    ["a note sealed with no outline", null],
+    ["a note an earlier version sealed with an outline", OUTLINE],
+  ])("opens %s, saves its text as one write, and seals no outline on a rename", async (_, outline) => {
+    const frontmatter = { status: "open" };
+    const note = await transport.notes.createNote({ body: "x", path: "inbox/draft", frontmatter });
+    const row = server.notes.get(note.note_id);
+    if (!row) throw new Error("the fake server lost the note");
+    const key = await contentKeyFromServer();
+    const encode = (v: unknown) => new TextEncoder().encode(JSON.stringify(v));
+    if (outline) {
+      const record = { v: 1, path: "inbox/draft", frontmatter, structure: outline };
+      row.meta = encryptEnvelope(encode(record), key, adForNoteMeta(note.note_id));
     }
+    const listed = (await transport.notes.list()).find((n) => n.note_id === note.note_id);
+    expect(listed?.path).toBe("inbox/draft");
+
+    const head = await transport.notes.readBody(note.note_id, { fresh: true });
+    const sealed = row.meta;
+    const before = server.calls.length;
+    await transport.notes.patchBody(note.note_id, {
+      body: "x edited",
+      previousSnapshotId: head.snapshotId,
+      opCount: head.opCount,
+    });
+
+    const writes = server.calls.slice(before).filter((c) => c.method !== "GET");
+    expect(writes.map((c) => `${c.method} ${c.path}`)).toEqual([`PATCH /notes/${note.note_id}`]);
+    expect(writes[0]?.body).not.toHaveProperty("meta");
+    expect(row.meta).toBe(sealed);
+    const record = () =>
+      JSON.parse(
+        new TextDecoder().decode(decryptEnvelope(row.meta ?? "", key, adForNoteMeta(note.note_id))),
+      );
+    expect(record()).toHaveProperty("structure", outline);
+    expect((await transport.notes.readBody(note.note_id, { fresh: true })).body).toBe("x edited");
+
+    // Its next seal drops an old outline, a copy of text that may since be gone,
+    // and keeps the key, which the bridge refuses a record without.
+    await transport.notes.updateMetadata(note.note_id, { path: "inbox/thought" });
+    expect(record()).toEqual({ v: 1, path: "inbox/thought", frontmatter, structure: null });
   });
 
   it("rejects a server that answers with a different note", async () => {
@@ -378,15 +386,13 @@ describe("HttpTransport", () => {
 
   it("cannot unlock without the account's KDF parameters", async () => {
     const fresh = makeTransport();
+    // @ts-expect-error: a caller the types would refuse, refused at run time too.
     await expect(fresh.unlock({ passphrase: PASSPHRASE })).rejects.toThrow(/KDF parameters/);
+    // @ts-expect-error: as above.
     await expect(fresh.unlock({ passphrase: PASSPHRASE, kdfParams: KDF })).rejects.toThrow(
       /account id/,
     );
     expect(fresh.isUnlocked()).toBe(false);
-  });
-
-  it("lists the bridges as the agents a proposal can come from", async () => {
-    await expect(transport.pairings.list()).resolves.toEqual([]);
   });
 
   it("accepts a new-note proposal with the reviewer's path and frontmatter", async () => {
@@ -796,6 +802,53 @@ describe("HttpTransport", () => {
       // The realtime event refreshes the list; the note's version moved.
       await transport.notes.list();
       expect((await transport.notes.readBody(note.note_id)).body).toBe("theirs");
+    });
+
+    // Another device saves a note this tab read, before the export starts, or one
+    // it has not read, while the export reads: after its list and before its
+    // request for the bodies.
+    it.each([
+      "before the export",
+      "while the export reads",
+    ] as const)("reads the bodies for an export together, each as it is now: saved %s", async (when) => {
+      const mine = await transport.notes.createNote({ body: "mine" });
+      const kept = await transport.notes.createNote({ body: "kept" });
+      if (when === "before the export") await transport.notes.readBody(mine.note_id);
+
+      const other = makeTransport();
+      await other.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
+      await other.notes.list();
+      const theirs = await other.notes.readBody(mine.note_id);
+      const save = () =>
+        other.notes.patchBody(mine.note_id, {
+          body: "theirs",
+          opCount: theirs.opCount,
+          previousSnapshotId: theirs.snapshotId,
+        });
+      if (when === "before the export") await save();
+      else {
+        let armed = true;
+        intercept(async (method, path) => {
+          if (armed && method === "POST" && path === "/notes/heads") {
+            armed = false;
+            await save();
+          }
+          return null;
+        });
+      }
+
+      const before = server.calls.length;
+      const { bodies } = await transport.notes.readBodies([mine.note_id, kept.note_id]);
+      other.lock();
+      expect(Object.fromEntries(bodies)).toEqual({
+        [mine.note_id]: "theirs",
+        [kept.note_id]: "kept",
+      });
+      // Not one request per note.
+      const reads = server.calls
+        .slice(before)
+        .filter((c) => c.method === "GET" && c.path.startsWith("/notes/"));
+      expect(reads).toEqual([]);
     });
 
     it("reads a note fresh after an undo moved its head back", async () => {

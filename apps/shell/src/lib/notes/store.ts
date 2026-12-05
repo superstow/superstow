@@ -31,7 +31,7 @@ const [refetchTrigger, setRefetchTrigger] = createSignal(0);
 
 /**
  * Optimistic metadata overlay: `note_id → partial metadata` applied on top
- * of the fetched list. Lets a metadata edit (frontmatter, structure, path)
+ * of the fetched list. Lets a metadata edit (frontmatter, path)
  * reflect instantly with NO network round-trip and NO global re-render —
  * `allNotes` preserves object identity for every unpatched note, so only the
  * edited note's row recomputes. A full `refetchNotes()` clears the overlay
@@ -53,16 +53,7 @@ function flushOverlayDrops(): void {
   if (pendingOverlayDrop.size === 0) return;
   const ids = [...pendingOverlayDrop];
   pendingOverlayDrop.clear();
-  setOverlay((prev) => {
-    let next: Map<string, Partial<NoteMetadata>> | null = null;
-    for (const id of ids) {
-      if (prev.has(id)) {
-        next ??= new Map(prev);
-        next.delete(id);
-      }
-    }
-    return next ?? prev;
-  });
+  clearNoteOverlays(ids);
 }
 
 // One realtime subscription for the whole app. When a note changes, an
@@ -141,32 +132,58 @@ function listForGeneration(generation: number): Promise<ReadonlyArray<NoteMetada
 }
 
 /**
+ * A repair run once a list has landed, until it stops finding work: one that
+ * wrote is free to run again on the next list, in case something was left out
+ * or arrived while it ran; one that wrote nothing, or failed, is not tried
+ * again until the vault is next unlocked (`reset`, from `resetNotesStore`). A
+ * run refused because the vault locked is free to run again. A run that ends
+ * after a reset changes nothing of the runs after it.
+ */
+function onceUntilQuiet() {
+  let current: { state: "idle" | "running" | "done" } = { state: "idle" };
+  return {
+    /** Whether a run may start now. */
+    ready: () => current.state === "idle",
+    /** Start `job`, which resolves to whether it wrote, and call `wrote` if it did. */
+    run(job: () => Promise<boolean>, wrote: () => void): void {
+      const run = current;
+      run.state = "running";
+      job().then(
+        (didWrite) => {
+          run.state = didWrite ? "idle" : "done";
+          if (didWrite) wrote();
+        },
+        (err: unknown) => {
+          run.state = err instanceof TransportLockedError ? "idle" : "done";
+        },
+      );
+    },
+    reset(): void {
+      current = { state: "idle" };
+    },
+  };
+}
+
+/**
  * The move from frontmatter links by id to links by name, run once a list of
  * an unlocked vault has landed and holds a value that is a live note's id.
  * The transport plans it again against the notes as they are, so another tab
- * running it too writes once. A run that wrote is looked at again on the next
- * list, in case a note was left out; one that wrote nothing, or failed, is not
- * tried again until the vault is next unlocked (`resetNotesStore`).
+ * running it too writes once.
  */
-let idLinks: { state: "idle" | "running" | "done" } = { state: "idle" };
+const idLinks = onceUntilQuiet();
 
 function migrateIdLinks(notes: ReadonlyArray<NoteMetadata>): void {
-  if (idLinks.state !== "idle") return;
+  if (!idLinks.ready()) return;
   // Planned with no rules, as if every note were private: that finds every id
   // the transport could convert. It plans again with the rules, and leaves the
   // ids that would name a private note to agents. Such an id is found here
   // again on each unlock, which costs one run that writes nothing.
   const planned = planIdLinkMigration(notes, []);
   if (planned.size === 0) return;
-  const run = idLinks;
-  run.state = "running";
-  transport.notes.migrateIdLinks().then(
-    (wrote) => {
-      run.state = wrote ? "idle" : "done";
-      if (wrote) for (const noteId of planned.keys()) scheduleReconcile(noteId);
-    },
-    (err: unknown) => {
-      run.state = err instanceof TransportLockedError ? "idle" : "done";
+  idLinks.run(
+    () => transport.notes.migrateIdLinks(),
+    () => {
+      for (const noteId of planned.keys()) scheduleReconcile(noteId);
     },
   );
 }
@@ -175,23 +192,15 @@ function migrateIdLinks(notes: ReadonlyArray<NoteMetadata>): void {
  * Two tabs or devices can each pass the taken check and save one path; the
  * vault mends that once a list of it has landed: the oldest note keeps the
  * path and each later one takes the next free name. Planned again against the
- * notes as they are, so two tabs running it write once. Run at most once per
- * unlock unless it wrote, in case another clash arrived while it ran.
+ * notes as they are, so two tabs running it write once.
  */
-let sharedPaths: { state: "idle" | "running" | "done" } = { state: "idle" };
+const sharedPaths = onceUntilQuiet();
 
 function repairSharedPaths(notes: ReadonlyArray<NoteMetadata>): void {
-  if (sharedPaths.state !== "idle" || !hasSharedPaths(notes)) return;
-  const run = sharedPaths;
-  run.state = "running";
-  transport.notes.repairDuplicatePaths().then(
-    (wrote) => {
-      run.state = wrote ? "idle" : "done";
-      if (wrote) scheduleReconcile(null);
-    },
-    (err: unknown) => {
-      run.state = err instanceof TransportLockedError ? "idle" : "done";
-    },
+  if (!sharedPaths.ready() || !hasSharedPaths(notes)) return;
+  sharedPaths.run(
+    () => transport.notes.repairDuplicatePaths(),
+    () => scheduleReconcile(null),
   );
 }
 
@@ -280,7 +289,7 @@ export function enableNotesOnClient(): void {
 
 /**
  * Apply an optimistic metadata patch to a single note — instant, local, no
- * network. Use for metadata edits (frontmatter, structure, path) that should
+ * network. Use for metadata edits (frontmatter, path) that should
  * persist in the background without re-fetching the whole list or re-rendering
  * the tree. The caller still persists via `transport.notes.updateMetadata` and can
  * `refetchNotes()` to reconcile on failure.
@@ -391,8 +400,8 @@ export function refetchNotes(): void {
  */
 export function resetNotesStore(): void {
   shared = null;
-  idLinks = { state: "idle" };
-  sharedPaths = { state: "idle" };
+  idLinks.reset();
+  sharedPaths.reset();
   setEnabled(false);
   setRefetchTrigger(0);
   setOverlay(new Map());

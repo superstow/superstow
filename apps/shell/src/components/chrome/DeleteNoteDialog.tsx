@@ -1,15 +1,12 @@
-import { For, Show } from "solid-js";
-import { Button } from "@/components/primitives/Button";
-import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/primitives/Modal";
+import { ConfirmDialog } from "@/components/primitives/ConfirmDialog";
+import { ReferrerList } from "@/components/primitives/ReferrerList";
 import type { TreeLeaf } from "@/lib/notes/tree";
 
 type Props = {
-  open: boolean;
   /** Display name of the note being deleted. */
   noteName: string;
   /** Live notes whose frontmatter refs point at this note. */
   referrers: ReadonlyArray<TreeLeaf>;
-  busy?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 };
@@ -22,44 +19,26 @@ type Props = {
  */
 export function DeleteNoteDialog(props: Props) {
   return (
-    <Modal open={props.open} onClose={props.onCancel} labelledBy="delete-note-title">
-      <ModalHeader id="delete-note-title">Delete “{props.noteName}”?</ModalHeader>
-      <ModalBody>
-        <Show when={props.referrers.length > 0}>
-          <div class="flex flex-col gap-1">
-            <p class="font-sans text-caption text-fg-secondary">
-              {props.referrers.length === 1
-                ? "1 note references this note and will be left with a dangling link:"
-                : `${props.referrers.length} notes reference this note and will be left with dangling links:`}
-            </p>
-            <ul class="flex flex-col gap-0.5 list-none pl-0 max-h-40 overflow-y-auto">
-              <For each={props.referrers}>
-                {(r) => (
-                  <li class="font-sans text-caption text-fg truncate">
-                    <span
-                      class="i-iconoir-arrow-up-right icon-xs text-fg-tertiary"
-                      aria-hidden="true"
-                    />{" "}
-                    {r.name}
-                  </li>
-                )}
-              </For>
-            </ul>
-          </div>
-        </Show>
+    <ConfirmDialog
+      titleId="delete-note-title"
+      title={<>Delete “{props.noteName}”?</>}
+      confirmLabel="Move to Trash"
+      tone="danger"
+      onConfirm={props.onConfirm}
+      onCancel={props.onCancel}
+    >
+      <ReferrerList
+        lead={
+          props.referrers.length === 1
+            ? "1 note references this note and will be left with a dangling link:"
+            : `${props.referrers.length} notes reference this note and will be left with dangling links:`
+        }
+        referrers={props.referrers}
+      />
 
-        <p class="font-sans text-caption text-fg-tertiary">
-          The note moves to Trash and can be restored.
-        </p>
-      </ModalBody>
-      <ModalFooter>
-        <Button variant="ghost" size="sm" disabled={props.busy} onClick={props.onCancel}>
-          Cancel
-        </Button>
-        <Button variant="danger" size="sm" disabled={props.busy} onClick={props.onConfirm}>
-          Move to Trash
-        </Button>
-      </ModalFooter>
-    </Modal>
+      <p class="font-sans text-caption text-fg-tertiary">
+        The note moves to Trash and can be restored.
+      </p>
+    </ConfirmDialog>
   );
 }

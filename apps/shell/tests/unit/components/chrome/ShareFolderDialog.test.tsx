@@ -10,7 +10,6 @@ import { ShareFolderDialog } from "@/components/chrome/ShareFolderDialog";
 const dialog = (directWrites?: boolean) =>
   render(() => (
     <ShareFolderDialog
-      open
       folderPath="inbox"
       noteCount={40}
       level="trusted"

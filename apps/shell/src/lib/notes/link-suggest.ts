@@ -1,4 +1,5 @@
 import type { Frontmatter, NoteMetadata } from "@/lib/api/types";
+import { NOT_IN_TYPED_LINK } from "@/lib/editor/link-syntax";
 import { rankByFuzzy } from "@/lib/notes/fuzzy";
 import { type LinkIndex, linkIndex, linkName, linkTargetFor } from "@/lib/notes/links";
 import { parentFolder } from "@/lib/notes/paths";
@@ -25,7 +26,7 @@ export type OpenLink =
 
 /** The last `[[` before the caret, and nothing after it that ends or leaves
  *  the link: no bracket, line break, or atom (an object replacement char). */
-const OPEN = /(?<![!\\])\[\[([^[\]\n\ufffc]*)$/;
+const OPEN = new RegExp(String.raw`(?<![!\\])\[\[([^${NOT_IN_TYPED_LINK}\ufffc]*)$`);
 
 /** The link being typed at the end of `before` (the text before the caret),
  *  or null when there is none, or it has reached its shown text. */
@@ -44,7 +45,7 @@ export function openLinkAt(before: string): OpenLink | null {
 }
 
 /** What a link's target, heading or shown text cannot hold. */
-const UNLINKABLE = /[[\]|\n]/;
+const UNLINKABLE = new RegExp(`[${NOT_IN_TYPED_LINK}|]`);
 
 /** The names a note's `aliases` key gives it: a list, or a plain string as
  *  one. Trimmed, without blanks, repeats (case ignored) or text a link could

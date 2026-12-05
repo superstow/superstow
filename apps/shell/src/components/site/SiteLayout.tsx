@@ -1,11 +1,12 @@
 import { A, useLocation } from "@solidjs/router";
-import { createSignal, For, type JSX, onMount, Show } from "solid-js";
+import { createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
 import { BrandLockup } from "@/components/primitives/BrandLockup";
 import { LinkButton } from "@/components/primitives/Button";
 import { iconButton } from "@/components/primitives/icon-button";
 import { WORKSPACE_HOME } from "@/lib/routes";
 import { SITE, SUPPORT_EMAIL } from "@/lib/site/config";
 import { vaultIsOpen } from "@/lib/transport/open-flag";
+import { revealHash } from "@/lib/ui/reveal-hash";
 import { SITE_CONTAINER, SITE_HEADER_ROW } from "./layout";
 import { LICENCE_LINE, PrivateBetaMark } from "./PrivateBeta";
 import { ThemeToggle } from "./ThemeToggle";
@@ -48,10 +49,8 @@ export function SiteLayout(props: { readonly children: JSX.Element }) {
 
   // The pages render in the browser, after it has already looked for the
   // address's #anchor and found nothing; look again once they are there.
-  onMount(() => {
-    const id = decodeURIComponent(location.hash.slice(1));
-    if (id) requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView());
-  });
+  // A malformed hash names nothing, so the page renders without scrolling.
+  onMount(() => onCleanup(revealHash(location.hash)));
 
   // In private beta there is no sign-up to offer: accounts come by invite.
   const Actions = () => (
@@ -107,7 +106,7 @@ export function SiteLayout(props: { readonly children: JSX.Element }) {
             </div>
             <button
               type="button"
-              class={`md:hidden ${iconButton({ size: "md", active: menuOpen() ? "true" : "false" })}`}
+              class={`md:hidden ${iconButton({ size: "md", active: menuOpen() })}`}
               aria-label={menuOpen() ? "Close menu" : "Open menu"}
               aria-expanded={menuOpen()}
               aria-controls="site-menu"

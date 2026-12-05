@@ -11,14 +11,8 @@ import {
   embedTextsVersion,
   loadEmbedTexts,
 } from "@/lib/notes/embed-texts";
-import {
-  type LinkNote,
-  linkIndex,
-  linkName,
-  parseInner,
-  resolveLink,
-  sameNoteHeading,
-} from "@/lib/notes/links";
+import { type LinkNote, linkIndex, linkName, resolveInner } from "@/lib/notes/links";
+import { noteHref } from "@/lib/routes";
 
 /** What an editor needs to open and mark the links in a note's text. */
 export type NoteLinks = {
@@ -92,9 +86,8 @@ export function createNoteLinks(opts: {
     const notes = index();
     const from = opts.path();
     return (inner: string) => {
-      if (sameNoteHeading(inner) !== null) return true;
-      const link = parseInner(inner);
-      return link !== null && resolveLink(link.target, from, notes) !== null;
+      const to = resolveInner(inner, from, notes);
+      return to !== null && to.kind !== "missing";
     };
   });
 
@@ -105,29 +98,27 @@ export function createNoteLinks(opts: {
       return;
     }
     const state: LinkState | undefined = heading ? { heading } : undefined;
-    navigate(`/notes/${noteId}`, state ? { state } : undefined);
+    navigate(noteHref(noteId), state ? { state } : undefined);
   }
 
   let creating = false;
   async function open(inner: string, here: LinkHere): Promise<void> {
     opts.onError?.(null);
-    const own = sameNoteHeading(inner);
-    if (own !== null) {
-      here.scrollToHeading(own);
+    const to = resolveInner(inner, opts.path(), index());
+    if (to === null) return;
+    if (to.kind === "here") {
+      here.scrollToHeading(to.heading);
       return;
     }
-    const link = parseInner(inner);
-    if (!link) return;
-    const to = resolveLink(link.target, opts.path(), index());
-    if (to) {
-      goTo(to.note_id, link.heading, here);
+    if (to.kind === "note") {
+      goTo(to.note.note_id, to.heading, here);
       return;
     }
     if (!opts.create || creating) return;
     creating = true;
     try {
-      const made = await createLinkedNote(link);
-      navigate(`/notes/${made.note_id}`);
+      const made = await createLinkedNote(to.link);
+      navigate(noteHref(made.note_id));
     } catch (err) {
       opts.onError?.(err instanceof LinkedNoteError ? err.message : "Couldn't make that note.");
     } finally {
@@ -142,12 +133,11 @@ export function createNoteLinks(opts: {
   function resolveEmbed(inner: string, from: string | null): EmbedTarget | null {
     const notes = index();
     const fromId = from ?? opts.noteId();
-    const own = sameNoteHeading(inner);
-    if (own !== null) return fromId === null ? null : target(notes.byId.get(fromId), own);
-    const link = parseInner(inner);
-    if (!link) return null;
     const fromPath = from === null ? opts.path() : (notes.byId.get(from)?.path ?? null);
-    return target(resolveLink(link.target, fromPath, notes) ?? undefined, link.heading);
+    const to = resolveInner(inner, fromPath, notes);
+    if (to === null || to.kind === "missing") return null;
+    if (to.kind === "note") return target(to.note, to.heading);
+    return fromId === null ? null : target(notes.byId.get(fromId), to.heading);
   }
   // A change to the notes may be a change to a note's text: what is held is
   // checked again by the first load after one.

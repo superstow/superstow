@@ -3,9 +3,7 @@
  * one, and the agent origin line.
  */
 
-import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
-import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
-import type { JSX } from "solid-js";
+import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
 import { NoteRightPane } from "@/components/notes/NoteRightPane";
@@ -14,17 +12,11 @@ import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/l
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { store as fakeStore, seed } from "../../../support/fake-transport";
+import { renderRouted } from "../../../support/router";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 // NoteRightPane uses useNavigate (the "Referenced by" rows), so renders need a
-// Router context.
-function renderPane(component: () => JSX.Element) {
-  return render(() => (
-    <MemoryRouter>
-      <Route path="*" component={component} />
-    </MemoryRouter>
-  ));
-}
+// router.
 
 beforeEach(async () => {
   sessionStore.signOut();
@@ -40,7 +32,7 @@ afterEach(() => {
 
 describe("NoteRightPane (frontmatter as YAML)", () => {
   function renderYaml(frontmatter: Frontmatter, onChange: (next: Frontmatter) => void) {
-    renderPane(() => <NoteRightPane frontmatter={frontmatter} onChange={onChange} />);
+    renderRouted(() => <NoteRightPane frontmatter={frontmatter} onChange={onChange} />);
     return screen.getByTestId("frontmatter-yaml") as HTMLTextAreaElement;
   }
 
@@ -147,21 +139,13 @@ describe("NoteRightPane (links from this note)", () => {
     });
     enableNotesOnClient();
     refetchNotes();
-    const history = createMemoryHistory();
-    history.set({ value: `/notes/${pricing.note_id}` });
-    render(() => (
-      <MemoryRouter history={history}>
-        <Route
-          path="*"
-          component={() => (
-            <NoteRightPane noteId={pricing.note_id} frontmatter={frontmatter} onChange={() => {}} />
-          )}
-        />
-      </MemoryRouter>
-    ));
-    await waitFor(() => expect(screen.getByTestId("links-from")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    const { history } = renderRouted(
+      () => (
+        <NoteRightPane noteId={pricing.note_id} frontmatter={frontmatter} onChange={() => {}} />
+      ),
+      `/notes/${pricing.note_id}`,
+    );
+    await waitFor(() => expect(screen.getByTestId("links-from")).toBeInTheDocument());
     return { history, planId: plan.note_id };
   }
 
@@ -225,7 +209,7 @@ describe("NoteRightPane (links from this note)", () => {
   });
 
   it("shows no list for a note with no links", async () => {
-    renderPane(() => <NoteRightPane noteId="x" frontmatter={{ a: "b" }} onChange={() => {}} />);
+    renderRouted(() => <NoteRightPane noteId="x" frontmatter={{ a: "b" }} onChange={() => {}} />);
     expect(screen.queryByTestId("links-from")).not.toBeInTheDocument();
   });
 });
@@ -233,16 +217,14 @@ describe("NoteRightPane (links from this note)", () => {
 describe("NoteRightPane (referenced by)", () => {
   it("lists notes whose refs point at this note, and hides the panel otherwise", async () => {
     const targetId = await seedNoteWithReferrer();
-    renderPane(() => (
+    renderRouted(() => (
       <NoteRightPane
         noteId={targetId}
         frontmatter={{ status: "accepted", date: "2026-06-13" }}
         onChange={() => {}}
       />
     ));
-    await waitFor(() => expect(screen.getByTestId("referenced-by")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await waitFor(() => expect(screen.getByTestId("referenced-by")).toBeInTheDocument());
     const rows = screen.getAllByTestId("referenced-by-row");
     expect(rows).toHaveLength(1);
     expect(rows[0]).toHaveTextContent("A thought");
@@ -266,14 +248,12 @@ describe("NoteRightPane (referenced by)", () => {
     onTestFinished(() => spy.mockRestore());
     enableNotesOnClient();
     refetchNotes();
-    renderPane(() => <NoteRightPane noteId={plan.note_id} frontmatter={{}} onChange={() => {}} />);
-    await waitFor(() => expect(screen.getByTestId("mentioned-in-loading")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    renderRouted(() => (
+      <NoteRightPane noteId={plan.note_id} frontmatter={{}} onChange={() => {}} />
+    ));
+    await waitFor(() => expect(screen.getByTestId("mentioned-in-loading")).toBeInTheDocument());
     release();
-    await waitFor(() => expect(screen.getAllByTestId("mentioned-in-row")).toHaveLength(1), {
-      timeout: 3000,
-    });
+    await waitFor(() => expect(screen.getAllByTestId("mentioned-in-row")).toHaveLength(1));
     expect(screen.queryByTestId("mentioned-in-loading")).not.toBeInTheDocument();
     const row = screen.getByTestId("mentioned-in-row");
     expect(row).toHaveTextContent("Pricing");
@@ -282,21 +262,19 @@ describe("NoteRightPane (referenced by)", () => {
 
   it("omits the panel when no note refs this one", async () => {
     await seedNoteWithReferrer();
-    renderPane(() => (
+    renderRouted(() => (
       <NoteRightPane
         noteId="note-with-no-inbound-refs"
         frontmatter={{ date: "2026-06-13" }}
         onChange={() => {}}
       />
     ));
-    await waitFor(() => expect(screen.getByTestId("frontmatter-yaml")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await waitFor(() => expect(screen.getByTestId("frontmatter-yaml")).toBeInTheDocument());
     expect(screen.queryByTestId("referenced-by")).not.toBeInTheDocument();
   });
 
   it("shows a read-only origin line resolved to the pairing label", async () => {
-    renderPane(() => (
+    renderRouted(() => (
       <NoteRightPane
         frontmatter={{}}
         noteId="note-x"
@@ -322,11 +300,11 @@ describe("NoteRightPane (referenced by)", () => {
   });
 
   it("names no bridge when the pairings fail to load", async () => {
-    const list = vi.spyOn(transport.pairings, "list").mockRejectedValue(new Error("502"));
+    const list = vi.spyOn(transport.bridges, "list").mockRejectedValue(new Error("502"));
     onTestFinished(() => list.mockRestore());
     const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
     onTestFinished(() => quiet.mockRestore());
-    renderPane(() => (
+    renderRouted(() => (
       <RouteErrorBoundary>
         <NoteRightPane
           frontmatter={{}}
@@ -349,9 +327,9 @@ describe("NoteRightPane (referenced by)", () => {
 
   it("leaves no dangling 'from' while the bridge's name is still loading", async () => {
     // A list that never settles: the drawer is still looking the bridge up.
-    const list = vi.spyOn(transport.pairings, "list").mockReturnValue(new Promise<never>(() => {}));
+    const list = vi.spyOn(transport.bridges, "list").mockReturnValue(new Promise<never>(() => {}));
     onTestFinished(() => list.mockRestore());
-    renderPane(() => (
+    renderRouted(() => (
       <NoteRightPane
         frontmatter={{}}
         noteId="note-x"
@@ -369,7 +347,7 @@ describe("NoteRightPane (referenced by)", () => {
   });
 
   it("marks the origin line settled once the bridge's name arrives", async () => {
-    renderPane(() => (
+    renderRouted(() => (
       <NoteRightPane
         frontmatter={{}}
         noteId="note-x"
@@ -386,7 +364,7 @@ describe("NoteRightPane (referenced by)", () => {
   });
 
   it("shows the session id on the origin line when the model is absent", async () => {
-    renderPane(() => (
+    renderRouted(() => (
       <NoteRightPane
         frontmatter={{}}
         noteId="note-z"
@@ -401,19 +379,19 @@ describe("NoteRightPane (referenced by)", () => {
   });
 
   it("says Superstow for a note with no record of where it came from", () => {
-    renderPane(() => <NoteRightPane frontmatter={{}} noteId="note-y" onChange={() => {}} />);
+    renderRouted(() => <NoteRightPane frontmatter={{}} noteId="note-y" onChange={() => {}} />);
     expect(screen.getByTestId("note-origin").textContent).toBe("originSuperstow");
   });
 
   it("says Imported for a note the import wrote", () => {
-    renderPane(() => (
+    renderRouted(() => (
       <NoteRightPane frontmatter={{}} noteId="note-y" imported onChange={() => {}} />
     ));
     expect(screen.getByTestId("note-origin").textContent).toBe("originImported");
   });
 
   it("says a disconnected bridge when the pairing is no longer listed", async () => {
-    renderPane(() => (
+    renderRouted(() => (
       <NoteRightPane
         frontmatter={{}}
         noteId="note-x"
@@ -432,7 +410,7 @@ describe("NoteRightPane (referenced by)", () => {
     const pairing = fakeStore.pairings.get("pair-001");
     if (!pairing) throw new Error("seeded pairing missing");
     pairing.revoked_at = "2026-11-25T00:00:00.000Z";
-    renderPane(() => (
+    renderRouted(() => (
       <NoteRightPane
         frontmatter={{}}
         noteId="note-x"
@@ -450,7 +428,7 @@ describe("NoteRightPane (referenced by)", () => {
     const pairing = fakeStore.pairings.get("pair-001");
     if (!pairing) throw new Error("seeded pairing missing");
     pairing.label = "Laptop agent";
-    renderPane(() => (
+    renderRouted(() => (
       <NoteRightPane
         frontmatter={{}}
         noteId="note-x"
@@ -466,12 +444,12 @@ describe("NoteRightPane (referenced by)", () => {
 
 describe("NoteRightPane (header)", () => {
   it("has no collapse button; the top bar toggle closes the drawer", () => {
-    renderPane(() => <NoteRightPane frontmatter={{}} onChange={() => {}} />);
+    renderRouted(() => <NoteRightPane frontmatter={{}} onChange={() => {}} />);
     expect(screen.queryByRole("button", { name: /collapse/i })).not.toBeInTheDocument();
   });
 
   it("explains frontmatter behind the info button", () => {
-    renderPane(() => <NoteRightPane frontmatter={{}} onChange={() => {}} />);
+    renderRouted(() => <NoteRightPane frontmatter={{}} onChange={() => {}} />);
     fireEvent.click(screen.getByRole("button", { name: "About frontmatter" }));
     const tip = screen.getByRole("note", { name: "About frontmatter" }).textContent ?? "";
     expect(tip).toContain("YAML");
@@ -480,7 +458,7 @@ describe("NoteRightPane (header)", () => {
   });
 
   it("ties the meta line and referenced by to a saved note, true in the review rail too", () => {
-    renderPane(() => <NoteRightPane frontmatter={{}} onChange={() => {}} />);
+    renderRouted(() => <NoteRightPane frontmatter={{}} onChange={() => {}} />);
     fireEvent.click(screen.getByRole("button", { name: "About frontmatter" }));
     const tip = screen.getByRole("note", { name: "About frontmatter" });
     expect(tip.textContent).toContain(

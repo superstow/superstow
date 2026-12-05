@@ -3,12 +3,13 @@ import { createEffect, createSignal, type JSX, on, onCleanup, onMount, Show } fr
 import { isServer } from "solid-js/web";
 import { CommandPalette } from "@/components/chrome/CommandPalette";
 import { TopBar } from "@/components/chrome/TopBar";
+import { useCreateNote } from "@/components/chrome/use-create-note";
 import { type ExplorerActions, WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
 import { unlockUrlReturningTo } from "@/lib/auth/return-to";
-import { isDialogOpen } from "@/lib/keyboard/registry";
+import { isDialogOpen, matchesCombo } from "@/lib/keyboard/registry";
 import { applyInfoPanelOpen, applySidebarCollapsed, getUiPrefs } from "@/lib/theme";
 import { transport } from "@/lib/transport";
-import { NARROW_QUERY } from "@/lib/ui/workspace-layout";
+import { createNarrowLayout } from "@/lib/ui/workspace-layout";
 
 type Props = {
   /** Note-explorer slot. Kept mounted in the left column, never unmounted. */
@@ -58,6 +59,9 @@ export function WorkspaceShell(props: Props) {
   const [explorerActions, setExplorerActions] = createSignal<ExplorerActions | null>(null);
   // The command palette: closed, or open on the whole vault (null) or a folder.
   const [palette, setPalette] = createSignal<{ scope: string | null } | null>(null);
+  // The palette's "New note", held here: the palette is gone by the time the
+  // note is made, and a failure toasts from the shell, so it goes with it.
+  const paletteNotes = useCreateNote();
   let paletteReturn: HTMLElement | null = null;
   const openPalette = (scope: string | null = null) => {
     if (!palette()) {
@@ -78,23 +82,11 @@ export function WorkspaceShell(props: Props) {
   // On a narrow screen a drawer is a passing overlay: it starts closed, closes
   // when you go somewhere, and its state is not remembered, so it never
   // overwrites the wide-screen preference.
-  const [narrow, setNarrow] = createSignal(false);
+  // Becoming narrow with drawers open would leave them covering the page:
+  // close them, as a phone starts.
+  const narrow = createNarrowLayout(() => closeDrawers());
 
   onMount(() => {
-    // Absent in some embedded and test environments: treat as wide.
-    const media = typeof window.matchMedia === "function" ? window.matchMedia(NARROW_QUERY) : null;
-    if (media) {
-      const sync = () => {
-        // Becoming narrow with drawers open would leave them covering the
-        // page: close them, as a phone starts.
-        if (media.matches && !narrow()) closeDrawers();
-        setNarrow(media.matches);
-      };
-      sync();
-      media.addEventListener("change", sync);
-      onCleanup(() => media.removeEventListener("change", sync));
-    }
-
     if (!narrow()) {
       const prefs = getUiPrefs();
       // Remember-last-state: only un-tuck if the pref was explicitly opened.
@@ -187,7 +179,7 @@ export function WorkspaceShell(props: Props) {
       }
       // Mod+K opens the palette from anywhere, the editor included, and
       // closes it again.
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
+      if (matchesCombo("Mod+k", e)) {
         if (isDialogOpen() && !palette()) return;
         e.preventDefault();
         if (palette()) closePalette();
@@ -283,6 +275,7 @@ export function WorkspaceShell(props: Props) {
                 scope={p.scope}
                 onClose={closePalette}
                 onLockVault={props.onLockVault}
+                createNote={paletteNotes.createNote}
               />
             )}
           </Show>

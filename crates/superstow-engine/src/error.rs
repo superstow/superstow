@@ -21,9 +21,6 @@ pub enum EngineError {
         message: String,
         details: serde_json::Value,
     },
-    /// The account is not permitted to perform the operation.
-    #[error("{0}")]
-    NotAuthorized(String),
     /// A submitted passphrase hash fails the strength/shape rules at signup.
     #[error("{0}")]
     PassphraseTooWeak(String),
@@ -42,6 +39,10 @@ pub enum EngineError {
     /// the number of connected bridges).
     #[error("{0}")]
     QuotaExceeded(String),
+    /// A note write from an account with no key wrap: the content key that
+    /// sealed it could not be recovered once the tab closed.
+    #[error("the account has no key wrap")]
+    NoKeyWrap,
     /// A persistence-layer failure. Transport adapters redact these to a 500.
     #[error(transparent)]
     Db(#[from] DbError),

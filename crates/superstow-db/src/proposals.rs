@@ -18,25 +18,15 @@ pub struct ProposalRow {
     pub resolution_reason_ciphertext: Option<String>,
     pub created_at: String,
     pub resolved_at: Option<String>,
-    pub hints_json: Option<String>,
     /// `true` when this proposal was auto-accepted by a trusted-folder rule
     /// (committed server-side without review) rather than accepted by the
     /// user. Drives the History badge and the per-pairing auto-accept budget.
     pub auto_accepted: bool,
-    /// The agent's proposed frontmatter as a JSON object string. `None` = none
-    /// supplied. Plaintext (routing-visible, same posture as notes.frontmatter).
-    pub frontmatter_json: Option<String>,
-    /// The agent's proposed destination path, for new-note proposals (an edit
-    /// lands wherever its target note already lives). `None` = not supplied.
-    /// Plaintext, same posture as `notes.path`: it is what the review surface
-    /// shows and what accept files the note under.
-    pub path: Option<String>,
     /// Agent provenance (plaintext, optional): the model that produced the
-    /// proposal, a one-line `prompt_hint` of why, and a short human `summary`
-    /// for the queue card. Surfaced in History; not vault content.
+    /// proposal and a one-line `prompt_hint` of why. Surfaced in History; not
+    /// vault content.
     pub model: Option<String>,
     pub prompt_hint: Option<String>,
-    pub summary: Option<String>,
     /// Opaque, agent-minted id for the run that produced this proposal. Carried
     /// so the reviewed-accept path can stamp it onto the accepting op.
     pub session_id: Option<String>,
@@ -44,52 +34,6 @@ pub struct ProposalRow {
     /// new-note proposal (there is no base) and for rows minted before the
     /// column existed.
     pub base_snapshot_id: Option<String>,
-    /// Which key `body_ciphertext` opens under. `"content"` on the local
-    /// loopback; `"shared"` for a body an agent sealed off this machine.
-    pub sealed_under: String,
-}
-
-/// Which key a proposal's body opens under — the two-value fact the
-/// `sealed_under` column records as a string. An enum at the comparison
-/// sites so a typo'd literal cannot silently mean "decrypt under the wrong
-/// key"; unknown stored values are refused by [`ProposalRow::sealed_under`]
-/// rather than guessed at.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SealedUnder {
-    Content,
-    Shared,
-}
-
-impl SealedUnder {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            SealedUnder::Content => "content",
-            SealedUnder::Shared => "shared",
-        }
-    }
-
-    pub fn from_value(value: &str) -> Option<Self> {
-        match value {
-            "content" => Some(SealedUnder::Content),
-            "shared" => Some(SealedUnder::Shared),
-            _ => None,
-        }
-    }
-}
-
-/// Loopback proposals, and every row that predates the column.
-pub const SEALED_UNDER_CONTENT: &str = SealedUnder::Content.as_str();
-/// Bodies sealed under the derived shared key, i.e. ones an agent sealed off
-/// this machine.
-pub const SEALED_UNDER_SHARED: &str = SealedUnder::Shared.as_str();
-
-impl ProposalRow {
-    /// The stored value, parsed. `None` for a stored string that is neither
-    /// seal — corrupt data, not a key this vault recognises; callers refuse
-    /// rather than guess.
-    pub fn sealed_under(&self) -> Option<SealedUnder> {
-        SealedUnder::from_value(&self.sealed_under)
-    }
 }
 
 pub async fn insert(
@@ -100,10 +44,9 @@ pub async fn insert(
         "INSERT INTO proposals \
          (proposal_id, account_id, target_note_id, pairing_id, body_ciphertext, \
           nonce, associated_data, status, resolution_reason_ciphertext, \
-          created_at, resolved_at, auto_accepted, frontmatter_json, \
-          model, prompt_hint, summary, session_id, \
-          base_snapshot_id, sealed_under, path) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          created_at, resolved_at, auto_accepted, \
+          model, prompt_hint, session_id, base_snapshot_id) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&row.proposal_id)
     .bind(&row.account_id)
@@ -117,17 +60,31 @@ pub async fn insert(
     .bind(&row.created_at)
     .bind(&row.resolved_at)
     .bind(row.auto_accepted)
-    .bind(&row.frontmatter_json)
     .bind(&row.model)
     .bind(&row.prompt_hint)
-    .bind(&row.summary)
     .bind(&row.session_id)
     .bind(&row.base_snapshot_id)
-    .bind(&row.sealed_under)
-    .bind(&row.path)
     .execute(executor)
     .await?;
     Ok(())
+}
+
+/// How many of an account's proposals from one pairing wait for review now:
+/// the count a "waiting" notification shows.
+pub async fn count_pending_for_pairing(
+    pool: &DbPool,
+    account_id: &str,
+    pairing_id: &str,
+) -> Result<i64, DbError> {
+    Ok(sqlx::query_scalar(
+        "SELECT COUNT(*) FROM proposals \
+         WHERE account_id = ? AND status = ? AND pairing_id = ?",
+    )
+    .bind(account_id)
+    .bind(ProposalStatus::Pending)
+    .bind(pairing_id)
+    .fetch_one(pool)
+    .await?)
 }
 
 /// Count proposals auto-accepted for a pairing with `resolved_at >= since`.
@@ -243,25 +200,10 @@ pub async fn update_status(
     Ok(result.rows_affected() > 0)
 }
 
-pub async fn set_hints(
-    executor: impl Executor<'_, Database = sqlx::Sqlite>,
-    proposal_id: &str,
-    account_id: &str,
-    hints_json: &str,
-) -> Result<(), DbError> {
-    sqlx::query("UPDATE proposals SET hints_json = ? WHERE proposal_id = ? AND account_id = ?")
-        .bind(hints_json)
-        .bind(proposal_id)
-        .bind(account_id)
-        .execute(executor)
-        .await?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pairings::{self, tests::pairing_sample, tests::pool_with_account};
+    use crate::pairings::{self, tests::pool_with_account};
 
     fn proposal_sample(
         proposal_id: &str,
@@ -273,7 +215,6 @@ mod tests {
             proposal_id: proposal_id.into(),
             account_id: account_id.into(),
             target_note_id: None,
-            path: None,
             pairing_id: pairing_id.into(),
             body_ciphertext: "envelope".into(),
             nonce: String::new(),
@@ -282,21 +223,17 @@ mod tests {
             resolution_reason_ciphertext: None,
             created_at: "2026-05-23T00:00:00Z".into(),
             resolved_at: None,
-            hints_json: None,
             auto_accepted: false,
-            frontmatter_json: None,
             model: None,
             prompt_hint: None,
-            summary: None,
             session_id: None,
             base_snapshot_id: None,
-            sealed_under: SEALED_UNDER_CONTENT.into(),
         }
     }
 
     async fn setup_with_pairing() -> DbPool {
         let pool = pool_with_account("ACRN-PROP").await;
-        pairings::insert(&pool, &pairing_sample("pair_p", "ACRN-PROP"))
+        pairings::insert_for_tests(&pool, "pair_p", "ACRN-PROP", "2026-05-23T00:00:00Z")
             .await
             .unwrap();
         pool
@@ -316,55 +253,21 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(got.status, ProposalStatus::Pending);
-        assert_eq!(got.sealed_under, SEALED_UNDER_CONTENT);
         assert!(got.base_snapshot_id.is_none());
     }
 
     #[tokio::test]
-    async fn round_trips_base_snapshot_and_sealed_under() {
+    async fn round_trips_base_snapshot() {
         let pool = setup_with_pairing().await;
         let mut row = proposal_sample("prop_base", "ACRN-PROP", "pair_p", ProposalStatus::Pending);
         row.target_note_id = Some("note_target".into());
         row.base_snapshot_id = Some("snap_monday".into());
-        row.sealed_under = SEALED_UNDER_SHARED.into();
         insert(&pool, &row).await.unwrap();
         let got = get_by_id(&pool, "prop_base", "ACRN-PROP")
             .await
             .unwrap()
             .unwrap();
         assert_eq!(got.base_snapshot_id.as_deref(), Some("snap_monday"));
-        assert_eq!(got.sealed_under, SEALED_UNDER_SHARED);
-    }
-
-    /// The proposed destination survives the write, because accept reads it
-    /// back to decide where the note is filed.
-    #[tokio::test]
-    async fn round_trips_the_proposed_path() {
-        let pool = setup_with_pairing().await;
-        let mut row = proposal_sample("prop_path", "ACRN-PROP", "pair_p", ProposalStatus::Pending);
-        row.path = Some("work/notes/mcp-connection-test".into());
-        insert(&pool, &row).await.unwrap();
-        let got = get_by_id(&pool, "prop_path", "ACRN-PROP")
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(got.path.as_deref(), Some("work/notes/mcp-connection-test"));
-    }
-
-    #[tokio::test]
-    async fn round_trips_frontmatter() {
-        let pool = setup_with_pairing().await;
-        let mut row = proposal_sample("prop_fm", "ACRN-PROP", "pair_p", ProposalStatus::Pending);
-        row.frontmatter_json = Some(r#"{"status":"proposed"}"#.into());
-        insert(&pool, &row).await.unwrap();
-        let got = get_by_id(&pool, "prop_fm", "ACRN-PROP")
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            got.frontmatter_json.as_deref(),
-            Some(r#"{"status":"proposed"}"#)
-        );
     }
 
     #[tokio::test]

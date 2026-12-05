@@ -9,7 +9,8 @@ rust-version.workspace = true
 description = "SQLite persistence layer (sqlx); ciphertext + metadata storage."
 
 [features]
-# Exposes `pool::test_pool()` to external crates. Internal tests get it
+# Exposes the test helpers in `pool` (`test_pool()` and
+# `run_migrations_but_latest()`) to external crates. Internal tests get them
 # unconditionally via #[cfg(test)].
 test-support = []
 

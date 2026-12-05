@@ -14,7 +14,6 @@ use axum::{
     Json,
 };
 use subtle::ConstantTimeEq;
-use superstow_db::{accounts::AccountRow, sessions::SessionRow};
 use superstow_engine::LoginInput;
 
 use crate::client_ip::ClientIp;
@@ -38,8 +37,9 @@ fn cleared_session_cookie() -> String {
     format!("{}; Max-Age=0", session_cookie(""))
 }
 
-/// Build the Set-Cookie value for a new device cookie. `__Host-` keeps a
-/// sibling subdomain from setting it; it lasts as long as a browser keeps one.
+/// Build the Set-Cookie value for a device cookie, new or renewed. `__Host-`
+/// keeps a sibling subdomain from setting it; it lasts as long as a browser
+/// keeps one.
 fn device_cookie(device: &str) -> String {
     let max_age = superstow_engine::DEVICE_LIFETIME_DAYS * 24 * 60 * 60;
     format!(
@@ -49,9 +49,10 @@ fn device_cookie(device: &str) -> String {
 }
 
 /// The cookies a right sign-in sets: the session, and a device cookie when the
-/// request carried none the server could use. Remembering the device is best
-/// effort: the session is already made, and without it the device only shares
-/// the account's guess budget next time.
+/// request carried none the server could use, or carried one last renewed a
+/// day or more ago (so a browser in use is never forgotten). Remembering the
+/// device is best effort: the session is already made, and without it the
+/// device only shares the account's guess budget next time.
 async fn signed_in(
     state: &AppState,
     headers: &HeaderMap,
@@ -77,29 +78,6 @@ fn user_agent(headers: &HeaderMap) -> Option<String> {
         .get(http::header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
         .map(String::from)
-}
-
-fn account_from_row(row: &AccountRow) -> Account {
-    Account {
-        account_id: row.account_id.clone(),
-        status: row.status,
-        paid_through_at: row.paid_through_at.clone(),
-        last_login_at: row.last_login_at.clone(),
-        created_at: row.created_at.clone(),
-        shared_key_version: None,
-    }
-}
-
-fn session_from_row(row: &SessionRow, is_current: bool) -> Session {
-    Session {
-        session_id: row.session_id.clone(),
-        account_id: row.account_id.clone(),
-        created_at: row.created_at.clone(),
-        last_seen_at: row.last_seen_at.clone(),
-        user_agent: row.user_agent.clone(),
-        is_current,
-        expires_at: row.expires_at.clone(),
-    }
 }
 
 /// Whether `given` is the server's invite code. Constant-time over the bytes,
@@ -131,8 +109,8 @@ pub async fn signup(
     Ok((
         signed_in(&state, &headers, &account_row.account_id, &bearer_token).await,
         Json(AuthSignupResponse {
-            account: account_from_row(&account_row),
-            session: session_from_row(&session_row, true),
+            account: Account::from(account_row),
+            session: Session::of(session_row, true),
             bearer_token,
         }),
     )
@@ -194,8 +172,8 @@ pub async fn login(
     Ok((
         signed_in(&state, &headers, &account_row.account_id, &bearer_token).await,
         Json(AuthLoginResponse {
-            account: account_from_row(&account_row),
-            session: session_from_row(&session_row, true),
+            account: Account::from(account_row),
+            session: Session::of(session_row, true),
             bearer_token,
         }),
     )

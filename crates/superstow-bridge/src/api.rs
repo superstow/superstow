@@ -26,13 +26,7 @@ pub enum ApiError {
         this_bridge: bool,
     },
     #[error("{message}")]
-    Server {
-        status: u16,
-        code: String,
-        message: String,
-        /// Boxed: an order-keeping `Value` would make every error large.
-        details: Box<Value>,
-    },
+    Server { status: u16, message: String },
     #[error("the server sent something the bridge does not understand")]
     BadResponse,
 }
@@ -222,12 +216,10 @@ impl Client {
                 let v: Value = r.into_json().unwrap_or(Value::Null);
                 Err(ApiError::Server {
                     status,
-                    code: v["code"].as_str().unwrap_or("server_error").to_string(),
                     message: v["message"]
                         .as_str()
                         .unwrap_or("the server refused the request")
                         .to_string(),
-                    details: Box::new(v["details"].clone()),
                 })
             }
             Err(e) => Err(ApiError::Unreachable(e.to_string())),
@@ -290,6 +282,15 @@ pub mod fake {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
+
+    use serde_json::{json, Value};
+
+    /// What `GET /bridge/session` answers bridge `pair_1` of `account`: the
+    /// shared key `version`, sealed to the bridge as `wrap`.
+    pub fn session_json(account: &str, version: u32, wrap: &str) -> Value {
+        json!({ "bridge_id": "pair_1", "account_id": account,
+                "shared_key_version": version, "wrapped_shared_key": wrap })
+    }
 
     /// Serve `routes` (method, path under `/api/v1`, JSON body) until the
     /// test ends; anything else is a 404. Returns the server's address.
