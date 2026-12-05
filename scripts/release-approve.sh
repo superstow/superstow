@@ -3,8 +3,10 @@
 #
 #   1. The commit must be on origin/main and have a draft release,
 #      release-<first 12 of the commit>.
-#   2. Rebuild that commit here with `just release-build`, in a temporary
-#      worktree, with this machine's apps/shell/.env.local.
+#   2. Rebuild that commit here with `just release-build`, from a temporary
+#      worktree, with this machine's apps/shell/.env.local. The build runs in
+#      the same pinned linux/amd64 image CI uses, so this machine needs only
+#      git, just, gh (signed in) and podman or docker.
 #   3. CI's SHA256SUMS must be byte-for-byte this build's. Otherwise stop:
 #      signing would mean trusting CI's machine (the build is reproducible,
 #      so a difference means a different input or a tampered build).

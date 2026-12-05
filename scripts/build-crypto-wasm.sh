@@ -18,8 +18,10 @@
 #     prebuilt binary CI uses, "0.2.122" from `cargo install`), which made
 #     the same commit build differently on two machines.
 #
-# CI installs both tools at these versions, checksummed, through
-# taiki-e/install-action, reading them from `--print-versions`.
+# CI's test jobs install both tools at these versions, checksummed, through
+# taiki-e/install-action, reading them from `--print-versions`. Releases take
+# them from the release image (scripts/release-image/Containerfile), which
+# pins the same versions.
 #
 # Usage: scripts/build-crypto-wasm.sh [--print-versions]
 
