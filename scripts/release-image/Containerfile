@@ -1,0 +1,119 @@
+# The one image every release is built in, on CI and on the maintainer's
+# machine alike (`just release-build`). It is always linux/amd64, so an Apple
+# Silicon Mac runs the very same x86_64 tools CI does, and the two builds come
+# out byte-for-byte the same.
+#
+# Everything is pinned, so this file always makes the same tools: the base
+# image by digest, Debian packages from snapshot.debian.org at a fixed date,
+# and every tool by exact version and sha256. Change a version and its sha256
+# together (check the new sum against the one the project publishes).
+#
+# Nothing in the build fetches tools: wasm-pack runs with --mode no-install,
+# wasm-opt is off, and the only downloads are the dependencies Cargo.lock and
+# bun.lock pin by checksum. The build steps are scripts/release-build-inner.sh,
+# which comes with the source, not with this image.
+
+# debian:trixie-slim for linux/amd64, the image of 2026-11-23.
+FROM docker.io/library/debian@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d
+
+ARG DEBIAN_SNAPSHOT=20261123T000000Z
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    RUSTUP_HOME=/opt/rustup \
+    CARGO_HOME=/opt/cargo \
+    PATH=/opt/cargo/bin:/opt/tools/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# A C toolchain for the build scripts and proc macros, which run on the build
+# machine (the server itself is linked by zig). The snapshot is signed by the
+# Debian archive keys the base image already trusts; Valid-Until is ignored
+# because an old snapshot's Release file has expired by design.
+RUN rm -f /etc/apt/sources.list.d/debian.sources \
+ && printf '%s\n' \
+      "deb http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT} trixie main" \
+      "deb http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT} trixie-updates main" \
+      "deb http://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT} trixie-security main" \
+      > /etc/apt/sources.list \
+ && apt-get -o Acquire::Check-Valid-Until=false update \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates curl xz-utils unzip gcc libc6-dev \
+ && rm -rf /var/lib/apt/lists/*
+
+# fetch <url> <sha256> <file>: download, and refuse anything but the pinned bytes.
+RUN printf '%s\n' '#!/bin/sh' 'set -eu' \
+      'curl --proto =https --tlsv1.2 -fsSL --retry 3 -o "$3" "$1"' \
+      'echo "$2  $3" | sha256sum -c -' > /usr/local/bin/fetch \
+ && chmod +x /usr/local/bin/fetch \
+ && mkdir -p /opt/tools/bin
+
+# Rust: rustup-init, then the release toolchain with the two targets a release
+# compiles for. rustup checks every component against the channel manifest of
+# that exact version.
+ARG RUSTUP_VERSION=1.29.3
+ARG RUSTUP_SHA256=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+ARG RUST_VERSION=1.98.1
+RUN fetch "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init" \
+      "${RUSTUP_SHA256}" /tmp/rustup-init \
+ && chmod +x /tmp/rustup-init \
+ && /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "${RUST_VERSION}" \
+      --target x86_64-unknown-linux-musl --target wasm32-unknown-unknown \
+ && rm /tmp/rustup-init \
+ && rustc --version
+
+# bun: the baseline build, which needs no AVX2, so it also runs emulated.
+ARG BUN_VERSION=1.3.13
+ARG BUN_SHA256=9d8a24292a7068090205daac0a5a223f5f69736f5287e37bf88d3b4031edc750
+RUN fetch "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-x64-baseline.zip" \
+      "${BUN_SHA256}" /tmp/bun.zip \
+ && unzip -q /tmp/bun.zip -d /tmp/bun \
+ && mv /tmp/bun/bun-linux-x64-baseline/bun /opt/tools/bin/bun \
+ && rm -rf /tmp/bun /tmp/bun.zip \
+ && bun --version
+
+ARG NODE_VERSION=24.21.0
+ARG NODE_SHA256=fd8e59d5a511510f6a298afb548f18c7d2b1be404d8b4a27d94fbe49f56cb2d6
+RUN fetch "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
+      "${NODE_SHA256}" /tmp/node.tar.xz \
+ && mkdir /opt/node \
+ && tar -xJf /tmp/node.tar.xz -C /opt/node --strip-components=1 \
+ && ln -s /opt/node/bin/node /opt/node/bin/npm /opt/node/bin/npx /opt/tools/bin/ \
+ && rm /tmp/node.tar.xz \
+ && node --version
+
+# wasm-pack and wasm-bindgen, at the versions scripts/build-crypto-wasm.sh
+# requires (it checks them and refuses any other).
+ARG WASM_PACK_VERSION=0.15.0
+ARG WASM_PACK_SHA256=c09f971ecaed9a2efc80fdcea7a00ef6b53c7fadc8c57d1f61b53a6aa66b668a
+ARG WASM_BINDGEN_VERSION=0.2.122
+ARG WASM_BINDGEN_SHA256=122a3fe2ea9c6e3e89b50e42dd1a346e499f3f65a54aae0b4eaeb658139d1e0e
+RUN fetch "https://github.com/wasm-bindgen/wasm-pack/releases/download/v${WASM_PACK_VERSION}/wasm-pack-v${WASM_PACK_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+      "${WASM_PACK_SHA256}" /tmp/wasm-pack.tar.gz \
+ && tar -xzf /tmp/wasm-pack.tar.gz -C /opt/tools/bin --strip-components=1 \
+      "wasm-pack-v${WASM_PACK_VERSION}-x86_64-unknown-linux-musl/wasm-pack" \
+ && fetch "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${WASM_BINDGEN_VERSION}/wasm-bindgen-${WASM_BINDGEN_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+      "${WASM_BINDGEN_SHA256}" /tmp/wasm-bindgen.tar.gz \
+ && tar -xzf /tmp/wasm-bindgen.tar.gz -C /opt/tools/bin --strip-components=1 \
+      "wasm-bindgen-${WASM_BINDGEN_VERSION}-x86_64-unknown-linux-musl/wasm-bindgen" \
+ && rm /tmp/wasm-pack.tar.gz /tmp/wasm-bindgen.tar.gz \
+ && wasm-pack --version \
+ && wasm-bindgen --version
+
+# zig and cargo-zigbuild, which link the static musl server.
+ARG ZIG_VERSION=0.17.0
+ARG ZIG_SHA256=1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026
+ARG CARGO_ZIGBUILD_VERSION=0.23.4
+ARG CARGO_ZIGBUILD_SHA256=9e3cf73485edbd45905c8aadbc0fdf869c7ddc3848f0c898229f2680db52e44b
+RUN fetch "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" \
+      "${ZIG_SHA256}" /tmp/zig.tar.xz \
+ && mkdir /opt/zig \
+ && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1 \
+ && ln -s /opt/zig/zig /opt/tools/bin/zig \
+ && fetch "https://github.com/rust-cross/cargo-zigbuild/releases/download/v${CARGO_ZIGBUILD_VERSION}/cargo-zigbuild-x86_64-unknown-linux-musl.tar.xz" \
+      "${CARGO_ZIGBUILD_SHA256}" /tmp/cargo-zigbuild.tar.xz \
+ && tar -xJf /tmp/cargo-zigbuild.tar.xz -C /opt/tools/bin --strip-components=1 \
+      cargo-zigbuild-x86_64-unknown-linux-musl/cargo-zigbuild \
+ && rm /tmp/zig.tar.xz /tmp/cargo-zigbuild.tar.xz \
+ && zig version \
+ && cargo-zigbuild --version
+
+WORKDIR /build
