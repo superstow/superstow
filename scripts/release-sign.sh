@@ -38,7 +38,7 @@ bad="$(find . ! -type f ! -type d -print -quit)"
 bad="$(grep -nvm1 '^[0-9a-f]\{64\}  [^\\]' SHA256SUMS || true)"
 [ -z "$bad" ] || refuse "SHA256SUMS line ${bad%%:*} is one the server refuses (an escaped or backslash name)"
 if ! diff <(sed 's/^[0-9a-f]\{64\}  //' SHA256SUMS | LC_ALL=C sort) \
-  <(find . -type f ! -path ./SHA256SUMS ! -path ./SHA256SUMS.sig -printf '%P\n' | LC_ALL=C sort) >&2; then
+  <(find . -type f ! -path ./SHA256SUMS ! -path ./SHA256SUMS.sig | sed 's|^\./||' | LC_ALL=C sort) >&2; then
   refuse "SHA256SUMS does not list exactly its files (< listed only, > present only)"
 fi
 sha256sum --check --strict --quiet SHA256SUMS >&2 || refuse "a file does not match SHA256SUMS"
