@@ -310,7 +310,9 @@ impl Live {
     /// The secret goes after the `#`, which a browser never sends to any server,
     /// and nowhere else in the address. The code goes in by its first half only:
     /// the page asks for the other half, which only this bridge's output shows,
-    /// so a link someone else sends cannot fill in their own bridge's.
+    /// and keeps only the first half of any code a link carries. So a link alone
+    /// cannot fill it in; a message that also says what to type can, and the
+    /// page's "if you did not start a bridge, close this page" is for that.
     fn approval_url(&self, fingerprint: &str, secret: &str) -> String {
         format!(
             "{}/connect?code={}#s={secret}",

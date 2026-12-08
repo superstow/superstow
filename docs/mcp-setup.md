@@ -31,13 +31,13 @@ keep running.
    server: give it the command `npx -y @superstow/bridge@0.1.0 --server
    https://your-superstow-address`, usually as `npx` plus a list of arguments.
 2. The first time the agent uses superstow, the bridge opens your browser on
-   **Approve a bridge** and prints five characters to type on that page. The
-   address holds only the first half of the bridge's code; the five characters
-   are the other half, so a link someone else sent cannot fill them in. Type
-   them, check the page, then approve.
+   **Approve a bridge** and prints an address to open and the characters to
+   type there. Type them, check the page, then approve. If you did not start a
+   bridge yourself, close the page: anyone can send a link, and someone who
+   also tells you what to type could get you to approve their bridge.
 
-   If an agent runs `superstow-bridge connect` for you, it sees the five
-   characters and the page's address, but not the full approval address: that is shown
+   If an agent runs `superstow-bridge connect` for you, it sees the characters
+   to type and the page's address, but not the full approval address: that is shown
    only in a terminal, because whoever holds it can approve the bridge onto
    their own account. Approve in the browser window that opened, or run
    `superstow-bridge connect` in your own terminal to see the full address.
