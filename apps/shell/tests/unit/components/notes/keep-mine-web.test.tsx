@@ -859,6 +859,9 @@ describe("text typed while its note was private, put back on a note shown as sha
         if (!row) throw new Error("no row");
         row.snapshot = { ...row.snapshot, snapshot_id: crypto.randomUUID() };
         await showAsShared();
+        // Opened here as shared: that ends the private mark, so only the base the
+        // text was typed on can still refuse it.
+        await mine.notes.readBody(noteId, { fresh: true, opened: true });
       },
       saved: false,
     },

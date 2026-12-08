@@ -1585,10 +1585,15 @@ export function createSealedVault({
         }
         for (const [id, snap] of resealed) {
           const key = reseal.get(id);
-          if (!snap || key === undefined) continue;
+          if (key === undefined) continue;
+          if (!snap) {
+            resealedHeads.delete(id);
+            continue;
+          }
           const to: ResealedHead = { snapshotId: snap.snapshot_id, key };
-          const moved = resealedHeads.get(id) ?? new Map<string, ResealedHead>();
-          for (const [from, was] of moved) {
+          // Only heads this re-seal continues from: any other is behind a write since.
+          const moved = new Map<string, ResealedHead>();
+          for (const [from, was] of resealedHeads.get(id) ?? []) {
             if (was.snapshotId === snap.previous_snapshot_id) moved.set(from, to);
           }
           resealedHeads.set(id, moved.set(snap.previous_snapshot_id, to));
@@ -2367,14 +2372,21 @@ export function createSealedVault({
     },
 
     /** The head this tab's own re-seals made of `snapshotId`, and the key it is
-     *  under, or null when none did. Same text. Never a head a listing names. */
+     *  under, or null when none did. Same text. Never a head a listing names, and
+     *  only while the re-seal is the note's head as this tab knows it: none since
+     *  (null, as a re-seal leaves it) or that one. */
     resealedHere(noteId: string, snapshotId: string): ResealedHead | null {
-      return resealedHeads.get(noteId)?.get(snapshotId) ?? null;
+      const to = resealedHeads.get(noteId)?.get(snapshotId);
+      if (!to) return null;
+      const head = notes.get(noteId)?.record.head_snapshot_id ?? null;
+      return head === null || head === to.snapshotId ? to : null;
     },
 
     /** Record a head this tab moved itself (the server does not echo a tab's
      *  own writes), or forget it (`null`) after a change it cannot see. */
     setHead(noteId: string, snapshotId: string | null): void {
+      // A write of its own since: no head from before it has a re-seal to follow.
+      resealedHeads.delete(noteId);
       const current = notes.get(noteId);
       if (!current) return;
       notes = new Map(notes).set(noteId, {

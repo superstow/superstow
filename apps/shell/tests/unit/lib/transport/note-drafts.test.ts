@@ -197,4 +197,57 @@ describe("unsaved note text on this device", () => {
     ).rejects.toThrow(/typed while the note was private/);
     expect(server.calls.filter((c) => c.method === "PATCH")).toEqual([]);
   });
+
+  /** Save `body` over the note's head as `t` reads it now. */
+  async function write(t: Transport, noteId: string, body: string) {
+    const head = await t.notes.readBody(noteId, { fresh: true });
+    await t.notes.patchBody(noteId, {
+      body,
+      previousSnapshotId: head.snapshotId,
+      opCount: head.opCount + 1,
+    });
+  }
+
+  // An editor with nothing unsaved on a head may build on the re-seal this page made
+  // of it, and only while that re-seal is still the note's head as this page knows it.
+  it.each([
+    { what: "shared here", after: async () => {}, follows: true },
+    {
+      what: "shared and taken back here",
+      after: (t: Transport) => t.folders.settings.set("own", null),
+      follows: true,
+    },
+    {
+      what: "shared, saved and taken back here",
+      after: async (t: Transport, noteId: string) => {
+        await write(t, noteId, "Hello two");
+        await t.folders.settings.set("own", null);
+      },
+      follows: false,
+    },
+    {
+      what: "shared here, then written in another tab",
+      after: async (t: Transport, noteId: string) => {
+        const other = await page();
+        await other.notes.list();
+        await write(other, noteId, "theirs");
+        other.lock();
+        await t.notes.list();
+      },
+      follows: false,
+    },
+  ])("a head read before a note was $what is moved on only to this page's own head", async ({
+    after,
+    follows,
+  }) => {
+    const t = await page();
+    const note = await t.notes.createNote({ body: "Hello", path: "own/a" });
+    await t.notes.list();
+    const read = await t.notes.readBody(note.note_id, { fresh: true, opened: true });
+    await t.folders.settings.set("own", "shared");
+    await after(t, note.note_id);
+
+    const moved = t.notes.resealedHere(note.note_id, read.snapshotId);
+    expect(moved).toBe(follows ? server.notes.get(note.note_id)?.snapshot.snapshot_id : null);
+  });
 });
