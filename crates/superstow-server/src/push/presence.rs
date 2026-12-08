@@ -1,7 +1,8 @@
 //! Which devices have the app open and in front of the person.
 //!
 //! The app's realtime connection says, after its hello and whenever the page
-//! is shown or hidden, whether it is visible, and names the device's push
+//! is shown, hidden, focused or left, whether it is visible (the person is
+//! looking at it: shown and focused), and names the device's push
 //! endpoint if it has one. A device with a visible connection is not sent
 //! notifications: the person is looking at the app, and its own notices tell
 //! them. Held in memory only, never stored or logged, and gone with the

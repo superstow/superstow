@@ -263,9 +263,16 @@ describe("presence", () => {
       .sent.map((s) => JSON.parse(s) as { type: string; visible?: boolean; endpoint?: string })
       .filter((f) => f.type === "presence");
 
-  function setVisibility(state: "visible" | "hidden") {
-    Object.defineProperty(document, "visibilityState", { configurable: true, value: state });
-    document.dispatchEvent(new Event("visibilitychange"));
+  type Page = { shown: "visible" | "hidden"; focused: boolean };
+  const IN_FRONT: Page = { shown: "visible", focused: true };
+  const BEHIND: Page = { shown: "visible", focused: false };
+  const HIDDEN: Page = { shown: "hidden", focused: false };
+
+  /** The page becomes `page`, and the browser says so with `event`. */
+  function setPage(page: Page, event: "visibilitychange" | "focus" | "blur" = "visibilitychange") {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: page.shown });
+    Object.defineProperty(document, "hasFocus", { configurable: true, value: () => page.focused });
+    (event === "visibilitychange" ? document : window).dispatchEvent(new Event(event));
   }
 
   /** Let the frames waiting on the push subscription go. */
@@ -275,27 +282,45 @@ describe("presence", () => {
 
   afterEach(() => {
     Reflect.deleteProperty(document, "visibilityState");
+    Reflect.deleteProperty(document, "hasFocus");
     removePushBrowser();
   });
 
-  it("says whether the page is visible after the hello and on every change, until it closes", async () => {
-    setVisibility("visible");
+  it.each([
+    { page: IN_FRONT, looking: true },
+    { page: BEHIND, looking: false },
+    { page: HIDDEN, looking: false },
+  ])("counts the person as looking only when the page is shown and focused: $page", async ({
+    page,
+    looking,
+  }) => {
+    setPage(page);
     subscribe();
     await settle();
-    expect(presence().map((f) => f.visible)).toEqual([true]);
+    expect(presence().map((f) => f.visible)).toEqual([looking]);
+  });
 
-    setVisibility("hidden");
+  it("says again whenever the page is shown, hidden, focused or left, until it closes", async () => {
+    setPage(IN_FRONT);
+    subscribe();
     await settle();
-    setVisibility("visible");
+    setPage(BEHIND, "blur");
     await settle();
-    expect(presence().map((f) => f.visible)).toEqual([true, false, true]);
+    setPage(IN_FRONT, "focus");
+    await settle();
+    setPage(HIDDEN);
+    await settle();
+    setPage(IN_FRONT);
+    await settle();
+    expect(presence().map((f) => f.visible)).toEqual([true, false, true, false, true]);
 
     const socket = latest();
     unsubscribe?.();
     unsubscribe = null;
-    setVisibility("hidden");
+    setPage(BEHIND, "blur");
+    setPage(HIDDEN);
     await settle();
-    expect(socket.sent.filter((s) => s.includes("presence"))).toHaveLength(3);
+    expect(socket.sent.filter((s) => s.includes("presence"))).toHaveLength(5);
   });
 
   it("reports the page as it is when a frame goes, whatever order lookups finish in", async () => {
@@ -307,14 +332,14 @@ describe("presence", () => {
         getRegistration: () => new Promise((resolve) => lookups.push(() => resolve(undefined))),
       },
     });
-    setVisibility("visible");
+    setPage(IN_FRONT);
     subscribe();
     lookups.shift()?.();
     await settle();
 
-    setVisibility("hidden");
-    setVisibility("visible");
-    setVisibility("hidden");
+    setPage(HIDDEN);
+    setPage(IN_FRONT);
+    setPage(HIDDEN);
     const [hidden, visible, hiddenAgain] = lookups.splice(0);
     hidden?.();
     hiddenAgain?.();
@@ -327,7 +352,7 @@ describe("presence", () => {
   it("names this device by its push endpoint when notifications are on here", async () => {
     const browser = installPushBrowser({ permission: "granted" });
     const held = browser.hold(SERVER_KEY);
-    setVisibility("visible");
+    setPage(IN_FRONT);
     subscribe();
     await settle();
     expect(presence()).toEqual([{ type: "presence", visible: true, endpoint: held.endpoint }]);
