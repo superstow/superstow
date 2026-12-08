@@ -27,7 +27,8 @@ const [state, setState] = createSignal<TextLinksState>(EMPTY);
 let parsed = new Map<string, { readonly body: string; readonly links: ReadonlyArray<TextLink> }>();
 /** Bumped on reset, so a read that lands after a lock is dropped. */
 let session = 0;
-let running = false;
+/** The read under way, if one is. */
+let running: Promise<void> | null = null;
 let again = false;
 /** The notes the newest refresh asked for. */
 let wanted: ReadonlyArray<string> = [];
@@ -39,17 +40,18 @@ export function textLinksState(): TextLinksState {
 
 /** Read the text of `noteIds` (the live notes) again. One read at a time: a
  *  call during one runs another after it, so changes made meanwhile are not
- *  missed. */
-export function refreshTextLinks(noteIds: ReadonlyArray<string>): void {
+ *  missed. Settles, never rejecting, once the read that covers this call
+ *  has landed in `textLinksState`. */
+export function refreshTextLinks(noteIds: ReadonlyArray<string>): Promise<void> {
   wanted = noteIds;
   if (running) {
     again = true;
-    return;
+    return running;
   }
-  running = true;
   const mine = session;
   if (state().status !== "ready") setState((s) => ({ ...s, status: "loading" }));
-  void (async () => {
+  // Started on a later tick, so its `finally` never runs before `running` is set.
+  running = Promise.resolve().then(async () => {
     try {
       do {
         again = false;
@@ -71,15 +73,16 @@ export function refreshTextLinks(noteIds: ReadonlyArray<string>): void {
         setState((s) => ({ ...s, status: "failed" }));
       }
     } finally {
-      if (mine === session) running = false;
+      if (mine === session) running = null;
     }
-  })();
+  });
+  return running;
 }
 
 /** Forget every note's text links: the vault was locked. */
 export function resetTextLinks(): void {
   session++;
-  running = false;
+  running = null;
   again = false;
   wanted = [];
   parsed = new Map();

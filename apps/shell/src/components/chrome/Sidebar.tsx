@@ -34,6 +34,7 @@ import {
 } from "@/lib/notes/explorer-actions";
 import { isInSubtree, isUnderPath, parentFolder } from "@/lib/notes/paths";
 import { createNotesStore, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
+import { refreshTextLinks, textLinksState } from "@/lib/notes/text-link-index";
 import {
   buildNoteTree,
   findReferrers,
@@ -353,6 +354,16 @@ export function Sidebar(props: Props) {
       y = rect ? rect.bottom : 0;
     }
     setMenu({ target, x, y });
+    // Start reading the links in notes' text now, so a Move to trash chosen
+    // from this menu has them: a body already read is not fetched again.
+    void linksInText();
+  }
+
+  /** Every link in live notes' text, read again: a trash warns about these
+   *  as Referenced by lists them, not only frontmatter links. */
+  async function linksInText() {
+    await refreshTextLinks(liveNotes().map((n) => n.note_id));
+    return textLinksState().links;
   }
 
   function closeMenu() {
@@ -565,14 +576,14 @@ export function Sidebar(props: Props) {
         label: "Move to trash",
         icon: "i-iconoir-trash",
         danger: true,
-        onSelect: () => {
-          const referrers = findReferrersForFolder(folderPath, liveNotes());
+        onSelect: async () => {
+          closeMenu();
+          const referrers = findReferrersForFolder(folderPath, liveNotes(), await linksInText());
           if (referrers.length > 0) {
             setDeleteFolderPrompt({ folderPath, noteCount, referrers });
           } else {
             void commitDeleteFolder(folderPath);
           }
-          closeMenu();
         },
       });
       return items;
@@ -625,8 +636,9 @@ export function Sidebar(props: Props) {
         label: "Move to trash",
         icon: "i-iconoir-trash",
         danger: true,
-        onSelect: () => {
-          const referrers = findReferrers(target.noteId, liveNotes());
+        onSelect: async () => {
+          closeMenu();
+          const referrers = findReferrers(target.noteId, liveNotes(), await linksInText());
           if (referrers.length > 0) {
             const note = notesById().get(target.noteId);
             setDeletePrompt({
@@ -634,7 +646,6 @@ export function Sidebar(props: Props) {
               noteName: note ? noteDisplayName(note) : "this note",
               referrers,
             });
-            closeMenu();
           } else {
             void commitDelete(target.noteId);
           }

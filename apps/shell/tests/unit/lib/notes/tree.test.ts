@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { NoteMetadata } from "@/lib/api/types";
+import { textLinks } from "@/lib/notes/text-links";
 import {
   buildNoteTree,
   findReferrers,
@@ -8,6 +9,14 @@ import {
   type TreeNode,
   UNFILED,
 } from "@/lib/notes/tree";
+
+/** No note's text read yet: frontmatter links alone. */
+const NO_TEXT = new Map();
+
+/** Each note's text links, read from the bodies given by note id. */
+function textOf(bodies: Record<string, string>) {
+  return new Map(Object.entries(bodies).map(([id, body]) => [id, textLinks(body)]));
+}
 
 function asFolder(node: TreeNode | undefined): TreeFolder {
   if (!node || node.kind !== "folder") throw new Error("expected folder node");
@@ -109,7 +118,7 @@ describe("findReferrers", () => {
       note({ note_id: "unrelated", path: "d", frontmatter: { project: "[[Someone]]" } }),
       note({ note_id: "by-id", path: "e", frontmatter: { project: "target" } }),
     ];
-    const ids = findReferrers("target", notes)
+    const ids = findReferrers("target", notes, NO_TEXT)
       .map((r) => r.note_id)
       .sort();
     expect(ids).toEqual(["by-list", "by-project", "by-related"]);
@@ -126,7 +135,29 @@ describe("findReferrers", () => {
       }),
       note({ note_id: "live", path: "live", frontmatter: { project: "[[T]]" } }),
     ];
-    expect(findReferrers("target", notes).map((r) => r.note_id)).toEqual(["live"]);
+    const text = textOf({ target: "[\u005bT]]", dead: "[\u005bT]]", live: "" });
+    expect(findReferrers("target", notes, text).map((r) => r.note_id)).toEqual(["live"]);
+  });
+});
+
+describe("findReferrers and findReferrersForFolder, by kind of link", () => {
+  // The notes a trash would leave pointing at nothing are the ones the
+  // Referenced-by panel lists: frontmatter links and links in the text alike.
+  it.each<[string, NoteMetadata["frontmatter"], string]>([
+    ["a frontmatter link", { project: "[\u005bTarget]]" }, ""],
+    ["a link in its text", {}, "See [\u005bTarget]] for dates"],
+    ["a link in its text by path", {}, "See [\u005bwork/Target|the plan]]"],
+    ["both, listed once", { project: "[\u005bTarget]]" }, "See [\u005bTarget]]"],
+  ])("lists a note that links in by %s", (_, frontmatter, body) => {
+    const notes = [
+      note({ note_id: "target", path: "work/Target" }),
+      note({ note_id: "by", path: "home/by", frontmatter }),
+      note({ note_id: "other", path: "home/other" }),
+    ];
+    // A code span is not a link, and a link elsewhere is not this one.
+    const text = textOf({ by: body, other: "`[\u005bTarget]]` and [\u005bNobody]]" });
+    expect(findReferrers("target", notes, text).map((r) => r.note_id)).toEqual(["by"]);
+    expect(findReferrersForFolder("work", notes, text).map((r) => r.note_id)).toEqual(["by"]);
   });
 });
 
@@ -138,7 +169,7 @@ describe("findReferrersForFolder by name", () => {
       note({ note_id: "out", path: "home/Note", frontmatter: { project: "[[work/Plan]]" } }),
       note({ note_id: "miss", path: "home/Miss", frontmatter: { project: "[[Plan2]]" } }),
     ];
-    expect(findReferrersForFolder("work", notes).map((r) => r.note_id)).toEqual(["out"]);
+    expect(findReferrersForFolder("work", notes, NO_TEXT).map((r) => r.note_id)).toEqual(["out"]);
   });
 });
 
@@ -176,7 +207,7 @@ describe("findReferrersForFolder", () => {
       note({ note_id: "outside", path: "other", frontmatter: { project: "[[x]]" } }),
       note({ note_id: "also-inside", path: "team/alpha/y" }),
     ];
-    const ids = findReferrersForFolder("team/alpha", notes).map((r) => r.note_id);
+    const ids = findReferrersForFolder("team/alpha", notes, NO_TEXT).map((r) => r.note_id);
     expect(ids).toEqual(["outside"]);
   });
 
@@ -185,7 +216,9 @@ describe("findReferrersForFolder", () => {
       note({ note_id: "a", path: "team/alpha/x" }),
       note({ note_id: "b", path: "team/alpha/y", frontmatter: { project: "[[x]]" } }),
     ];
-    expect(findReferrersForFolder("team/alpha", notes)).toHaveLength(0);
+    expect(findReferrersForFolder("team/alpha", notes, textOf({ b: "[\u005bx]]" }))).toHaveLength(
+      0,
+    );
   });
 
   it("excludes soft-deleted referrers", () => {
@@ -198,7 +231,7 @@ describe("findReferrersForFolder", () => {
         deleted_at: "2026-05-17T03:00:00Z",
       }),
     ];
-    expect(findReferrersForFolder("team/alpha", notes)).toHaveLength(0);
+    expect(findReferrersForFolder("team/alpha", notes, NO_TEXT)).toHaveLength(0);
   });
 
   it("treats boundary-mismatched paths as outside the folder", () => {
@@ -206,7 +239,7 @@ describe("findReferrersForFolder", () => {
       note({ note_id: "inside", path: "team/alpha/x" }),
       note({ note_id: "boundary", path: "team/alphabeta", frontmatter: { project: "[[x]]" } }),
     ];
-    const ids = findReferrersForFolder("team/alpha", notes).map((r) => r.note_id);
+    const ids = findReferrersForFolder("team/alpha", notes, NO_TEXT).map((r) => r.note_id);
     expect(ids).toEqual(["boundary"]);
   });
 });

@@ -5,7 +5,7 @@ import type { TreeLeaf } from "@/lib/notes/tree";
 type Props = {
   /** Display name of the note being deleted. */
   noteName: string;
-  /** Live notes whose frontmatter refs point at this note. */
+  /** Live notes with a link to this note, in frontmatter or in their text. */
   referrers: ReadonlyArray<TreeLeaf>;
   onConfirm: () => void;
   onCancel: () => void;

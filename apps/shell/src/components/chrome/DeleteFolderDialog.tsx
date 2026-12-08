@@ -8,7 +8,7 @@ type Props = {
   folderPath: string;
   /** Number of live notes that sit under this folder prefix. */
   noteCount: number;
-  /** Live notes outside the folder whose frontmatter refs point at notes inside it. */
+  /** Live notes outside the folder with a link, in frontmatter or text, to a note inside it. */
   referrers: ReadonlyArray<TreeLeaf>;
   onConfirm: () => void;
   onCancel: () => void;

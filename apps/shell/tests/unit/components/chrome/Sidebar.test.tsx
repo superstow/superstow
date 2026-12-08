@@ -137,6 +137,13 @@ function linkFromNote001(link: string) {
   ref.frontmatter = { project: link };
 }
 
+/** Give note-001 a link in its text. */
+function textFromNote001(body: string) {
+  const ref = store.notes.get("note-001");
+  if (!ref) throw new Error("seed changed");
+  ref.body = body;
+}
+
 /** The notes as the explorer's store shows them, overlays included. */
 function notesView() {
   const view = createRoot(() => createNotesStore());
@@ -780,15 +787,35 @@ describe("Sidebar trash", () => {
     await waitFor(() => expect(history.get()).toBe(after));
   });
 
-  it("asks first, naming the notes that link to it, before trashing a linked note", async () => {
-    linkFromNote001("[[mock-layer]]");
+  // The notes listed are the ones Referenced by lists: frontmatter and text links.
+  it.each<[string, string, () => void]>([
+    ["a note, linked from frontmatter", "mock-layer", () => linkFromNote001("[\u005bmock-layer]]")],
+    [
+      "a note, linked from text",
+      "mock-layer",
+      () => textFromNote001("See [\u005bmock-layer]] first"),
+    ],
+    [
+      "a folder, linked from frontmatter",
+      "decisions",
+      () => linkFromNote001("[\u005bmock-layer]]"),
+    ],
+    [
+      "a folder, linked from text",
+      "decisions",
+      () => textFromNote001("[\u005bdecisions/mock-layer]]"),
+    ],
+  ])("asks first, naming the notes that link in, before trashing %s", async (_, row, link) => {
+    link();
     await renderSidebar({ showing: "mock-layer" });
 
-    await chooseRowMenu("mock-layer", "Move to trash");
+    await chooseRowMenu(row, "Move to trash");
 
-    await waitFor(() => expect(screen.getByText(/references this note/i)).toBeInTheDocument());
+    const dialog = await screen.findByRole("dialog");
+    const listed = within(dialog).getAllByRole("listitem");
+    expect(listed.map((li) => li.textContent?.trim())).toEqual(["2026-05-16"]);
     expect(store.notes.get("note-002")?.deleted_at).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /Move to Trash/i }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /Move to Trash/i }));
     await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull());
   });
 

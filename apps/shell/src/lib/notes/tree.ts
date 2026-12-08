@@ -1,7 +1,8 @@
 import type { Folder, NoteMetadata } from "@/lib/api/types";
 import { noteDisplayName } from "@/lib/notes/display-name";
-import { frontmatterLinks, linkIndex, resolveLink } from "@/lib/notes/links";
+import { frontmatterLinks, linkIndex, parseInner, resolveLink } from "@/lib/notes/links";
 import { isUnderPath, leafName } from "@/lib/notes/paths";
+import type { TextLink } from "@/lib/notes/text-links";
 
 /**
  * Pure utilities for building a sidebar tree from `NoteMetadata.path`.
@@ -130,27 +131,32 @@ function byDeletedAtDesc(a: TrashItem, b: TrashItem): number {
   return b.deleted_at.localeCompare(a.deleted_at);
 }
 
+/** Each note's text links, by note id; a note not read yet is left out. */
+type TextLinksById = ReadonlyMap<string, ReadonlyArray<TextLink>>;
+
 /**
- * Live notes whose frontmatter links resolve to `noteId`: the inbound links a
- * delete would leave dangling. Excludes the target itself and soft-deleted
- * notes.
+ * Live notes with a link, in frontmatter or in `textLinks`, that resolves to
+ * `noteId`: the inbound links a delete would leave dangling, as Referenced by
+ * lists them. Excludes the target itself and soft-deleted notes.
  */
 export function findReferrers(
   noteId: string,
   notes: ReadonlyArray<NoteMetadata>,
+  textLinks: TextLinksById,
 ): ReadonlyArray<TreeLeaf> {
-  return linkingInto(new Set([noteId]), notes);
+  return linkingInto(new Set([noteId]), notes, textLinks);
 }
 
 /**
- * Live notes outside `folderPath` whose frontmatter links resolve to any live
- * note inside `folderPath`. Used to warn before deleting a folder: deleting the
+ * Live notes outside `folderPath` with a link, in frontmatter or in
+ * `textLinks`, that resolves to any live note inside `folderPath`. Used to warn before deleting a folder: deleting the
  * folder trashes the inside notes, which would dangle inbound links from
  * outside.
  */
 export function findReferrersForFolder(
   folderPath: string,
   notes: ReadonlyArray<NoteMetadata>,
+  textLinks: TextLinksById,
 ): ReadonlyArray<TreeLeaf> {
   const insideIds = new Set(
     notes
@@ -158,22 +164,29 @@ export function findReferrersForFolder(
       .map((n) => n.note_id),
   );
   if (insideIds.size === 0) return [];
-  return linkingInto(insideIds, notes);
+  return linkingInto(insideIds, notes, textLinks);
 }
 
-/** Live notes outside `targets` with a frontmatter link resolving into it. */
+/** Live notes outside `targets` with a frontmatter or text link resolving into it. */
 function linkingInto(
   targets: ReadonlySet<string>,
   notes: ReadonlyArray<NoteMetadata>,
+  textLinks: TextLinksById,
 ): ReadonlyArray<TreeLeaf> {
   const index = linkIndex(notes);
   const out: TreeLeaf[] = [];
   for (const note of notes) {
     if (note.deleted_at !== null || targets.has(note.note_id)) continue;
-    const hit = frontmatterLinks(note.frontmatter).some(({ link }) => {
-      const to = resolveLink(link.target, note.path, index);
+    const into = (target: string) => {
+      const to = resolveLink(target, note.path, index);
       return to !== null && targets.has(to.note_id);
-    });
+    };
+    const hit =
+      frontmatterLinks(note.frontmatter).some(({ link }) => into(link.target)) ||
+      (textLinks.get(note.note_id) ?? []).some(({ inner }) => {
+        const link = parseInner(inner);
+        return link !== null && into(link.target);
+      });
     if (hit) out.push(makeLeaf(note));
   }
   return out.sort(byNameAlpha);
