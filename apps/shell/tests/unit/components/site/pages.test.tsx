@@ -145,7 +145,9 @@ describe("public pages", () => {
   it("privacy lists everything the browser keeps, and the name on the card", () => {
     renderPage(Privacy);
     // What lib/bridge-approval.ts keeps while a bridge waits for approval.
-    expect(screen.getByText(/bridge's approval code .*\(in session storage\)/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/bridge's code and its approval secret \(in local storage\)/),
+    ).toBeInTheDocument();
     expect(screen.getByText(/the name on the card/)).toBeInTheDocument();
   });
 
