@@ -47,6 +47,11 @@ export type SaveState =
 /** Why Keep mine has not saved, for a line under the conflict card. */
 export type CardNote = "unread" | "reloaded" | "sharing";
 
+/** Where the note was shared with agents while text typed as it was private is
+ *  unsaved, when the card asks whether that text goes with it: on this page, or
+ *  somewhere else. */
+export type ShareQuestion = "here" | "elsewhere";
+
 /**
  * The save state machine of one open note: debounced saves, one on the wire
  * at a time, the conflict card's Keep mine and Discard mine, stalled saves,
@@ -73,6 +78,8 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
   /// be newer than the card, so the person chooses again. `sharing`: the note's
   /// sharing changed, and only opening it again can save into it.
   const [cardNote, setCardNote] = createSignal<CardNote | null>(null);
+  /// The card asks whether text typed while the note was private is shared with it.
+  const [askShare, setAskShare] = createSignal<ShareQuestion | null>(null);
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let unmounted = false;
   /// Set by "Discard mine": closing the editor then must not send the typing.
@@ -94,6 +101,13 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
   /// No head says that: the note can move under an editor that keeps the text. Only
   /// ever set until the text lands, and kept with it wherever it is kept.
   let typedPrivate = false;
+  /// The text on the page was loaded, or last saved, while this device had the note
+  /// as private. A change to it is a change to private text, typed or not: a link
+  /// rewritten in it sends all of it.
+  let loadedPrivate = false;
+  /// The person answered the card's question: the unsaved text goes where the note is,
+  /// shared with agents. Only until it lands or is thrown away.
+  let shareChosen = false;
   /// The person typed, or chose to save, and that is what the next save answers. Used
   /// up by the save that goes out, by one that fails, by having nothing to send, and
   /// by a version from elsewhere over it: after those they have to act again. Not set
@@ -133,6 +147,11 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
   /// It was refused as typed in private, and a save the person makes would not be.
   const [typingShares, setTypingShares] = createSignal(false);
 
+  /// Whether the note is private here now, as the text on the page is loaded or saved.
+  function privateNow(): boolean {
+    return transport.notes.isPrivateHere(props.initialSnapshot.noteId);
+  }
+
   /// Look at the note's privacy for the unsaved text. True when that just set it.
   function turnedPrivate(inRecord = false): boolean {
     if (typedOver === null || typedPrivate) return false;
@@ -157,9 +176,37 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
   function nothingUnsaved() {
     typedOver = null;
     typedPrivate = false;
+    shareChosen = false;
     attended = false;
     lostSave = null;
     draft.clear();
+  }
+
+  /// Ask whether the unsaved text goes with the note, shared with agents. Nothing is
+  /// sent meanwhile: typing waits with the rest, and Keep mine sends it all.
+  function askToShare(where: ShareQuestion) {
+    clearDebounce();
+    conflictHead = null;
+    setCardNote(null);
+    setAskShare(where);
+    setState("conflict");
+  }
+
+  /// This page re-sealed `base` itself (the person shared the note here, or took it
+  /// back): the same text on another head. Text typed while the note was private
+  /// waits for the person to say it goes with the share; anything else, and text the
+  /// person already chose to share, builds on that head. Null where it did not.
+  function ownReseal(base: string): "asked" | "moved" | null {
+    const head = transport.notes.resealedHere(props.initialSnapshot.noteId, base);
+    if (head === null) return null;
+    const ask =
+      typedPrivate && !shareChosen && !unmounted && typedOn === undefined && !privateNow();
+    if (ask) {
+      askToShare("here");
+      return "asked";
+    }
+    moveBase({ snapshotId: head, opCount: currentOpCount });
+    return "moved";
   }
 
   /// Saves from here on build on this head.
@@ -212,6 +259,8 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
   async function saveOnce(byHand = attended): Promise<boolean> {
     const doc = pendingDoc;
     if (!doc) return true;
+    // Shared on this page since the text was typed: it waits for the person's answer.
+    if (ownReseal(currentSnapshotId) === "asked") return false;
     pendingDoc = null;
     attended = false;
 
@@ -222,8 +271,16 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     const markdown = spliced.markdown;
     const noteId = props.initialSnapshot.noteId;
     const baseSnapshotId = currentSnapshotId;
+    // What the text is decided now, before any wait, and goes with every save. Put
+    // back, sent by a closed editor or by nobody's hand, it is refused under a shared
+    // key wherever it was typed while the note was private. A save the person asked
+    // for may also go where their own rules share it, never where it was only opened
+    // as shared. Once they chose to share it, none of that is sent.
+    const strict = typedOn !== undefined || unmounted || !byHand;
+    const privacy = shareChosen ? {} : { typedPrivate, ...(strict ? {} : { asked: true }) };
 
     setState("saving");
+    setAskShare(null);
     setRefusal(null);
     setTypingShares(false);
     unreachable = false;
@@ -238,15 +295,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
           previousSnapshotId: baseSnapshotId,
           opCount: currentOpCount + 1,
           ...(typedOn !== undefined ? { typedOn } : {}),
-          // Refused under a shared key where it is set. Sent with text put back, with
-          // what a closed editor still sends, and with a save that answers nothing the
-          // person did (`attended`), a retry always. Not with a save the person made by
-          // typing, Mod-S, Try again or Keep mine, so that sharing the note on purpose
-          // and going on saves it. Those are left to the gate, which keeps a note last
-          // seen private on the content key only while its mark stands: the note being
-          // opened as shared, in this tab or (by the device record) another, ends it,
-          // and such a save then sends the whole text under the shared key.
-          ...(typedOn !== undefined || unmounted || !byHand ? { typedPrivate } : {}),
+          ...privacy,
         }),
       );
     } catch (err) {
@@ -269,6 +318,16 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
           pendingDoc = pendingDoc ?? doc;
           return saveOnce(byHand);
         }
+      }
+      // Refused by this page's own re-seal of its base, made while it was on the wire:
+      // not a change from somewhere else. The text goes on, or waits for the person.
+      const ownChange =
+        (isConflict(err) && apiDetail(err, "sharing_changed") !== true) ||
+        apiDetail(err, "typed_private") === true;
+      const own = ownChange && !unmounted ? ownReseal(baseSnapshotId) : null;
+      if (own !== null) {
+        pendingDoc = pendingDoc ?? doc;
+        return own === "asked" ? false : saveOnce(byHand);
       }
       // The save read what other tabs did before it was sent.
       if (turnedPrivate()) draft.changed();
@@ -347,6 +406,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     // The base moves even after unmount: a save queued behind this one
     // still has to build on it.
     moveBase(updated);
+    loadedPrivate = privateNow();
     // Text put back is on a head of its own now, which the transport goes by.
     typedOn = undefined;
     if (pendingDoc) {
@@ -403,6 +463,14 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
   /// told what they are overwriting.
   async function keepMine() {
     if (!(pendingDoc ?? lastDoc)) return;
+    // The card asked whether the text goes with the note, shared with agents: it does.
+    if (askShare() !== null) {
+      setAskShare(null);
+      shareChosen = true;
+      pendingDoc = pendingDoc ?? lastDoc;
+      await saveByHand();
+      return;
+    }
     if (!conflictHead) {
       if (cardNote() === "unread") await readTheirsAgain();
       return;
@@ -469,6 +537,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     pendingDoc = null;
     lastDoc = null;
     discarding = true;
+    setAskShare(null);
     nothingUnsaved();
     props.onConflictReload?.();
   }
@@ -494,11 +563,14 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
   /// With nothing unsaved and nothing on the wire, build on the head this page's own
   /// re-seal made of the base (the person shared the note here, or took it back), so
   /// typing on is not a conflict with that, nor kept as typed on the head before it.
-  /// Never on a head the server only lists.
+  /// Never on a head the server only lists, nor under text Discard mine left on the
+  /// page until the note is read again: that text is not what was re-sealed.
   function followOwnReseal() {
-    if (typedOver !== null || pendingDoc !== null || inFlight !== null) return;
+    if (typedOver !== null || pendingDoc !== null || inFlight !== null || discarding) return;
     const head = transport.notes.resealedHere(props.initialSnapshot.noteId, currentSnapshotId);
-    if (head !== null) moveBase({ snapshotId: head, opCount: currentOpCount });
+    if (head === null) return;
+    moveBase({ snapshotId: head, opCount: currentOpCount });
+    loadedPrivate = privateNow();
   }
 
   function handleDocChange(doc: Node) {
@@ -508,9 +580,21 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     pendingDoc = doc;
     lastDoc = doc;
     if (!automatic) attended = true;
-    typedOver ??= currentSnapshotId;
+    if (typedOver === null) {
+      typedOver = currentSnapshotId;
+      // What was on the page goes with what is typed on it.
+      typedPrivate = loadedPrivate;
+    }
     turnedPrivate();
     draft.changed();
+    // The card's question stands, and its answer saves this too.
+    if (askShare() !== null) return;
+    // Refused as typed while the note was private, which is shared now: typing on asks
+    // whether all of it goes with the note, rather than sending it.
+    if (!automatic && typingShares()) {
+      askToShare("elsewhere");
+      return;
+    }
     setState("dirty");
     scheduleSave();
   }
@@ -534,6 +618,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
   /// what is unsaved.
   function open(): Node {
     const loaded = loadMarkdown(props.initialSnapshot.body);
+    loadedPrivate = privateNow();
     sourceMap = loaded.map;
     unregisterFlush = registerEditorFlush(() => {
       // Sealed now, while there is a key to seal it with.
@@ -633,6 +718,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
       if (state() !== "conflict" || cardNote() !== "sharing") {
         conflictHead = Promise.resolve(props.initialSnapshot);
         setCardNote(null);
+        setAskShare(null);
       }
       setState("conflict");
       return;
@@ -644,6 +730,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
       replacing = false;
     }
     moveBase(props.initialSnapshot);
+    loadedPrivate = privateNow();
     // A new head from outside also ends any conflict, gone or full
     // state: the page now matches it.
     setState("idle");
@@ -667,9 +754,11 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     savedAt: savedHere,
     /** Why the last save was refused, when the refusal says what to do. */
     refusal,
-    /** It was refused as typed in private, and typing more would save it shared. */
+    /** It was refused as typed in private, and typing more asks whether to share it. */
     typingShares,
     cardNote,
+    /** The card asks whether text typed while the note was private is shared with it. */
+    askShare,
     open,
     /** Every change typed: saved after a pause. */
     change: handleDocChange,

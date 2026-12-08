@@ -1,5 +1,5 @@
 import { A } from "@solidjs/router";
-import { createEffect, type JSX, on, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, type JSX, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
 import { Portal } from "solid-js/web";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { Button } from "@/components/primitives/Button";
@@ -217,18 +217,35 @@ export function NoteEditor(props: Props) {
           actions={
             <>
               <Button variant="secondary" size="sm" onClick={saver.discardMine}>
-                Discard mine, load theirs
+                {saver.askShare() ? "Discard mine" : "Discard mine, load theirs"}
               </Button>
               <Show when={saver.cardNote() !== "sharing"}>
                 <Button variant="secondary" size="sm" onClick={() => void saver.keepMine()}>
-                  Keep mine, overwrite theirs
+                  {saver.askShare()
+                    ? "Keep mine, share it with agents"
+                    : "Keep mine, overwrite theirs"}
                 </Button>
               </Show>
             </>
           }
         >
-          This note changed somewhere else, in the same place you were editing. Your version is
-          still here, unsaved.
+          <Switch
+            fallback={
+              <>
+                This note changed somewhere else, in the same place you were editing. Your version
+                is still here, unsaved.
+              </>
+            }
+          >
+            <Match when={saver.askShare() === "here"}>
+              You shared this note with agents on this page. Text you typed while it was private is
+              still here, unsaved.
+            </Match>
+            <Match when={saver.askShare() === "elsewhere"}>
+              This note is shared with agents now, by a change made somewhere else. Text you typed
+              while it was private is still here, unsaved.
+            </Match>
+          </Switch>
         </EditorNotice>
       </Show>
 
@@ -253,7 +270,7 @@ export function NoteEditor(props: Props) {
             Your last changes are not saved. {why()} They stay here while this note is open.
             <Show when={saver.typingShares()}>
               {" "}
-              Typing more in this note saves all of it, shared with agents.
+              Typing more in this note asks whether to share all of it with agents.
             </Show>
           </EditorNotice>
         )}

@@ -128,6 +128,11 @@ export interface PatchBodyInput {
   /** Some of that text was typed while this device had the note as private. It is
    *  not sealed under a shared key either, whichever head it was typed on. */
   readonly typedPrivate?: boolean;
+  /** The person asked for this save: by typing, Mod-S, Try again or Keep mine. Text
+   *  typed while the note was private may then go where the person's own rules share
+   *  the place this device last wrote it at, unless the share was made on this page,
+   *  which asks first. Never for text put back, nor from a closed editor. */
+  readonly asked?: boolean;
   /** The key an earlier version's text was sealed under, when the text is that
    *  version put back. Text only ever sealed under the content key is not
    *  sealed under a shared key either. */
