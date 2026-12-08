@@ -42,17 +42,17 @@ export function normaliseHalf(code: string): string | null {
 }
 
 /**
- * What a link's `?code=` names, as a link's secret is kept under it: the code's
- * first half, which is all a bridge links, or null.
+ * What a link's `?code=` names: the code's first half, which is all a bridge
+ * links and what a link's secret is kept under, or null.
  *
- * Also the whole code, which bridges from 0.1.0 put in their links, so that
- * those can still be approved. Such a link carries everything the page asks to
- * confirm, so it gets none of the first half's protection: the person types back
- * characters the page already shows. Drop this, and that form of the page, once
- * 0.1.0 is retired.
+ * Bridges from 0.1.0 link the whole code. That is taken as its first half too:
+ * whoever sends a link picks its form, and a whole code would hand the person the
+ * five characters the page asks them to type from their own terminal. A 0.1.0
+ * terminal prints the whole short code, so its person still has them. Only the
+ * half is needed once 0.1.0 is retired.
  */
 export function linkKey(code: string): string | null {
-  return normaliseHalf(code) ?? normaliseCode(code);
+  return normaliseHalf(code) ?? normaliseCode(code)?.slice(0, 5) ?? null;
 }
 
 /** What a person typed or a link gave: the code, and the secret if it carried one. */
@@ -76,8 +76,15 @@ type Kept = Record<string, { readonly secret: string; readonly at: number }>;
 /** What is kept, less anything older than a request lasts; null when the
  *  storage cannot be read at all. */
 function readKept(): Kept | null {
+  let stored: string | null;
   try {
-    const raw: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}");
+    stored = localStorage.getItem(STORAGE_KEY);
+  } catch {
+    return null;
+  }
+  try {
+    // Damaged JSON reads as nothing kept, so the next write replaces it.
+    const raw: unknown = JSON.parse(stored ?? "{}");
     const kept: Kept = {};
     if (typeof raw !== "object" || raw === null) return kept;
     const now = Date.now();
@@ -89,7 +96,7 @@ function readKept(): Kept | null {
     }
     return kept;
   } catch {
-    return null;
+    return {};
   }
 }
 
@@ -114,14 +121,24 @@ function writeKept(kept: Kept): void {
  * long as a request lasts, and forgotten at the approve or the deny.
  */
 export function captureApprovalLink(): void {
-  if (!holdsSecret(window.location.hash)) return;
-  const secret = new URLSearchParams(window.location.hash.slice(1)).get("s") ?? "";
+  const query = new URLSearchParams(window.location.search);
+  const code = linkKey(query.get("code") ?? "");
+  const secretHere = holdsSecret(window.location.hash);
+  // The address keeps the code's first half only: the rest is for the person to
+  // type from their terminal, so not even a whole-code link leaves it on screen.
+  const cut =
+    window.location.pathname === "/connect" && code !== null && query.get("code") !== code;
+  if (!secretHere && !cut) return;
+  if (cut && code !== null) query.set("code", code);
+  const secret = secretHere
+    ? (new URLSearchParams(window.location.hash.slice(1)).get("s") ?? "")
+    : "";
+  const search = query.toString();
   window.history.replaceState(
     window.history.state,
     "",
-    window.location.pathname + window.location.search,
+    window.location.pathname + (search === "" ? "" : `?${search}`),
   );
-  const code = linkKey(new URLSearchParams(window.location.search).get("code") ?? "");
   if (code === null || !isApprovalSecret(secret)) return;
   const kept = readKept();
   if (kept !== null) writeKept({ ...kept, [code]: { secret, at: Date.now() } });
@@ -134,6 +151,9 @@ export function captureApprovalLink(): void {
  * so they run first and it never sees the secret.
  */
 export function watchApprovalLinks(): void {
+  // Drop what has been kept longer than a request lasts, at every load.
+  const kept = readKept();
+  if (kept !== null) writeKept(kept);
   captureApprovalLink();
   window.addEventListener("popstate", captureApprovalLink);
   window.addEventListener("hashchange", captureApprovalLink);
@@ -145,15 +165,15 @@ export function withoutApprovalSecret(address: string): string {
   return at !== -1 && holdsSecret(address.slice(at)) ? address.slice(0, at) : address;
 }
 
-/** The secret a link gave for this code, if one did and it is still kept. */
-export function approvalSecretFor(fingerprint: string): string | null {
-  return readKept()?.[fingerprint]?.secret ?? null;
+/** The secret a link gave for this first half of a code, if it is still kept. */
+export function approvalSecretFor(half: string): string | null {
+  return readKept()?.[half]?.secret ?? null;
 }
 
-/** Forget the secret a link gave for this code, and any kept too long. */
-export function forgetApprovalSecret(fingerprint: string): void {
+/** Forget the secret a link gave for this first half, and any kept too long. */
+export function forgetApprovalSecret(half: string): void {
   const kept = readKept();
   if (kept === null) return;
-  const { [fingerprint]: _forgotten, ...rest } = kept;
+  const { [half]: _forgotten, ...rest } = kept;
   writeKept(rest);
 }

@@ -22,38 +22,69 @@ const SECRET = "7K3QZM9XWD4TPV2R";
 const CODE = "KG48S-00QZX";
 const OTHER = "ABCDE-FGHJK";
 const OTHER_SECRET = "Z9Y8X7W6V5T4S3R2";
+const HALF = "KG48S";
+const OTHER_HALF = "ABCDE";
 
 describe("a link's approval secret", () => {
   beforeEach(() => {
-    forgetApprovalSecret(CODE);
-    forgetApprovalSecret(OTHER);
+    forgetApprovalSecret(HALF);
+    forgetApprovalSecret(OTHER_HALF);
   });
   afterEach(() => {
     vi.useRealTimers();
     window.history.replaceState(null, "", "/");
-    forgetApprovalSecret(CODE);
-    forgetApprovalSecret(OTHER);
+    forgetApprovalSecret(HALF);
+    forgetApprovalSecret(OTHER_HALF);
   });
 
   const openAt = (url: string) => window.history.replaceState(null, "", url);
 
   // A bridge's link carries the code's first five characters; a 0.1.0 bridge's
-  // carries the whole code. Either way the secret is kept under what the link gave.
+  // carries the whole code. Either way only the first half is kept and left in
+  // the address: the last five are what the person types from their terminal,
+  // and whoever sent the link picks its form.
   it.each([
-    ["the code's first half", "kg48s", "KG48S"],
-    ["the whole code, from a 0.1.0 bridge", CODE, CODE],
-  ])("leaves the address before anything can read it, and stays for %s", (_, linked, key) => {
+    ["the code's first half", "kg48s"],
+    ["the whole code, from a 0.1.0 bridge", CODE],
+  ])("leaves the address before anything can read it, and stays for %s", (_, linked) => {
     openAt(`/connect?code=${linked}#s=${SECRET}`);
 
     captureApprovalLink();
 
     expect(window.location.hash).toBe("");
     expect(window.location.href).not.toContain(SECRET);
-    expect(window.location.search).toBe(`?code=${linked}`);
-    expect(linkKey(linked)).toBe(key);
-    expect(approvalSecretFor(key)).toBe(SECRET);
-    expect(approvalSecretFor(OTHER)).toBeNull();
-    forgetApprovalSecret(key);
+    expect(window.location.search).toBe(`?code=${HALF}`);
+    expect(linkKey(linked)).toBe(HALF);
+    expect(approvalSecretFor(HALF)).toBe(SECRET);
+    expect(approvalSecretFor(OTHER_HALF)).toBeNull();
+  });
+
+  it("a whole code in the address is cut to its first half even with no secret", () => {
+    openAt(`/connect?code=${CODE}`);
+
+    captureApprovalLink();
+
+    expect(window.location.search).toBe(`?code=${HALF}`);
+  });
+
+  // What the privacy page promises: a secret past its ten minutes is gone from the
+  // browser's storage the next time the app opens, and a damaged entry does not
+  // stop the next link from being kept.
+  it("is removed from storage at the next load once a request has lasted, and survives damage", () => {
+    vi.useFakeTimers();
+    openAt(`/connect?code=${CODE}#s=${SECRET}`);
+    captureApprovalLink();
+    vi.advanceTimersByTime(10 * 60_000 + 1);
+    openAt("/welcome");
+
+    watchApprovalLinks();
+
+    expect(localStorage.getItem("superstow-bridge-approval") ?? "").not.toContain(SECRET);
+
+    localStorage.setItem("superstow-bridge-approval", "{not json");
+    openAt(`/connect?code=${OTHER}#s=${OTHER_SECRET}`);
+    captureApprovalLink();
+    expect(approvalSecretFor(OTHER_HALF)).toBe(OTHER_SECRET);
   });
 
   // Every page of this browser that comes to approve the code knows it: the tab
@@ -68,15 +99,15 @@ describe("a link's approval secret", () => {
     captureApprovalLink();
 
     window.sessionStorage.clear();
-    expect(approvalSecretFor(CODE)).toBe(SECRET);
-    expect(approvalSecretFor(OTHER)).toBe(OTHER_SECRET);
+    expect(approvalSecretFor(HALF)).toBe(SECRET);
+    expect(approvalSecretFor(OTHER_HALF)).toBe(OTHER_SECRET);
 
     vi.advanceTimersByTime(5 * 60_000 + 1);
-    expect(approvalSecretFor(CODE)).toBeNull();
-    expect(approvalSecretFor(OTHER)).toBe(OTHER_SECRET);
+    expect(approvalSecretFor(HALF)).toBeNull();
+    expect(approvalSecretFor(OTHER_HALF)).toBe(OTHER_SECRET);
 
-    forgetApprovalSecret(OTHER);
-    expect(approvalSecretFor(OTHER)).toBeNull();
+    forgetApprovalSecret(OTHER_HALF);
+    expect(approvalSecretFor(OTHER_HALF)).toBeNull();
   });
 
   it("the lock guard's return address no longer has it", () => {
@@ -94,7 +125,7 @@ describe("a link's approval secret", () => {
     captureApprovalLink();
 
     expect(window.location.hash).toBe("");
-    expect(approvalSecretFor(CODE)).toBeNull();
+    expect(approvalSecretFor(HALF)).toBeNull();
   });
 
   it("leaves any other fragment alone: a link to a section still lands there", () => {
@@ -113,7 +144,7 @@ describe("a link's approval secret", () => {
     await vi.waitFor(() => expect(window.location.hash).toBe(""));
 
     expect(window.location.href).not.toContain(SECRET);
-    expect(approvalSecretFor(CODE)).toBe(SECRET);
+    expect(approvalSecretFor(HALF)).toBe(SECRET);
   });
 
   it("the router's own event finds it gone: `popstate` comes before `hashchange`", () => {
@@ -123,7 +154,7 @@ describe("a link's approval secret", () => {
     window.dispatchEvent(new PopStateEvent("popstate"));
 
     expect(window.location.hash).toBe("");
-    expect(approvalSecretFor(CODE)).toBe(SECRET);
+    expect(approvalSecretFor(HALF)).toBe(SECRET);
   });
 
   it("the page's entry takes it out before anything else runs", () => {

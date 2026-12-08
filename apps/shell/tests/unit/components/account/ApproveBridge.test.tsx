@@ -259,30 +259,44 @@ describe("ApproveBridge", () => {
     expect(screen.queryByTestId("bridge-code-confirm")).toBeNull();
   });
 
-  // Bridges from 0.1.0 link the whole code. Their links still approve, the way
-  // they always did; they get none of the protection above.
-  it("a 0.1.0 bridge's link with the whole code: pre-filled, and confirmed by its last five", async () => {
+  it("an approve by the whole code typed on a link's page still forgets the link's secret", async () => {
+    openedByLink("KG48S");
+    renderAt("/connect?code=KG48S");
+    fireEvent.click(screen.getByRole("button", { name: "Type the whole code instead" }));
+    fireEvent.input(screen.getByTestId("bridge-code"), {
+      target: { value: "KG48S-00QZX-7K3Q-ZM9X-WD4T-PV2R" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Find" }));
+    await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+
+    await waitFor(() => expect(screen.getByTestId("bridge-approved")).toBeInTheDocument());
+    expect(approvalSecretFor("KG48S")).toBeNull();
+  });
+
+  // Bridges from 0.1.0 link the whole code, but whoever sends a link picks its
+  // form: a whole code must not hand the person the five characters to type.
+  // It is taken as its first half, and a 0.1.0 terminal shows the rest.
+  it("a link with the whole code asks for the last five all the same, and shows none of them", async () => {
     openedByLink("KG48S-00QZX");
     renderAt("/connect?code=KG48S-00QZX");
 
-    const code = screen.getByLabelText("Code from the link");
-    expect(code).toHaveValue("KG48S-00QZX");
-    expect(code).toHaveAttribute("placeholder", "XXXXX-XXXXX");
-    const confirm = screen.getByLabelText(
-      "Last five characters of the short code your bridge printed",
-    );
-    expect(confirm).toHaveAttribute("data-testid", "bridge-code-confirm");
-
-    confirmCode("ZZZZZ");
+    expect(screen.getByLabelText("Type these five characters from your terminal")).toHaveValue("");
+    expect(screen.queryByTestId("bridge-code")).toBeNull();
+    expect(document.body).not.toHaveTextContent(/00QZX/);
+    for (const input of screen.getAllByRole("textbox")) {
+      expect((input as HTMLInputElement).value).not.toContain("00QZX");
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Find" }));
     expect(bridges.find).not.toHaveBeenCalled();
-    expect(screen.getByRole("alert")).toHaveTextContent(/last five/);
 
     confirmCode("00QZX");
     await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
+    expect(bridges.find).toHaveBeenCalledWith("KG48S-00QZX");
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(screen.getByTestId("bridge-approved")).toBeInTheDocument());
     expect(bridges.approve).toHaveBeenCalledWith(request, SECRET, "bridge on laptop");
-    expect(approvalSecretFor("KG48S-00QZX")).toBeNull();
+    expect(approvalSecretFor("KG48S")).toBeNull();
   });
 
   it("a page opened with no link still asks for the whole code, and for nothing else", () => {
