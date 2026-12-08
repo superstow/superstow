@@ -1,5 +1,5 @@
 import { A, useSearchParams } from "@solidjs/router";
-import { createSignal, Match, onMount, Show, Switch } from "solid-js";
+import { createSignal, type JSX, Match, onMount, Show, Switch } from "solid-js";
 import { BridgeNameField } from "@/components/primitives/BridgeNameField";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
@@ -11,6 +11,8 @@ import {
   approvalSecretFor,
   foldCode,
   forgetApprovalSecret,
+  normaliseCode,
+  normaliseHalf,
   parseApprovalCode,
 } from "@/lib/bridge-approval";
 import { cleanBridgeLabel } from "@/lib/bridges/label";
@@ -36,9 +38,15 @@ type Stage =
  * shared key to it. A server that swapped in its own key would fail the check,
  * and nothing would be shared.
  *
- * A code in the address is only a pre-fill. Anyone can send a link, so the
- * page looks nothing up until the person types the code's last five
- * characters from their own bridge.
+ * A bridge's link holds only the first half of its code. Anyone can send a link,
+ * so the page asks for the other half, the five characters the bridge printed to
+ * type here, and looks nothing up until then. Neither this page nor the link
+ * shows them, so a link someone else sent cannot supply their own bridge's: with
+ * no bridge of their own running, the person has nothing to type.
+ *
+ * Bridges from 0.1.0 link the whole code. That is still taken, as a pre-fill
+ * confirmed by typing its last five characters, which confirms nothing, since
+ * the page shows them. Remove it once 0.1.0 is retired (see `linkKey`).
  *
  * The bridge also gives this page an approval secret, which is what lets it tell
  * that a key came from this browser and not the server: from the link's fragment
@@ -46,29 +54,55 @@ type Stage =
  * person types. Only the fingerprint is ever looked up. Without the secret nothing
  * is approved.
  *
+ * The page's words for what to type are the bridge's: "these five characters",
+ * and "the whole code" for when the address will not open.
+ *
  * The person names the bridge here, starting from the label it asked with, and
  * it is listed under that name.
  */
 export function ApproveBridge() {
   const [params] = useSearchParams();
   const initial = typeof params.code === "string" ? params.code : "";
-  const [code, setCode] = createSignal(initial);
+  // The code's first half, from a link this bridge made; null for any other page.
+  const half = normaliseHalf(initial);
+  // Asked for the whole code instead, from a page a link opened.
+  const [whole, setWhole] = createSignal(false);
+  const halfFromLink = () => half !== null && !whole();
+  const [code, setCode] = createSignal(half === null ? initial : "");
   const [confirmation, setConfirmation] = createSignal("");
   const [stage, setStage] = createSignal<Stage>({ kind: "enter" });
   // What the bridge will be listed as: the label it asked with, until changed.
   const [name, setName] = createSignal("");
-  // Still the code the link supplied, so the person has not typed it.
-  const fromLink = () => initial !== "" && plain(code()) === plain(initial);
+  // A 0.1.0 bridge's whole code, still as the link supplied it.
+  const fromLink = () => half === null && initial !== "" && plain(code()) === plain(initial);
   // For the request on screen. Never in a stage: a stage's text can reach the page.
   let approvalSecret: string | null = null;
+  // What a link's secret is kept under, to forget it once used.
+  let secretKey: string | null = null;
+
+  const fail = (message: string) => setStage({ kind: "failed", message });
 
   async function look() {
+    if (halfFromLink() && half !== null) {
+      const typed = plain(confirmation());
+      const fingerprint = typed.length === 5 ? normaliseCode(half + typed) : null;
+      if (fingerprint === null) {
+        fail(
+          'Type the five characters your bridge printed after "type these five characters on the page".',
+        );
+        return;
+      }
+      secretKey = half;
+      approvalSecret = approvalSecretFor(half);
+      if (approvalSecret === null) {
+        fail(`${LOST} Open the whole address again, here, or type the whole code instead.`);
+        return;
+      }
+      await find(fingerprint);
+      return;
+    }
     if (fromLink() && plain(confirmation()) !== plain(code()).slice(-5)) {
-      setStage({
-        kind: "failed",
-        message:
-          "Type the last five characters of the short code your bridge printed to confirm it.",
-      });
+      fail("Type the last five characters of the short code your bridge printed to confirm it.");
       return;
     }
     const parsed = parseApprovalCode(code());
@@ -76,21 +110,23 @@ export function ApproveBridge() {
       setStage({ kind: "missing" });
       return;
     }
+    secretKey = parsed.secret === null ? parsed.fingerprint : null;
     approvalSecret = parsed.secret ?? approvalSecretFor(parsed.fingerprint);
     if (approvalSecret === null) {
-      // From a link, the person did open an address: one with its end cut off,
-      // or one opened more than ten minutes ago, or in another browser.
-      setStage({
-        kind: "failed",
-        message: fromLink()
-          ? "This browser did not get the end of the address your bridge printed. Open the whole address again, here, or type the whole code your bridge printed in the first box."
+      fail(
+        fromLink()
+          ? `${LOST} Open the whole address again, here, or type the whole code your bridge printed in the first box.`
           : "That is only the first part of the code. Type the whole code your bridge printed, or open the address it printed.",
-      });
+      );
       return;
     }
+    await find(parsed.fingerprint);
+  }
+
+  async function find(fingerprint: string) {
     setStage({ kind: "looking" });
     try {
-      const request = await transport.bridges.find(parsed.fingerprint);
+      const request = await transport.bridges.find(fingerprint);
       if (request) setName(request.label);
       setStage(request ? { kind: "found", request } : { kind: "missing" });
     } catch (err) {
@@ -107,7 +143,7 @@ export function ApproveBridge() {
     setStage({ kind: "approving", request });
     try {
       const bridge = await transport.bridges.approve(request, approvalSecret ?? "", label);
-      forgetApprovalSecret(request.fingerprint);
+      if (secretKey !== null) forgetApprovalSecret(secretKey);
       setStage({ kind: "approved", bridge });
     } catch (err) {
       setStage({
@@ -120,7 +156,7 @@ export function ApproveBridge() {
   async function deny(request: BridgeRequest) {
     try {
       const outcome = await transport.bridges.deny(request.request_id);
-      forgetApprovalSecret(request.fingerprint);
+      if (secretKey !== null) forgetApprovalSecret(secretKey);
       setStage({ kind: "denied", disconnected: outcome === "disconnected" });
     } catch (err) {
       setStage({ kind: "failed", message: errorText(err, "Couldn't deny the bridge. Try again.") });
@@ -159,62 +195,72 @@ export function ApproveBridge() {
             reads as done rather than as waiting for another code. */}
         <Show when={!approved()}>
           <form
-            class={fromLink() ? "flex flex-col gap-4" : "flex items-end gap-3"}
+            class={halfFromLink() || fromLink() ? "flex flex-col gap-4" : "flex items-end gap-3"}
             onSubmit={(e) => {
               e.preventDefault();
               void look();
             }}
           >
-            <div class="flex flex-col gap-2 flex-1">
-              <label for="bridge-code" class="font-sans text-caption text-fg-tertiary">
-                {fromLink() ? "Code from the link" : "The whole code the bridge shows"}
-              </label>
-              <Input
-                value={code()}
-                onInput={(e) => setCode(e.currentTarget.value)}
-                placeholder={fromLink() ? "XXXXX-XXXXX" : "XXXXX-XXXXX-XXXX-XXXX-XXXX-XXXX"}
-                autocomplete="off"
-                spellcheck={false}
-                mono
-                class="tracking-widest uppercase"
-                id="bridge-code"
-                data-testid="bridge-code"
-              />
-            </div>
-            <Show when={fromLink()}>
-              <div class="flex flex-col gap-2">
-                <label for="bridge-code-confirm" class="font-sans text-caption text-fg-tertiary">
-                  Last five characters of the short code your bridge printed
-                </label>
-                <Input
-                  value={confirmation()}
-                  onInput={(e) => setConfirmation(e.currentTarget.value)}
-                  placeholder="XXXXX"
-                  autocomplete="off"
-                  spellcheck={false}
-                  mono
-                  class="tracking-widest uppercase max-w-[8rem]"
-                  aria-describedby="bridge-code-confirm-hint"
-                  id="bridge-code-confirm"
-                  data-testid="bridge-code-confirm"
-                />
-                <span
-                  id="bridge-code-confirm-hint"
-                  class="font-sans text-caption text-fg-secondary max-w-prose"
-                >
-                  Anyone can send a link, so check this one against your own bridge. If you did not
-                  start a bridge, close this page.
-                </span>
-              </div>
-            </Show>
-            <Button
-              type="submit"
-              variant="secondary"
-              class={fromLink() ? "self-start" : ""}
-              disabled={stage().kind === "looking"}
+            <Show
+              when={halfFromLink()}
+              fallback={
+                <>
+                  <div class="flex flex-col gap-2 flex-1">
+                    <label for="bridge-code" class="font-sans text-caption text-fg-tertiary">
+                      {fromLink() ? "Code from the link" : "The whole code your bridge printed"}
+                    </label>
+                    <Input
+                      value={code()}
+                      onInput={(e) => setCode(e.currentTarget.value)}
+                      placeholder={fromLink() ? "XXXXX-XXXXX" : "XXXXX-XXXXX-XXXX-XXXX-XXXX-XXXX"}
+                      autocomplete="off"
+                      spellcheck={false}
+                      mono
+                      class="tracking-widest uppercase"
+                      id="bridge-code"
+                      data-testid="bridge-code"
+                    />
+                  </div>
+                  <Show when={fromLink()}>
+                    <FiveCharacters
+                      label="Last five characters of the short code your bridge printed"
+                      value={confirmation()}
+                      onValue={setConfirmation}
+                    >
+                      Anyone can send a link, so check this one against your own bridge. If you did
+                      not start a bridge, close this page.
+                    </FiveCharacters>
+                  </Show>
+                </>
+              }
             >
-              Find
-            </Button>
+              <FiveCharacters
+                label="Type these five characters from your terminal"
+                value={confirmation()}
+                onValue={setConfirmation}
+              >
+                Your bridge printed them on the line "Then type these five characters on the page".
+                They are not in the link, so a link someone else sent cannot fill them in. If you
+                did not start a bridge, close this page.
+              </FiveCharacters>
+            </Show>
+            <div class={halfFromLink() || fromLink() ? "flex items-center gap-3" : "contents"}>
+              <Button type="submit" variant="secondary" disabled={stage().kind === "looking"}>
+                Find
+              </Button>
+              <Show when={halfFromLink()}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => {
+                    setWhole(true);
+                    setStage({ kind: "enter" });
+                  }}
+                >
+                  Type the whole code instead
+                </Button>
+              </Show>
+            </div>
           </form>
         </Show>
 
@@ -349,6 +395,44 @@ function Connected(props: { readonly bridge: Bridge }) {
         </A>
         .
       </p>
+    </div>
+  );
+}
+
+/** A link whose secret never reached this browser: its end was cut off, it was
+ *  opened more than ten minutes ago, or in another browser. */
+const LOST = "This browser did not get the end of the address your bridge printed.";
+
+/** The box for five characters the bridge printed, with why they are asked for. */
+function FiveCharacters(props: {
+  readonly label: string;
+  readonly value: string;
+  readonly onValue: (value: string) => void;
+  readonly children: JSX.Element;
+}) {
+  return (
+    <div class="flex flex-col gap-2">
+      <label for="bridge-code-confirm" class="font-sans text-caption text-fg-tertiary">
+        {props.label}
+      </label>
+      <Input
+        value={props.value}
+        onInput={(e) => props.onValue(e.currentTarget.value)}
+        placeholder="XXXXX"
+        autocomplete="off"
+        spellcheck={false}
+        mono
+        class="tracking-widest uppercase max-w-[8rem]"
+        aria-describedby="bridge-code-confirm-hint"
+        id="bridge-code-confirm"
+        data-testid="bridge-code-confirm"
+      />
+      <span
+        id="bridge-code-confirm-hint"
+        class="font-sans text-caption text-fg-secondary max-w-prose"
+      >
+        {props.children}
+      </span>
     </div>
   );
 }

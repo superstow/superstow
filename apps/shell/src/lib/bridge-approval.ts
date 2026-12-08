@@ -1,7 +1,7 @@
 /**
  * The approval secret a bridge gives this browser, and the code that carries it.
  *
- * A bridge opens `/connect?code=<fingerprint>#s=<secret>`. What follows the `#` is
+ * A bridge opens `/connect?code=<first half of its code>#s=<secret>`. What follows the `#` is
  * never sent to any server, and the secret authenticates every wrap this browser
  * makes for that bridge, so that the server cannot make one of its own. It stays
  * out of every request: it is taken out of the address before the router starts
@@ -33,6 +33,26 @@ export function normaliseCode(code: string): string | null {
   const raw = foldCode(code);
   if (raw.length !== FINGERPRINT_CHARS || !CROCKFORD.test(raw)) return null;
   return `${raw.slice(0, 5)}-${raw.slice(5)}`;
+}
+
+/** The first half of a bridge code, as `XXXXX`, or null. */
+export function normaliseHalf(code: string): string | null {
+  const raw = foldCode(code);
+  return raw.length === FINGERPRINT_CHARS / 2 && CROCKFORD.test(raw) ? raw : null;
+}
+
+/**
+ * What a link's `?code=` names, as a link's secret is kept under it: the code's
+ * first half, which is all a bridge links, or null.
+ *
+ * Also the whole code, which bridges from 0.1.0 put in their links, so that
+ * those can still be approved. Such a link carries everything the page asks to
+ * confirm, so it gets none of the first half's protection: the person types back
+ * characters the page already shows. Drop this, and that form of the page, once
+ * 0.1.0 is retired.
+ */
+export function linkKey(code: string): string | null {
+  return normaliseHalf(code) ?? normaliseCode(code);
 }
 
 /** What a person typed or a link gave: the code, and the secret if it carried one. */
@@ -101,7 +121,7 @@ export function captureApprovalLink(): void {
     "",
     window.location.pathname + window.location.search,
   );
-  const code = normaliseCode(new URLSearchParams(window.location.search).get("code") ?? "");
+  const code = linkKey(new URLSearchParams(window.location.search).get("code") ?? "");
   if (code === null || !isApprovalSecret(secret)) return;
   const kept = readKept();
   if (kept !== null) writeKept({ ...kept, [code]: { secret, at: Date.now() } });

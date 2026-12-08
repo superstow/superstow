@@ -12,6 +12,7 @@ import {
   captureApprovalLink,
   forgetApprovalSecret,
   isApprovalSecret,
+  linkKey,
   normaliseCode,
   parseApprovalCode,
   watchApprovalLinks,
@@ -36,16 +37,23 @@ describe("a link's approval secret", () => {
 
   const openAt = (url: string) => window.history.replaceState(null, "", url);
 
-  it("leaves the address before anything can read it, and stays for this code", () => {
-    openAt(`/connect?code=${CODE}#s=${SECRET}`);
+  // A bridge's link carries the code's first five characters; a 0.1.0 bridge's
+  // carries the whole code. Either way the secret is kept under what the link gave.
+  it.each([
+    ["the code's first half", "kg48s", "KG48S"],
+    ["the whole code, from a 0.1.0 bridge", CODE, CODE],
+  ])("leaves the address before anything can read it, and stays for %s", (_, linked, key) => {
+    openAt(`/connect?code=${linked}#s=${SECRET}`);
 
     captureApprovalLink();
 
     expect(window.location.hash).toBe("");
     expect(window.location.href).not.toContain(SECRET);
-    expect(window.location.search).toBe(`?code=${CODE}`);
-    expect(approvalSecretFor(CODE)).toBe(SECRET);
+    expect(window.location.search).toBe(`?code=${linked}`);
+    expect(linkKey(linked)).toBe(key);
+    expect(approvalSecretFor(key)).toBe(SECRET);
     expect(approvalSecretFor(OTHER)).toBeNull();
+    forgetApprovalSecret(key);
   });
 
   // Every page of this browser that comes to approve the code knows it: the tab
