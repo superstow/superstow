@@ -12,7 +12,7 @@ import {
 import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
 import { relinkText } from "@/lib/notes/text-links";
 import { NOT_IN_TYPED_LINK } from "./link-syntax";
-import { tableUntouched } from "./markdown-extensions";
+import { tableSource, tableUntouched } from "./markdown-extensions";
 import { schema } from "./schema";
 import { markdownToDoc } from "./serialise";
 
@@ -345,35 +345,51 @@ export function refreshLinks(view: EditorView): void {
  * (null leaves it), kept out of undo history: it follows a rename made
  * elsewhere, which undo here should not take back. Null when none changes.
  *
- * A table nobody has edited is relinked in its source instead, as the note's
- * text is when it is closed, so it saves the same text either way: written
- * from its cells, it would lose its layout and any cell the parse could not
- * keep.
+ * A table nobody has edited is relinked in its source too, as the note's text
+ * is when it is closed, and keeps that source, so it saves the same text either
+ * way: written from its cells, it would lose its layout. Its cells are still
+ * relinked in place, which keeps their marks and the caret in them. Where the
+ * two disagree on its links, it is written from its cells.
  */
 export function relinkDoc(
   state: EditorState,
   relink: (inner: string) => string | null,
 ): Transaction | null {
   let tr: Transaction | null = null;
+  const tables: Array<{ pos: number; raw: string }> = [];
   state.doc.descendants((node, pos) => {
     if (node.type === schema.nodes.table && tableUntouched(node)) {
       const raw = relinkText(node.attrs.raw as string, relink);
       if (raw === null) return false;
-      const read = markdownToDoc(raw);
-      const table = read.childCount === 1 ? read.firstChild : null;
-      // Read back as anything but one table, it is relinked cell by cell.
-      if (table?.type !== schema.nodes.table) return;
-      tr ??= state.tr;
-      tr.replaceWith(tr.mapping.map(pos), tr.mapping.map(pos + node.nodeSize), table);
-      return false;
+      tables.push({ pos, raw });
+      return true;
     }
     if (node.type !== schema.nodes.wikilink && node.type !== schema.nodes.embed) return;
     const next = relink(node.attrs.inner as string);
     if (next === null || next === node.attrs.inner) return;
     tr ??= state.tr;
-    tr.setNodeAttribute(tr.mapping.map(pos), "inner", next);
+    tr.setNodeAttribute(pos, "inner", next);
   });
-  return tr === null ? null : (tr as Transaction).setMeta("addToHistory", false);
+  // Attribute steps only: no position has moved.
+  for (const { pos, raw } of tables) {
+    tr ??= state.tr;
+    const table = tr.doc.nodeAt(pos);
+    if (!table || linkInners(table) !== linkInners(markdownToDoc(raw))) continue;
+    tr.setNodeAttribute(pos, "raw", raw).setNodeAttribute(pos, "source", tableSource(table));
+  }
+  const done = tr as Transaction | null;
+  return done?.docChanged ? done.setMeta("addToHistory", false) : null;
+}
+
+/** The inner text of every link and embed in `node`, in order, as one string. */
+function linkInners(node: Node): string {
+  const inners: string[] = [];
+  node.descendants((child) => {
+    if (child.type === schema.nodes.wikilink || child.type === schema.nodes.embed) {
+      inners.push(`${child.type.name}:${child.attrs.inner as string}`);
+    }
+  });
+  return JSON.stringify(inners);
 }
 
 /** A heading in a document: the node, where it starts, and its index in its parent. */

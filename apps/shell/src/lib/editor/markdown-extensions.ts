@@ -887,9 +887,18 @@ function rowCells(line: string): string[] {
   return cells;
 }
 
-/** At most this many empty cells are added to widen one table, as markdown-it
- *  limits the empty cells it adds to short rows. */
+/** A table is widened only while that adds at most this many cells in all,
+ *  surplus and empty ones together: markdown-it caps the empty cells it adds
+ *  to short rows at the same number. A table past it is left as parsed. */
 const MAX_WIDENED_CELLS = 0x10000;
+
+/** A row's cells past the header's width, less the blank ones closing it:
+ *  `| 1 | 2 ||` holds nothing past two columns. */
+function surplusCells(line: string, columns: number): string[] {
+  const surplus = rowCells(line).slice(columns);
+  while (surplus.length > 0 && !surplus[surplus.length - 1]?.trim()) surplus.pop();
+  return surplus;
+}
 
 /**
  * Widen the table whose tokens start at `from` to its widest row. markdown-it
@@ -908,7 +917,7 @@ function widenToSurplusCells(state: BlockState, from: number): void {
       const at = tok.map[0];
       const start = (state.bMarks[at] ?? 0) + (state.tShift[at] ?? 0);
       const line = state.src.slice(start, state.eMarks[at]).trim();
-      rows.push({ close: -1, surplus: rows.length === 0 ? [] : rowCells(line).slice(columns) });
+      rows.push({ close: -1, surplus: rows.length === 0 ? [] : surplusCells(line, columns) });
     }
     const row = rows[rows.length - 1];
     if (tok?.type === "tr_close" && row) row.close = i;
@@ -949,7 +958,7 @@ function cellAlign(tok: Token): string | null {
  * matches, nothing in the table was edited and its source can be written back
  * unchanged.
  */
-function tableSource(table: PMNode): string {
+export function tableSource(table: PMNode): string {
   return JSON.stringify(table.content.toJSON());
 }
 

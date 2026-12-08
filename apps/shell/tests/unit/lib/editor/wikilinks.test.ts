@@ -4,11 +4,13 @@
  * one is marked, and a rename's rewrite lands in the open doc.
  */
 
+import type { Node } from "prosemirror-model";
 import { EditorState, NodeSelection, TextSelection } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { schema } from "@/lib/editor/schema";
 import { docToMarkdown, markdownToDoc } from "@/lib/editor/serialise";
+import { loadMarkdown, spliceMarkdown } from "@/lib/editor/splice";
 import { createEditor, editorPlugins } from "@/lib/editor/view";
 import {
   refreshLinks,
@@ -23,12 +25,12 @@ afterEach(() => {
   for (const v of views.splice(0)) v.destroy();
 });
 
-function viewOf(md: string, links?: WikilinkHandlers): EditorView {
+function viewOf(md: string | Node, links?: WikilinkHandlers): EditorView {
   const host = document.createElement("div");
   document.body.append(host);
   const view = new EditorView(host, {
     state: EditorState.create({
-      doc: markdownToDoc(md),
+      doc: typeof md === "string" ? markdownToDoc(md) : md,
       schema,
       plugins: editorPlugins(() => true, links),
     }),
@@ -312,36 +314,63 @@ describe("editing a link by touch", () => {
 describe("relinkDoc", () => {
   const rename = (inner: string) => (inner.startsWith("Plan") ? `Go${inner.slice(4)}` : null);
 
+  /** The position just inside the first table cell whose text is `text`. */
+  const cellAt = (doc: Node, text: string) => {
+    let found = -1;
+    doc.descendants((node, pos) => {
+      const cell = /cell/.test(node.type.spec.tableRole ?? "");
+      if (found < 0 && cell && node.textContent === text) found = pos + 1;
+      return found < 0;
+    });
+    return found;
+  };
+
   // A rename while the note is open saves what the same rename writes into
-  // the note's text while it is closed.
+  // the note's text while it is closed, and leaves the caret where it was.
   it.each([
     [
       "links and embeds, not code",
       "[[Plan|p]] and [[Other]] ![[Plan|p]]\n\n```\n![[Plan|p]]\n```",
       "[[Go|p]] and [[Other]] ![[Go|p]]\n\n```\n![[Plan|p]]\n```",
+      null,
     ],
     [
       "a table row wider than its header",
       "| h |\n| - |\n| ![[Plan]] | important |",
       "| h |\n| - |\n| ![[Go]] | important |",
+      "important",
     ],
     [
       "a table with an unescaped pipe in a link",
       "| a | b |\n| - | - |\n| ![[Plan]] | [[Plan|alias]] |",
       "| a | b |\n| - | - |\n| ![[Go]] | [[Plan|alias]] |",
+      null,
     ],
     [
       "a table in a quote, its layout kept",
       "> | a  | b |\n> |----|---|\n> | [[Plan\\|p]] | 1 |",
       "> | a  | b |\n> |----|---|\n> | [[Go\\|p]] | 1 |",
+      "1",
     ],
-  ])("saves what a rename in the closed note writes: %s", (_label, md, want) => {
+    [
+      "a table using a reference defined below it",
+      "| a | b |\n| - | - |\n| [ref] | [[Plan]] |\n\n[ref]: https://example.com\n",
+      "| a | b |\n| - | - |\n| [ref] | [[Go]] |\n\n[ref]: https://example.com\n",
+      "a",
+    ],
+  ])("saves what a rename in the closed note writes: %s", (_label, md, want, caretIn) => {
     expect(relinkText(md, rename)).toBe(want);
-    const view = viewOf(md);
+    const { doc, map } = loadMarkdown(md);
+    const view = viewOf(doc);
+    if (caretIn !== null) {
+      const at = cellAt(view.state.doc, caretIn);
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at)));
+    }
     const tr = relinkDoc(view.state, rename);
     if (!tr) throw new Error("nothing relinked");
     view.dispatch(tr);
-    expect(docToMarkdown(view.state.doc)).toBe(want);
+    expect(spliceMarkdown(view.state.doc, map).markdown).toBe(want);
+    if (caretIn !== null) expect(view.state.selection.from).toBe(cellAt(view.state.doc, caretIn));
     expect(relinkDoc(view.state, () => null)).toBeNull();
   });
 });

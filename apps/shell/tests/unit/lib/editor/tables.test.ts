@@ -84,6 +84,12 @@ describe("editable tables", () => {
       "| h |  |\n| --- | --- |\n| x! | important |\n| y |  |",
     ],
     [
+      "not widening for blank cells closing a row",
+      "| a | b |\n| - | - |\n| 1 | 2 ||\n| 3 | 4 | |",
+      ["1", "!"],
+      "| a | b |\n| --- | --- |\n| 1! | 2 |\n| 3 | 4 |",
+    ],
+    [
       "keeping both halves of a link split by an unescaped pipe",
       "| a | b |\n| - | - |\n| x | [[Plan|alias]] |",
       ["x", "!"],
