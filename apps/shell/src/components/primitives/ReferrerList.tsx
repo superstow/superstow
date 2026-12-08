@@ -15,10 +15,12 @@ export function ReferrerList(props: ReferrerListProps) {
     <Show when={props.referrers.length > 0}>
       <div class="flex flex-col gap-1">
         <p class="font-sans text-caption text-fg-secondary">{props.lead}</p>
+        {/* A truncated row clips its overflow, so a flex column would shrink
+            it to nothing rather than scroll: rows keep their height. */}
         <ul class="flex flex-col gap-0.5 list-none pl-0 max-h-40 overflow-y-auto">
           <For each={props.referrers}>
             {(r) => (
-              <li class="font-sans text-caption text-fg truncate">
+              <li class="shrink-0 font-sans text-caption text-fg truncate">
                 <span
                   class="i-iconoir-arrow-up-right icon-xs text-fg-tertiary"
                   aria-hidden="true"
