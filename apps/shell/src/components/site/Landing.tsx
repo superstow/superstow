@@ -25,7 +25,7 @@ const STEPS = [
   },
   {
     title: "2. Approve the code",
-    body: "The bridge opens Superstow and shows a short code. Check it matches and approve. Nothing is shared until you do.",
+    body: "The bridge opens Superstow and prints five characters to type there. Then approve. Nothing is shared until you do.",
   },
   {
     title: "3. It reads what you shared",
