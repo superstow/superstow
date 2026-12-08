@@ -710,6 +710,21 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     // and only Discard mine (which drops it) frees the page to be replaced.
     if (pendingDoc !== null || (state() === "conflict" && lastDoc !== null)) {
       clearDebounce();
+      // The note was shared on this page under text typed while it was private: a
+      // read again in place (an accept, an undo, a version restored) is not a change
+      // from somewhere else, and the card still asks about that text.
+      if (
+        typedPrivate &&
+        !shareChosen &&
+        typedOn === undefined &&
+        !privateNow() &&
+        transport.notes.resealedHere(props.initialSnapshot.noteId, currentSnapshotId) !== null
+      ) {
+        pendingDoc = pendingDoc ?? lastDoc;
+        attended = false;
+        askToShare("here");
+        return;
+      }
       pendingDoc = null;
       attended = false;
       // Keep mine saves on top of the version that raised the card. A card

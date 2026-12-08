@@ -835,8 +835,14 @@ describe("text typed while its note was private, put back on a note shown as sha
     await pause(1800);
     expect(sharedSeals()).toEqual([]);
     expect(screen.getByText(/shared with agents now/i)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /share it with agents/i })).toBeInTheDocument();
     expect(editorText()).toContain(kept);
+
+    // Answered: all of it goes with the note, shared with agents.
+    fireEvent.click(screen.getByRole("button", { name: /keep mine, share it with agents/i }));
+    await pause(1800);
+    expect(screen.queryByText(/shared with agents now/i)).toBeNull();
+    expect(await headBody(mine, noteId)).toContain(`${kept} more`);
+    expect(server.notes.get(noteId)?.snapshot.seal_key).toBe(1);
   });
 
   it.each(byNobody)("a note never private is saved all the same: typed $typed, $by", async ({
@@ -1011,6 +1017,27 @@ describe("text typed while its note was private, put back on a note shown as sha
         answer();
       },
     },
+    // An accept, an undo or a version restored reads the note again in place, here a
+    // read a server held until after the share.
+    {
+      what: "the text was not yet sent, and the note was read again in place",
+      share: async (readAgain: () => Promise<void>) => {
+        typeInEditor(" one");
+        await pause(50);
+        await mine.folders.settings.set("own", "shared");
+        await readAgain();
+      },
+    },
+    {
+      what: "the card had asked, and the note was read again in place",
+      share: async (readAgain: () => Promise<void>) => {
+        typeInEditor(" one");
+        await pause(50);
+        await mine.folders.settings.set("own", "shared");
+        await pause(1800);
+        await readAgain();
+      },
+    },
   ];
   const answers = [
     {
@@ -1039,9 +1066,13 @@ describe("text typed while its note was private, put back on a note shown as sha
   )("shared here while $what: asks first; $answer", async ({ share, after }) => {
     await mine.notes.updateMetadata(noteId, { path: "own/a" });
     await mine.notes.list();
-    await open();
+    const opened = await mine.notes.readBody(noteId, { fresh: true, opened: true });
+    const [snap, setSnap] = createSignal<DecryptedSnapshot>(opened);
+    render(() => <NoteEditor initialSnapshot={snap()} onConflictReload={vi.fn()} />);
     server.calls.length = 0;
-    await share();
+    await share(async () => {
+      setSnap(await mine.notes.readBody(noteId, { fresh: true, opened: true }));
+    });
     await pause(1800);
     expect(sharedSeals()).toEqual([]);
     expect(screen.getByText(/shared this note with agents on this page/i)).toBeInTheDocument();

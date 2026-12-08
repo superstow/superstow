@@ -211,7 +211,7 @@ describe("unsaved note text on this device", () => {
   // An editor with nothing unsaved on a head may build on the re-seal this page made
   // of it, and only while that re-seal is still the note's head as this page knows it.
   it.each([
-    { what: "shared here", after: async () => {}, follows: true },
+    { what: "shared here", after: async () => {}, follows: true, asksFirst: true },
     {
       what: "shared and taken back here",
       after: (t: Transport) => t.folders.settings.set("own", null),
@@ -239,6 +239,7 @@ describe("unsaved note text on this device", () => {
   ])("a head read before a note was $what is moved on only to this page's own head", async ({
     after,
     follows,
+    asksFirst = false,
   }) => {
     const t = await page();
     const note = await t.notes.createNote({ body: "Hello", path: "own/a" });
@@ -249,5 +250,19 @@ describe("unsaved note text on this device", () => {
 
     const moved = t.notes.resealedHere(note.note_id, read.snapshotId);
     expect(moved).toBe(follows ? server.notes.get(note.note_id)?.snapshot.snapshot_id : null);
+    if (!asksFirst || moved === null) return;
+    // Text typed while it was private, saved by hand on the head this page shared it
+    // to: the person is asked about that text first, so the save alone never shares it.
+    server.calls.length = 0;
+    await expect(
+      t.notes.patchBody(note.note_id, {
+        body: "Hello typed while private",
+        previousSnapshotId: moved,
+        opCount: read.opCount + 1,
+        typedPrivate: true,
+        asked: true,
+      }),
+    ).rejects.toThrow(/typed while the note was private/);
+    expect(server.calls.filter((c) => c.method === "PATCH")).toEqual([]);
   });
 });

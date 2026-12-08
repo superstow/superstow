@@ -311,13 +311,14 @@ export function createNoteBodies({ api, vault, session, state }: NoteBodiesConte
       (input.typedOn !== undefined && (headKeys.get(input.typedOn) ?? 0) === 0);
     // Unless the person asked for this save and their own rules share the place this
     // device last wrote the note at (G9), from the ask to now. Not where this page
-    // re-sealed the head the save builds on: the person shared it here, and the editor
-    // asks them about the text first.
+    // re-sealed the head the save builds on, nor where it builds on a head such a
+    // re-seal wrote: the person shared it here, and the editor asks them about the
+    // text first. Whatever card was shown, without that answer it is refused here.
+    const sharedHere =
+      vault.resealedHere(noteId, input.previousSnapshotId) !== null ||
+      vault.wasResealedHere(noteId, input.previousSnapshotId);
     const rulesShareIt =
-      input.asked === true &&
-      vouchedWhenAsked &&
-      vault.gate.vouches(noteId) &&
-      vault.resealedHere(noteId, input.previousSnapshotId) === null;
+      input.asked === true && vouchedWhenAsked && vault.gate.vouches(noteId) && !sharedHere;
     if (typedPrivate && under.ok && under.key > 0 && !rulesShareIt) {
       throw personRefusal(TYPED_PRIVATE_MESSAGE, { typed_private: true });
     }

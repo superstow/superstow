@@ -2383,6 +2383,15 @@ export function createSealedVault({
       return head === null || head === to.snapshotId ? to : null;
     },
 
+    /** Whether this tab's own re-seals wrote `snapshotId`, as recorded now: a head
+     *  the person made by sharing the note, or taking it back, on this page. */
+    wasResealedHere(noteId: string, snapshotId: string): boolean {
+      for (const to of resealedHeads.get(noteId)?.values() ?? []) {
+        if (to.snapshotId === snapshotId) return true;
+      }
+      return false;
+    },
+
     /** Record a head this tab moved itself (the server does not echo a tab's
      *  own writes), or forget it (`null`) after a change it cannot see. */
     setHead(noteId: string, snapshotId: string | null): void {
