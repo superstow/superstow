@@ -28,7 +28,7 @@ let parsed = new Map<string, { readonly body: string; readonly links: ReadonlyAr
 /** Bumped on reset, so a read that lands after a lock is dropped. */
 let session = 0;
 /** The read under way, if one is. */
-let running: Promise<void> | null = null;
+let running: Promise<boolean> | null = null;
 let again = false;
 /** The notes the newest refresh asked for. */
 let wanted: ReadonlyArray<string> = [];
@@ -40,9 +40,10 @@ export function textLinksState(): TextLinksState {
 
 /** Read the text of `noteIds` (the live notes) again. One read at a time: a
  *  call during one runs another after it, so changes made meanwhile are not
- *  missed. Settles, never rejecting, once the read that covers this call
- *  has landed in `textLinksState`. */
-export function refreshTextLinks(noteIds: ReadonlyArray<string>): Promise<void> {
+ *  missed. Settles, never rejecting, once the read that covers this call is
+ *  done: true when it landed in `textLinksState`, false when it failed or the
+ *  vault was locked meanwhile, so the state may be older than this call. */
+export function refreshTextLinks(noteIds: ReadonlyArray<string>): Promise<boolean> {
   wanted = noteIds;
   if (running) {
     again = true;
@@ -56,7 +57,7 @@ export function refreshTextLinks(noteIds: ReadonlyArray<string>): Promise<void> 
       do {
         again = false;
         const { bodies, complete } = await transport.notes.textsForLinks(wanted);
-        if (mine !== session) return;
+        if (mine !== session) return false;
         const next = new Map<string, { body: string; links: ReadonlyArray<TextLink> }>();
         const links = new Map<string, ReadonlyArray<TextLink>>();
         for (const [noteId, body] of bodies) {
@@ -68,10 +69,12 @@ export function refreshTextLinks(noteIds: ReadonlyArray<string>): Promise<void> 
         parsed = next;
         setState({ status: "ready", links, complete });
       } while (again && mine === session);
+      return mine === session;
     } catch {
       if (mine === session && state().status !== "ready") {
         setState((s) => ({ ...s, status: "failed" }));
       }
+      return false;
     } finally {
       if (mine === session) running = null;
     }

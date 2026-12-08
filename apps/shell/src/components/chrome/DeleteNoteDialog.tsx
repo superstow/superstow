@@ -7,6 +7,8 @@ type Props = {
   noteName: string;
   /** Live notes with a link to this note, in frontmatter or in their text. */
   referrers: ReadonlyArray<TreeLeaf>;
+  /** Some notes' text could not be read, so links in it were not checked. */
+  textUnread: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 };
@@ -34,6 +36,7 @@ export function DeleteNoteDialog(props: Props) {
             : `${props.referrers.length} notes reference this note and will be left with dangling links:`
         }
         referrers={props.referrers}
+        textUnread={props.textUnread}
       />
 
       <p class="font-sans text-caption text-fg-tertiary">

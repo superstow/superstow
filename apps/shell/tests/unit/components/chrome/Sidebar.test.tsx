@@ -787,36 +787,90 @@ describe("Sidebar trash", () => {
     await waitFor(() => expect(history.get()).toBe(after));
   });
 
-  // The notes listed are the ones Referenced by lists: frontmatter and text links.
-  it.each<[string, string, () => void]>([
-    ["a note, linked from frontmatter", "mock-layer", () => linkFromNote001("[\u005bmock-layer]]")],
+  // The notes listed are the ones Referenced by lists: frontmatter and text
+  // links. Text that could not be read is said, so the person decides.
+  const textUnread = () =>
+    vi.spyOn(transport.notes, "textsForLinks").mockRejectedValue(new Error("502"));
+  const textPartlyRead = () =>
+    vi
+      .spyOn(transport.notes, "textsForLinks")
+      .mockResolvedValue({ bodies: new Map(), complete: false });
+  it.each<[string, string, () => void, ReadonlyArray<string>, boolean]>([
+    [
+      "a note, linked from frontmatter",
+      "mock-layer",
+      () => linkFromNote001("[\u005bmock-layer]]"),
+      ["2026-05-16"],
+      false,
+    ],
     [
       "a note, linked from text",
       "mock-layer",
       () => textFromNote001("See [\u005bmock-layer]] first"),
+      ["2026-05-16"],
+      false,
     ],
     [
       "a folder, linked from frontmatter",
       "decisions",
       () => linkFromNote001("[\u005bmock-layer]]"),
+      ["2026-05-16"],
+      false,
     ],
     [
       "a folder, linked from text",
       "decisions",
       () => textFromNote001("[\u005bdecisions/mock-layer]]"),
+      ["2026-05-16"],
+      false,
     ],
-  ])("asks first, naming the notes that link in, before trashing %s", async (_, row, link) => {
-    link();
+    ["a note, when no text could be read", "mock-layer", textUnread, [], true],
+    ["a folder, when some text could not be read", "decisions", textPartlyRead, [], true],
+  ])("asks first, naming the notes that link in, before trashing %s", async (_, row, setUp, names, unread) => {
+    setUp();
     await renderSidebar({ showing: "mock-layer" });
 
     await chooseRowMenu(row, "Move to trash");
 
     const dialog = await screen.findByRole("dialog");
-    const listed = within(dialog).getAllByRole("listitem");
-    expect(listed.map((li) => li.textContent?.trim())).toEqual(["2026-05-16"]);
+    const listed = within(dialog).queryAllByRole("listitem");
+    expect(listed.map((li) => li.textContent?.trim())).toEqual(names);
+    expect(within(dialog).queryByText(/links in it were not checked/) !== null).toBe(unread);
     expect(store.notes.get("note-002")?.deleted_at).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: /Move to Trash/i }));
     await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull());
+  });
+
+  // Until the links in notes' text are read, Move to trash says it is checking,
+  // and a second one starts no second decision.
+  it.each<[string, () => void, string, number, number]>([
+    [
+      "a linked note, then its folder",
+      () => linkFromNote001("[\u005bmock-layer]]"),
+      "decisions",
+      1,
+      0,
+    ],
+    ["an unlinked note, twice", () => {}, "mock-layer", 0, 1],
+  ])("decides once while the text is read, for %s", async (_, setUp, second, dialogs, deletes) => {
+    setUp();
+    const held = gate();
+    const texts = transport.notes.textsForLinks.bind(transport.notes);
+    vi.spyOn(transport.notes, "textsForLinks").mockImplementation(async (ids) => {
+      await held.held;
+      return texts(ids);
+    });
+    const remove = vi.spyOn(transport.notes, "delete");
+    await renderSidebar({ showing: "mock-layer" });
+
+    await chooseRowMenu("mock-layer", "Move to trash");
+    expect(await screen.findByText(/Checking links/)).toBeInTheDocument();
+    await chooseRowMenu(second, "Move to trash");
+    held.release();
+
+    await waitFor(() => expect(screen.queryByText(/Checking links/)).toBeNull());
+    await waitFor(() => expect(remove).toHaveBeenCalledTimes(deletes));
+    expect(screen.queryAllByRole("dialog")).toHaveLength(dialogs);
   });
 
   it("lists a trashed note in the bin and restores it, with nothing more to say", async () => {

@@ -34,7 +34,7 @@ import {
 } from "@/lib/notes/explorer-actions";
 import { isInSubtree, isUnderPath, parentFolder } from "@/lib/notes/paths";
 import { createNotesStore, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
-import { refreshTextLinks, textLinksState } from "@/lib/notes/text-link-index";
+import { refreshTextLinks, type TextLinksState, textLinksState } from "@/lib/notes/text-link-index";
 import {
   buildNoteTree,
   findReferrers,
@@ -65,6 +65,10 @@ type Props = {
 };
 
 type OpenMenu = { target: MenuTarget; x: number; y: number };
+
+/** How long a Move to trash waits on the links in notes' text before saying
+ *  it is checking: a read already done settles well within this, unseen. */
+const TRASH_CHECK_SHOWN_AFTER_MS = 300;
 
 /**
  * Sidebar navigation — folders-first; the folder tree is the only spatial view. Live
@@ -281,11 +285,13 @@ export function Sidebar(props: Props) {
     noteId: string;
     noteName: string;
     referrers: ReadonlyArray<TreeLeaf>;
+    textUnread: boolean;
   } | null>(null);
   const [deleteFolderPrompt, setDeleteFolderPrompt] = createSignal<{
     folderPath: string;
     noteCount: number;
     referrers: ReadonlyArray<TreeLeaf>;
+    textUnread: boolean;
   } | null>(null);
   const [shareConfirm, setShareConfirm] = createSignal<{
     folderPath: string;
@@ -356,14 +362,45 @@ export function Sidebar(props: Props) {
     setMenu({ target, x, y });
     // Start reading the links in notes' text now, so a Move to trash chosen
     // from this menu has them: a body already read is not fetched again.
-    void linksInText();
+    void refreshTextLinks(liveNotes().map((n) => n.note_id));
   }
 
-  /** Every link in live notes' text, read again: a trash warns about these
-   *  as Referenced by lists them, not only frontmatter links. */
-  async function linksInText() {
-    await refreshTextLinks(liveNotes().map((n) => n.note_id));
-    return textLinksState().links;
+  /** A Move to trash being decided: one at a time, so a second cannot open a
+   *  second dialog or trash twice while the first waits. */
+  let trashDeciding = false;
+
+  /**
+   * Decide a Move to trash once the links in live notes' text are read again,
+   * so it warns about them as Referenced by lists them: ask first when notes
+   * link in or some text could not be read, otherwise trash at once. Says it
+   * is checking when the read takes long enough to notice, and does nothing
+   * if the item went meanwhile.
+   */
+  async function decideTrash(trash: {
+    stillThere: () => boolean;
+    referrers: (links: TextLinksState["links"]) => ReadonlyArray<TreeLeaf>;
+    ask: (referrers: ReadonlyArray<TreeLeaf>, textUnread: boolean) => void;
+    commit: () => void;
+  }) {
+    if (trashDeciding) return;
+    trashDeciding = true;
+    let checking: string | null = null;
+    const timer = setTimeout(() => {
+      checking = moveToasts.push({ message: "Checking links in note text…", durationMs: Infinity });
+    }, TRASH_CHECK_SHOWN_AFTER_MS);
+    try {
+      const landed = await refreshTextLinks(liveNotes().map((n) => n.note_id));
+      if (!trash.stillThere()) return;
+      const text = textLinksState();
+      const textUnread = !landed || !text.complete;
+      const referrers = trash.referrers(text.links);
+      if (referrers.length > 0 || textUnread) trash.ask(referrers, textUnread);
+      else trash.commit();
+    } finally {
+      clearTimeout(timer);
+      if (checking !== null) moveToasts.dismiss(checking);
+      trashDeciding = false;
+    }
   }
 
   function closeMenu() {
@@ -518,7 +555,6 @@ export function Sidebar(props: Props) {
   function menuItemsFor(target: MenuTarget, anchor: { x: number; y: number }): ContextMenuItem[] {
     if (target.kind === "folder") {
       const folderPath = target.folderPath;
-      const noteCount = liveNotes().filter((n) => isUnderPath(n.path, folderPath)).length;
       // Create items first (create inside this folder), then paste-move,
       // then the destructive action — matches the right-click-create spec.
       // Unfiled collects notes with no folder. It has no path, so it cannot be
@@ -576,15 +612,21 @@ export function Sidebar(props: Props) {
         label: "Move to trash",
         icon: "i-iconoir-trash",
         danger: true,
-        onSelect: async () => {
-          closeMenu();
-          const referrers = findReferrersForFolder(folderPath, liveNotes(), await linksInText());
-          if (referrers.length > 0) {
-            setDeleteFolderPrompt({ folderPath, noteCount, referrers });
-          } else {
-            void commitDeleteFolder(folderPath);
-          }
-        },
+        onSelect: () =>
+          void decideTrash({
+            stillThere: () =>
+              folderMarkers().some((f) => f.folder_path === folderPath && f.deleted_at === null) ||
+              liveNotes().some((n) => isUnderPath(n.path, folderPath)),
+            referrers: (links) => findReferrersForFolder(folderPath, liveNotes(), links),
+            ask: (referrers, textUnread) =>
+              setDeleteFolderPrompt({
+                folderPath,
+                noteCount: liveNotes().filter((n) => isUnderPath(n.path, folderPath)).length,
+                referrers,
+                textUnread,
+              }),
+            commit: () => void commitDeleteFolder(folderPath),
+          }),
       });
       return items;
     }
@@ -636,20 +678,21 @@ export function Sidebar(props: Props) {
         label: "Move to trash",
         icon: "i-iconoir-trash",
         danger: true,
-        onSelect: async () => {
-          closeMenu();
-          const referrers = findReferrers(target.noteId, liveNotes(), await linksInText());
-          if (referrers.length > 0) {
-            const note = notesById().get(target.noteId);
-            setDeletePrompt({
-              noteId: target.noteId,
-              noteName: note ? noteDisplayName(note) : "this note",
-              referrers,
-            });
-          } else {
-            void commitDelete(target.noteId);
-          }
-        },
+        onSelect: () =>
+          void decideTrash({
+            stillThere: () => notesById().has(target.noteId),
+            referrers: (links) => findReferrers(target.noteId, liveNotes(), links),
+            ask: (referrers, textUnread) => {
+              const note = notesById().get(target.noteId);
+              setDeletePrompt({
+                noteId: target.noteId,
+                noteName: note ? noteDisplayName(note) : "this note",
+                referrers,
+                textUnread,
+              });
+            },
+            commit: () => void commitDelete(target.noteId),
+          }),
       },
     ];
   }
@@ -860,6 +903,7 @@ export function Sidebar(props: Props) {
           <DeleteNoteDialog
             noteName={p().noteName}
             referrers={p().referrers}
+            textUnread={p().textUnread}
             onCancel={() => setDeletePrompt(null)}
             onConfirm={() => {
               const id = p().noteId;
@@ -893,6 +937,7 @@ export function Sidebar(props: Props) {
             folderPath={p().folderPath}
             noteCount={p().noteCount}
             referrers={p().referrers}
+            textUnread={p().textUnread}
             onCancel={() => setDeleteFolderPrompt(null)}
             onConfirm={() => {
               const path = p().folderPath;

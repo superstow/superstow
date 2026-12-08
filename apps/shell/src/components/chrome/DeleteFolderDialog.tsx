@@ -10,6 +10,8 @@ type Props = {
   noteCount: number;
   /** Live notes outside the folder with a link, in frontmatter or text, to a note inside it. */
   referrers: ReadonlyArray<TreeLeaf>;
+  /** Some notes' text could not be read, so links in it were not checked. */
+  textUnread: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 };
@@ -45,6 +47,7 @@ export function DeleteFolderDialog(props: Props) {
             : `${props.referrers.length} notes outside this folder reference notes inside it and will be left with dangling links:`
         }
         referrers={props.referrers}
+        textUnread={props.textUnread}
       />
 
       <p class="font-sans text-caption text-fg-tertiary">
