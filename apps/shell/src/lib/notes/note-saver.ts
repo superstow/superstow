@@ -493,8 +493,19 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     }, SAVE_DEBOUNCE_MS);
   }
 
+  /// With nothing unsaved and nothing on the wire, build on the head this page's own
+  /// re-seal made of the base (the person shared the note here, or took it back), so
+  /// typing on is not a conflict with that, nor kept as typed on the head before it.
+  /// Never on a head the server only lists.
+  function followOwnReseal() {
+    if (typedOver !== null || pendingDoc !== null || inFlight !== null) return;
+    const head = transport.notes.resealedHere(props.initialSnapshot.noteId, currentSnapshotId);
+    if (head !== null) moveBase({ snapshotId: head, opCount: currentOpCount });
+  }
+
   function handleDocChange(doc: Node) {
     if (replacing) return;
+    followOwnReseal();
     discarding = false;
     pendingDoc = doc;
     lastDoc = doc;

@@ -95,6 +95,9 @@ import type { SharingBlocked } from "./types";
 
 type ApiClient = ReturnType<typeof createApiClient>;
 
+/** A note's head as one of this tab's own re-seals wrote it. */
+export type ResealedHead = { readonly snapshotId: string; readonly key: number };
+
 /** A listed note with its metadata opened. */
 export type OpenNote = {
   readonly record: NoteRecord;
@@ -439,6 +442,10 @@ export function createSealedVault({
   // read from, to the re-seal. Same text, so a save based on the first may land on
   // the second. Anything written since still moves the head, and the server refuses.
   const rotatedHeads = new Map<string, Map<string, string>>();
+  // Heads this tab re-sealed itself, for any reason, by note: the head each re-seal
+  // was read from, to the re-seal and its key. Only ever this tab's own writes: a
+  // head a listing names is not here, whatever key it claims.
+  const resealedHeads = new Map<string, Map<string, ResealedHead>>();
   // Each bridge as the Agents card last showed it, from the newest list a
   // disconnect was settled against: what a message names it by.
   const shownAs = new Map<string, string>();
@@ -1576,6 +1583,16 @@ export function createSealedVault({
             rotatedHeads.set(id, moved.set(snap.previous_snapshot_id, snap.snapshot_id));
           }
         }
+        for (const [id, snap] of resealed) {
+          const key = reseal.get(id);
+          if (!snap || key === undefined) continue;
+          const to: ResealedHead = { snapshotId: snap.snapshot_id, key };
+          const moved = resealedHeads.get(id) ?? new Map<string, ResealedHead>();
+          for (const [from, was] of moved) {
+            if (was.snapshotId === snap.previous_snapshot_id) moved.set(from, to);
+          }
+          resealedHeads.set(id, moved.set(snap.previous_snapshot_id, to));
+        }
         for (const [id, key] of reseal) {
           if (rotating) gate.rotatedRow(id, key);
           else gate.wrote(id, key, placed.get(id));
@@ -2349,6 +2366,12 @@ export function createSealedVault({
       return rotatedHeads.get(noteId)?.get(snapshotId) ?? snapshotId;
     },
 
+    /** The head this tab's own re-seals made of `snapshotId`, and the key it is
+     *  under, or null when none did. Same text. Never a head a listing names. */
+    resealedHere(noteId: string, snapshotId: string): ResealedHead | null {
+      return resealedHeads.get(noteId)?.get(snapshotId) ?? null;
+    },
+
     /** Record a head this tab moved itself (the server does not echo a tab's
      *  own writes), or forget it (`null`) after a change it cannot see. */
     setHead(noteId: string, snapshotId: string | null): void {
@@ -2405,6 +2428,7 @@ export function createSealedVault({
       for (const key of sharedKeys.values()) key.fill(0);
       sharedKeys.clear();
       rotatedHeads.clear();
+      resealedHeads.clear();
       shownAs.clear();
       created.clear();
       gate.clear();

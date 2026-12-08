@@ -364,9 +364,21 @@ export function createNoteBodies({ api, vault, session, state }: NoteBodiesConte
     return saved;
   }
 
+  /** The head this tab's own re-seal made of `snapshotId`, as the head the text on
+   *  it was read from. Never one only a listing names: a server can make those. */
+  function resealedHere(noteId: string, snapshotId: string): string | null {
+    const to = vault.resealedHere(noteId, snapshotId);
+    if (to === null) return null;
+    // Sealed by this tab under that key: what is typed on it now is typed on that.
+    // Whether the note was private when it was typed is the text's own mark.
+    sawHead(to.snapshotId, to.key);
+    return to.snapshotId;
+  }
+
   return {
     generation,
     openSnapshot,
+    resealedHere,
     bodyRefusal,
     sealSnapshot,
     sawHead,

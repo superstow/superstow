@@ -460,6 +460,9 @@ describe("text typed while its note was private, put back on a note shown as sha
     vi.spyOn(transport.notes, "isPrivateHere").mockImplementation((id) =>
       mine.notes.isPrivateHere(id),
     );
+    vi.spyOn(transport.notes, "resealedHere").mockImplementation((id, head) =>
+      mine.notes.resealedHere(id, head),
+    );
     vi.spyOn(transport.noteDrafts, "save").mockImplementation((d) => mine.noteDrafts.save(d));
     vi.spyOn(transport.noteDrafts, "list").mockImplementation((id) => mine.noteDrafts.list(id));
     vi.spyOn(transport.noteDrafts, "delete").mockImplementation((id, d) =>
@@ -834,6 +837,63 @@ describe("text typed while its note was private, put back on a note shown as sha
     expect(screen.queryByTestId("editor-refused")).toBeNull();
     expect(await headBody(mine, noteId)).toContain("SECRET");
     expect(server.notes.get(noteId)?.snapshot.seal_key).toBe(1);
+  });
+
+  // The note is private and open with nothing unsaved; then its head moves under the
+  // shared key. Typed on, the save does not land; after a reload it is restored.
+  const sharedUnder = [
+    {
+      by: "the person, sharing the note itself here",
+      share: () => mine.folders.settings.set("own/a", "shared", "file"),
+      saved: true,
+    },
+    {
+      by: "the person, sharing its folder here",
+      share: () => mine.folders.settings.set("own", "shared"),
+      saved: true,
+    },
+    {
+      by: "the server alone, listing a head of its own",
+      share: async () => {
+        const row = server.notes.get(noteId);
+        if (!row) throw new Error("no row");
+        row.snapshot = { ...row.snapshot, snapshot_id: crypto.randomUUID() };
+        await showAsShared();
+      },
+      saved: false,
+    },
+  ];
+
+  it.each(sharedUnder)("typed on after it was shared by $by, then restored", async ({
+    share,
+    saved,
+  }) => {
+    noteId = (await mine.notes.createNote({ body: "Hello", path: "own/a" })).note_id;
+    await mine.notes.list();
+    await open();
+    await pause(50);
+    await share();
+    await mine.notes.list();
+    offline();
+    typeInEditor(" two");
+    await pause(1800);
+
+    await reload();
+    online();
+    await open();
+    server.calls.length = 0;
+    fireEvent.click(await screen.findByRole("button", { name: "Restore" }));
+    await pause(1800);
+    if (saved) {
+      expect(screen.queryByTestId("editor-refused")).toBeNull();
+      expect(await headBody(mine, noteId)).toBe("Hello two");
+      expect(server.notes.get(noteId)?.snapshot.seal_key).toBe(1);
+    } else {
+      expect(screen.getByTestId("editor-refused")).toHaveTextContent(
+        /typed while the note was private/,
+      );
+      expect(sharedSeals()).toEqual([]);
+    }
   });
 
   it("is saved all the same once the person shares the note here and goes on", async () => {

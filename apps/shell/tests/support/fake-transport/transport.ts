@@ -567,6 +567,8 @@ export function createFakeTransport(): Transport {
       isPrivateHere: (noteId) =>
         resolveAccess(store.notes.get(noteId)?.path ?? null, rulesFrom(storedRules())) ===
         "private",
+      // Nothing here re-seals: a note keeps its head when it is shared.
+      resealedHere: () => null,
       async readBody(noteId) {
         requireUnlocked();
         return snapshotWire(liveNote(noteId));
