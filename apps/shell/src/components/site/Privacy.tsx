@@ -138,9 +138,10 @@ export function Privacy() {
           time ending you have seen and the day it ends (until you sign out), encrypted drafts while
           you review agents' proposals, and a record of what this device has seen of your sharing
           (in IndexedDB), which can hold the paths of your notes and is encrypted under your key.
-          When a bridge sends you here to approve it, the tab keeps the bridge's approval code and
-          its secret (in session storage) until you approve it. Your key itself lives only in the
-          tab's memory.
+          When a bridge sends you here to approve it, your browser keeps the first half of the
+          bridge's code and its approval secret (in local storage) until you approve or deny it;
+          after ten minutes it is no longer used, and it is removed the next time Superstow opens.
+          Your key itself lives only in the tab's memory.
         </p>
 
         <h2>How long we keep it</h2>

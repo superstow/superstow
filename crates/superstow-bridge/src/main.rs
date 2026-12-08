@@ -199,25 +199,41 @@ fn connect_log_lines(url: &str, code: &str, browser_opened: bool) -> Vec<String>
         )
     };
     vec![
-        format!("The short code: {code}. Type its last five characters on {on_page} to confirm."),
+        format!("Type these five characters on {on_page}: {}", to_type(code)),
         format!("The approval page: {page}"),
         format!("This output is not a terminal, so the full address is not shown here. {next}"),
     ]
 }
 
+/// The part of the code the approval link carries: its first five characters.
+fn link_code(code: &str) -> &str {
+    code.split_once('-').map_or(code, |(first, _)| first)
+}
+
+/// The part of the code the person types on the approval page: its last five
+/// characters. The link never holds them, so a link someone else sent cannot
+/// supply them; only this bridge's own output does.
+fn to_type(code: &str) -> &str {
+    code.split_once('-').map_or(code, |(_, last)| last)
+}
+
+/// What a run says about approving it. The page names these lines in the same
+/// words ("these five characters", "the whole code"), so change both together.
 fn approval_lines(url: &str, code: &str, typed: &str, to_terminal: bool) -> Vec<String> {
     if to_terminal {
         vec![
             format!("Open this address to approve the bridge: {url}"),
             format!(
-                "The short code: {code}. Type its last five characters on that page to confirm."
+                "Then type these five characters on the page: {}",
+                to_type(code)
             ),
-            format!("If the address will not open, type this whole code on the page: {typed}"),
+            format!("If the address will not open, type the whole code instead: {typed}"),
         ]
     } else {
         vec![
             format!(
-                "The short code: {code}. Type its last five characters on the page that opened to confirm."
+                "Type these five characters on the page that opened: {}",
+                to_type(code)
             ),
             "If no page opened, run `superstow-bridge connect` in a terminal for the address."
                 .into(),
@@ -292,11 +308,16 @@ struct Live {
 
 impl Live {
     /// The secret goes after the `#`, which a browser never sends to any server,
-    /// and nowhere else in the address.
+    /// and nowhere else in the address. The code goes in by its first half only:
+    /// the page asks for the other half, which only this bridge's output shows,
+    /// and keeps only the first half of any code a link carries. So a link alone
+    /// cannot fill it in; a message that also says what to type can, and the
+    /// page's "if you did not start a bridge, close this page" is for that.
     fn approval_url(&self, fingerprint: &str, secret: &str) -> String {
         format!(
-            "{}/connect?code={fingerprint}#s={secret}",
-            self.state.server
+            "{}/connect?code={}#s={secret}",
+            self.state.server,
+            link_code(fingerprint)
         )
     }
 
@@ -1215,9 +1236,11 @@ mod tests {
         let asked = live.advance().unwrap_err();
         let secret = live.state.approval_secret.clone().expect("a secret");
         assert!(superstow_crypto::bridge_wrap::is_approval_secret(&secret));
+        // Only the code's first half: the page asks for the rest, which only the
+        // terminal shows.
         assert_eq!(
             opened(),
-            [format!("{server}/connect?code={code}#s={secret}")]
+            [format!("{server}/connect?code={}#s={secret}", &code[..5])]
         );
         assert!(!asked.contains(&secret), "the agent saw it: {asked}");
 
@@ -1512,7 +1535,8 @@ mod tests {
         assert_eq!(
             url,
             format!(
-                "https://example.test/connect?code={code}#s={}",
+                "https://example.test/connect?code={}#s={}",
+                &code[..5],
                 vault::tests::APPROVED
             )
         );
@@ -1527,12 +1551,12 @@ mod tests {
     #[test]
     fn only_a_terminal_is_shown_the_secret() {
         let (url, typed) = (
-            "https://example.test/connect?code=AAAAA-BBBBB#s=SECRET",
+            "https://example.test/connect?code=AAAAA#s=SECRET",
             "AAAAA-BBBBB-SECR-ET",
         );
         let logged = approval_lines(url, "AAAAA-BBBBB", typed, false).join("\n");
         assert!(!logged.contains("SECR"), "{logged}");
-        assert!(logged.contains("AAAAA-BBBBB"), "{logged}");
+        assert!(logged.contains("BBBBB"), "{logged}");
         assert!(logged.contains("superstow-bridge connect"), "{logged}");
         let shown = approval_lines(url, "AAAAA-BBBBB", typed, true).join("\n");
         assert!(shown.contains(url) && shown.contains(typed), "{shown}");
@@ -1545,7 +1569,7 @@ mod tests {
     #[test]
     fn the_lines_are_picked_by_the_run_and_where_they_go() {
         let (url, code, typed) = (
-            "https://example.test/connect?code=AAAAA-BBBBB#s=SECRET",
+            "https://example.test/connect?code=AAAAA#s=SECRET",
             "AAAAA-BBBBB",
             "AAAAA-BBBBB-SECR-ET",
         );
@@ -1567,9 +1591,12 @@ mod tests {
                 !logged.contains("SECR") && !logged.contains("#s="),
                 "{logged}"
             );
-            assert!(logged.contains("The short code: AAAAA-BBBBB."), "{logged}");
             assert!(
-                logged.contains("https://example.test/connect?code=AAAAA-BBBBB\n"),
+                logged.contains("these five characters on ") && logged.contains(": BBBBB"),
+                "{logged}"
+            );
+            assert!(
+                logged.contains("https://example.test/connect?code=AAAAA\n"),
                 "{logged}"
             );
             assert!(
@@ -1588,21 +1615,34 @@ mod tests {
         assert!(none.contains("no browser could open"), "{none}");
     }
 
-    /// The page a link opens asks for the short code's last five characters, so
-    /// the bridge says to type them there: the link pre-fills the code, and the
-    /// person confirms it from what this bridge printed.
+    /// The link carries only the code's first five characters, and the page asks
+    /// for the other five, which only this bridge shows: a link someone else sent
+    /// cannot supply them. A terminal gets one thing to open and one to type, and
+    /// the whole code only for when the address will not open. The page names
+    /// these lines in the same words, so they are the contract.
     #[test]
-    fn the_short_code_comes_with_what_to_type_on_the_page() {
-        let url = "https://example.test/connect?code=AAAAA-BBBBB#s=SECRET";
-        for to_terminal in [true, false] {
-            let lines = approval_lines(url, "AAAAA-BBBBB", "AAAAA-BBBBB-SECR-ET", to_terminal);
-            let short = lines
-                .iter()
-                .find(|line| line.contains("The short code"))
-                .expect("a line for the short code");
-            assert!(short.contains("AAAAA-BBBBB"), "{short}");
-            assert!(short.contains("last five characters"), "{short}");
-        }
+    fn the_terminal_gives_one_address_and_five_characters_to_type() {
+        let code = "AAAAA-BBBBB";
+        let typed = "AAAAA-BBBBB-SECR-ET";
+        let url = format!(
+            "https://example.test/connect?code={}#s=SECRET",
+            link_code(code)
+        );
+        assert_eq!(url, "https://example.test/connect?code=AAAAA#s=SECRET");
+        assert_eq!(
+            approval_lines(&url, code, typed, true),
+            [
+                format!("Open this address to approve the bridge: {url}"),
+                "Then type these five characters on the page: BBBBB".into(),
+                format!("If the address will not open, type the whole code instead: {typed}"),
+            ]
+        );
+        let logged = approval_lines(&url, code, typed, false);
+        assert_eq!(
+            logged[0],
+            "Type these five characters on the page that opened: BBBBB"
+        );
+        assert!(!logged.join("\n").contains("AAAAA"), "{logged:?}");
     }
 
     /// A request from before secrets is not collected: the approval would end in a
