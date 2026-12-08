@@ -1583,8 +1583,9 @@ export function createSealedVault({
             rotatedHeads.set(id, moved.set(snap.previous_snapshot_id, snap.snapshot_id));
           }
         }
-        for (const [id, snap] of resealed) {
-          const key = reseal.get(id);
+        // From the changes sent: a note planned for a re-seal that stayed where it was
+        // in a change reaching further was never re-sealed, and has no head to follow.
+        for (const { note_id: id, seal_key: key, snapshot: snap } of changes) {
           if (key === undefined) continue;
           if (!snap) {
             resealedHeads.delete(id);
