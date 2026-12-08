@@ -62,6 +62,7 @@ import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import { publish } from "@/lib/realtime/bus";
 import { planErrorResponse, TransportLockedError } from "@/lib/transport/errors";
 import { createLocalSealer } from "@/lib/transport/local-sealer";
+import { createNoteDraftsGateway } from "@/lib/transport/note-drafts";
 import type {
   CreateNoteInput,
   DecryptedSnapshot,
@@ -80,7 +81,8 @@ import {
   store,
 } from "./store";
 
-/** The fake holds no key of its own; preferences still go through the real sealer. */
+/** The fake holds no key of its own; preferences and unsaved note text still go
+ *  through the real sealing. */
 const LOCAL_PREFS_KEY = new Uint8Array(32).fill(7);
 
 function fail(
@@ -433,6 +435,20 @@ function texts(noteIds: ReadonlyArray<string>) {
 }
 
 export function createFakeTransport(): Transport {
+  const noteDrafts = createNoteDraftsGateway({
+    getKey: () => (store.unlocked ? LOCAL_PREFS_KEY : null),
+    headKey: () => undefined,
+    sawHead: () => undefined,
+    privateInRecord: async () => false,
+    // Looked up per call: a seed makes the store anew.
+    backend: {
+      get: (key) => store.noteDrafts.get(key),
+      set: (key, value) => store.noteDrafts.set(key, value),
+      delete: (key) => store.noteDrafts.delete(key),
+      keys: (prefix) => store.noteDrafts.keys(prefix),
+    },
+  });
+
   const fake: Transport = {
     notes: {
       async list(opts) {
@@ -540,6 +556,7 @@ export function createFakeTransport(): Transport {
       async purge(noteId) {
         requireUnlocked();
         if (!store.notes.delete(noteId)) notFound("note not found");
+        void noteDrafts.forget([noteId]);
         publish({ type: "note.updated", note_id: noteId });
       },
       // Notes here are never filed by a bridge, so none is ever held.
@@ -547,6 +564,11 @@ export function createFakeTransport(): Transport {
         requireUnlocked();
         if (!store.notes.has(noteId)) notFound("note not found");
       },
+      isPrivateHere: (noteId) =>
+        resolveAccess(store.notes.get(noteId)?.path ?? null, rulesFrom(storedRules())) ===
+        "private",
+      // Nothing here re-seals: a note keeps its head when it is shared.
+      resealedHere: () => null,
       async readBody(noteId) {
         requireUnlocked();
         return snapshotWire(liveNote(noteId));
@@ -671,6 +693,8 @@ export function createFakeTransport(): Transport {
       },
     },
 
+    noteDrafts,
+
     folders: {
       dirs: {
         async list(opts) {
@@ -772,10 +796,12 @@ export function createFakeTransport(): Transport {
           requireUnlocked();
           const folders = planned(() => planFolderPurge(storedFolders(), folderPath));
           writeFolders(folders);
-          for (const noteId of planFolderPurgeNotes(planNotes(), folderPath, opts?.notes)) {
+          const purged = planFolderPurgeNotes(planNotes(), folderPath, opts?.notes);
+          for (const noteId of purged) {
             store.notes.delete(noteId);
             publish({ type: "note.updated", note_id: noteId });
           }
+          void noteDrafts.forget(purged);
         },
       },
       settings: {

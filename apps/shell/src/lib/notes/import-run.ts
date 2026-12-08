@@ -16,6 +16,7 @@
 
 import { createSignal } from "solid-js";
 import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
+import { holdLeaveWarning } from "@/lib/leave-warning";
 import { type ExportManifest, manifestToImportMap } from "@/lib/notes/markdown-export";
 import type { ImportPlan } from "@/lib/notes/markdown-import";
 import {
@@ -215,15 +216,10 @@ const aborted = () => new DOMException("The import stopped as the vault locked."
 /** Keep the screen on and ask before the page is left, until let go. */
 function holdWhileRunning(): () => void {
   const awake = holdScreenAwake();
-  const onLeave = (e: BeforeUnloadEvent) => {
-    e.preventDefault();
-    // Older browsers ask only when this is set.
-    e.returnValue = true;
-  };
-  globalThis.addEventListener?.("beforeunload", onLeave);
+  const releaseWarning = holdLeaveWarning();
   return () => {
     awake();
-    globalThis.removeEventListener?.("beforeunload", onLeave);
+    releaseWarning();
   };
 }
 

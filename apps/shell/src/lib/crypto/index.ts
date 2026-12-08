@@ -23,6 +23,7 @@ export {
 export {
   adForKeyWrap,
   adForLocalPrefs,
+  adForNoteDraft,
   adForNoteMeta,
   adForOpUnderProposal,
   adForProposal,

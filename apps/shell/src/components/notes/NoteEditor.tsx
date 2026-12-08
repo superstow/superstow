@@ -5,10 +5,12 @@ import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { Button } from "@/components/primitives/Button";
 import { SaveStatus } from "@/components/primitives/SaveStatus";
 import { createEditor, type EditorHandle } from "@/lib/editor/view";
+import { relativeTime } from "@/lib/format/datetime";
+import { createDraftOffers } from "@/lib/notes/note-draft";
 import { createNoteSaver } from "@/lib/notes/note-saver";
 import { registerOpenEditor } from "@/lib/notes/open-editors";
 import { clearUnsavedEdit, unsavedEdit } from "@/lib/notes/unsaved-edits";
-import type { DecryptedSnapshot } from "@/lib/transport";
+import type { DecryptedSnapshot, NoteDraft } from "@/lib/transport";
 import type { EnvelopeErrorCode } from "@/lib/transport/errors";
 import { EditorNotice } from "./EditorNotice";
 import { createLinkedEditorOptions, EditorPaper } from "./EditorPaper";
@@ -122,7 +124,7 @@ export function NoteEditor(props: Props) {
     // A rename elsewhere in this tab rewrites links here, in the doc, where
     // the next save carries it with any typing not saved yet.
     releaseOpen = registerOpenEditor(props.initialSnapshot.noteId, (relink) => {
-      editor?.relink(relink);
+      saver.automatically(() => editor?.relink(relink));
     });
     const heading = props.openAtHeading;
     if (heading) requestAnimationFrame(() => editor?.scrollToHeading(heading));
@@ -140,7 +142,32 @@ export function NoteEditor(props: Props) {
     const edit = keptEdit();
     if (edit === undefined) return;
     clearUnsavedEdit(props.initialSnapshot.noteId);
+    if (edit.draftId !== undefined) drafts.take(edit.draftId);
     saver.putBack(edit);
+  }
+
+  function discardKeptEdit() {
+    const draftId = keptEdit()?.draftId;
+    if (draftId !== undefined) drafts.discard(draftId);
+    clearUnsavedEdit(props.initialSnapshot.noteId);
+  }
+
+  // One at a time, and the kept edit of this tab first: it is the same text as
+  // one of these, or a newer one.
+  const drafts = createDraftOffers(props.initialSnapshot.noteId, () => props.initialSnapshot.body);
+  const offeredDraft = () => (keptEdit() === undefined ? drafts.offer() : null);
+  const allSaved = () => saver.state() === "idle" || saver.state() === "saved";
+  const draftDetail = (draft: NoteDraft) => {
+    const typed = `Typed ${relativeTime(new Date(draft.updatedAt).toISOString())}.`;
+    if (!allSaved()) return `${typed} You can restore it once your latest changes are saved.`;
+    return draft.baseSnapshotId === props.initialSnapshot.snapshotId
+      ? typed
+      : `${typed} The note has changed since, so Restore asks which version to keep.`;
+  };
+
+  function restoreDraft(draft: NoteDraft) {
+    drafts.take(draft.id);
+    saver.restore(draft);
   }
 
   onCleanup(() => {
@@ -150,7 +177,7 @@ export function NoteEditor(props: Props) {
     toolbar.attach(null);
   });
 
-  createEffect(on(saver.state, (s) => props.onSavedStateChange?.(s === "idle" || s === "saved")));
+  createEffect(on(saver.state, () => props.onSavedStateChange?.(allSaved())));
 
   return (
     <EditorPaper
@@ -223,6 +250,10 @@ export function NoteEditor(props: Props) {
         {(why) => (
           <EditorNotice tone="danger" testId="editor-refused">
             Your last changes are not saved. {why()} They stay here while this note is open.
+            <Show when={saver.typingShares()}>
+              {" "}
+              Typing more in this note saves all of it, shared with agents.
+            </Show>
           </EditorNotice>
         )}
       </Show>
@@ -250,14 +281,15 @@ export function NoteEditor(props: Props) {
           testId="editor-unsaved-on-leave"
           actions={
             <>
-              <Button variant="secondary" size="sm" onClick={putKeptEditBack}>
-                Put it back
-              </Button>
               <Button
                 variant="secondary"
                 size="sm"
-                onClick={() => clearUnsavedEdit(props.initialSnapshot.noteId)}
+                disabled={!allSaved()}
+                onClick={putKeptEditBack}
               >
+                Put it back
+              </Button>
+              <Button variant="secondary" size="sm" onClick={discardKeptEdit}>
                 Discard it
               </Button>
             </>
@@ -268,7 +300,35 @@ export function NoteEditor(props: Props) {
             {" "}
             The note has been saved since, so putting yours back replaces the newer version.
           </Show>
+          <Show when={!allSaved()}> You can put it back once your latest changes are saved.</Show>
         </EditorNotice>
+      </Show>
+
+      <Show when={offeredDraft()}>
+        {(draft) => (
+          <EditorNotice
+            tone="warning"
+            testId="editor-draft"
+            detail={draftDetail(draft())}
+            actions={
+              <>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={!allSaved()}
+                  onClick={() => restoreDraft(draft())}
+                >
+                  Restore
+                </Button>
+                <Button variant="secondary" size="sm" onClick={() => drafts.discard(draft().id)}>
+                  Discard
+                </Button>
+              </>
+            }
+          >
+            Text you typed in this note on this device was not saved.
+          </EditorNotice>
+        )}
       </Show>
 
       <Show when={props.meta}>

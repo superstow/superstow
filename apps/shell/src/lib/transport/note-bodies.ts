@@ -154,8 +154,9 @@ export function createNoteBodies({ api, vault, session, state }: NoteBodiesConte
   // The vault's session, bumped on lock and unlock, so a read that lands after one
   // cannot put a body back into the cache.
   const generation = () => vault.session();
-  const sawHead = (snapshotId: string, key: number) =>
+  const sawHead = (snapshotId: string, key: number): void => {
     headKeys.set(snapshotId, Math.min(headKeys.get(snapshotId) ?? key, key));
+  };
 
   /** The cached body, if it was read from the note's current head. */
   function cached(noteId: string): { readonly snap: DecryptedSnapshot | null } | undefined {
@@ -302,13 +303,11 @@ export function createNoteBodies({ api, vault, session, state }: NoteBodiesConte
     }
     // Typed where this page saw the note private: opening it since, on a head a
     // server and a bridge can make, does not hand that text to agents.
-    if (
-      input.typedOn !== undefined &&
-      under.ok &&
-      under.key > 0 &&
-      (headKeys.get(input.typedOn) ?? 0) === 0
-    ) {
-      throw personRefusal(TYPED_PRIVATE_MESSAGE);
+    const typedPrivate =
+      input.typedPrivate === true ||
+      (input.typedOn !== undefined && (headKeys.get(input.typedOn) ?? 0) === 0);
+    if (typedPrivate && under.ok && under.key > 0) {
+      throw personRefusal(TYPED_PRIVATE_MESSAGE, { typed_private: true });
     }
     // Nor does putting back a version only ever sealed under the content key.
     if (input.restoredFrom === 0 && under.ok && under.key > 0) {
@@ -365,11 +364,24 @@ export function createNoteBodies({ api, vault, session, state }: NoteBodiesConte
     return saved;
   }
 
+  /** The head this tab's own re-seal made of `snapshotId`, as the head the text on
+   *  it was read from. Never one only a listing names: a server can make those. */
+  function resealedHere(noteId: string, snapshotId: string): string | null {
+    const to = vault.resealedHere(noteId, snapshotId);
+    if (to === null) return null;
+    // Sealed by this tab under that key: what is typed on it now is typed on that.
+    // Whether the note was private when it was typed is the text's own mark.
+    sawHead(to.snapshotId, to.key);
+    return to.snapshotId;
+  }
+
   return {
     generation,
     openSnapshot,
+    resealedHere,
     bodyRefusal,
     sealSnapshot,
+    sawHead,
     cached,
     keep,
     loadBodies,

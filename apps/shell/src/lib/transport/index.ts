@@ -30,6 +30,8 @@ export type {
   Draft,
   DraftsGateway,
   LeftNote,
+  NoteDraft,
+  NoteDraftsGateway,
   NoteHistoryPage,
   NotesGateway,
   NoteVersion,
