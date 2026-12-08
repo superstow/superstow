@@ -78,10 +78,13 @@ export function ApproveBridge() {
     }
     approvalSecret = parsed.secret ?? approvalSecretFor(parsed.fingerprint);
     if (approvalSecret === null) {
+      // From a link, the person did open an address: one with its end cut off,
+      // or one opened more than ten minutes ago, or in another browser.
       setStage({
         kind: "failed",
-        message:
-          "That is only the first part of the code. Type the whole code your bridge printed, or open the address it printed.",
+        message: fromLink()
+          ? "This browser did not get the end of the address your bridge printed. Open the whole address again, here, or type the whole code your bridge printed in the first box."
+          : "That is only the first part of the code. Type the whole code your bridge printed, or open the address it printed.",
       });
       return;
     }
@@ -104,7 +107,7 @@ export function ApproveBridge() {
     setStage({ kind: "approving", request });
     try {
       const bridge = await transport.bridges.approve(request, approvalSecret ?? "", label);
-      forgetApprovalSecret();
+      forgetApprovalSecret(request.fingerprint);
       setStage({ kind: "approved", bridge });
     } catch (err) {
       setStage({
@@ -117,7 +120,7 @@ export function ApproveBridge() {
   async function deny(request: BridgeRequest) {
     try {
       const outcome = await transport.bridges.deny(request.request_id);
-      forgetApprovalSecret();
+      forgetApprovalSecret(request.fingerprint);
       setStage({ kind: "denied", disconnected: outcome === "disconnected" });
     } catch (err) {
       setStage({ kind: "failed", message: errorText(err, "Couldn't deny the bridge. Try again.") });

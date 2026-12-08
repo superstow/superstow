@@ -63,6 +63,7 @@ function renderAt(url: string) {
 beforeEach(() => {
   for (const f of Object.values(bridges)) f.mockClear();
   window.sessionStorage.clear();
+  localStorage.clear();
 });
 
 /** Confirm a code from the address by typing its last five characters. */
@@ -118,6 +119,22 @@ describe("ApproveBridge", () => {
     await waitFor(() => expect(screen.getByTestId("bridge-approved")).toBeInTheDocument());
     expect(bridges.approve).toHaveBeenCalledWith(request, SECRET, "bridge on laptop");
     expect(approvalSecretFor("KG48S-00QZX")).toBeNull();
+  });
+
+  // The page that approves is not always the tab the link opened: the address bar
+  // keeps the address without its secret, and that copy gets moved to another
+  // tab, or into the installed app's window, before anyone presses Find.
+  it("approves from another tab or window of this browser than the one the link opened", async () => {
+    openedByLink("KG48S-00QZX");
+    window.sessionStorage.clear();
+
+    renderAt("/connect?code=KG48S-00QZX");
+    confirmCode("00QZX");
+    await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+
+    await waitFor(() => expect(screen.getByTestId("bridge-approved")).toBeInTheDocument());
+    expect(bridges.approve).toHaveBeenCalledWith(request, SECRET, "bridge on laptop");
   });
 
   it("a confirmation folds look-alikes as the code does: a typed O is a 0", async () => {
@@ -212,11 +229,12 @@ describe("ApproveBridge", () => {
     expect(bridges.approve).toHaveBeenCalledWith(request, SECRET, "bridge on laptop");
   });
 
-  it("the code alone, typed or from a link with no secret, looks nothing up", async () => {
+  it("a code from a link that lost its secret looks nothing up, and says to open the address again", async () => {
     renderAt("/connect?code=KG48S-00QZX");
     confirmCode("00QZX");
 
-    expect(screen.getByRole("alert")).toHaveTextContent(/only the first part/);
+    // The person did open an address, so they are not told to open it.
+    expect(screen.getByRole("alert")).toHaveTextContent(/did not get the end of the address/);
     expect(bridges.find).not.toHaveBeenCalled();
   });
 
