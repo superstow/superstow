@@ -128,7 +128,6 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
   const [savedHere, setSavedAt] = createSignal<Date | null>(null);
 
   const [state, setState] = createSignal<SaveState>("idle");
-  const [fullMessage, setFullMessage] = createSignal("");
   /// Why the last save was refused, when the refusal says what to do about it.
   const [refusal, setRefusal] = createSignal<string | null>(null);
   /// It was refused as typed in private, and a save the person makes would not be.
@@ -327,7 +326,6 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
       if (err instanceof ApiErrorResponse && err.code === "quota_exceeded") {
         // The next change (or making room elsewhere and typing again) retries
         // the whole body.
-        setFullMessage(err.message);
         setState("full");
         return false;
       }
@@ -667,8 +665,6 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     stalled,
     /** When this editor last saved, if it has. */
     savedAt: savedHere,
-    /** The refusal's own words for a save refused for want of room. */
-    fullMessage,
     /** Why the last save was refused, when the refusal says what to do. */
     refusal,
     /** It was refused as typed in private, and typing more would save it shared. */

@@ -4,6 +4,7 @@ import { Portal } from "solid-js/web";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { Button } from "@/components/primitives/Button";
 import { SaveStatus } from "@/components/primitives/SaveStatus";
+import { STORAGE_FULL_MESSAGE } from "@/lib/api/errors";
 import { createEditor, type EditorHandle } from "@/lib/editor/view";
 import { relativeTime } from "@/lib/format/datetime";
 import { createDraftOffers } from "@/lib/notes/note-draft";
@@ -260,8 +261,8 @@ export function NoteEditor(props: Props) {
 
       <Show when={saver.state() === "full"}>
         <EditorNotice tone="warning" testId="editor-full">
-          Your last changes are not saved: {saver.fullMessage()}. They stay here while this note is
-          open.{" "}
+          Your last changes are not saved, but they stay here while this note is open.{" "}
+          {STORAGE_FULL_MESSAGE}{" "}
           <A href="/settings#plan" class="text-fg">
             See your plan
           </A>

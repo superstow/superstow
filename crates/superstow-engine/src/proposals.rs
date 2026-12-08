@@ -294,7 +294,7 @@ impl Engine {
             .await?
             .ok_or_else(|| EngineError::not_found("proposal not found"))?;
         if proposal.status != ProposalStatus::Pending {
-            return Err(EngineError::invalid_input("proposal is not pending"));
+            return Err(EngineError::ProposalSettled);
         }
 
         if let Some(note_id) = &proposal.target_note_id {
@@ -500,7 +500,7 @@ impl Engine {
             .await?
             .ok_or_else(|| EngineError::not_found("proposal not found"))?;
         if proposal.status != ProposalStatus::Pending {
-            return Err(EngineError::invalid_input("proposal is not pending"));
+            return Err(EngineError::ProposalSettled);
         }
 
         let now = now_iso();
@@ -920,7 +920,7 @@ mod tests {
         assert!(
             matches!(
                 err,
-                EngineError::InvalidInput(_) | EngineError::Conflict { .. }
+                EngineError::ProposalSettled | EngineError::Conflict { .. }
             ),
             "{err:?}"
         );
@@ -979,7 +979,7 @@ mod tests {
         assert!(
             matches!(
                 result,
-                Err(EngineError::InvalidInput(_) | EngineError::Conflict { .. })
+                Err(EngineError::ProposalSettled | EngineError::Conflict { .. })
             ),
             "the reject must be refused as not pending or as a conflict, got {result:?}"
         );

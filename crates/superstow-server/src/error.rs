@@ -167,6 +167,9 @@ impl From<superstow_engine::EngineError> for ApiError {
                 ApiError::new(StatusCode::PAYMENT_REQUIRED, ApiErrorCode::QuotaExceeded, m)
             }
             EngineError::NoKeyWrap => ApiError::no_key_wrap(),
+            // Clients go by the details, not the message.
+            EngineError::ProposalSettled => ApiError::invalid_input(err.to_string())
+                .with_details(serde_json::json!({ "already_settled": true })),
             EngineError::Conflict { message, details } => {
                 let e = ApiError::conflict(message);
                 if details.is_null() {
