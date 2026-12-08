@@ -55,22 +55,44 @@ function markdownAfter(
 }
 
 describe("editable tables", () => {
-  it("writes an untouched table back byte for byte, padding and all", () => {
-    const md = "| Name   |  Size |\n|:-------|------:|\n| a      |     1 |";
+  it.each([
+    ["padding and all", "| Name   |  Size |\n|:-------|------:|\n| a      |     1 |"],
+    ["a row wider than its header", "| h |\n| - |\n| ![[Plan]] | important |"],
+  ])("writes an untouched table back byte for byte: %s", (_label, md) => {
     expect(docToMarkdown(markdownToDoc(md))).toBe(md);
   });
 
-  it("writes an edited table from its cells, keeping alignment", () => {
-    const state = stateFor("| Name | Size |\n|:-----|-----:|\n| a    |    1 |", "a");
-    const end = cellPos(state, "a") + 1;
-    const md = docToMarkdown(state.apply(state.tr.insertText("bc", end)).doc);
-    expect(md).toBe("| Name | Size |\n| :--- | ---: |\n| abc | 1 |");
-  });
-
-  it("keeps inline formatting in a cell", () => {
-    const state = stateFor("| a | b |\n| - | - |\n| **x** | `y` |", "b");
-    const md = docToMarkdown(state.apply(state.tr.insertText("!", cellPos(state, "b") + 1)).doc);
-    expect(md).toBe("| a | b! |\n| --- | --- |\n| **x** | `y` |");
+  // Typing in one cell rewrites the whole table from its cells: every other
+  // cell's text survives, cells past the header's width too.
+  it.each([
+    [
+      "keeping alignment",
+      "| Name | Size |\n|:-----|-----:|\n| a    |    1 |",
+      ["a", "bc"],
+      "| Name | Size |\n| :--- | ---: |\n| abc | 1 |",
+    ],
+    [
+      "keeping inline formatting",
+      "| a | b |\n| - | - |\n| **x** | `y` |",
+      ["b", "!"],
+      "| a | b! |\n| --- | --- |\n| **x** | `y` |",
+    ],
+    [
+      "keeping cells past the header, widening it",
+      "| h |\n| - |\n| x | important |\n| y |",
+      ["x", "!"],
+      "| h |  |\n| --- | --- |\n| x! | important |\n| y |  |",
+    ],
+    [
+      "keeping both halves of a link split by an unescaped pipe",
+      "| a | b |\n| - | - |\n| x | [[Plan|alias]] |",
+      ["x", "!"],
+      "| a | b |  |\n| --- | --- | --- |\n| x! | \\[\\[Plan | alias\\]\\] |",
+    ],
+  ] as const)("writes an edited table from its cells, %s", (_label, src, [cell, typed], want) => {
+    const state = stateFor(src, cell);
+    const md = docToMarkdown(state.apply(state.tr.insertText(typed, cellPos(state, cell) + 1)).doc);
+    expect(md).toBe(want);
   });
 
   it("escapes a pipe typed into a cell, so it stays one cell", () => {

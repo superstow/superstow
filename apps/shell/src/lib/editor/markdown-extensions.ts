@@ -714,6 +714,7 @@ if (!md.__mvExtended) {
     if (silent) return true;
     const open = state.tokens[before];
     if (open) open.meta = { raw: sourceOf(state, startLine, state.line) };
+    widenToSurplusCells(state, before);
     return true;
   };
   md.block.ruler.before("table", "mv_table", table, { alt: ["paragraph", "reference"] });
@@ -863,6 +864,80 @@ function inlineText(tokens: Token[]): string {
     .join("");
 }
 
+/**
+ * A table row's cells as markdown-it's table rule splits them: on each `|`
+ * not straight after a `\`, the `\` of an escaped one dropped, and the empty
+ * ends outside the outer pipes left off.
+ */
+function rowCells(line: string): string[] {
+  const cells: string[] = [];
+  let cell = "";
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch !== "|") cell += ch;
+    else if (line[i - 1] === "\\") cell = `${cell.slice(0, -1)}|`;
+    else {
+      cells.push(cell);
+      cell = "";
+    }
+  }
+  cells.push(cell);
+  if (cells[0] === "") cells.shift();
+  if (cells.length > 0 && cells[cells.length - 1] === "") cells.pop();
+  return cells;
+}
+
+/** At most this many empty cells are added to widen one table, as markdown-it
+ *  limits the empty cells it adds to short rows. */
+const MAX_WIDENED_CELLS = 0x10000;
+
+/**
+ * Widen the table whose tokens start at `from` to its widest row. markdown-it
+ * drops a body row's cells past the header's width, so an edit, which writes
+ * the table from its cells, would lose their text. Each row gets its surplus
+ * cells back and the shorter rows, the header too, empty ones to match.
+ */
+function widenToSurplusCells(state: BlockState, from: number): void {
+  const tokens = state.tokens;
+  const rows: Array<{ close: number; surplus: string[] }> = [];
+  let columns = 0;
+  for (let i = from; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok?.type === "th_open") columns++;
+    if (tok?.type === "tr_open" && tok.map) {
+      const at = tok.map[0];
+      const start = (state.bMarks[at] ?? 0) + (state.tShift[at] ?? 0);
+      const line = state.src.slice(start, state.eMarks[at]).trim();
+      rows.push({ close: -1, surplus: rows.length === 0 ? [] : rowCells(line).slice(columns) });
+    }
+    const row = rows[rows.length - 1];
+    if (tok?.type === "tr_close" && row) row.close = i;
+  }
+  let extra = 0;
+  for (const row of rows) extra = Math.max(extra, row.surplus.length);
+  if (extra === 0 || extra * rows.length > MAX_WIDENED_CELLS) return;
+  // Last row first, so the indices still to come hold.
+  for (let r = rows.length - 1; r >= 0; r--) {
+    const { close, surplus } = rows[r] ?? { close: -1, surplus: [] };
+    // The row's last cell closes just before the row does: copy its tag and level.
+    const last = tokens[close - 1];
+    if (!last) continue;
+    const cells: Token[] = [];
+    for (let k = 0; k < extra; k++) {
+      const cellOpen = new state.Token(`${last.tag}_open`, last.tag, 1);
+      const inline = new state.Token("inline", "", 0);
+      inline.content = surplus[k]?.trim() ?? "";
+      inline.children = [];
+      const cellClose = new state.Token(`${last.tag}_close`, last.tag, -1);
+      cellOpen.level = cellClose.level = last.level;
+      inline.level = last.level + 1;
+      cellOpen.block = inline.block = cellClose.block = true;
+      cells.push(cellOpen, inline, cellClose);
+    }
+    tokens.splice(close, 0, ...cells);
+  }
+}
+
 /** A th/td token's alignment, from the style markdown-it gives it. */
 function cellAlign(tok: Token): string | null {
   return /text-align:\s*(left|center|right)/.exec(tok.attrGet("style") ?? "")?.[1] ?? null;
@@ -874,8 +949,14 @@ function cellAlign(tok: Token): string | null {
  * matches, nothing in the table was edited and its source can be written back
  * unchanged.
  */
-export function tableSource(table: PMNode): string {
+function tableSource(table: PMNode): string {
   return JSON.stringify(table.content.toJSON());
+}
+
+/** Whether `table` was read from markdown and nothing in it has changed since,
+ *  so its source still says what it holds. */
+export function tableUntouched(table: PMNode): boolean {
+  return Boolean(table.attrs.raw) && table.attrs.source === tableSource(table);
 }
 
 /** `node` with every table in it stamped with its `tableSource`. */
@@ -1203,8 +1284,7 @@ export const markdownSerializer = new MarkdownSerializer(
       state.write(`](${src}${title ? ` "${title.replace(/"/g, '\\"')}"` : ""})`);
     },
     table(state, node) {
-      const untouched = node.attrs.raw && node.attrs.source === tableSource(node);
-      state.text(untouched ? (node.attrs.raw as string) : tableMarkdown(node), false);
+      state.text(tableUntouched(node) ? (node.attrs.raw as string) : tableMarkdown(node), false);
       state.closeBlock(node);
     },
     raw_block(state, node) {

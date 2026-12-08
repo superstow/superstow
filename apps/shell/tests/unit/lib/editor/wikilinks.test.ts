@@ -16,6 +16,7 @@ import {
   scrollToHeading,
   type WikilinkHandlers,
 } from "@/lib/editor/wikilinks";
+import { relinkText } from "@/lib/notes/text-links";
 
 const views: EditorView[] = [];
 afterEach(() => {
@@ -309,14 +310,38 @@ describe("editing a link by touch", () => {
 });
 
 describe("relinkDoc", () => {
-  it("rewrites the links and embeds it is told to, and nothing when none change", () => {
-    const view = viewOf("[[Plan|p]] and [[Other]] ![[Plan|p]]\n\n```\n![[Plan|p]]\n```");
-    const tr = relinkDoc(view.state, (inner) => (inner === "Plan|p" ? "Go|p" : null));
+  const rename = (inner: string) => (inner.startsWith("Plan") ? `Go${inner.slice(4)}` : null);
+
+  // A rename while the note is open saves what the same rename writes into
+  // the note's text while it is closed.
+  it.each([
+    [
+      "links and embeds, not code",
+      "[[Plan|p]] and [[Other]] ![[Plan|p]]\n\n```\n![[Plan|p]]\n```",
+      "[[Go|p]] and [[Other]] ![[Go|p]]\n\n```\n![[Plan|p]]\n```",
+    ],
+    [
+      "a table row wider than its header",
+      "| h |\n| - |\n| ![[Plan]] | important |",
+      "| h |\n| - |\n| ![[Go]] | important |",
+    ],
+    [
+      "a table with an unescaped pipe in a link",
+      "| a | b |\n| - | - |\n| ![[Plan]] | [[Plan|alias]] |",
+      "| a | b |\n| - | - |\n| ![[Go]] | [[Plan|alias]] |",
+    ],
+    [
+      "a table in a quote, its layout kept",
+      "> | a  | b |\n> |----|---|\n> | [[Plan\\|p]] | 1 |",
+      "> | a  | b |\n> |----|---|\n> | [[Go\\|p]] | 1 |",
+    ],
+  ])("saves what a rename in the closed note writes: %s", (_label, md, want) => {
+    expect(relinkText(md, rename)).toBe(want);
+    const view = viewOf(md);
+    const tr = relinkDoc(view.state, rename);
     if (!tr) throw new Error("nothing relinked");
     view.dispatch(tr);
-    expect(docToMarkdown(view.state.doc)).toBe(
-      "[[Go|p]] and [[Other]] ![[Go|p]]\n\n```\n![[Plan|p]]\n```",
-    );
+    expect(docToMarkdown(view.state.doc)).toBe(want);
     expect(relinkDoc(view.state, () => null)).toBeNull();
   });
 });
