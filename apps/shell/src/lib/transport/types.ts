@@ -257,6 +257,11 @@ export interface NotesGateway {
   /** Whether the note is private as far as this device knows now, which is what
    *  text typed into it now is. At once, for each keystroke. */
   isPrivateHere(noteId: string): boolean;
+  /** The head this page itself wrote by re-sealing `snapshotId` (sharing the note
+   *  or taking it back moves its text to another key), or null. Same text, so an
+   *  editor with nothing unsaved on `snapshotId` may build on it. Never a head the
+   *  server only lists. */
+  resealedHere(noteId: string, snapshotId: string): string | null;
   /** Write `body` as the new head. Refuses, as a conflict, a base that is no
    *  longer the head. */
   patchBody(noteId: string, input: PatchBodyInput): Promise<DecryptedSnapshot>;

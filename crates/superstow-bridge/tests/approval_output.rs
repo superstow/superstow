@@ -17,7 +17,7 @@ const SECRET: &str = "TESTSECRET000000";
 fn a_log_never_gets_the_approval_secret() {
     let output = connect_output_until("superstow-bridge connect");
 
-    assert!(output.contains("The short code"), "{output}");
+    assert!(output.contains("these five characters on"), "{output}");
     assert!(!output.contains(SECRET), "{output}");
     assert!(!output.contains("#s="), "{output}");
 }
@@ -29,17 +29,22 @@ fn a_log_never_gets_the_approval_secret() {
 fn connect_in_a_log_names_the_page_without_the_secret() {
     let output = connect_output_until("own terminal");
 
-    let code = output
-        .split("The short code: ")
-        .nth(1)
-        .and_then(|rest| rest.split('.').next())
-        .unwrap_or_else(|| panic!("no short code in {output}"));
-    let page = format!("https://127.0.0.1:1/connect?code={code}");
+    // The page's address holds the code's first five characters only: the five
+    // to type on the page are on the line before.
+    let to_type = output
+        .lines()
+        .find(|line| line.contains("these five characters on "))
+        .and_then(|line| line.rsplit(": ").next())
+        .unwrap_or_else(|| panic!("no five characters to type in {output}"));
+    assert_eq!(to_type.trim().len(), 5, "{output}");
+    let page = "https://127.0.0.1:1/connect?code=";
     let named = output
         .lines()
-        .find(|line| line.contains(&page))
+        .find(|line| line.contains(page))
         .unwrap_or_else(|| panic!("no page address in {output}"));
-    assert!(named.trim_end().ends_with(&page), "{named}");
+    let linked = named.trim_end().rsplit("code=").next().unwrap_or("");
+    assert_eq!(linked.len(), 5, "{named}");
+    assert!(!linked.contains(to_type.trim()), "{named}");
     assert!(output.contains("browser"), "{output}");
     assert!(
         output.contains("run `superstow-bridge connect` in their own terminal"),

@@ -103,19 +103,26 @@ migrate *args:
 # Build a deployable release into `out`: the server as a static x86_64 musl
 # binary (it runs on NixOS unpatched) and the public site's web app, laid out
 # as the production box expects: `superstow-server` and `web/`, plus
-# `BUILD-INFO` (commit, tool versions, public-site settings) and `SHA256SUMS`
-# (every file, BUILD-INFO included, sorted), so a release can be rebuilt and
-# compared. `just release-sign` signs SHA256SUMS, which the box requires.
+# `BUILD-INFO` (commit, release image, tool versions, public-site settings)
+# and `SHA256SUMS` (every file, BUILD-INFO included, sorted), so a release can
+# be rebuilt and compared. `just release-sign` signs SHA256SUMS, which the box
+# requires.
 #
-# It builds a fresh clone of HEAD at a fixed folder, never this working tree:
-# no ignored node_modules, stale crypto package or uncommitted edit can reach
-# a release, and the same commit always builds at the same path. The tools are
-# pinned: bun to packageManager in package.json, node to .node-version, Rust
-# to RELEASE_RUST (for releases only; development keeps its own toolchain), and
-# zig and cargo-zigbuild to a nixpkgs revision. Paths under the cargo and
-# rustup homes are remapped out of the binary. The one input from outside git
-# is apps/shell/.env.local (the operator settings), copied in explicitly and
-# recorded in BUILD-INFO.
+# The build runs in one pinned linux/amd64 image,
+# scripts/release-image/Containerfile, here and on CI alike, so the same
+# commit builds byte-for-byte the same on any machine (an Apple Silicon Mac
+# runs it emulated). This machine needs only git, just and podman or docker
+# (podman when both are there; RELEASE_ENGINE=docker to choose). The image is
+# built on first use and reused while the Containerfile is unchanged;
+# BUILD-INFO names it by that file's sha256.
+#
+# Only HEAD goes in, as a `git archive` streamed on stdin, never this working
+# tree: no ignored node_modules, stale crypto package or uncommitted edit can
+# reach a release. Nothing is mounted, every build starts clean, and it runs
+# at the same fixed paths everywhere. The one input from outside git is
+# apps/shell/.env.local (the operator settings), sent in beside the source and
+# recorded in BUILD-INFO. The release comes back out as a tar on stdout. The
+# steps inside are scripts/release-build-inner.sh.
 #
 # The build commit is baked in and reported by /api/v1/health, so a deploy can
 # check the new build is the one answering. A dirty tree is refused, since its
@@ -124,78 +131,53 @@ migrate *args:
 release-build out="release" allow_dirty="false":
     #!/usr/bin/env bash
     set -euo pipefail
-    RELEASE_RUST=1.98.1
-    NIXPKGS=github:NixOS/nixpkgs/e62746b0b472753ef019baceab6f1e2e52014980
-    BUILD_DIR=/tmp/superstow-release
     if [ "{{allow_dirty}}" != "true" ] && [ -n "$(git status --porcelain)" ]; then
         echo "The tree has uncommitted changes, which a release (built from HEAD) would not include." >&2
-        exit 1
-    fi
-    want_bun="$(sed -n 's/.*"packageManager": *"bun@\([^"]*\)".*/\1/p' package.json)"
-    want_node="$(cat .node-version)"
-    if [ "$(bun --version)" != "$want_bun" ]; then
-        echo "Releases are built with bun $want_bun (packageManager); this is bun $(bun --version)." >&2
-        exit 1
-    fi
-    if [ "$(node --version)" != "v$want_node" ]; then
-        echo "Releases are built with node $want_node (.node-version); this is node $(node --version)." >&2
         exit 1
     fi
     if [ ! -f apps/shell/.env.local ]; then
         echo "Needs apps/shell/.env.local, the operator settings the public site shows." >&2
         exit 1
     fi
-    command -v nix >/dev/null || { echo "Needs nix, to fetch the pinned zig and cargo-zigbuild." >&2; exit 1; }
-    target=x86_64-unknown-linux-musl
-    rustup toolchain install "$RELEASE_RUST" --profile minimal --no-self-update \
-        --target "$target" --target wasm32-unknown-unknown
-    export RUSTUP_TOOLCHAIN="$RELEASE_RUST"
-    export CARGO_TARGET_DIR="$BUILD_DIR/target"
-
+    engine="${RELEASE_ENGINE:-}"
+    if [ -z "$engine" ]; then
+        if command -v podman >/dev/null; then engine=podman
+        elif command -v docker >/dev/null; then engine=docker
+        else echo "Needs podman or docker, to build in the release image." >&2; exit 1
+        fi
+    fi
+    containerfile=scripts/release-image/Containerfile
+    if command -v sha256sum >/dev/null; then
+        image_sum="$(sha256sum "$containerfile" | cut -d' ' -f1)"
+    else
+        image_sum="$(shasum -a 256 "$containerfile" | cut -d' ' -f1)"
+    fi
+    image="superstow-release:${image_sum:0:16}"
     commit=$(git rev-parse HEAD)
     case "{{out}}" in /*) out="{{out}}" ;; *) out="$(pwd)/{{out}}" ;; esac
-    src="$BUILD_DIR/src"
-    rm -rf "$src"
-    git clone --quiet --no-local "$(pwd)" "$src"
-    git -C "$src" checkout --quiet --detach "$commit"
-    cp apps/shell/.env.local "$src/apps/shell/.env.local"
-    cd "$src"
-    bun install --frozen-lockfile
-    scripts/build-crypto-wasm.sh
-    cargo_home="${CARGO_HOME:-$HOME/.cargo}"
-    rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
-    zig=(nix shell "$NIXPKGS#zig" "$NIXPKGS#cargo-zigbuild" -c)
-    RUSTFLAGS="--remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$rustup_home=/rustup" \
-        SUPERSTOW_BUILD_COMMIT="$commit" "${zig[@]}" cargo zigbuild \
-        --release --locked --target "$target" -p superstow-server
-    (cd apps/shell && SUPERSTOW_PUBLIC_SITE=1 bun run build)
+
+    "$engine" build --platform linux/amd64 --tag "$image" --file "$containerfile" scripts/release-image
+
+    work="$(mktemp -d)"
+    trap 'rm -rf "$work"' EXIT
+    cp apps/shell/.env.local "$work/release-settings.env"
+    # --add-file puts the settings at src/release-settings.env; the inner
+    # script moves them to apps/shell/.env.local.
+    git archive --format=tar --prefix=src/ --add-file="$work/release-settings.env" "$commit" \
+        | "$engine" run --rm --interactive --platform linux/amd64 "$image" \
+            bash -c 'mkdir -p /build && tar -xf - -C /build && exec /build/src/scripts/release-build-inner.sh "$@"' \
+            release-build "$commit" "$containerfile sha256 $image_sum" \
+        > "$work/release.tar"
 
     rm -rf "$out"
-    mkdir -p "$out/web"
-    cp "$CARGO_TARGET_DIR/$target/release/superstow-server" "$out/superstow-server"
-    # -L: the brand icons are symlinks in the build output; the box refuses any.
-    cp -RL apps/shell/.output/public/. "$out/web/"
+    mkdir -p "$out"
+    tar -xf "$work/release.tar" -C "$out"
     if [ -n "$(find "$out" ! -type f ! -type d -print -quit)" ]; then
         echo "release holds something that is not a plain file:" >&2
         find "$out" ! -type f ! -type d >&2
         exit 1
     fi
-    {
-        echo "commit $commit"
-        echo "build-dir $src"
-        echo "bun $(bun --version)"
-        echo "node $(node --version)"
-        rustc --version
-        wasm-pack --version
-        wasm-bindgen --version
-        echo "nixpkgs $NIXPKGS"
-        echo "zig $("${zig[@]}" zig version)"
-        "${zig[@]}" cargo-zigbuild --version
-        echo "settings (apps/shell/.env.local):"
-        grep -E '^(SUPERSTOW_PUBLIC_SITE|VITE_[A-Z_]+)=' apps/shell/.env.local | sed 's/^/  /'
-    } > "$out/BUILD-INFO"
-    (cd "$out" && find BUILD-INFO superstow-server web -type f -print0 | LC_ALL=C sort -z \
-        | xargs -0 sha256sum > SHA256SUMS)
+    grep -qx "commit $commit" "$out/BUILD-INFO" || { echo "BUILD-INFO does not name $commit" >&2; exit 1; }
     echo "Release $commit in $out/ (SHA256SUMS and BUILD-INFO beside it)"
 
 # Sign `out`/SHA256SUMS as SHA256SUMS.sig with the git SSH signing key (or

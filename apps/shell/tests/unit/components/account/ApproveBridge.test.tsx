@@ -63,6 +63,7 @@ function renderAt(url: string) {
 beforeEach(() => {
   for (const f of Object.values(bridges)) f.mockClear();
   window.sessionStorage.clear();
+  localStorage.clear();
 });
 
 /** Confirm a code from the address by typing its last five characters. */
@@ -72,17 +73,20 @@ function confirmCode(lastFive: string) {
 }
 
 describe("ApproveBridge", () => {
-  it("does not look up a code from a link until the person confirms it", async () => {
-    openedByLink("ABCDE-FGHJK");
-    renderAt("/connect?code=ABCDE-FGHJK");
-    expect(screen.getByTestId("bridge-code")).toHaveValue("ABCDE-FGHJK");
+  // The link holds the code's first half only. The other half is the check that
+  // the link came from the person's own terminal: nothing on the page or in the
+  // link can supply it, so a link someone else sent finds nothing.
+  it("looks up a linked code only with the five characters the person types from their terminal", async () => {
+    openedByLink("ABCDE");
+    renderAt("/connect?code=ABCDE");
+    expect(document.body).not.toHaveTextContent(/FGHJK/);
     await new Promise((r) => setTimeout(r, 0));
     expect(bridges.find).not.toHaveBeenCalled();
 
-    // A wrong confirmation still does not look anything up.
-    confirmCode("ZZZZZ");
+    // Anything but five characters does not look anything up.
+    confirmCode("FGHJ");
     expect(bridges.find).not.toHaveBeenCalled();
-    expect(screen.getByRole("alert")).toHaveTextContent(/last five/);
+    expect(screen.getByRole("alert")).toHaveTextContent(/these five characters/);
 
     confirmCode("fghjk");
     await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
@@ -98,16 +102,16 @@ describe("ApproveBridge", () => {
 
   it("says nothing about the address when the request came from this one", async () => {
     bridges.find.mockResolvedValueOnce({ ...request, from_this_address: true });
-    openedByLink("KG48S-00QZX");
-    renderAt("/connect?code=KG48S-00QZX");
+    openedByLink("KG48S");
+    renderAt("/connect?code=KG48S");
     confirmCode("00QZX");
     await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
     expect(screen.queryByTestId("bridge-source-warning")).toBeNull();
   });
 
   it("finds a confirmed code and approves on request", async () => {
-    openedByLink("KG48S-00QZX");
-    renderAt("/connect?code=KG48S-00QZX");
+    openedByLink("KG48S");
+    renderAt("/connect?code=KG48S");
     confirmCode("00QZX");
     await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
     expect(bridges.find).toHaveBeenCalledWith("KG48S-00QZX");
@@ -117,20 +121,36 @@ describe("ApproveBridge", () => {
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(screen.getByTestId("bridge-approved")).toBeInTheDocument());
     expect(bridges.approve).toHaveBeenCalledWith(request, SECRET, "bridge on laptop");
-    expect(approvalSecretFor("KG48S-00QZX")).toBeNull();
+    expect(approvalSecretFor("KG48S")).toBeNull();
+  });
+
+  // The page that approves is not always the tab the link opened: the address bar
+  // keeps the address without its secret, and that copy gets moved to another
+  // tab, or into the installed app's window, before anyone presses Find.
+  it("approves from another tab or window of this browser than the one the link opened", async () => {
+    openedByLink("KG48S");
+    window.sessionStorage.clear();
+
+    renderAt("/connect?code=KG48S");
+    confirmCode("00QZX");
+    await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+
+    await waitFor(() => expect(screen.getByTestId("bridge-approved")).toBeInTheDocument());
+    expect(bridges.approve).toHaveBeenCalledWith(request, SECRET, "bridge on laptop");
   });
 
   it("a confirmation folds look-alikes as the code does: a typed O is a 0", async () => {
-    openedByLink("KG48S-00QZX");
-    renderAt("/connect?code=KG48S-00QZX");
+    openedByLink("KG48S");
+    renderAt("/connect?code=KG48S");
     confirmCode("ooqzx");
     await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
     expect(bridges.find).toHaveBeenCalledWith("KG48S-00QZX");
   });
 
   it("after an approve, says the bridge is connected by its name and what to do next", async () => {
-    openedByLink("KG48S-00QZX");
-    renderAt("/connect?code=KG48S-00QZX");
+    openedByLink("KG48S");
+    renderAt("/connect?code=KG48S");
     confirmCode("00QZX");
     await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
     fireEvent.input(screen.getByLabelText("Name it"), { target: { value: "work laptop" } });
@@ -155,8 +175,8 @@ describe("ApproveBridge", () => {
   });
 
   it("names the bridge as the person chooses, starting from the label it asked with", async () => {
-    openedByLink("KG48S-00QZX");
-    renderAt("/connect?code=KG48S-00QZX");
+    openedByLink("KG48S");
+    renderAt("/connect?code=KG48S");
     confirmCode("00QZX");
     await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
 
@@ -170,8 +190,8 @@ describe("ApproveBridge", () => {
   });
 
   it("will not approve under a name the server would refuse, and says why", async () => {
-    openedByLink("KG48S-00QZX");
-    renderAt("/connect?code=KG48S-00QZX");
+    openedByLink("KG48S");
+    renderAt("/connect?code=KG48S");
     confirmCode("00QZX");
     await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
 
@@ -184,8 +204,8 @@ describe("ApproveBridge", () => {
   });
 
   it("the name field is described by its hint, or by why the name will not do", async () => {
-    openedByLink("KG48S-00QZX");
-    renderAt("/connect?code=KG48S-00QZX");
+    openedByLink("KG48S");
+    renderAt("/connect?code=KG48S");
     confirmCode("00QZX");
     await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
 
@@ -212,57 +232,96 @@ describe("ApproveBridge", () => {
     expect(bridges.approve).toHaveBeenCalledWith(request, SECRET, "bridge on laptop");
   });
 
-  it("the code alone, typed or from a link with no secret, looks nothing up", async () => {
-    renderAt("/connect?code=KG48S-00QZX");
+  it("a code from a link that lost its secret looks nothing up, and says to open the address again", async () => {
+    renderAt("/connect?code=KG48S");
     confirmCode("00QZX");
 
-    expect(screen.getByRole("alert")).toHaveTextContent(/only the first part/);
+    // The person did open an address, so they are not told to open it.
+    expect(screen.getByRole("alert")).toHaveTextContent(/did not get the end of the address/);
     expect(bridges.find).not.toHaveBeenCalled();
   });
 
-  it("a code from a link reads as whole, and the last five as a check against the person's own bridge", () => {
+  // The terminal says "Then type these five characters on the page" and "If the
+  // address will not open, type the whole code instead". The page names them the
+  // same way, so the person can tell which line goes where.
+  it("a page from a link asks for the five characters in the terminal's words, and offers the whole code", () => {
+    openedByLink("KG48S");
+    renderAt("/connect?code=KG48S");
+
+    const five = screen.getByLabelText("Type these five characters from your terminal");
+    expect(five).toHaveAttribute("data-testid", "bridge-code-confirm");
+    expect(five).toHaveAccessibleDescription(/type these five characters on the page/);
+    expect(five).toHaveAccessibleDescription(/did not start a bridge, close this page/);
+    expect(screen.queryByTestId("bridge-code")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Type the whole code instead" }));
+    expect(screen.getByLabelText("The whole code your bridge printed")).toHaveValue("");
+    expect(screen.queryByTestId("bridge-code-confirm")).toBeNull();
+  });
+
+  it("an approve by the whole code typed on a link's page still forgets the link's secret", async () => {
+    openedByLink("KG48S");
+    renderAt("/connect?code=KG48S");
+    fireEvent.click(screen.getByRole("button", { name: "Type the whole code instead" }));
+    fireEvent.input(screen.getByTestId("bridge-code"), {
+      target: { value: "KG48S-00QZX-7K3Q-ZM9X-WD4T-PV2R" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Find" }));
+    await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+
+    await waitFor(() => expect(screen.getByTestId("bridge-approved")).toBeInTheDocument());
+    expect(approvalSecretFor("KG48S")).toBeNull();
+  });
+
+  // Bridges from 0.1.0 link the whole code, but whoever sends a link picks its
+  // form: a whole code must not hand the person the five characters to type.
+  // It is taken as its first half, and a 0.1.0 terminal shows the rest.
+  it("a link with the whole code asks for the last five all the same, and shows none of them", async () => {
     openedByLink("KG48S-00QZX");
     renderAt("/connect?code=KG48S-00QZX");
 
-    // Not "the whole code" with a longer pattern beside it: that read as a code
-    // missing its end, and the confirm box as the place to finish it.
-    const code = screen.getByLabelText("Code from the link");
-    expect(code).toHaveValue("KG48S-00QZX");
-    expect(code).toHaveAttribute("placeholder", "XXXXX-XXXXX");
-    expect(screen.queryByText(/whole code/)).toBeNull();
+    expect(screen.getByLabelText("Type these five characters from your terminal")).toHaveValue("");
+    expect(screen.queryByTestId("bridge-code")).toBeNull();
+    expect(document.body).not.toHaveTextContent(/00QZX/);
+    for (const input of screen.getAllByRole("textbox")) {
+      expect((input as HTMLInputElement).value).not.toContain("00QZX");
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Find" }));
+    expect(bridges.find).not.toHaveBeenCalled();
 
-    // Which of the two codes the bridge printed to take the last five of, and why.
-    const confirm = screen.getByLabelText(
-      "Last five characters of the short code your bridge printed",
-    );
-    expect(confirm).toHaveAttribute("data-testid", "bridge-code-confirm");
-    expect(confirm).toHaveAccessibleDescription(/your own bridge/);
-    expect(confirm).toHaveAccessibleDescription(/did not start a bridge, close this page/);
+    confirmCode("00QZX");
+    await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
+    expect(bridges.find).toHaveBeenCalledWith("KG48S-00QZX");
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(screen.getByTestId("bridge-approved")).toBeInTheDocument());
+    expect(bridges.approve).toHaveBeenCalledWith(request, SECRET, "bridge on laptop");
+    expect(approvalSecretFor("KG48S")).toBeNull();
   });
 
   it("a page opened with no link still asks for the whole code, and for nothing else", () => {
     renderAt("/connect");
-    const code = screen.getByLabelText("The whole code the bridge shows");
+    const code = screen.getByLabelText("The whole code your bridge printed");
     expect(code).toHaveAttribute("placeholder", "XXXXX-XXXXX-XXXX-XXXX-XXXX-XXXX");
     expect(screen.queryByTestId("bridge-code-confirm")).toBeNull();
   });
 
   it("a deny forgets the secret", async () => {
-    openedByLink("KG48S-00QZX");
-    renderAt("/connect?code=KG48S-00QZX");
+    openedByLink("KG48S");
+    renderAt("/connect?code=KG48S");
     confirmCode("00QZX");
     await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole("button", { name: "Deny" }));
 
     await waitFor(() => expect(screen.getByText(/Denied/)).toBeInTheDocument());
-    expect(approvalSecretFor("KG48S-00QZX")).toBeNull();
+    expect(approvalSecretFor("KG48S")).toBeNull();
   });
 
   it("218: a deny that had to disconnect an earlier try says so, not that nothing was connected", async () => {
     bridges.deny.mockResolvedValueOnce("disconnected" as never);
-    openedByLink("KG48S-00QZX");
-    renderAt("/connect?code=KG48S-00QZX");
+    openedByLink("KG48S");
+    renderAt("/connect?code=KG48S");
     confirmCode("00QZX");
     await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
 

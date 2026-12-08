@@ -8,8 +8,8 @@ key to the notes you shared; your private notes never reach it.
 claude mcp add superstow -- npx -y @superstow/bridge --server https://your-superstow-address
 ```
 
-The first time an agent uses it, it opens superstow in your browser and shows a
-short code. Check the code matches and approve. See `docs/mcp-setup.md` in the
+The first time an agent uses it, it opens superstow in your browser and prints
+the characters to type there. Type them on that page and approve. See `docs/mcp-setup.md` in the
 repository for Cursor, Claude Desktop and other clients.
 
 Commands: `superstow-bridge` (MCP over stdio, the default), `connect` (approve in
