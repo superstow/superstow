@@ -1,9 +1,11 @@
 import { createMemo, createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
 import { DocumentScroll } from "@/components/notes/DocumentScroll";
 import { PaperSheet } from "@/components/notes/PaperSheet";
+import { revealer } from "@/lib/diff/hidden";
 import type { InlineSegment } from "@/lib/diff/inline";
 import type { DiffRow, DiffSection, LineDiff } from "@/lib/diff/lines";
 import { displayCombo, useShortcutScope } from "@/lib/keyboard/registry";
+import { showHidden, showText } from "./hidden-marks";
 import { ShortcutsPanel } from "./ShortcutsPanel";
 
 type Props = {
@@ -475,18 +477,26 @@ function renderRow(row: DiffRow) {
       </span>
       <span class={TEXT}>
         {kind.said && <span class="sr-only select-none">{kind.said}</span>}
-        {row.kind !== "equal" && row.words ? <For each={row.words}>{renderWord}</For> : row.text}
+        {row.kind !== "equal" && row.words ? renderWords(row.words) : showText(row.text)}
       </span>
     </div>
   );
 }
 
-function renderWord(segment: InlineSegment) {
-  if (segment.kind === "added") {
-    return <ins class="no-underline rounded-sm bg-diff-add-strong">{segment.text}</ins>;
-  }
-  if (segment.kind === "removed") {
-    return <del class="no-underline rounded-sm bg-diff-remove-strong">{segment.text}</del>;
-  }
-  return segment.text;
+/** The changed words of a line, each part revealed against the whole line. */
+function renderWords(words: ReadonlyArray<InlineSegment>) {
+  const reveal = revealer(words.map((segment) => segment.text).join(""));
+  let at = 0;
+  return words.map((segment) => {
+    const from = at;
+    at += segment.text.length;
+    const text = showHidden(reveal(from, at));
+    if (segment.kind === "added") {
+      return <ins class="no-underline rounded-sm bg-diff-add-strong">{text}</ins>;
+    }
+    if (segment.kind === "removed") {
+      return <del class="no-underline rounded-sm bg-diff-remove-strong">{text}</del>;
+    }
+    return text;
+  });
 }

@@ -1,6 +1,7 @@
 import { For, Show } from "solid-js";
 import type { Frontmatter, FrontmatterChange, FrontmatterValue } from "@/lib/api/types";
 import { changedSinceRead } from "@/lib/proposals/frontmatter-changes";
+import { showText } from "./hidden-marks";
 
 /** A value as one short line: lists by their items, a key not there as such. */
 function shown(present: boolean, value: FrontmatterValue | undefined): string {
@@ -39,12 +40,12 @@ export function FrontmatterChanges(props: {
               data-testid="frontmatter-change"
               data-kept={moved(c) ? "true" : undefined}
             >
-              <span class="min-w-0 [overflow-wrap:anywhere] text-fg">{c.key}:</span>
+              <span class="min-w-0 [overflow-wrap:anywhere] text-fg">{showText(c.key)}:</span>
               <span
                 class="min-w-0 [overflow-wrap:anywhere] text-fg-tertiary"
                 classList={{ "line-through": !moved(c) }}
               >
-                {before(c)}
+                {showText(before(c))}
               </span>
               <span
                 class="i-iconoir-arrow-right icon-sm self-center text-fg-tertiary"
@@ -55,7 +56,7 @@ export function FrontmatterChanges(props: {
                 class="min-w-0 [overflow-wrap:anywhere] text-accent-ink"
                 classList={{ "line-through": moved(c) }}
               >
-                {Object.hasOwn(c, "to") ? shown(true, c.to) : "removed"}
+                {Object.hasOwn(c, "to") ? showText(shown(true, c.to)) : "removed"}
               </span>
               <Show when={moved(c)}>
                 <span class="w-full font-sans text-fg-secondary">

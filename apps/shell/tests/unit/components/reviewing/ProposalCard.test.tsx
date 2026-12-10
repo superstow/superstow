@@ -57,14 +57,17 @@ describe("ProposalCard", () => {
         frontmatter_changes: [
           { key: "status", from: "draft", to: "done" },
           { key: "stale", from: true },
+          { key: "ti\u200Btle", from: "a\u00A0b", to: ["x\u202Ey"] },
         ],
       }),
     });
     render(() => <ProposalCard item={item} />);
-    const [status, stale] = screen.getAllByTestId("frontmatter-change");
+    const [status, stale, hidden] = screen.getAllByTestId("frontmatter-change");
     // Plain text only: the arrow is an icon, read out as "to".
     expect(status).toHaveTextContent("status:drafttodone");
     expect(stale).toHaveTextContent("stale:truetoremoved");
+    // Characters that show as nothing, or turn text around, show as marks.
+    expect(hidden).toHaveTextContent("tiZWSPtle:aNBSPbto[xRLOy]");
     expect(status?.querySelector(".i-iconoir-arrow-right")).toHaveAttribute("aria-hidden", "true");
   });
 

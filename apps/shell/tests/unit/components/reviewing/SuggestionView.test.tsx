@@ -14,6 +14,14 @@ function edited() {
   return diffLines(before.join("\n"), after.join("\n"));
 }
 
+/** A line that changes only at its end, and how it should read. */
+const same = (text: string, shown = text) => [
+  `${text} old`,
+  `${text} new`,
+  `${shown} old`,
+  `${shown} new`,
+];
+
 const show = (diff = edited()) =>
   render(() => <SuggestionView diff={diff} path="specs/ref" meta="from laptop" />);
 
@@ -71,6 +79,54 @@ describe("SuggestionView", () => {
     expect(screen.getByTestId("diff-counts")).toHaveTextContent(
       "+3 -13 lines added, 1 line removed",
     );
+  });
+
+  // What is saved can differ from what a line looks like: such characters show
+  // as named marks, on unchanged and changed words alike, while scripts and
+  // emoji that join their letters read as they are.
+  it.each([
+    same("of \u202E001 dollars", "of RLO001 dollars"),
+    ["pay 100", "pay \u202E100", "pay 100", "pay RLO100"],
+    same(
+      "\u2067reversed\u2069 \u202Aa\u202C \u200E\u200F\u061C",
+      "RLIreversedPDI LREaPDF LRMRLMALM",
+    ),
+    same("wo\u200Brd jo\u200Dined no\u200Cjoin wo\u2060rd", "woZWSPrd joZWJined noZWNJjoin woWJrd"),
+    same(
+      "soft\u00ADhyphen no\u00A0break\u202Fnarrow\uFEFF",
+      "softSHYhyphen noNBSPbreakNNBSPnarrowZWNBSP",
+    ),
+    same(
+      "nul\u0000 bell\u0007 nel\u0085 em\u2003space line\u2028end a\u2800b",
+      "nulNUL bellU+0007 nelU+0085 emU+2003space lineLSEPend aU+2800b",
+    ),
+    same("hi\u{E0069}\u{E0067}\u{E006E}\u{E006F}\u{E0072}\u{E0065}", "hiTAG ignore"),
+    // Tags behind a black flag that is not one of the real subdivision flags.
+    same("\u{1F3F4}\u{E0072}\u{E006D}\u{E0072}\u{E0066}\u{E007F}", "\u{1F3F4}TAG rmrfU+E007F"),
+    same(
+      "x\u{E0101}\u{E0102} \u{1F600}\uFE0F\uFE0F a\uFE0F",
+      "xU+E0101U+E0102 \u{1F600}\uFE0FU+FE0F aU+FE0F",
+    ),
+    same("a\uFE0F\u200D\u{1F600}", "aU+FE0FZWJ\u{1F600}"),
+    // A joiner with nothing to join: Devanagari without a virama, after a waw.
+    same("\u0915\u200D\u0915 \u0648\u200C\u0627", "\u0915ZWJ\u0915 \u0648ZWNJ\u0627"),
+    same(
+      "\u{1F469}\u200D\u{1F469}\u200D\u{1F467} \u{1F469}\u{1F3FD}\u200D\u{1F4BB} \u2764\uFE0F 1\uFE0F\u20E3",
+    ),
+    same("\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F} flag"),
+    same(
+      "\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645 \u0915\u094D\u200D\u0937 \u05E9\u05DC\u05D5\u05DD",
+    ),
+    // The joiner is unchanged, the word after it is not.
+    ["\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645", "\u0645\u06CC\u200C\u0631\u0648\u0645"],
+    same("tab\there \u65E5\u672C\u3000\u8A9E"),
+  ])("shows hidden and direction characters as named marks, case %#", (before, after, shownBefore = before, shownAfter = after) => {
+    show(diffLines(before, after));
+    const change = screen.getByRole("group", { name: "Change 1 of 1" });
+    expect(rowsOf(change)).toEqual([`1||-|Removed: ${shownBefore}`, `|1|+|Added: ${shownAfter}`]);
+    // Each mark names what it stands for on hover.
+    for (const mark of change.querySelectorAll("abbr"))
+      expect(mark.title).toMatch(/U\+[0-9A-F]{4}/);
   });
 
   it("unfolds the unchanged lines between changes in place, and moves the focus to them", () => {
