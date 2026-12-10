@@ -11,6 +11,9 @@ type Props = {
 /**
  * The scrolling region a document surface (editor, review, suggestion) puts
  * its paper sheet in. One place for its padding, which narrows on a phone.
+ * It is positioned, so anything absolutely positioned in the document (a
+ * diff's screen-reader-only words) belongs to this scroller and cannot
+ * stretch the page column around it into a second scroll bar.
  */
 export function DocumentScroll(props: Props) {
   return (
@@ -21,7 +24,7 @@ export function DocumentScroll(props: Props) {
     <div
       ref={(el) => props.ref?.(el)}
       data-component="document-scroll"
-      class="flex-1 min-h-0 overflow-y-auto px-2 sm:px-8 pt-2 pb-12"
+      class="relative flex-1 min-h-0 overflow-y-auto px-2 sm:px-8 pt-2 pb-12"
       onClick={(event) => props.onClick?.(event)}
     >
       {props.children}

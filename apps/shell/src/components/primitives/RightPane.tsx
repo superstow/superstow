@@ -34,7 +34,11 @@ export function RightPane(props: RightPaneProps) {
           )}
         </Show>
       </div>
-      <div class="pt-1 px-4 pb-4">{props.children}</div>
+      {/* The column clips, so the fields scroll here, under the label. Down
+          only: anything too wide is still clipped, as the column did. */}
+      <div class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden pt-1 px-4 pb-4">
+        {props.children}
+      </div>
     </div>
   );
 }
