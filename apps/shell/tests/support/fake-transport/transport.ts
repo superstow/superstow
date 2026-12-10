@@ -293,7 +293,7 @@ function listProposals(status?: string): Proposal[] {
 
 function acceptProposal(
   item: DecryptedProposal,
-  opts?: { frontmatter?: Record<string, unknown>; path?: string; body?: string },
+  opts?: { frontmatter?: Record<string, unknown>; path?: string; body?: string; base?: string },
 ): string {
   if (item.body === null) {
     throw new Error("Proposal body could not be decrypted — cannot accept.");
@@ -305,8 +305,18 @@ function acceptProposal(
     if (proposal.target_note_id === null) throw personRefusal(ALREADY_SETTLED);
     fail(400, "invalid_input", "proposal is not pending", { already_settled: true });
   }
-  if (proposal.force_conflict_on_accept) {
-    conflict("the note changed since the proposal was written", { base: "" });
+  // As the server checks an edit: against the head the reviewer merged on when
+  // they name one, else the head the agent read.
+  const base = opts?.base ?? proposal.base_snapshot_id;
+  if (
+    proposal.target_note_id !== null &&
+    base != null &&
+    liveNote(proposal.target_note_id).snapshot_id !== base
+  ) {
+    conflict("target note has been updated since this proposal was created", {
+      current_head_op_id: "",
+      changed_paragraphs: [],
+    });
   }
   const body = opts?.body ?? item.body;
   // The reviewer's frontmatter, when a rail-bearing surface sent it; new notes

@@ -636,6 +636,7 @@ mod tests {
                         payload: "b".repeat(900),
                     }),
                     note_id: None,
+                    base_snapshot_id: None,
                 },
             )
             .await
@@ -981,6 +982,7 @@ mod tests {
                         payload: "b".repeat(body),
                     }),
                     note_id: None,
+                    base_snapshot_id: None,
                 },
             )
             .await

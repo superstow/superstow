@@ -465,7 +465,10 @@ export function installFakeServer(initialKdf: KdfParams) {
         return json(200, {});
       }
       const target = acceptTarget ? notes.get(acceptTarget) : undefined;
-      if (target && bodyOf(target) !== acceptBody) {
+      // A reviewer who merged against a later head names it, and the check
+      // moves to it, as on the real server.
+      const read = typeof body?.base_snapshot_id === "string" ? body.base_snapshot_id : acceptBody;
+      if (target && bodyOf(target) !== read && target.snapshot.snapshot_id !== read) {
         return conflict({ current_head_op_id: "", changed_paragraphs: [] });
       }
       const snap = body?.materialized_snapshot as

@@ -569,6 +569,12 @@ export type ProposalAcceptRequest = {
    * the proposal's agent as the note's origin. Refused on an edit.
    */
   readonly note_id?: string;
+  /**
+   * An edit's accept only: the head the reviewer merged the proposal against.
+   * The server then refuses it only if the note's text moved past this head,
+   * not past the one the agent read.
+   */
+  readonly base_snapshot_id?: string;
 };
 
 /** An undo of a new note's accept names the note, so the origin the accept

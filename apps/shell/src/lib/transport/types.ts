@@ -318,6 +318,11 @@ export interface ProposalsGateway {
    *  editor. Omitted (an accept from the queue or the note), the proposal's
    *  own body is committed.
    *
+   *  `opts.base` is the head of the target note the review editor showed the
+   *  proposal against, sent with `opts.body`: the accept is refused if the
+   *  note's text moved past it, instead of past what the agent read. That is
+   *  how text merged by hand after the note changed can land. An edit only.
+   *
    *  An edit's own frontmatter changes (`proposal.frontmatter_changes`) land
    *  with it, key by key on the note as it is then: a key the person changed
    *  after the agent read the note keeps the person's value. An edit with
@@ -328,6 +333,7 @@ export interface ProposalsGateway {
       frontmatter?: Record<string, unknown>;
       path?: string;
       body?: string;
+      base?: string;
     },
   ): Promise<string>;
 }

@@ -9,6 +9,7 @@ import { MemoryRouter, Route, useParams } from "@solidjs/router";
 import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import { createRoot, type JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { openForMerge } from "@/components/reviewing/edit-first";
 import { takeCarried } from "@/components/reviewing/left-note";
 import { ReviewEditorPanel } from "@/components/reviewing/ReviewEditorPanel";
 import { _resetNotesStoreForTests, createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
@@ -558,23 +559,84 @@ describe("ReviewEditorPanel — resolve", () => {
     );
   });
 
-  it("accept commits text typed into the editor, not the proposal's", async () => {
-    await unlockForTest();
-    renderAt("prop-001");
-    await openResult();
+  /** Types `marker` at the end of the open editor's text. */
+  async function typeInEditor(marker: string): Promise<void> {
     const editable = screen
       .getByTestId("review-editor-surface")
       .querySelector<HTMLElement>("[contenteditable]");
     if (!editable) throw new Error("editor contenteditable not found");
     editable.focus();
-    editable.textContent = `${editable.textContent ?? ""} TYPED-MARKER`;
+    editable.textContent = `${editable.textContent ?? ""} ${marker}`;
     fireEvent.input(editable, { bubbles: true });
-    await waitFor(() => expect(editable.textContent).toContain("TYPED-MARKER"));
+    await waitFor(() => expect(editable.textContent).toContain(marker));
+  }
+
+  it("accept commits text typed into the editor, not the proposal's", async () => {
+    await unlockForTest();
+    renderAt("prop-001");
+    await openResult();
+    await typeInEditor("TYPED-MARKER");
 
     fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
 
     await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
     expect((await transport.notes.readBody("note-002")).body).toContain("TYPED-MARKER");
+  });
+
+  // prop-003 was written against text note-001 no longer holds, so the queue's
+  // Accept is refused and its dialog's Edit first opens it here, to merge against
+  // the note as it is. Opened any other way, the agent's read still decides.
+  it.each([
+    { via: "Edit first", changedWhileOpen: false, saveFails: false, refused: null },
+    {
+      via: "Edit first",
+      changedWhileOpen: true,
+      saveFails: false,
+      refused: /while you were merging/,
+    },
+    { via: "Open", changedWhileOpen: false, saveFails: false, refused: /after the agent read it/ },
+    { via: "Open", changedWhileOpen: false, saveFails: true, refused: /after the agent read it/ },
+  ])("text merged after the agent's read lands only on the head Edit first showed (via $via, changed while open: $changedWhileOpen, draft save fails: $saveFails)", async ({
+    via,
+    changedWhileOpen,
+    saveFails,
+    refused,
+  }) => {
+    await unlockForTest();
+    if (saveFails) vi.spyOn(transport.drafts, "save").mockRejectedValue(new Error("no storage"));
+    if (via === "Edit first") openForMerge("prop-003");
+    renderAt("prop-003");
+    await openResult();
+    await typeInEditor("MERGED-MARKER");
+    if (changedWhileOpen) {
+      const head = await transport.notes.readBody("note-001");
+      await transport.notes.patchBody("note-001", {
+        body: "typed in another tab",
+        opCount: head.opCount + 1,
+        previousSnapshotId: head.snapshotId,
+      });
+    }
+    const newer = (await transport.notes.readBody("note-001")).body;
+
+    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
+
+    if (refused === null) {
+      await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
+      expect((await transport.notes.readBody("note-001")).body).toContain("MERGED-MARKER");
+      return;
+    }
+    const message = await screen.findByText(refused);
+    expect((await transport.notes.readBody("note-001")).body).toBe(newer);
+    const pending = await transport.proposals.list("pending");
+    expect(pending.map((p) => p.proposal_id)).toContain("prop-003");
+    if (saveFails) {
+      // Nothing was stored, so nothing is said to be kept.
+      expect(message).not.toHaveTextContent(/Your text here is kept/);
+    } else {
+      expect(message).toHaveTextContent(/Your text here is kept/);
+      // Kept for Edit first to open again, though typed inside the save delay.
+      expect((await transport.drafts.load("prop-003"))?.body).toContain("MERGED-MARKER");
+    }
   });
 });
 

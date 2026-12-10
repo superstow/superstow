@@ -483,7 +483,7 @@ export function createProposalsGateway({
 
     async accept(
       item: DecryptedProposal,
-      opts?: { frontmatter?: Record<string, unknown>; path?: string; body?: string },
+      opts?: { frontmatter?: Record<string, unknown>; path?: string; body?: string; base?: string },
     ): Promise<string> {
       if (item.body === null) {
         throw new Error("Proposal body could not be decrypted — cannot accept.");
@@ -522,6 +522,7 @@ export function createProposalsGateway({
             );
             sent = sealKey;
             await api.proposals.accept(proposal.proposal_id, {
+              ...(opts?.base ? { base_snapshot_id: opts.base } : {}),
               edited_ops: [
                 {
                   kind: "replace_body",
