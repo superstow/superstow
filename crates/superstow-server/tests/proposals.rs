@@ -392,9 +392,23 @@ async fn accept_proposal_conflict_409() {
             .await
         }
     };
-    let (status, body) = accept_on(merged_on, "snap_merge_stale").await;
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(body["code"], "conflict");
+    // Only a head of this note that still holds its text will do: an older
+    // one, another note's head, or a version that never existed conflicts.
+    let other = create_note(&app.router, &token).await;
+    let (_, other_head) = send(
+        &app.router,
+        Method::GET,
+        &format!("/api/v1/notes/{}", other["note_id"].as_str().unwrap()),
+        Auth::Session(&token),
+        None,
+    )
+    .await;
+    let other_head = other_head["snapshot_id"].as_str().unwrap().to_string();
+    for base in [merged_on, other_head, "snap_never_written".to_string()] {
+        let (status, body) = accept_on(base.clone(), "snap_merge_stale").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{base}: {body}");
+        assert_eq!(body["code"], "conflict", "{base}");
+    }
 
     let (status, body) = accept_on(head(&app).await, "snap_merge_current").await;
     assert_eq!(status, StatusCode::OK, "{body}");

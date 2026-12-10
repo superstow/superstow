@@ -587,15 +587,23 @@ describe("ReviewEditorPanel — resolve", () => {
   // Accept is refused and its dialog's Edit first opens it here, to merge against
   // the note as it is. Opened any other way, the agent's read still decides.
   it.each([
-    { via: "Edit first", changedWhileOpen: false, lands: true },
-    { via: "Edit first", changedWhileOpen: true, lands: false },
-    { via: "Open", changedWhileOpen: false, lands: false },
-  ])("text merged after the agent's read lands only on the head Edit first showed (via $via, changed while open: $changedWhileOpen)", async ({
+    { via: "Edit first", changedWhileOpen: false, saveFails: false, refused: null },
+    {
+      via: "Edit first",
+      changedWhileOpen: true,
+      saveFails: false,
+      refused: /while you were merging/,
+    },
+    { via: "Open", changedWhileOpen: false, saveFails: false, refused: /after the agent read it/ },
+    { via: "Open", changedWhileOpen: false, saveFails: true, refused: /after the agent read it/ },
+  ])("text merged after the agent's read lands only on the head Edit first showed (via $via, changed while open: $changedWhileOpen, draft save fails: $saveFails)", async ({
     via,
     changedWhileOpen,
-    lands,
+    saveFails,
+    refused,
   }) => {
     await unlockForTest();
+    if (saveFails) vi.spyOn(transport.drafts, "save").mockRejectedValue(new Error("no storage"));
     if (via === "Edit first") openForMerge("prop-003");
     renderAt("prop-003");
     await openResult();
@@ -612,18 +620,22 @@ describe("ReviewEditorPanel — resolve", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
 
-    if (lands) {
+    if (refused === null) {
       await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
       expect((await transport.notes.readBody("note-001")).body).toContain("MERGED-MARKER");
+      return;
+    }
+    const message = await screen.findByText(refused);
+    expect((await transport.notes.readBody("note-001")).body).toBe(newer);
+    const pending = await transport.proposals.list("pending");
+    expect(pending.map((p) => p.proposal_id)).toContain("prop-003");
+    if (saveFails) {
+      // Nothing was stored, so nothing is said to be kept.
+      expect(message).not.toHaveTextContent(/Your text here is kept/);
     } else {
-      expect(await screen.findByText(/Your text here is kept/)).toBeInTheDocument();
-      expect((await transport.notes.readBody("note-001")).body).toBe(newer);
+      expect(message).toHaveTextContent(/Your text here is kept/);
       // Kept for Edit first to open again, though typed inside the save delay.
-      await waitFor(async () =>
-        expect((await transport.drafts.load("prop-003"))?.body).toContain("MERGED-MARKER"),
-      );
-      const pending = await transport.proposals.list("pending");
-      expect(pending.map((p) => p.proposal_id)).toContain("prop-003");
+      expect((await transport.drafts.load("prop-003"))?.body).toContain("MERGED-MARKER");
     }
   });
 });

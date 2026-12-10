@@ -345,6 +345,9 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   // until a read finds none, and the person is told their typing is not kept.
   let draftUnread = props.loaded.draftUnread;
   const [draftKept, setDraftKept] = createSignal(false);
+  // Whether the last save of this text landed (or nothing was typed over a draft
+  // that was read). Only then is the person told their text is kept.
+  let stored = !draftUnread;
 
   // The destination a draft keeps: only a new note has one, and a blank field
   // saves as null so a reload falls back to the proposal's path. The raw text
@@ -363,6 +366,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
       .then(async () => {
         if (draftUnread) {
           if ((await transport.drafts.load(wcKey)) !== null) {
+            stored = false;
             setDraftKept(true);
             return;
           }
@@ -375,9 +379,11 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
           path: draftPath(),
           updatedAt: Date.now(),
         });
+        stored = true;
       })
       .catch(() => {
         /* best-effort: degrade to in-session-only when IDB is unavailable */
+        stored = false;
       });
   }
 
@@ -444,9 +450,13 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
     } catch (err) {
       // Resolve failed: re-enable saving and let the user retry or keep editing.
       // Typing the cancelled debounce had not saved yet is saved now, so leaving
-      // to merge again does not lose it.
+      // to merge again does not lose it. Awaited, so what the person is then
+      // told about their text is what happened to it.
       resolving = false;
-      if (unsaved) persist();
+      if (unsaved) {
+        persist();
+        await saveChain;
+      }
       setBusy(false);
       throw err;
     }
@@ -505,8 +515,9 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
                 ? "This note changed while you were merging."
                 : "This note changed after the agent read it."
             }${
-              // A draft that could not be read is not saved over, so not kept.
-              draftUnread ? "" : " Your text here is kept."
+              // Only once a save has landed: one that failed, or a draft that
+              // could not be read and is not saved over, keeps nothing.
+              stored ? " Your text here is kept." : ""
             } Go back to the queue and accept it there, then choose Edit first to merge it with the latest version.`
           : err instanceof ApiErrorResponse
             ? errorText(err, "Couldn't accept the proposal.")
