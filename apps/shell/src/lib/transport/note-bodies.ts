@@ -286,6 +286,9 @@ export function createNoteBodies({ api, vault, session, state }: NoteBodiesConte
   }
 
   async function patchBody(noteId: string, input: PatchBodyInput): Promise<DecryptedSnapshot> {
+    // Whether the person's own rules share the note as the save is asked for, before
+    // any wait: what happens while it waits is not what they asked to save into.
+    const vouchedWhenAsked = vault.gate.vouches(noteId);
     // No lock and no read of the documents here, so this is how a save learns of
     // another tab's Disconnect, floor or quarantine.
     await vault.syncRecord();
@@ -306,7 +309,17 @@ export function createNoteBodies({ api, vault, session, state }: NoteBodiesConte
     const typedPrivate =
       input.typedPrivate === true ||
       (input.typedOn !== undefined && (headKeys.get(input.typedOn) ?? 0) === 0);
-    if (typedPrivate && under.ok && under.key > 0) {
+    // Unless the person asked for this save and their own rules share the place this
+    // device last wrote the note at (G9), from the ask to now. Not where this page
+    // re-sealed the head the save builds on, nor where it builds on a head such a
+    // re-seal wrote: the person shared it here, and the editor asks them about the
+    // text first. Whatever card was shown, without that answer it is refused here.
+    const sharedHere =
+      vault.resealedHere(noteId, input.previousSnapshotId) !== null ||
+      vault.wasResealedHere(noteId, input.previousSnapshotId);
+    const rulesShareIt =
+      input.asked === true && vouchedWhenAsked && vault.gate.vouches(noteId) && !sharedHere;
+    if (typedPrivate && under.ok && under.key > 0 && !rulesShareIt) {
       throw personRefusal(TYPED_PRIVATE_MESSAGE, { typed_private: true });
     }
     // Nor does putting back a version only ever sealed under the content key.
