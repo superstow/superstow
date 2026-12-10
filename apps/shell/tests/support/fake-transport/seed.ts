@@ -109,7 +109,8 @@ export function seed(): void {
     target: string | null;
     body: string;
     frontmatter?: import("@/lib/api/types").Frontmatter;
-    force_conflict_on_accept?: boolean;
+    /** The head the agent read: one that is not the note's now conflicts on accept. */
+    base_snapshot_id?: string;
   }> = [
     {
       proposal_id: "prop-001",
@@ -126,7 +127,7 @@ export function seed(): void {
       proposal_id: "prop-003",
       target: "note-001",
       body: "Proposed paragraph rewrite (will conflict on accept)",
-      force_conflict_on_accept: true,
+      base_snapshot_id: "snap-note-001-read-by-the-agent",
     },
   ];
 
@@ -142,7 +143,7 @@ export function seed(): void {
       resolution_reason_ciphertext: null,
       auto_accepted: false,
       frontmatter: spec.frontmatter,
-      force_conflict_on_accept: spec.force_conflict_on_accept,
+      base_snapshot_id: spec.base_snapshot_id,
     });
   }
 }

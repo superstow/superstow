@@ -78,7 +78,6 @@ export type FakeProposal = {
   made_note_id?: string;
   /** Test fixture knobs, not wire fields. */
   force_decrypt_error?: boolean;
-  force_conflict_on_accept?: boolean;
 };
 
 export type FakeFolderSetting = {

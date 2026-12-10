@@ -1,7 +1,8 @@
 /**
- * An agent's edit that changes a note's frontmatter, as the web transport
- * accepts and undoes it: only the keys the agent changed, never one the person
- * changed after the agent read the note.
+ * An agent's edit as the web transport accepts and undoes it. Its frontmatter
+ * changes land only on the keys the agent changed, never one the person changed
+ * after the agent read the note; its text lands only on the head it was judged
+ * against.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -202,6 +203,41 @@ describe("an agent's frontmatter change", () => {
 
     await transport.proposals.undo(PROPOSAL);
     expect(await frontmatterOf(id)).toEqual({ status: "draft" });
+  });
+
+  it("text merged after the note changed lands only on the head it was merged against", async () => {
+    const id = await sharedNote({});
+    const proposal = await file(id, {});
+    server.acceptsFor(id);
+    const save = async (body: string) => {
+      const head = await transport.notes.readBody(id, { fresh: true });
+      await transport.notes.patchBody(id, {
+        body,
+        opCount: head.opCount + 1,
+        previousSnapshotId: head.snapshotId,
+      });
+    };
+    const acceptOn = async (base: string) =>
+      transport.proposals.accept(
+        { proposal, body: "after", badge: "edit", pairingLabel: "laptop" },
+        { body: "merged", base },
+      );
+    await save("typed after the agent read it");
+    const mergedOn = (await transport.notes.readBody(id, { fresh: true })).snapshotId;
+    await expect(
+      transport.proposals.accept({
+        proposal,
+        body: "after",
+        badge: "edit",
+        pairingLabel: "laptop",
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "conflict" });
+
+    await save("typed while merging");
+    await expect(acceptOn(mergedOn)).rejects.toMatchObject({ status: 409, code: "conflict" });
+
+    await acceptOn((await transport.notes.readBody(id, { fresh: true })).snapshotId);
+    expect((await transport.notes.readBody(id, { fresh: true })).body).toBe("merged");
   });
 
   it("a change list the web app would refuse makes the proposal unreadable", async () => {

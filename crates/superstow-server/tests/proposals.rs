@@ -347,6 +347,58 @@ async fn accept_proposal_conflict_409() {
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(body["code"], "conflict");
+
+    // The reviewer merges against the note as it is now and accepts naming
+    // that head: the check moves to it, so a change made after it is still
+    // refused, and the merge lands on the head it was made against.
+    let head = |app: &TestApp| {
+        let router = app.router.clone();
+        let token = token.clone();
+        let uri = format!("/api/v1/notes/{note_id}");
+        async move {
+            let (_, h) = send(&router, Method::GET, &uri, Auth::Session(&token), None).await;
+            h["snapshot_id"].as_str().unwrap().to_string()
+        }
+    };
+    let merged_on = head(&app).await;
+    let (status, _) = send(
+        &app.router,
+        Method::PATCH,
+        &format!("/api/v1/notes/{note_id}"),
+        Auth::Session(&token),
+        Some(json!({
+            "previous_snapshot_id": merged_on,
+            "snapshot": { "snapshot_id": "snap_typed_meanwhile", "payload": "dHlwZWQ=",
+                          "nonce": "", "associated_data": "", "op_count": 1 },
+            "ops": []
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let accept_on = |base: String, snapshot_id: &'static str| {
+        let router = app.router.clone();
+        let token = token.clone();
+        async move {
+            send(
+                &router,
+                Method::POST,
+                "/api/v1/proposals/prop_c/accept",
+                Auth::Session(&token),
+                Some(json!({
+                    "base_snapshot_id": base,
+                    "materialized_snapshot": { "snapshot_id": snapshot_id, "payload": "bWVyZ2Vk" }
+                })),
+            )
+            .await
+        }
+    };
+    let (status, body) = accept_on(merged_on, "snap_merge_stale").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "conflict");
+
+    let (status, body) = accept_on(head(&app).await, "snap_merge_current").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(head(&app).await, "snap_merge_current");
 }
 
 #[tokio::test]

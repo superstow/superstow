@@ -361,15 +361,16 @@ describe("ReviewingPanel — history", () => {
     expect(screen.getByText(/Nothing resolved yet/)).toBeInTheDocument();
   });
 
-  it("renders no hints inline on any card", async () => {
+  it("shows a hint only on the card whose proposal read text the note no longer holds", async () => {
     await unlockForTest();
     render(() => <ReviewingPanel />);
     await waitFor(() => expect(screen.getAllByTestId("proposal-card")).toHaveLength(3), {
       timeout: 5000,
     });
-    // The seeded proposals carry no stored hints.
-    expect(screen.queryByTestId("proposal-hints")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("proposal-hint")).not.toBeInTheDocument();
+    // Only prop-003 was written against an older head of its note.
+    const hinted = screen.getAllByTestId("proposal-hint");
+    expect(hinted).toHaveLength(1);
+    expect(hinted[0]?.closest("li")).toHaveTextContent(/will conflict on accept/);
   });
 
   it("does not render Accept/Discard buttons on history cards", async () => {

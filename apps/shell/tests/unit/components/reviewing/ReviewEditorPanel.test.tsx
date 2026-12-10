@@ -362,8 +362,11 @@ describe("ReviewEditorPanel — accepting an edit", () => {
     await changesOpen();
     fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
     await waitFor(() => expect(acceptSpy).toHaveBeenCalled());
-    // The body on screen, and nothing else.
-    expect(acceptSpy.mock.calls[0]?.[1]).toEqual({ body: "Proposed addition: latency simulator" });
+    // The body on screen and the head it was shown against, and nothing else.
+    expect(acceptSpy.mock.calls[0]?.[1]).toEqual({
+      body: "Proposed addition: latency simulator",
+      base: expect.any(String),
+    });
   });
 
   /** The issue's case: the agent moves the status on with the body. */
@@ -558,23 +561,67 @@ describe("ReviewEditorPanel — resolve", () => {
     );
   });
 
-  it("accept commits text typed into the editor, not the proposal's", async () => {
-    await unlockForTest();
-    renderAt("prop-001");
-    await openResult();
+  /** Types `marker` at the end of the open editor's text. */
+  async function typeInEditor(marker: string): Promise<void> {
     const editable = screen
       .getByTestId("review-editor-surface")
       .querySelector<HTMLElement>("[contenteditable]");
     if (!editable) throw new Error("editor contenteditable not found");
     editable.focus();
-    editable.textContent = `${editable.textContent ?? ""} TYPED-MARKER`;
+    editable.textContent = `${editable.textContent ?? ""} ${marker}`;
     fireEvent.input(editable, { bubbles: true });
-    await waitFor(() => expect(editable.textContent).toContain("TYPED-MARKER"));
+    await waitFor(() => expect(editable.textContent).toContain(marker));
+  }
+
+  it("accept commits text typed into the editor, not the proposal's", async () => {
+    await unlockForTest();
+    renderAt("prop-001");
+    await openResult();
+    await typeInEditor("TYPED-MARKER");
 
     fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
 
     await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
     expect((await transport.notes.readBody("note-002")).body).toContain("TYPED-MARKER");
+  });
+
+  // prop-003 was written against text note-001 no longer holds, so the queue's
+  // Accept is refused and Edit first opens it here, against the note as it is.
+  it.each([
+    { changedWhileOpen: false, lands: true },
+    { changedWhileOpen: true, lands: false },
+  ])("text merged after the agent's read lands only on the head it was merged against (changed while open: $changedWhileOpen)", async ({
+    changedWhileOpen,
+    lands,
+  }) => {
+    await unlockForTest();
+    renderAt("prop-003");
+    await openResult();
+    await typeInEditor("MERGED-MARKER");
+    if (changedWhileOpen) {
+      const head = await transport.notes.readBody("note-001");
+      await transport.notes.patchBody("note-001", {
+        body: "typed in another tab",
+        opCount: head.opCount + 1,
+        previousSnapshotId: head.snapshotId,
+      });
+    }
+
+    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
+
+    if (lands) {
+      await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
+      expect((await transport.notes.readBody("note-001")).body).toContain("MERGED-MARKER");
+    } else {
+      expect(await screen.findByText(/Your text here is kept/)).toBeInTheDocument();
+      expect((await transport.notes.readBody("note-001")).body).toBe("typed in another tab");
+      // Kept for Edit first to open again, though typed inside the save delay.
+      await waitFor(async () =>
+        expect((await transport.drafts.load("prop-003"))?.body).toContain("MERGED-MARKER"),
+      );
+      const pending = await transport.proposals.list("pending");
+      expect(pending.map((p) => p.proposal_id)).toContain("prop-003");
+    }
   });
 });
 
