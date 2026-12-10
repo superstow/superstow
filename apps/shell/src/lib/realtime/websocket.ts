@@ -22,10 +22,13 @@
  * committed in between comes twice, replayed and then live. The second copy
  * is dropped: a subscriber that counts events would otherwise count it twice.
  *
- * After the hello, and whenever the page is shown or hidden, the connection
- * says whether the page is visible, naming the device by its push endpoint if
- * notifications are on here. The server sends no push notification to a
- * device whose app is open in front of the person: the notices say it.
+ * After the hello, and whenever the page is shown, hidden, focused or left,
+ * the connection says whether the person is looking at it, naming the device
+ * by its push endpoint if notifications are on here. The server sends no push
+ * notification to a device whose app is in front of the person: the notices
+ * say it. Looking means shown AND focused: a desktop window left open behind
+ * other apps usually still counts as visible (Chrome on macOS hides only a
+ * fully covered window), and the person is not looking at it.
  *
  * Authenticates with the session cookie
  * the server sets at login: a browser WebSocket cannot carry an Authorization
@@ -116,20 +119,28 @@ export function vaultChangesHeard(): number | null {
   return live && helloClientId === clientIdStore.get() ? changes : null;
 }
 
+/** Whether the person is looking at this page: shown and focused. */
+function looking(): boolean {
+  if (typeof document === "undefined") return true;
+  return document.visibilityState === "visible" && document.hasFocus();
+}
+
 /** Tell the server whether this page is in front of the person, and which
  *  device it is by its push endpoint, if notifications are on here. Sent only
- *  while `socket` is still the connection. */
+ *  while `socket` is still the connection. The frame's field is still called
+ *  `visible`, so the server reads older and newer apps alike. */
 function sendPresence(socket: WebSocket): void {
   void pushEndpoint().then((endpoint) => {
     if (ws !== socket || !live) return;
     // Read now, not when asked: lookups can finish out of order, and the
     // last frame must say how the page is.
-    const visible = typeof document === "undefined" || document.visibilityState === "visible";
-    socket.send(JSON.stringify({ type: "presence", visible, ...(endpoint ? { endpoint } : {}) }));
+    socket.send(
+      JSON.stringify({ type: "presence", visible: looking(), ...(endpoint ? { endpoint } : {}) }),
+    );
   });
 }
 
-function onVisibilityChange(): void {
+function onPageChange(): void {
   if (ws && live) sendPresence(ws);
 }
 
@@ -225,7 +236,9 @@ export const wsBackend: RealtimeBackend = (handler) => {
   if (typeof location === "undefined") return () => {};
 
   if (handlers.size === 0 && typeof document !== "undefined") {
-    document.addEventListener("visibilitychange", onVisibilityChange);
+    document.addEventListener("visibilitychange", onPageChange);
+    window.addEventListener("focus", onPageChange);
+    window.addEventListener("blur", onPageChange);
   }
   handlers.add(handler);
   if (ws === null && retryTimer === null) connect();
@@ -234,7 +247,9 @@ export const wsBackend: RealtimeBackend = (handler) => {
     handlers.delete(handler);
     if (handlers.size > 0) return;
     if (typeof document !== "undefined") {
-      document.removeEventListener("visibilitychange", onVisibilityChange);
+      document.removeEventListener("visibilitychange", onPageChange);
+      window.removeEventListener("focus", onPageChange);
+      window.removeEventListener("blur", onPageChange);
     }
     if (retryTimer !== null) {
       clearTimeout(retryTimer);
