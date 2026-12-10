@@ -9,6 +9,7 @@ import { MemoryRouter, Route, useParams } from "@solidjs/router";
 import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import { createRoot, type JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { openForMerge } from "@/components/reviewing/edit-first";
 import { takeCarried } from "@/components/reviewing/left-note";
 import { ReviewEditorPanel } from "@/components/reviewing/ReviewEditorPanel";
 import { _resetNotesStoreForTests, createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
@@ -362,11 +363,8 @@ describe("ReviewEditorPanel — accepting an edit", () => {
     await changesOpen();
     fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
     await waitFor(() => expect(acceptSpy).toHaveBeenCalled());
-    // The body on screen and the head it was shown against, and nothing else.
-    expect(acceptSpy.mock.calls[0]?.[1]).toEqual({
-      body: "Proposed addition: latency simulator",
-      base: expect.any(String),
-    });
+    // The body on screen, and nothing else.
+    expect(acceptSpy.mock.calls[0]?.[1]).toEqual({ body: "Proposed addition: latency simulator" });
   });
 
   /** The issue's case: the agent moves the status on with the body. */
@@ -586,15 +584,19 @@ describe("ReviewEditorPanel — resolve", () => {
   });
 
   // prop-003 was written against text note-001 no longer holds, so the queue's
-  // Accept is refused and Edit first opens it here, against the note as it is.
+  // Accept is refused and its dialog's Edit first opens it here, to merge against
+  // the note as it is. Opened any other way, the agent's read still decides.
   it.each([
-    { changedWhileOpen: false, lands: true },
-    { changedWhileOpen: true, lands: false },
-  ])("text merged after the agent's read lands only on the head it was merged against (changed while open: $changedWhileOpen)", async ({
+    { via: "Edit first", changedWhileOpen: false, lands: true },
+    { via: "Edit first", changedWhileOpen: true, lands: false },
+    { via: "Open", changedWhileOpen: false, lands: false },
+  ])("text merged after the agent's read lands only on the head Edit first showed (via $via, changed while open: $changedWhileOpen)", async ({
+    via,
     changedWhileOpen,
     lands,
   }) => {
     await unlockForTest();
+    if (via === "Edit first") openForMerge("prop-003");
     renderAt("prop-003");
     await openResult();
     await typeInEditor("MERGED-MARKER");
@@ -606,6 +608,7 @@ describe("ReviewEditorPanel — resolve", () => {
         previousSnapshotId: head.snapshotId,
       });
     }
+    const newer = (await transport.notes.readBody("note-001")).body;
 
     fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
 
@@ -614,7 +617,7 @@ describe("ReviewEditorPanel — resolve", () => {
       expect((await transport.notes.readBody("note-001")).body).toContain("MERGED-MARKER");
     } else {
       expect(await screen.findByText(/Your text here is kept/)).toBeInTheDocument();
-      expect((await transport.notes.readBody("note-001")).body).toBe("typed in another tab");
+      expect((await transport.notes.readBody("note-001")).body).toBe(newer);
       // Kept for Edit first to open again, though typed inside the save delay.
       await waitFor(async () =>
         expect((await transport.drafts.load("prop-003"))?.body).toContain("MERGED-MARKER"),

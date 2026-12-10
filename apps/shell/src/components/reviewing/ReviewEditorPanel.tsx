@@ -33,6 +33,7 @@ import {
 } from "@/lib/proposals/proposal-data";
 import { pendingProposals } from "@/lib/proposals/store";
 import { ApiErrorResponse, transport } from "@/lib/transport";
+import { takeMerge } from "./edit-first";
 import { FrontmatterChanges } from "./FrontmatterChanges";
 import { KeptBehindNotice } from "./KeptBehindNotice";
 import { carryToQueue, leftNoteMessage } from "./left-note";
@@ -67,9 +68,10 @@ type Loaded = {
   /** The body the suggestion-mark diff is computed against: the target note's
    *  current body. Null = no diff available. */
   readonly targetBody: string | null;
-  /** The head `targetBody` was read from. An accept from here names it, so it
-   *  is checked against the text the reviewer judged, not the agent's read. */
-  readonly targetHead: string | null;
+  /** Opened by the changed-note dialog's Edit first: the head `targetBody` was
+   *  read from. The accept names it, so the merge is checked against the text
+   *  the reviewer merged on. Null otherwise: the agent's read decides. */
+  readonly mergeBase: string | null;
   /** The target note's frontmatter now, to show an agent's changes against.
    *  Null when it has none to show, or the note could not be read. */
   readonly targetFrontmatter: Frontmatter | null;
@@ -91,6 +93,8 @@ type LoadState = Loaded | LoadFail;
  * proposal is opened.
  */
 async function loadForReview(proposalId: string, bridges: BridgeDirectory): Promise<LoadState> {
+  // Taken first, on every load, so it never outlives the open it was for.
+  const merging = takeMerge(proposalId);
   if (!transport.isUnlocked()) return { kind: "unauthorized" };
   // Fresh: a read sent before the editor opened may still hold one settled
   // just now.
@@ -133,7 +137,7 @@ async function loadForReview(proposalId: string, bridges: BridgeDirectory): Prom
     initialPath: wc?.path ?? item.proposal.path ?? "",
     draftUnread,
     targetBody: target?.body ?? null,
-    targetHead: target?.snapshotId ?? null,
+    mergeBase: merging ? (target?.snapshotId ?? null) : null,
     targetFrontmatter: item.proposal.frontmatter_changes?.length
       ? await loadFrontmatter(item.proposal.target_note_id)
       : null,
@@ -305,7 +309,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   // diff against), which opens in Changes: what the agent changed is the first
   // thing to judge. The editor is one click away, in Result, and where every
   // other proposal opens.
-  const { targetBody, targetHead } = props.loaded;
+  const { targetBody, mergeBase } = props.loaded;
   const [view, setView] = createSignal<"changes" | "result">(
     targetBody === null ? "result" : "changes",
   );
@@ -471,8 +475,9 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
       // with something the reviewer never saw (an empty map on most edits).
       // An agent's own changes to an edit's frontmatter, shown above the
       // editor, land key by key with the accept.
-      // An edit is checked against the head the Changes view showed, so text
-      // merged after the note changed lands, and a change made since is refused.
+      // Opened by Edit first, an edit is checked against the head the Changes
+      // view showed, so the merge lands and a change made since is refused.
+      // Otherwise against what the agent read, as an accept from the queue is.
       try {
         await transport.proposals.accept(
           props.loaded.item,
@@ -482,7 +487,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
                 frontmatter: frontmatter(),
                 ...retarget(),
               }
-            : { body: body(), ...(targetHead ? { base: targetHead } : {}) },
+            : { body: body(), ...(mergeBase ? { base: mergeBase } : {}) },
         );
       } finally {
         // The server does not send this tab the events for its own writes, so
@@ -495,10 +500,14 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
     void resolveWith(action).catch((err) => {
       setError(
         isConflict(err)
-          ? `This note changed while you were reviewing it.${
+          ? `${
+              mergeBase
+                ? "This note changed while you were merging."
+                : "This note changed after the agent read it."
+            }${
               // A draft that could not be read is not saved over, so not kept.
               draftUnread ? "" : " Your text here is kept."
-            } Go back to the queue and accept again, then choose Edit first to merge it with the latest version.`
+            } Go back to the queue and accept it there, then choose Edit first to merge it with the latest version.`
           : err instanceof ApiErrorResponse
             ? errorText(err, "Couldn't accept the proposal.")
             : "Couldn't accept the proposal.",

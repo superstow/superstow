@@ -8,6 +8,7 @@ import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-lib
 import { createRoot } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
+import { takeMerge } from "@/components/reviewing/edit-first";
 import { carryToQueue } from "@/components/reviewing/left-note";
 import { HISTORY_LIMIT, ReviewingPanel } from "@/components/reviewing/ReviewingPanel";
 import { ApiErrorResponse } from "@/lib/api/errors";
@@ -951,6 +952,8 @@ describe("ReviewingPanel — open navigation", () => {
 
     expect(onEditProposal).toHaveBeenCalledOnce();
     expect(onEditProposal.mock.calls[0]?.[0]).toMatch(/^prop-/);
+    // Open is not Edit first: the editor accepts against what the agent read.
+    expect(takeMerge(onEditProposal.mock.calls[0]?.[0])).toBe(false);
     // Navigation path is taken, so the inline panel must not mount.
     expect(within(card).queryByTestId("edit-first-panel")).not.toBeInTheDocument();
   });
@@ -1027,6 +1030,8 @@ describe("ReviewingPanel — conflict dialog", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(onEditProposal).toHaveBeenCalledOnce();
     expect(onEditProposal.mock.calls[0]?.[0]).toMatch(/^prop-/);
+    // The editor it opens merges against the note as it is now.
+    expect(takeMerge(onEditProposal.mock.calls[0]?.[0])).toBe(true);
   });
 
   it("ConflictDialog → Cancel leaves the card pending in the queue without acting", async () => {
