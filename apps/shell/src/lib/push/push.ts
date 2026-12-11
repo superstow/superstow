@@ -12,6 +12,7 @@
  * nothing from a note.
  */
 
+import { createSignal } from "solid-js";
 import type { PushStatus, PushSubscriptionRequest } from "@/lib/api/types";
 import {
   applyPushAccount,
@@ -36,7 +37,13 @@ export type TurnOnResult =
   | "denied"
   /** The prompt was closed without an answer. */
   | "dismissed"
-  /** The browser or its push service would not make a subscription. */
+  /** The browser could not reach a push service while online: push is
+   *  turned off in its settings (some privacy-focused browsers do this by
+   *  default), or the service is unreachable for now, as behind a firewall.
+   *  Subscribing rejects with an AbortError either way. */
+  | "no-push-service"
+  /** The browser would not make a subscription for another reason, or the
+   *  server would not save it. */
   | "failed"
   /** An older service worker was active: the app is switching to the new one. */
   | "updating"
@@ -136,6 +143,20 @@ function applyUpdate(worker: ServiceWorker): void {
   worker.postMessage("skip-waiting");
 }
 
+/** Whether a rejected subscribe means the browser could not reach a push
+ *  service. Chromium rejects with an AbortError ("Registration failed - push
+ *  service error") when push is off or its service unreachable, and Firefox
+ *  with an AbortError when it cannot connect. Offline, that says nothing
+ *  about the browser, so it does not count. Permission problems are a
+ *  NotAllowedError, and the prompt has already settled those. */
+function noPushService(err: unknown): boolean {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return false;
+  // Not `instanceof Error`: a DOMException need not be one in every realm.
+  if (typeof err !== "object" || err === null) return false;
+  const { name, message } = err as { name?: unknown; message?: unknown };
+  return name === "AbortError" || (typeof message === "string" && /push service/i.test(message));
+}
+
 /**
  * Turn notifications on for this device: ask for permission (call this only
  * from the person's tap), subscribe with the server's key and save the
@@ -153,8 +174,13 @@ export async function turnOnPush(accountId: string, status: PushStatus): Promise
     applyUpdate(reg.waiting);
     return "updating";
   }
+  let sub: PushSubscription;
   try {
-    const sub = await subscribe(reg, status.public_key);
+    sub = await subscribe(reg, status.public_key);
+  } catch (err) {
+    return noPushService(err) ? "no-push-service" : "failed";
+  }
+  try {
     await transport.push.save(request(sub, { waiting: true, landed: true }));
   } catch {
     return "failed";
@@ -239,3 +265,9 @@ export async function closePushNotifications(kind: PushKind): Promise<void> {
     // Nothing to close.
   }
 }
+
+/** Whether notifications are on for this device, as the Notifications card
+ *  last found: null until it has looked, and again once it unmounts. Only
+ *  that card sets it; the Notices card reads it to point at the switch while
+ *  this device has none. */
+export const [pushOnHere, setPushOnHere] = createSignal<boolean | null>(null);
