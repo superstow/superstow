@@ -62,6 +62,10 @@ from fontTools.varLib import instancer  # type: ignore[import-not-found]
 # sand, greys) live in the source SVGs, one set per canvas.
 CANVAS_DARK = "#0b0b0c"
 CANVAS_LIGHT = "#EEF0F1"
+# The dark app icons (Dock, home screen, launcher) sit on a charcoal tile: a
+# softer square among other apps' icons than the near-black canvas. The
+# brain keeps its dark-canvas tones; favicons and social cards are unchanged.
+CANVAS_APP_ICON = "#2a2a2e"
 # The favicon tile is pure black: a browser tab is the one place the mark sits
 # beside other sites' icons, and black gives the cream brain the most contrast.
 FAVICON_BG = "#000000"
@@ -376,7 +380,7 @@ def app_icon_svg(*, size: float, dark: bool, maskable: bool = False) -> str:
     # the tile: inside the safe circle with margin.
     brain_w = size * (0.56 if maskable else APP_ICON_BRAIN_WIDTH_FRAC)
     brain = load_brain(BRAIN_SRC if dark else BRAIN_LIGHT_SRC)
-    canvas_fill = CANVAS_DARK if dark else CANVAS_LIGHT
+    canvas_fill = CANVAS_APP_ICON if dark else CANVAS_LIGHT
     body = f'<rect width="{size:.3f}" height="{size:.3f}" fill="{canvas_fill}"/>'
     body += brain_svg(brain, cx=size / 2, cy=size / 2, width=brain_w)
     return svg_document(size, size, body)
@@ -507,8 +511,8 @@ def main() -> int:
     )
     favicon_48.unlink()  # intermediate; the .ico bundles it
 
-    # PWA / Android adaptive-icon set: the brain alone, full-bleed on the dark
-    # tile. The maskable variant shrinks it into Android's safe zone; the
+    # PWA / Android adaptive-icon set: the brain alone, full-bleed on the
+    # charcoal app-icon tile. The maskable variant shrinks it into Android's safe zone; the
     # launcher applies its own mask.
     pwa_standard = OUT_DIR / "pwa-icon.svg"
     pwa_maskable = OUT_DIR / "pwa-icon-maskable.svg"
