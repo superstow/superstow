@@ -589,6 +589,8 @@ def main() -> int:
         "display": "standalone",
         "background_color": CANVAS_DARK,
         "theme_color": CANVAS_DARK,
+        # PNGs only: an SVG listed with sizes "any" wins Chrome's pick of the
+        # install icon, so the favicon's black tile would replace the app icon.
         "icons": [
             {"src": "/brand/android-chrome-192.png", "sizes": "192x192", "type": "image/png"},
             {"src": "/brand/android-chrome-512.png", "sizes": "512x512", "type": "image/png"},
@@ -598,7 +600,6 @@ def main() -> int:
                 "type": "image/png",
                 "purpose": "maskable",
             },
-            {"src": "/brand/favicon.svg", "sizes": "any", "type": "image/svg+xml"},
         ],
     }
     (OUT_DIR / "site.webmanifest").write_text(json.dumps(manifest, indent=2) + "\n")
