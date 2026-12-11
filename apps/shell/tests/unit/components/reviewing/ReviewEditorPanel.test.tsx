@@ -567,6 +567,35 @@ describe("ReviewEditorPanel — resolve", () => {
     );
   });
 
+  // A new note is accepted with exactly the text it was shown with, hidden
+  // characters and all, from Changes; from Result, with what was typed there.
+  it.each([
+    { view: "Changes", typed: null },
+    { view: "Result", typed: "TYPED-MARKER" },
+  ])("a new note accepted from $view sends the body it showed", async ({ typed }) => {
+    await unlockForTest();
+    const body = "Prices\npay \u202E001 dollars\u200B";
+    await transport.drafts.save({
+      proposalId: "prop-002",
+      body,
+      frontmatter: {},
+      path: null,
+      updatedAt: 1,
+    });
+    const accept = vi.spyOn(transport.proposals, "accept");
+    renderAt("prop-002");
+    if (typed) {
+      await openResult();
+      await typeInEditor(typed);
+    } else await changesOpen();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
+    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
+    const sent = accept.mock.calls[0]?.[1]?.body;
+    if (typed) expect(sent).toContain(typed);
+    else expect(sent).toBe(body);
+  });
+
   /** Types `marker` at the end of the open editor's text. */
   async function typeInEditor(marker: string): Promise<void> {
     const editable = screen
@@ -823,7 +852,7 @@ describe("ReviewEditorPanel - the explorer after an accept", () => {
    * transport echoes every write on the bus; clearing the bus once the explorer
    * has listed stops that echo, as the server would.
    */
-  it("a new note accepted from the editor shows in the explorer in its folder", async () => {
+  it("a new note accepted in review shows in the explorer in its folder", async () => {
     await unlockForTest();
     const p = store.proposals.get("prop-002");
     if (!p) throw new Error("seed proposal prop-002 is missing");
