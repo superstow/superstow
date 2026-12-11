@@ -481,7 +481,11 @@ function renderRow(row: DiffRow) {
         {kind.said && <span class="sr-only select-none">{kind.said}</span>}
         {/* Each line takes its direction from its own text, apart from the
             others, so a right-to-left line reads as one. */}
-        <bdi>{row.kind !== "equal" && row.words ? renderWords(row.words) : showText(row.text)}</bdi>
+        <bdi>
+          {row.kind !== "equal" && row.words
+            ? renderWords(row.words)
+            : showText(row.text, { words: true })}
+        </bdi>
       </span>
     </div>
   );
@@ -495,7 +499,7 @@ const CHANGED = "no-underline rounded-sm [unicode-bidi:isolate]";
 function renderWords(words: ReadonlyArray<InlineSegment>) {
   const pieces = revealPieces(words.map((segment) => segment.text));
   return words.map((segment, i) => {
-    const text = showHidden(pieces[i] ?? []);
+    const text = showHidden(pieces[i] ?? [], { words: true });
     if (segment.kind === "added") return <ins class={`${CHANGED} bg-diff-add-strong`}>{text}</ins>;
     if (segment.kind === "removed") {
       return <del class={`${CHANGED} bg-diff-remove-strong`}>{text}</del>;

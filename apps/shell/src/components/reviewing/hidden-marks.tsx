@@ -6,8 +6,7 @@ import { type Revealed, type RevealOptions, revealer } from "@/lib/diff/hidden";
 const MARK =
   "mx-px px-[3px] rounded-sm border border-hairline-3 text-[0.75em] text-fg-tertiary no-underline [box-decoration-break:clone]";
 // A word that mixes scripts, underlined as a warning; its letters are its own.
-const MIXED =
-  "no-underline [text-decoration-line:underline] [text-decoration-style:wavy] [text-decoration-color:var(--color-warning)] [text-underline-offset:3px]";
+const MIXED = "underline decoration-wavy decoration-warning underline-offset-3";
 
 /** The code points a mark stands for, as stored on it for a copy. */
 const encode = (text: string) =>
@@ -15,13 +14,34 @@ const encode = (text: string) =>
 const decode = (codes: string) =>
   String.fromCodePoint(...codes.split(" ").map((code) => Number.parseInt(code, 16)));
 
-/** Revealed parts of an agent's text, with each mark drawn as a box. */
-export function showHidden(parts: ReadonlyArray<Revealed>): JSX.Element {
+// A word set apart from its neighbours, so right-to-left letters and digits
+// cannot carry it past another word: the words show in the order saved.
+const WORD = "[unicode-bidi:isolate]";
+
+/** Text with each run of non-spaces as an isolate of its own. */
+function isolateWords(text: string): JSX.Element {
+  return text.split(/(\s+)/).map((piece) =>
+    piece === "" || /^\s+$/.test(piece) ? (
+      piece
+    ) : (
+      <span class={WORD} data-word="">
+        {piece}
+      </span>
+    ),
+  );
+}
+
+/** Revealed parts of an agent's text, with each mark drawn as a box. With
+ *  `words`, each word of the plain text is isolated too. */
+export function showHidden(
+  parts: ReadonlyArray<Revealed>,
+  options: { readonly words?: boolean } = {},
+): JSX.Element {
   return parts.map((part) => {
-    if (typeof part === "string") return part;
+    if (typeof part === "string") return options.words ? isolateWords(part) : part;
     hookCopy();
     return part.kind === "mixed" ? (
-      <abbr class={MIXED} title={part.title} data-mixed="">
+      <abbr class={`${MIXED} ${WORD}`} title={part.title} data-mixed="">
         {part.text}
       </abbr>
     ) : (
@@ -33,8 +53,11 @@ export function showHidden(parts: ReadonlyArray<Revealed>): JSX.Element {
 }
 
 /** An agent's text with its hidden characters drawn as marks. */
-export function showText(text: string, options?: RevealOptions): JSX.Element {
-  return showHidden(revealer(text, options)());
+export function showText(
+  text: string,
+  options?: RevealOptions & { readonly words?: boolean },
+): JSX.Element {
+  return showHidden(revealer(text, options)(), options);
 }
 
 /** Each piece of a text, revealed against the whole of it, so a joiner at the

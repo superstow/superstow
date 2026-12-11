@@ -120,6 +120,8 @@ describe("SuggestionView", () => {
     // The joiner is unchanged, the word after it is not.
     ["\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645", "\u0645\u06CC\u200C\u0631\u0648\u0645"],
     same("tab\there \u65E5\u672C\u3000\u8A9E"),
+    // Right-to-left letters and digits that would read as "pay 200 B 100 A".
+    ["pay \u05D0 100 \u05D1 200", "pay \u05D0 300 \u05D1 200"],
     // After a virama a joiner is wanted only before a letter of its own script.
     same(
       "\u0915\u094D\u200D\u0B95 \u0915\u094D\u200D\u093F \u0915\u094D\u200D\u094D",
@@ -157,8 +159,17 @@ describe("SuggestionView", () => {
       expect(mark.title).toMatch(/U\+[0-9A-F]{4}/);
       expect(mark).toHaveAttribute("dir", "ltr");
     }
-    for (const row of change.querySelectorAll("[data-diff]"))
-      expect(row.querySelector("bdi")).not.toBeNull();
+    // Each line takes its direction from its own text, and each word in it is
+    // isolated too, so right-to-left letters and digits cannot swap words.
+    for (const row of change.querySelectorAll("[data-diff]")) {
+      const line = row.querySelector("bdi");
+      expect(line).not.toBeNull();
+      const walker = document.createTreeWalker(line as Node, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (node.textContent?.trim())
+          expect(node.parentElement?.matches("[data-word], abbr")).toBe(true);
+      }
+    }
   });
 
   it.each([
@@ -200,14 +211,14 @@ describe("SuggestionView", () => {
 
   it("unfolds the unchanged lines between changes in place, and moves the focus to them", () => {
     show();
-    expect(screen.queryByText("line 20")).toBeNull();
+    expect(rowsOf(document.body).some((row) => row.endsWith("|line 20"))).toBe(false);
     expect(screen.getByRole("button", { name: /show 1 unchanged line$/i })).toBeInTheDocument();
     const fold = screen.getByRole("button", { name: /show 29 unchanged lines/i });
     fireEvent.click(fold);
     expect(fold).not.toBeInTheDocument();
     const unfolded = screen.getByRole("group", { name: /unchanged lines/i });
     expect(rowsOf(unfolded)).toHaveLength(29);
-    expect(within(unfolded).getByText("line 20")).toBeInTheDocument();
+    expect(rowsOf(unfolded)).toContain("20|20||line 20");
     expect(unfolded).toHaveFocus();
   });
 
