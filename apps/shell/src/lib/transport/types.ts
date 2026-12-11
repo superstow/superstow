@@ -125,6 +125,14 @@ export interface PatchBodyInput {
    *  unsaved edit put back. Text typed on a head read under the content key is
    *  not sealed under a shared key. */
   readonly typedOn?: string;
+  /** Some of that text was typed while this device had the note as private. It is
+   *  not sealed under a shared key either, whichever head it was typed on. */
+  readonly typedPrivate?: boolean;
+  /** The person asked for this save: by typing, Mod-S, Try again or Keep mine. Text
+   *  typed while the note was private may then go where the person's own rules share
+   *  the place this device last wrote it at, unless the share was made on this page,
+   *  which asks first. Never for text put back, nor from a closed editor. */
+  readonly asked?: boolean;
   /** The key an earlier version's text was sealed under, when the text is that
    *  version put back. Text only ever sealed under the content key is not
    *  sealed under a shared key either. */
@@ -251,6 +259,14 @@ export interface NotesGateway {
    */
   readBodies(noteIds: ReadonlyArray<string>): Promise<NoteTexts>;
   createNote(input: CreateNoteInput): Promise<NoteMetadata>;
+  /** Whether the note is private as far as this device knows now, which is what
+   *  text typed into it now is. At once, for each keystroke. */
+  isPrivateHere(noteId: string): boolean;
+  /** The head this page itself wrote by re-sealing `snapshotId` (sharing the note
+   *  or taking it back moves its text to another key), or null. Same text, so an
+   *  editor with nothing unsaved on `snapshotId` may build on it. Never a head the
+   *  server only lists. */
+  resealedHere(noteId: string, snapshotId: string): string | null;
   /** Write `body` as the new head. Refuses, as a conflict, a base that is no
    *  longer the head. */
   patchBody(noteId: string, input: PatchBodyInput): Promise<DecryptedSnapshot>;
@@ -302,6 +318,11 @@ export interface ProposalsGateway {
    *  editor. Omitted (an accept from the queue or the note), the proposal's
    *  own body is committed.
    *
+   *  `opts.base` is the head of the target note the review editor showed the
+   *  proposal against, sent with `opts.body`: the accept is refused if the
+   *  note's text moved past it, instead of past what the agent read. That is
+   *  how text merged by hand after the note changed can land. An edit only.
+   *
    *  An edit's own frontmatter changes (`proposal.frontmatter_changes`) land
    *  with it, key by key on the note as it is then: a key the person changed
    *  after the agent read the note keeps the person's value. An edit with
@@ -312,6 +333,7 @@ export interface ProposalsGateway {
       frontmatter?: Record<string, unknown>;
       path?: string;
       body?: string;
+      base?: string;
     },
   ): Promise<string>;
 }
@@ -402,6 +424,40 @@ export interface DraftsGateway {
    *  work, so the record is left intact for the next unlock. */
   load(proposalId: string): Promise<Draft | null>;
   delete(proposalId: string): Promise<void>;
+}
+
+/** Text typed in a note that its save has not taken, as one editor left it. */
+export interface NoteDraft {
+  readonly noteId: string;
+  /** The editor that keeps it. Each has its own, so one never replaces another's. */
+  readonly id: string;
+  /** The note's whole markdown as typed. */
+  readonly body: string;
+  /** The snapshot it was typed over. */
+  readonly baseSnapshotId: string;
+  /** Some of it was typed while the note was private (`isPrivateHere`). */
+  readonly typedPrivate: boolean;
+  /** Epoch ms when it was kept. */
+  readonly updatedAt: number;
+}
+
+/**
+ * Unsaved text of notes, sealed in the browser before it touches storage, beside
+ * the review drafts. Never sent to the server.
+ *
+ * Calls for one draft are carried out in the order they were made, so a delete
+ * is never undone by a save asked for before it.
+ */
+export interface NoteDraftsGateway {
+  /** Keep a draft. Sealed at once, before anything is awaited, so one asked for
+   *  just before a lock is still kept. Throws `TransportLockedError` when locked.
+   *  Resolves to whether the device record has the note as private, which another
+   *  tab may know and this page not yet. Only looked at: nothing of it is taken
+   *  into this page, so it can never make the page's own answer less private. */
+  save(draft: NoteDraft): Promise<boolean>;
+  /** The note's drafts, newest first. Empty when locked, which leaves them. */
+  list(noteId: string): Promise<ReadonlyArray<NoteDraft>>;
+  delete(noteId: string, id: string): Promise<void>;
 }
 
 /**
@@ -516,6 +572,7 @@ export interface Transport {
   readonly notes: NotesGateway;
   readonly proposals: ProposalsGateway;
   readonly drafts: DraftsGateway;
+  readonly noteDrafts: NoteDraftsGateway;
   readonly localPrefs: LocalSealer;
   readonly folders: FoldersGateway;
   readonly sessions: SessionsGateway;

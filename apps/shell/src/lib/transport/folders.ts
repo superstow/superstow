@@ -30,9 +30,15 @@ interface FoldersContext {
     NoteWrites,
     "canCarryMeta" | "mutateMoving" | "defaultLevelOf" | "stampContext" | "stampPlan"
   >;
+  /** Delete the unsaved text kept on this device for notes deleted for good. */
+  readonly forgetDrafts: (noteIds: ReadonlyArray<string>) => Promise<void>;
 }
 
-export function createFoldersGateway({ vault, writes }: FoldersContext): FoldersGateway {
+export function createFoldersGateway({
+  vault,
+  writes,
+  forgetDrafts,
+}: FoldersContext): FoldersGateway {
   const { canCarryMeta, mutateMoving, defaultLevelOf, stampContext, stampPlan } = writes;
 
   /** Change settings beside the rules, written with the rules as they are: both
@@ -157,16 +163,19 @@ export function createFoldersGateway({ vault, writes }: FoldersContext): Folders
         // removes trashed folders and trashed notes, so it takes sharing away and
         // never adds any, like a note's own purge: a document that will not open
         // does not stop it.
+        let purged: ReadonlyArray<string> = [];
         await vault.mutate(
           (s) => {
             const folders = planFolderPurge(s.folders, folderPath);
             const notes = planFolderPurgeNotes(planNotes(s), folderPath, opts?.notes);
+            purged = notes;
             return notes.length > 0
               ? { folders, notes: notes.map((noteId) => ({ noteId, purge: true })) }
               : { folders };
           },
           { fresh: true, reduces: true },
         );
+        void forgetDrafts(purged);
       },
     },
     settings: {

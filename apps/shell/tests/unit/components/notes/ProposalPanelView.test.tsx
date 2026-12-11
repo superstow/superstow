@@ -1,5 +1,6 @@
 /**
- * The proposal panel's header on a narrow screen: it wraps onto a second line
+ * The proposal panel: the agent's text with its hidden characters marked, and its
+ * header on a narrow screen, which wraps onto a second line
  * instead of pushing the change count and the time out of the panel, and the
  * count never shrinks. jsdom does no layout and applies no container queries,
  * so the markup is checked here and the rule that does the wrapping is read
@@ -9,7 +10,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { render, screen } from "@solidjs/testing-library";
+import { fireEvent, render, screen } from "@solidjs/testing-library";
 import { describe, expect, it } from "vitest";
 import { ProposalPanelView } from "@/components/notes/ProposalPanelView";
 
@@ -51,6 +52,78 @@ function renderPanel() {
   ));
   return screen.getByTestId("note-proposal").querySelector("header") as HTMLElement;
 }
+
+describe("ProposalPanelView", () => {
+  it("shows hidden and direction characters in the agent's change and words as marks", () => {
+    render(() => (
+      <ProposalPanelView
+        agent="Claude Desktop"
+        model={"m\u200Bx"}
+        when="4 min ago"
+        summary={"sum\u202Emary"}
+        before={"Plugins run\nin the main process."}
+        after={"Plugins run\nin a sepa\u200Brate \u202Eprocess."}
+        canAccept
+        onAccept={() => {}}
+        onDiscard={() => {}}
+      />
+    ));
+    // Line breaks are the note's own and are not marked.
+    expect(screen.getByTestId("note-proposal-diff").textContent).toContain(
+      "sepaZWSPrate RLOprocess",
+    );
+    expect(screen.getByTestId("note-proposal-diff").textContent).not.toContain("U+000A");
+    expect(screen.getByText(/^sum/)).toHaveTextContent("sumRLOmary");
+    expect(screen.getByRole("banner")).toHaveTextContent("mZWSPx");
+  });
+
+  it("says when the change may show out of saved order, and shows the saved order", () => {
+    render(() => (
+      <ProposalPanelView
+        agent="Agent"
+        when="now"
+        before={"pay \u05D0 100 \u05D1 200"}
+        after={"pay \u05D0 300 \u05D1 200"}
+        canAccept
+        onAccept={() => {}}
+        onDiscard={() => {}}
+      />
+    ));
+    const toggle = screen.getByRole("button", { name: "Saved order" });
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("note-proposal-diff")).toHaveAttribute("dir", "ltr");
+  });
+
+  it("copies the change without the words a screen reader hears", () => {
+    const same = "word ".repeat(30);
+    render(() => (
+      <ProposalPanelView
+        agent="Agent"
+        when="now"
+        before={`${same}one${same}two`}
+        after={`${same}on\u200Be${same}tw\u200Bo`}
+        canAccept
+        onAccept={() => {}}
+        onDiscard={() => {}}
+      />
+    ));
+    const diff = screen.getByTestId("note-proposal-diff");
+    const range = document.createRange();
+    range.selectNodeContents(diff);
+    document.getSelection()?.removeAllRanges();
+    document.getSelection()?.addRange(range);
+    const copied = new Map<string, string>();
+    const event = new Event("copy", { bubbles: true, cancelable: true });
+    Object.assign(event, {
+      clipboardData: { setData: (type: string, data: string) => copied.set(type, data) },
+    });
+    diff.dispatchEvent(event);
+    expect(copied.get("text/plain")).toContain("\u200B");
+    expect(copied.get("text/plain")).not.toContain("unchanged text left out");
+    expect([...copied.keys()]).toEqual(["text/plain"]);
+  });
+});
 
 describe("ProposalPanelView header", () => {
   it("marks the separator and the change count so a narrow panel can lay them out", () => {

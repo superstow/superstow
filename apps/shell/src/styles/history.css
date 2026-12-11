@@ -10,6 +10,11 @@
   width: 22rem;
   min-height: 0;
   overflow-y: auto;
+  /* Holds the diff's screen-reader-only words, which are positioned
+   * absolutely: without it they hang off the page column below the panel's
+   * fold and stretch it into blank space. A narrow screen makes it absolute
+   * (below), which holds them too. */
+  position: relative;
   border-left: 1px solid var(--hairline-2);
   background: var(--color-sidebar-bg);
   color: var(--color-text-secondary);
@@ -139,6 +144,8 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   color: var(--color-text-secondary);
+  /* Each line takes its direction from its own text. */
+  unicode-bidi: plaintext;
 }
 .note-history__foot {
   display: flex;

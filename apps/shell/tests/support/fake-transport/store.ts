@@ -10,6 +10,8 @@
  * store directly to arrange state.
  */
 
+import { createMemoryKv, type ScannableKv } from "@/lib/transport/idb-kv";
+
 /** One note: the metadata plus its opened body. */
 export type FakeNote = {
   // Metadata, as `notes.list` serves it.
@@ -76,7 +78,6 @@ export type FakeProposal = {
   made_note_id?: string;
   /** Test fixture knobs, not wire fields. */
   force_decrypt_error?: boolean;
-  force_conflict_on_accept?: boolean;
 };
 
 export type FakeFolderSetting = {
@@ -148,6 +149,8 @@ export type Store = {
       updatedAt: number;
     }
   >;
+  /** Where notes' unsaved text is kept, sealed. */
+  noteDrafts: ScannableKv;
   push: FakePush;
   /** Whose plan rule keeps notes' history, as History says; null where
    *  nothing is removed (a server without plans). */
@@ -177,6 +180,7 @@ function freshStore(): Store {
     pairings: new Map(),
     sessions: new Map(),
     drafts: new Map(),
+    noteDrafts: createMemoryKv(),
     push: {
       available: true,
       publicKey: FAKE_PUSH_KEY,

@@ -18,7 +18,7 @@
  */
 
 import type { ApiErrorCode } from "@/lib/api/errors";
-import { ApiErrorResponse } from "@/lib/api/errors";
+import { ApiErrorResponse, personRefusal } from "@/lib/api/errors";
 import type {
   Access,
   Folder,
@@ -42,6 +42,7 @@ import {
   planFolderTrash,
   planNoteMoveRules,
   planNotesRestore,
+  setRule,
 } from "@/lib/folders/plan";
 import { type AccessRule, resolveAccess, rulesFrom } from "@/lib/folders/sharing";
 import {
@@ -60,8 +61,9 @@ import { relinkText } from "@/lib/notes/text-links";
 import { applyFrontmatterChanges } from "@/lib/proposals/frontmatter-changes";
 import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import { publish } from "@/lib/realtime/bus";
-import { planErrorResponse, TransportLockedError } from "@/lib/transport/errors";
+import { ALREADY_SETTLED, planErrorResponse, TransportLockedError } from "@/lib/transport/errors";
 import { createLocalSealer } from "@/lib/transport/local-sealer";
+import { createNoteDraftsGateway } from "@/lib/transport/note-drafts";
 import type {
   CreateNoteInput,
   DecryptedSnapshot,
@@ -80,7 +82,8 @@ import {
   store,
 } from "./store";
 
-/** The fake holds no key of its own; preferences still go through the real sealer. */
+/** The fake holds no key of its own; preferences and unsaved note text still go
+ *  through the real sealing. */
 const LOCAL_PREFS_KEY = new Uint8Array(32).fill(7);
 
 function fail(
@@ -99,6 +102,8 @@ const conflict = (message: string, details?: Record<string, unknown>): never =>
 /** A conflict the web transport's own planner refuses, in words it wrote for
  *  the person, as it does. */
 const planConflict = (message: string): never => fail(409, "conflict", message, undefined, true);
+/** The same for a change planned on a note that is not there. */
+const noteGone = (): never => fail(404, "not_found", "note not found", undefined, true);
 
 function requireUnlocked(): void {
   if (!store.unlocked) throw new TransportLockedError();
@@ -288,7 +293,7 @@ function listProposals(status?: string): Proposal[] {
 
 function acceptProposal(
   item: DecryptedProposal,
-  opts?: { frontmatter?: Record<string, unknown>; path?: string; body?: string },
+  opts?: { frontmatter?: Record<string, unknown>; path?: string; body?: string; base?: string },
 ): string {
   if (item.body === null) {
     throw new Error("Proposal body could not be decrypted — cannot accept.");
@@ -296,10 +301,22 @@ function acceptProposal(
   requireUnlocked();
   const proposal = getProposal(item.proposal.proposal_id);
   if (proposal.status !== "pending") {
-    conflict(`proposal is ${proposal.status}, not pending`);
+    // A new note's the web transport words itself; an edit's is the server's answer.
+    if (proposal.target_note_id === null) throw personRefusal(ALREADY_SETTLED);
+    fail(400, "invalid_input", "proposal is not pending", { already_settled: true });
   }
-  if (proposal.force_conflict_on_accept) {
-    conflict("the note changed since the proposal was written", { base: "" });
+  // As the server checks an edit: against the head the reviewer merged on when
+  // they name one, else the head the agent read.
+  const base = opts?.base ?? proposal.base_snapshot_id;
+  if (
+    proposal.target_note_id !== null &&
+    base != null &&
+    liveNote(proposal.target_note_id).snapshot_id !== base
+  ) {
+    conflict("target note has been updated since this proposal was created", {
+      current_head_op_id: "",
+      changed_paragraphs: [],
+    });
   }
   const body = opts?.body ?? item.body;
   // The reviewer's frontmatter, when a rail-bearing surface sent it; new notes
@@ -406,19 +423,8 @@ function keepingLinks<T>(change: () => T): T {
 }
 
 function setAccess(key: string, access: Access | null, kind: RuleKind): FakeFolderSetting | null {
-  const existing = store.folderSettings.get(key);
-  // A note and a folder can share a path; one never rewrites or clears the
-  // other's rule.
-  if (access === null) {
-    if (existing?.kind === kind) store.folderSettings.delete(key);
-    return null;
-  }
-  if (existing !== undefined && existing.kind !== kind) {
-    conflict(`${key} already has a rule of the other kind`);
-  }
-  const setting: FakeFolderSetting = { folder_path: key, access, kind };
-  store.folderSettings.set(key, setting);
-  return setting;
+  writeRules(planned(() => setRule(storedRules(), key, kind, access)));
+  return store.folderSettings.get(key) ?? null;
 }
 
 /** The bodies of these notes, the live ones. */
@@ -433,6 +439,20 @@ function texts(noteIds: ReadonlyArray<string>) {
 }
 
 export function createFakeTransport(): Transport {
+  const noteDrafts = createNoteDraftsGateway({
+    getKey: () => (store.unlocked ? LOCAL_PREFS_KEY : null),
+    headKey: () => undefined,
+    sawHead: () => undefined,
+    privateInRecord: async () => false,
+    // Looked up per call: a seed makes the store anew.
+    backend: {
+      get: (key) => store.noteDrafts.get(key),
+      set: (key, value) => store.noteDrafts.set(key, value),
+      delete: (key) => store.noteDrafts.delete(key),
+      keys: (prefix) => store.noteDrafts.keys(prefix),
+    },
+  });
+
   const fake: Transport = {
     notes: {
       async list(opts) {
@@ -462,8 +482,8 @@ export function createFakeTransport(): Transport {
       },
       async updateMetadata(noteId, patch) {
         requireUnlocked();
-        const note = store.notes.get(noteId) ?? notFound("note not found");
-        if (note.deleted_at !== null) notFound("note is deleted");
+        const note = store.notes.get(noteId) ?? noteGone();
+        if (note.deleted_at !== null) noteGone();
         const input = patch as {
           path?: string | null;
           frontmatter?: Record<string, unknown>;
@@ -518,7 +538,7 @@ export function createFakeTransport(): Transport {
         requireUnlocked();
         const note = store.notes.get(noteId);
         // Only a trashed note can be restored.
-        if (!note?.deleted_at) return notFound("note not found");
+        if (!note?.deleted_at) return noteGone();
         // As the web transport: at its path or its top-level name, or the next
         // free name after it when a live note took that meanwhile.
         const wanted = opts?.unfile && note.path !== null ? leafName(note.path) : note.path;
@@ -533,20 +553,26 @@ export function createFakeTransport(): Transport {
       },
       async delete(noteId) {
         requireUnlocked();
-        const note = store.notes.get(noteId) ?? notFound("note not found");
+        const note = store.notes.get(noteId) ?? noteGone();
         note.deleted_at = nowIso();
         publish({ type: "note.updated", note_id: note.note_id });
       },
       async purge(noteId) {
         requireUnlocked();
-        if (!store.notes.delete(noteId)) notFound("note not found");
+        if (!store.notes.delete(noteId)) noteGone();
+        void noteDrafts.forget([noteId]);
         publish({ type: "note.updated", note_id: noteId });
       },
       // Notes here are never filed by a bridge, so none is ever held.
       async keep(noteId) {
         requireUnlocked();
-        if (!store.notes.has(noteId)) notFound("note not found");
+        if (!store.notes.has(noteId)) noteGone();
       },
+      isPrivateHere: (noteId) =>
+        resolveAccess(store.notes.get(noteId)?.path ?? null, rulesFrom(storedRules())) ===
+        "private",
+      // Nothing here re-seals: a note keeps its head when it is shared.
+      resealedHere: () => null,
       async readBody(noteId) {
         requireUnlocked();
         return snapshotWire(liveNote(noteId));
@@ -671,6 +697,8 @@ export function createFakeTransport(): Transport {
       },
     },
 
+    noteDrafts,
+
     folders: {
       dirs: {
         async list(opts) {
@@ -772,10 +800,12 @@ export function createFakeTransport(): Transport {
           requireUnlocked();
           const folders = planned(() => planFolderPurge(storedFolders(), folderPath));
           writeFolders(folders);
-          for (const noteId of planFolderPurgeNotes(planNotes(), folderPath, opts?.notes)) {
+          const purged = planFolderPurgeNotes(planNotes(), folderPath, opts?.notes);
+          for (const noteId of purged) {
             store.notes.delete(noteId);
             publish({ type: "note.updated", note_id: noteId });
           }
+          void noteDrafts.forget(purged);
         },
       },
       settings: {

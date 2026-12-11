@@ -30,7 +30,10 @@ The brain has two tone sets, one per canvas. On dark (`#0B0B0C`, `#000000`)
 it uses cream `#D8C9B9`, sand `#AFA090` and grey `#7E7B77`. On light
 (`#EEF0F1`) cream would vanish, so it shifts one step deeper: sand `#AFA090`,
 dark grey `#53514D` and grey `#7E7B77`. The wordmark ink is cream `#F2F1EC` on
-dark and slate `#10171E` on light.
+dark and slate `#10171E` on light. The dark app icons (the PWA, Android and
+Apple touch icons) sit on a charcoal tile, `#2A2A2E`, a softer square in the
+Dock or on a home screen than the near-black canvas; the brain keeps its
+dark-canvas tones there.
 
 ## Sources
 
@@ -62,7 +65,7 @@ input.
 | `favicon.ico` | Multi-size legacy bundle (16/32/48) for old browsers and link-unfurlers that probe `/favicon.ico`. |
 | `safari-pinned-tab.svg` | The one-colour brain (no canvas) for Safari's pinned-tab slot. |
 | `notification-badge.{svg,png}` | The one-colour brain in white on no canvas, 96 x 96: the small badge Android shows with a notification, drawn in the system's colour from its alpha. |
-| `pwa-icon.svg`, `android-chrome-{192,512}.png` | Standard PWA icons: the brain alone, full-bleed dark canvas. |
+| `pwa-icon.svg`, `android-chrome-{192,512}.png` | Standard PWA icons: the brain alone, full-bleed charcoal tile. |
 | `pwa-icon-maskable.svg`, `maskable-icon-512.png` | Adaptive-icon variant — composition shrunk to fit Android's 80%-diameter safe zone, full-bleed canvas, no rounded corners (the launcher applies its own mask). |
 | `site.webmanifest` | PWA manifest. Reference from the HTML head with `<link rel="manifest" href="/brand/site.webmanifest">`. |
 | `social/og-card-{dark,light}.png` | 1200×630 — Open Graph link previews (Facebook, LinkedIn, iMessage, etc.). |

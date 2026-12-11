@@ -3,7 +3,7 @@
  * rejecting, dismissing and undoing them.
  */
 
-import { ApiErrorResponse, isApiStatus, personRefusal } from "@/lib/api/errors";
+import { ApiErrorResponse, apiDetail, isApiStatus, personRefusal } from "@/lib/api/errors";
 import type { Frontmatter, FrontmatterChange, Proposal } from "@/lib/api/types";
 import {
   adForOpUnderProposal,
@@ -23,7 +23,7 @@ import {
 } from "@/lib/proposals/frontmatter-changes";
 import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import type { ApiClient, KeySession, NoteChanges, SealedVault, SessionState } from "./context";
-import { keptBehindMessage } from "./errors";
+import { ALREADY_SETTLED, keptBehindMessage } from "./errors";
 import { type NoteBodies, sealedHead, wasResealed } from "./note-bodies";
 import { liveNoteIn, type NoteWrites } from "./note-writes";
 import { OLDER_KEY_MESSAGE, type Writer } from "./sealed-vault";
@@ -34,10 +34,6 @@ const textDecoder = new TextDecoder();
 
 /** A row's version when it is created: a higher one has been written to since. */
 const META_VERSION_AT_CREATE = 1;
-
-/** An accept of a proposal another try or device has settled already. */
-const ALREADY_SETTLED =
-  "This proposal was already settled, so any changes made here were not applied. Open the note to make them.";
 
 /** Not code "conflict": the review queue answers that with its changed-text
  *  dialog, and the person has to read this. */
@@ -79,18 +75,29 @@ export function createProposalsGateway({
   const { bodyRefusal, sealSnapshot } = noteBodies;
   const { updateMeta, createHeld, stampMade, purgePlan } = writes;
 
+  /** The proposals the server lists, or null when that did not load or is no list. */
+  async function listed(status: "pending" | "resolved"): Promise<ReadonlyArray<Proposal> | null> {
+    const rows: unknown = await api.proposals.list(status).catch(() => null);
+    return Array.isArray(rows) ? rows : null;
+  }
+
+  /** Whether the queue still holds a proposal, or null when it did not load. */
+  async function isWaiting(proposalId: string): Promise<boolean | null> {
+    const waiting = await listed("pending");
+    return waiting?.some((p) => p.proposal_id === proposalId) ?? null;
+  }
+
   /** Never landed, whichever surface asks. Its text goes no further than the screen. */
   async function refuseKeptBehind(proposal: Proposal): Promise<void> {
     const verdict = vault.keptBehind(proposal);
     if (verdict === "no") return;
     // An old row of one settled elsewhere says nothing about a bridge.
-    const waiting = await api.proposals.list("pending").catch(() => null);
-    if (waiting && !waiting.some((p) => p.proposal_id === proposal.proposal_id)) {
+    if ((await isWaiting(proposal.proposal_id)) === false) {
       throw acceptRefused("This proposal was already settled, so nothing was accepted.");
     }
     if (verdict === "unsure") throw acceptRefused(OLDER_KEY_MESSAGE);
-    const listed = await api.bridges.list().catch(() => []);
-    const label = listed.find((b) => b.bridge_id === proposal.pairing_id)?.label;
+    const bridges = await api.bridges.list().catch(() => []);
+    const label = bridges.find((b) => b.bridge_id === proposal.pairing_id)?.label;
     throw acceptRefused(
       `${keptBehindMessage(label ?? "The bridge that filed it")} Nothing was accepted.`,
     );
@@ -182,7 +189,7 @@ export function createProposalsGateway({
   /** How History lists a settled proposal, or undefined when it is not listed
    *  or the list did not load. */
   async function settledAs(proposalId: string): Promise<Proposal["status"] | undefined> {
-    const resolved = await api.proposals.list("resolved").catch(() => null);
+    const resolved = await listed("resolved");
     return resolved?.find((p) => p.proposal_id === proposalId)?.status;
   }
 
@@ -191,6 +198,36 @@ export function createProposalsGateway({
   async function settledWithoutNote(proposalId: string): Promise<boolean> {
     const status = await settledAs(proposalId);
     return status === "rejected" || status === "dismissed";
+  }
+
+  /**
+   * Whether an accept was refused because the proposal is settled, or null when
+   * that cannot be told. Never by the server's words. A server from before it named
+   * the reason (details `already_settled`) answers as it does any bad request, so
+   * there the queue tells: one it no longer holds is settled.
+   */
+  async function refusedAsSettled(
+    err: ApiErrorResponse,
+    proposalId: string,
+  ): Promise<boolean | null> {
+    // A 409 here is two accepts that raced.
+    if (err.status === 409 || apiDetail(err, "already_settled") === true) return true;
+    if (err.code !== "invalid_input") return false;
+    const waiting = await isWaiting(proposalId);
+    return waiting === null ? null : !waiting;
+  }
+
+  /** Remove the note a try at accepting made, unless anything has touched it since:
+   *  it may hold the person's own work. Says whether it went. */
+  async function dropUntouched(w: Writer, noteId: string): Promise<boolean> {
+    await w.refreshNotes();
+    const kept = vault.peek(noteId);
+    if (!kept || kept.origin) return false;
+    if (vault.metaVersionOf(noteId) !== META_VERSION_AT_CREATE) return false;
+    if (!firstHeads.get(noteId)?.has((await api.notes.get(noteId)).snapshot_id)) return false;
+    await w.mutate(purgePlan(noteId));
+    firstHeads.delete(noteId);
+    return true;
   }
 
   /**
@@ -205,12 +242,11 @@ export function createProposalsGateway({
     const key = session.getKey();
     if (!key) return null;
     const noteId = await noteIdForProposal(key, proposalId);
-    const made = firstHeads.get(noteId);
     const left = (): LeftNote | null => {
       const kept = vault.peek(noteId);
       return kept && !kept.origin && kept.deleted_at === null ? { noteId, path: kept.path } : null;
     };
-    if (!made || openedMade.has(noteId)) {
+    if (!firstHeads.has(noteId) || openedMade.has(noteId)) {
       // Listed only when this page has not seen the note and the server has it:
       // an edit's id is never a note's, so most discards stop at one small read.
       if (!vault.peek(noteId)) {
@@ -225,16 +261,7 @@ export function createProposalsGateway({
     }
     return (
       vault
-        .writing(async (w) => {
-          await w.refreshNotes();
-          const kept = vault.peek(noteId);
-          if (!kept || kept.origin) return null;
-          if (vault.metaVersionOf(noteId) !== META_VERSION_AT_CREATE) return left();
-          if (!made.has((await api.notes.get(noteId)).snapshot_id)) return left();
-          await w.mutate(purgePlan(noteId));
-          firstHeads.delete(noteId);
-          return null;
-        })
+        .writing(async (w) => ((await dropUntouched(w, noteId)) ? null : left()))
         // The reject landed: a note left behind is better than a reject that reads as failed.
         .catch(left)
     );
@@ -456,7 +483,7 @@ export function createProposalsGateway({
 
     async accept(
       item: DecryptedProposal,
-      opts?: { frontmatter?: Record<string, unknown>; path?: string; body?: string },
+      opts?: { frontmatter?: Record<string, unknown>; path?: string; body?: string; base?: string },
     ): Promise<string> {
       if (item.body === null) {
         throw new Error("Proposal body could not be decrypted — cannot accept.");
@@ -495,6 +522,7 @@ export function createProposalsGateway({
             );
             sent = sealKey;
             await api.proposals.accept(proposal.proposal_id, {
+              ...(opts?.base ? { base_snapshot_id: opts.base } : {}),
               edited_ops: [
                 {
                   kind: "replace_body",
@@ -614,13 +642,14 @@ export function createProposalsGateway({
         } catch (err) {
           // With no answer, or a gateway's, the accept may still land, and a stray
           // note is better than an accepted proposal with none. A refusal takes back
-          // a note made for this try, unless the proposal is settled: another device
-          // may have accepted it onto this very note.
+          // a note made for this try, unless the proposal is settled, or may be:
+          // another device may have accepted it onto this very note. It may have
+          // undone that since, so a note touched meanwhile stays too.
           if (!wasRefused(err)) throw err;
-          // The real server answers 400 here, and 409 only when two accepts race.
-          const settled = err.status === 409 || /not pending/.test(err.message);
-          if (made && (!settled || (await settledWithoutNote(proposal.proposal_id)))) {
-            await w.mutate(purgePlan(noteId)).catch(() => undefined);
+          const id = proposal.proposal_id;
+          const settled = await refusedAsSettled(err, id);
+          if (made && (settled === false || (settled && (await settledWithoutNote(id))))) {
+            await dropUntouched(w, noteId).catch(() => undefined);
           }
           if (!settled) throw err;
           throw acceptRefused(ALREADY_SETTLED);

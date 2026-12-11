@@ -2169,15 +2169,17 @@ describe("the seal gate, on the fake server", () => {
       });
 
     /** As the real server answers once the first try landed, unless two accepts race (409). */
-    const notPending = (status = 400) =>
+    const notPending = (status = 400, details?: Record<string, unknown>) =>
       around(async (method, path, _body, send) =>
         method === "POST" && path.endsWith("/accept")
           ? json(status, {
               code: status === 400 ? "invalid_input" : "conflict",
-              message: "proposal is not pending",
+              message: "no",
+              ...(details ? { details } : {}),
             })
           : send(),
       );
+    const SETTLED = { already_settled: true };
 
     /** Every request but a GET sent from here on. */
     function writes() {
@@ -2672,6 +2674,15 @@ describe("the seal gate, on the fake server", () => {
       ],
       [
         "the first try landed",
+        {
+          answer: () => notPending(400, SETTLED),
+          opts: { body: "changed" },
+          refusal: NOT_APPLIED,
+          body: "B",
+        },
+      ],
+      [
+        "the first try landed, on a server that does not name the reason",
         { answer: () => notPending(), opts: { body: "changed" }, refusal: NOT_APPLIED, body: "B" },
       ],
       [
@@ -2680,7 +2691,7 @@ describe("the seal gate, on the fake server", () => {
       ],
       [
         "the first try landed, with no change on the card",
-        { answer: () => notPending(), refusal: /not applied/ },
+        { answer: () => notPending(400, SETTLED), refusal: /not applied/ },
       ],
       [
         "the first try landed and recorded the agent on the note, and its answer was lost",
@@ -2705,7 +2716,7 @@ describe("the seal gate, on the fake server", () => {
             await typeInto(transport, kept, "the person's own edit");
             await transport.notes.updateMetadata(kept, { path: "moved/by/them" });
           },
-          answer: () => notPending(),
+          answer: () => notPending(400, SETTLED),
           refusal: /not applied/,
           body: "the person's own edit",
           path: "moved/by/them",
@@ -2996,26 +3007,82 @@ describe("the seal gate, on the fake server", () => {
         if (listedFirst) expect(sent).toEqual([]);
       });
 
-      it.each([
-        ["stays when another device's accept landed: it may be using this note", "accepted", 1],
-        ["stays when the answer cannot be read: a stray is better than a loss", null, 1],
-        ["goes when it was rejected: nobody asked for this text", "rejected", 0],
-      ] as const)("this try's note, when the accept says the proposal is settled, %s", async (_when, status, left) => {
-        around(async (method, path, _body, send) => {
-          if (method === "POST" && path.endsWith("/accept")) {
-            return json(400, { code: "invalid_input", message: "proposal is not pending" });
-          }
-          if (method === "GET" && path.endsWith("/account/proposals")) {
-            return status === null
-              ? json(500, { code: "server_error", message: "no" })
-              : json(200, [{ proposal_id: "prop_again", status }]);
-          }
-          return send();
-        });
+      const SAYS_SO = SETTLED;
+      const NO_REASON = undefined;
+      type TryEnds = {
+        /** How the queue and History answer, or that they do not. */
+        readonly lists: "pending" | "accepted" | "rejected" | "unreadable" | "not a list";
+        readonly details?: Record<string, unknown> | undefined;
+        /** Another device accepted onto the note, typed in it and undid its accept. */
+        readonly typed?: boolean;
+        readonly left: 0 | 1;
+        readonly saysSettled: boolean;
+      };
+      it.each<[string, TryEnds]>([
+        [
+          "accepted by another device stays, since it may use it",
+          { lists: "accepted", details: SAYS_SO, left: 1, saysSettled: true },
+        ],
+        [
+          "settled, but not how, stays: a stray is better than a loss",
+          { lists: "unreadable", details: SAYS_SO, left: 1, saysSettled: true },
+        ],
+        [
+          "rejected goes: nobody asked for this text",
+          { lists: "rejected", details: SAYS_SO, left: 0, saysSettled: true },
+        ],
+        [
+          "refused with no reason, and accepted, stays",
+          { lists: "accepted", details: NO_REASON, left: 1, saysSettled: true },
+        ],
+        [
+          "refused with no reason, and rejected, goes",
+          { lists: "rejected", details: NO_REASON, left: 0, saysSettled: true },
+        ],
+        [
+          "refused with no reason, and not known to wait, stays",
+          { lists: "unreadable", details: NO_REASON, left: 1, saysSettled: false },
+        ],
+        [
+          "refused with no reason, by a server whose queue is not a list, stays",
+          { lists: "not a list", details: NO_REASON, left: 1, saysSettled: false },
+        ],
+        [
+          "refused with no reason, and still waiting, goes",
+          { lists: "pending", details: NO_REASON, left: 0, saysSettled: false },
+        ],
+        [
+          "refused with no reason, and waiting again with the note typed in, stays",
+          { lists: "pending", details: NO_REASON, typed: true, left: 1, saysSettled: false },
+        ],
+      ])("this try's note, on a proposal %s", async (_when, c) => {
+        const item = await newNoteItem();
+        const row = { proposal_id: "prop_again", status: c.lists };
+        if (c.lists === "pending") server.waiting.push(row);
+        else if (c.lists === "unreadable" || c.lists === "not a list") {
+          around(async (method, path, _body, send) => {
+            if (method !== "GET" || !path.endsWith("/account/proposals")) return send();
+            return c.lists === "not a list"
+              ? json(200, {})
+              : json(500, { code: "server_error", message: "no" });
+          });
+        } else server.resolved.push(row);
+        notPending(400, c.details);
+        if (c.typed) {
+          around(async (method, path, _body, send) => {
+            if (method === "POST" && path.endsWith("/accept")) {
+              await landEdit(theOnlyNote(), "typed on another device");
+            }
+            return send();
+          });
+        }
 
-        await expect(transport.proposals.accept(await newNoteItem())).rejects.toThrow();
+        const refused = await transport.proposals.accept(item).catch((err: unknown) => err);
 
-        expect(server.notes.size).toBe(left);
+        // An answer, not a bug's TypeError, which reads as a lost connection.
+        expect(refused).toBeInstanceOf(ApiErrorResponse);
+        expect(NOT_APPLIED.test((refused as Error).message)).toBe(c.saysSettled);
+        expect(server.notes.size).toBe(c.left);
       });
     });
 

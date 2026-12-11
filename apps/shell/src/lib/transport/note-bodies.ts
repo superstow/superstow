@@ -154,8 +154,9 @@ export function createNoteBodies({ api, vault, session, state }: NoteBodiesConte
   // The vault's session, bumped on lock and unlock, so a read that lands after one
   // cannot put a body back into the cache.
   const generation = () => vault.session();
-  const sawHead = (snapshotId: string, key: number) =>
+  const sawHead = (snapshotId: string, key: number): void => {
     headKeys.set(snapshotId, Math.min(headKeys.get(snapshotId) ?? key, key));
+  };
 
   /** The cached body, if it was read from the note's current head. */
   function cached(noteId: string): { readonly snap: DecryptedSnapshot | null } | undefined {
@@ -285,6 +286,9 @@ export function createNoteBodies({ api, vault, session, state }: NoteBodiesConte
   }
 
   async function patchBody(noteId: string, input: PatchBodyInput): Promise<DecryptedSnapshot> {
+    // Whether the person's own rules share the note as the save is asked for, before
+    // any wait: what happens while it waits is not what they asked to save into.
+    const vouchedWhenAsked = vault.gate.vouches(noteId);
     // No lock and no read of the documents here, so this is how a save learns of
     // another tab's Disconnect, floor or quarantine.
     await vault.syncRecord();
@@ -302,13 +306,21 @@ export function createNoteBodies({ api, vault, session, state }: NoteBodiesConte
     }
     // Typed where this page saw the note private: opening it since, on a head a
     // server and a bridge can make, does not hand that text to agents.
-    if (
-      input.typedOn !== undefined &&
-      under.ok &&
-      under.key > 0 &&
-      (headKeys.get(input.typedOn) ?? 0) === 0
-    ) {
-      throw personRefusal(TYPED_PRIVATE_MESSAGE);
+    const typedPrivate =
+      input.typedPrivate === true ||
+      (input.typedOn !== undefined && (headKeys.get(input.typedOn) ?? 0) === 0);
+    // Unless the person asked for this save and their own rules share the place this
+    // device last wrote the note at (G9), from the ask to now. Not where this page
+    // re-sealed the head the save builds on, nor where it builds on a head such a
+    // re-seal wrote: the person shared it here, and the editor asks them about the
+    // text first. Whatever card was shown, without that answer it is refused here.
+    const sharedHere =
+      vault.resealedHere(noteId, input.previousSnapshotId) !== null ||
+      vault.wasResealedHere(noteId, input.previousSnapshotId);
+    const rulesShareIt =
+      input.asked === true && vouchedWhenAsked && vault.gate.vouches(noteId) && !sharedHere;
+    if (typedPrivate && under.ok && under.key > 0 && !rulesShareIt) {
+      throw personRefusal(TYPED_PRIVATE_MESSAGE, { typed_private: true });
     }
     // Nor does putting back a version only ever sealed under the content key.
     if (input.restoredFrom === 0 && under.ok && under.key > 0) {
@@ -365,11 +377,24 @@ export function createNoteBodies({ api, vault, session, state }: NoteBodiesConte
     return saved;
   }
 
+  /** The head this tab's own re-seal made of `snapshotId`, as the head the text on
+   *  it was read from. Never one only a listing names: a server can make those. */
+  function resealedHere(noteId: string, snapshotId: string): string | null {
+    const to = vault.resealedHere(noteId, snapshotId);
+    if (to === null) return null;
+    // Sealed by this tab under that key: what is typed on it now is typed on that.
+    // Whether the note was private when it was typed is the text's own mark.
+    sawHead(to.snapshotId, to.key);
+    return to.snapshotId;
+  }
+
   return {
     generation,
     openSnapshot,
+    resealedHere,
     bodyRefusal,
     sealSnapshot,
+    sawHead,
     cached,
     keep,
     loadBodies,

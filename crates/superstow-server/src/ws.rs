@@ -17,7 +17,9 @@
 //!
 //! After the hello, the client may send
 //! `{"type":"presence","visible":bool,"endpoint":"..."}` whenever its page is
-//! shown or hidden. A device with a visible connection, known by this session
+//! shown, hidden, focused or left. `visible` is true while the person is
+//! looking at the page (current apps send shown and focused; older ones send
+//! shown only). A device with a visible connection, known by this session
 //! or by the push endpoint named, gets no push notifications (see
 //! `push::presence`); nothing else is read from the client.
 //!

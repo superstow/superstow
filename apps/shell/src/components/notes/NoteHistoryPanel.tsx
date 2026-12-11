@@ -15,10 +15,12 @@ import {
 import { Button } from "@/components/primitives/Button";
 import { iconButton } from "@/components/primitives/icon-button";
 import { SegmentedControl } from "@/components/primitives/SegmentedControl";
+import { DirectionNote, savedOrder, showText } from "@/components/reviewing/hidden-marks";
 import { errorText, isConflict } from "@/lib/api/errors";
 import type { AgentProvenance } from "@/lib/api/types";
 import { useBridgeDirectory } from "@/lib/bridges/directory";
 import { changeCount, compactDiff } from "@/lib/diff/compact";
+import { mixesDirections } from "@/lib/diff/hidden";
 import { diffInline } from "@/lib/diff/inline";
 import { editingSessions, limitConcurrency, versionTime, withNewest } from "@/lib/notes/history";
 import { bridgeName } from "@/lib/notes/origin";
@@ -411,6 +413,17 @@ function VersionView(props: {
     return t === undefined ? [] : compactDiff(diffInline(props.current.body, t), DIFF_CONTEXT);
   });
   const same = () => opened() !== undefined && parts().every((p) => p.kind === "equal");
+  // Whether the text shown has lines whose words may show out of saved order.
+  const mixed = createMemo(() =>
+    view() === "changes"
+      ? mixesDirections(
+          parts()
+            .map((p) => (p.kind === "gap" ? "\n" : p.text))
+            .join(""),
+        )
+      : mixesDirections(opened() ?? ""),
+  );
+  const [saved, setSaved] = createSignal(false);
   const openError = () =>
     text.error instanceof EnvelopeError
       ? "This version could not be opened: it did not decrypt with this account's keys. It may have been damaged in storage, or sent by the server as something it is not."
@@ -465,6 +478,9 @@ function VersionView(props: {
       <Show when={view() === "changes" && opened() !== undefined && !same()}>
         <p class="note-history__line">Struck out: in the note now. Underlined: in this version.</p>
       </Show>
+      <Show when={opened() !== undefined && mixed()}>
+        <DirectionNote pressed={saved()} onToggle={() => setSaved((on) => !on)} class="mx-4 mb-2" />
+      </Show>
       <Show when={openError()}>
         {(message) => (
           <p role="alert" class="note-history__line text-warning">
@@ -479,17 +495,25 @@ function VersionView(props: {
         <Show
           when={view() === "changes"}
           fallback={
-            <div class="note-history__text" data-testid="history-version-text">
+            <div
+              class={`note-history__text ${savedOrder(saved()).class}`}
+              dir={savedOrder(saved()).dir}
+              data-testid="history-version-text"
+            >
               <Show
                 when={opened()}
                 fallback={<span class="text-fg-tertiary">This version has no text.</span>}
               >
-                {opened()}
+                {(text) => showText(text(), { multiline: true })}
               </Show>
             </div>
           }
         >
-          <div class="note-history__text" data-testid="history-version-text">
+          <div
+            class={`note-history__text ${savedOrder(saved()).class}`}
+            dir={savedOrder(saved()).dir}
+            data-testid="history-version-text"
+          >
             <Show
               when={!same()}
               fallback={<span class="text-fg-tertiary">Same text as the note now.</span>}

@@ -114,18 +114,35 @@ describe("StepPassphrase", () => {
   it("takes a typed invite code after the server asks for one, then sends it", async () => {
     vi.spyOn(transport, "unlock").mockResolvedValue(undefined);
     signup.mockRejectedValueOnce(
-      new ApiErrorResponse(403, { code: "invite_required", message: "Sign-ups need an invite." }),
+      new ApiErrorResponse(403, { code: "invite_required", message: "no" }),
     );
     const controller = createSignupState("");
     render(() => <StepPassphrase controller={controller} />);
 
     await fillAndContinue();
-    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/need an invite/));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/invite code/));
     fireEvent.input(screen.getByLabelText("Invite code"), { target: { value: " let-me-in " } });
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 
     await waitFor(() => expect(controller.state.accountNumber).toBe(ACCOUNT));
     expect(signup).toHaveBeenCalledTimes(2);
     expect(signup.mock.calls[1]?.[0]).toMatchObject({ invite_code: "let-me-in" });
+  });
+
+  it.each([
+    ["invite_required", 403, /invite code/],
+    ["rate_limited", 429, /too many/i],
+    ["invalid_input", 400, /couldn't create/i],
+    ["server_error", 500, /couldn't create/i],
+  ] as const)("says why a sign-up was refused (%s) in the app's words, never the server's", async (code, status, says) => {
+    signup.mockRejectedValueOnce(
+      new ApiErrorResponse(status, { code, message: "Call 555 0100 to sign up." }),
+    );
+    render(() => <StepPassphrase controller={createSignupState("")} />);
+
+    await fillAndContinue();
+
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(says));
+    expect(screen.getByRole("alert")).not.toHaveTextContent(/555/);
   });
 });

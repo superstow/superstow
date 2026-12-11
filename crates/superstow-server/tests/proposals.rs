@@ -347,6 +347,72 @@ async fn accept_proposal_conflict_409() {
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(body["code"], "conflict");
+
+    // The reviewer merges against the note as it is now and accepts naming
+    // that head: the check moves to it, so a change made after it is still
+    // refused, and the merge lands on the head it was made against.
+    let head = |app: &TestApp| {
+        let router = app.router.clone();
+        let token = token.clone();
+        let uri = format!("/api/v1/notes/{note_id}");
+        async move {
+            let (_, h) = send(&router, Method::GET, &uri, Auth::Session(&token), None).await;
+            h["snapshot_id"].as_str().unwrap().to_string()
+        }
+    };
+    let merged_on = head(&app).await;
+    let (status, _) = send(
+        &app.router,
+        Method::PATCH,
+        &format!("/api/v1/notes/{note_id}"),
+        Auth::Session(&token),
+        Some(json!({
+            "previous_snapshot_id": merged_on,
+            "snapshot": { "snapshot_id": "snap_typed_meanwhile", "payload": "dHlwZWQ=",
+                          "nonce": "", "associated_data": "", "op_count": 1 },
+            "ops": []
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let accept_on = |base: String, snapshot_id: &'static str| {
+        let router = app.router.clone();
+        let token = token.clone();
+        async move {
+            send(
+                &router,
+                Method::POST,
+                "/api/v1/proposals/prop_c/accept",
+                Auth::Session(&token),
+                Some(json!({
+                    "base_snapshot_id": base,
+                    "materialized_snapshot": { "snapshot_id": snapshot_id, "payload": "bWVyZ2Vk" }
+                })),
+            )
+            .await
+        }
+    };
+    // Only a head of this note that still holds its text will do: an older
+    // one, another note's head, or a version that never existed conflicts.
+    let other = create_note(&app.router, &token).await;
+    let (_, other_head) = send(
+        &app.router,
+        Method::GET,
+        &format!("/api/v1/notes/{}", other["note_id"].as_str().unwrap()),
+        Auth::Session(&token),
+        None,
+    )
+    .await;
+    let other_head = other_head["snapshot_id"].as_str().unwrap().to_string();
+    for base in [merged_on, other_head, "snap_never_written".to_string()] {
+        let (status, body) = accept_on(base.clone(), "snap_merge_stale").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{base}: {body}");
+        assert_eq!(body["code"], "conflict", "{base}");
+    }
+
+    let (status, body) = accept_on(head(&app).await, "snap_merge_current").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(head(&app).await, "snap_merge_current");
 }
 
 #[tokio::test]
@@ -855,7 +921,7 @@ async fn accept_non_pending_returns_400() {
     )
     .await;
 
-    let (status, _) = send(
+    let (status, body) = send(
         &app.router,
         Method::POST,
         "/api/v1/proposals/prop_np_a/accept",
@@ -864,6 +930,8 @@ async fn accept_non_pending_returns_400() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid_input");
+    assert_eq!(body["details"]["already_settled"], json!(true));
 }
 
 #[tokio::test]
@@ -884,7 +952,7 @@ async fn reject_non_pending_returns_400() {
     )
     .await;
 
-    let (status, _) = send(
+    let (status, body) = send(
         &app.router,
         Method::POST,
         "/api/v1/proposals/prop_np_r/reject",
@@ -893,6 +961,8 @@ async fn reject_non_pending_returns_400() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid_input");
+    assert_eq!(body["details"]["already_settled"], json!(true));
 }
 
 #[tokio::test]

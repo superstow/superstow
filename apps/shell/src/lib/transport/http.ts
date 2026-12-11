@@ -38,6 +38,7 @@ import { TransportLockedError } from "./errors";
 import { createFoldersGateway } from "./folders";
 import { createLocalSealer } from "./local-sealer";
 import { createNoteBodies } from "./note-bodies";
+import { createNoteDraftsGateway } from "./note-drafts";
 import { createNoteHistory } from "./note-history";
 import { createNoteWrites } from "./note-writes";
 import { createNotesGateway } from "./notes";
@@ -107,7 +108,26 @@ export function createHttpTransport({
   const noteBodies = createNoteBodies({ api, vault, session, state });
   const writes = createNoteWrites({ api, vault, state, bodies: noteBodies, notes: () => notes });
   const history = createNoteHistory({ api, vault, session, bodies: noteBodies });
-  const notes = createNotesGateway({ vault, session, state, bodies: noteBodies, writes, history });
+  // Drafts are client-local, not HTTP: sealed under their own ADs and kept in
+  // IndexedDB. The key thunk never leaves `lib/transport`.
+  const drafts = createDraftsGateway({ getKey: () => key, backend: draftBackend });
+  const noteDrafts = createNoteDraftsGateway({
+    getKey: () => key,
+    headKey: (snapshotId) => state.headKeys.get(snapshotId),
+    sawHead: noteBodies.sawHead,
+    privateInRecord: vault.privateInRecord,
+    backend: draftBackend,
+  });
+
+  const notes = createNotesGateway({
+    vault,
+    session,
+    state,
+    bodies: noteBodies,
+    writes,
+    history,
+    forgetDrafts: noteDrafts.forget,
+  });
   const proposals = createProposalsGateway({
     api,
     vault,
@@ -116,10 +136,6 @@ export function createHttpTransport({
     bodies: noteBodies,
     writes,
   });
-
-  // Drafts are client-local, not HTTP: sealed under the working-copy AD and
-  // kept in IndexedDB. The key thunk never leaves `lib/transport`.
-  const drafts = createDraftsGateway({ getKey: () => key, backend: draftBackend });
 
   /** Forget the key and everything opened with it. */
   function lockNow(): void {
@@ -132,13 +148,14 @@ export function createHttpTransport({
   }
 
   const bridges = createBridgesGateway({ api, vault, state });
-  const folders = createFoldersGateway({ vault, writes });
+  const folders = createFoldersGateway({ vault, writes, forgetDrafts: noteDrafts.forget });
   const accountActions = createAccountActions({ api, vault, session, lockNow });
 
   return {
     notes,
     proposals,
     drafts,
+    noteDrafts,
     localPrefs: createLocalSealer(() => key),
     bridges,
     billing: {

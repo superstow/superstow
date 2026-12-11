@@ -2,9 +2,11 @@ import { For, Show } from "solid-js";
 import { Badge } from "@/components/primitives/Badge";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
+import { mixesDirections } from "@/lib/diff/hidden";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
 import { bridgeName, type DecryptedProposal } from "@/lib/proposals/proposal-data";
 import { FrontmatterChanges } from "./FrontmatterChanges";
+import { DirectionMark, showText } from "./hidden-marks";
 import { KeptBehindNotice } from "./KeptBehindNotice";
 import { ProposalHint } from "./ProposalHint";
 
@@ -82,7 +84,12 @@ export function ProposalCard(props: Props) {
           </p>
         }
       >
-        <p class="font-sans text-body text-fg line-clamp-2">{props.item.body}</p>
+        {/* The agent's text, so its hidden characters show as marks; it takes
+            its direction from its own text, apart from the card's. */}
+        <p class="font-sans text-body text-fg line-clamp-2" dir="auto">
+          {mixesDirections(props.item.body ?? "") && <DirectionMark />}
+          {showText(props.item.body ?? "", { multiline: true })}
+        </p>
       </Show>
 
       <div class="flex items-center gap-2 flex-wrap font-mono text-caption text-fg-tertiary">
@@ -93,7 +100,9 @@ export function ProposalCard(props: Props) {
           {(m) => (
             <>
               <span aria-hidden="true">·</span>
-              <span class="text-fg-secondary">{m()}</span>
+              <span class="text-fg-secondary">
+                <bdi>{showText(m())}</bdi>
+              </span>
             </>
           )}
         </Show>
@@ -103,7 +112,7 @@ export function ProposalCard(props: Props) {
           {/* The note's path when the proposal carried it (a bridge seals it
               with the proposal); its id otherwise. */}
           <span class="text-fg-secondary truncate">
-            {props.item.proposal.path ?? props.item.proposal.target_note_id}
+            <Path text={props.item.proposal.path ?? props.item.proposal.target_note_id ?? ""} />
           </span>
         </Show>
         {/* Where a new note would land. Triaging from the queue meant deciding
@@ -113,7 +122,7 @@ export function ProposalCard(props: Props) {
           <span aria-hidden="true">·</span>
           <span>to</span>
           <span class="text-fg-secondary truncate" data-testid="proposal-destination">
-            {props.item.proposal.path ?? "vault root"}
+            <Path text={props.item.proposal.path ?? "vault root"} />
           </span>
         </Show>
       </div>
@@ -123,7 +132,11 @@ export function ProposalCard(props: Props) {
       </Show>
 
       <Show when={props.item.proposal.summary}>
-        {(s) => <p class="font-sans text-caption text-fg-secondary">{s()}</p>}
+        {(s) => (
+          <p class="font-sans text-caption text-fg-secondary" dir="auto">
+            {showText(s(), { multiline: true })}
+          </p>
+        )}
       </Show>
 
       <Show when={(props.item.proposal.hints?.length ?? 0) > 0}>
@@ -206,5 +219,16 @@ export function ProposalCard(props: Props) {
         </div>
       </Show>
     </Card>
+  );
+}
+
+/** An agent's path, with its hidden characters marked, apart from the text
+ *  around it, and marked when its words may show out of saved order. */
+function Path(props: { text: string }) {
+  return (
+    <>
+      {mixesDirections(props.text) && <DirectionMark />}
+      <bdi>{showText(props.text)}</bdi>
+    </>
   );
 }

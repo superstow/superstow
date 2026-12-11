@@ -28,6 +28,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   removePushBrowser();
   sessionStore.signOut();
 });
@@ -63,13 +64,20 @@ describe("NotificationsCard", () => {
     {
       why: "an iPhone in Safari, not the Home Screen app",
       setup: () => vi.stubGlobal("navigator", { ...navigator, userAgent: "iPhone OS 17_4" }),
-      says: /Add to Home Screen/,
+      says: /work only in Superstow added to your Home Screen/,
+      hints: true,
     },
-    { why: "a browser without push", setup: () => undefined, says: /cannot show notifications/ },
+    {
+      why: "a browser without push",
+      setup: () => undefined,
+      says: /cannot show notifications/,
+      hints: true,
+    },
     {
       why: "notifications blocked for the site",
       setup: () => installPushBrowser({ permission: "denied" }),
       says: /blocked for Superstow/,
+      hints: true,
     },
     {
       why: "a server without a key",
@@ -78,12 +86,25 @@ describe("NotificationsCard", () => {
         store.push.available = false;
       },
       says: /not set up on this server/,
+      hints: false,
     },
-  ])("says so, with no button, for $why", async ({ setup, says }) => {
+    {
+      why: "a browser without push on a server without a key",
+      setup: () => {
+        store.push.available = false;
+      },
+      says: /cannot show notifications/,
+      hints: false,
+    },
+  ])("says so, with no button, for $why", async ({ setup, says, hints }) => {
     setup();
     render(() => <NotificationsCard />);
     expect(await screen.findByText(says)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Turn on for this device" })).toBeNull();
+    // Where notifications work: only where this server sends them. The fake
+    // server answers without timers, so one macrotask lets its answer land.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(Boolean(screen.queryByText("Where notifications work"))).toBe(hints);
   });
 
   it.each([
@@ -99,11 +120,42 @@ describe("NotificationsCard", () => {
     expect(getPushAccount()).toBeNull();
   });
 
-  it("says when the browser could not subscribe", async () => {
-    installPushBrowser({ subscribeFails: true });
+  it.each([
+    {
+      why: "subscribing aborts (push turned off, or the push service unreachable)",
+      error: new DOMException("Registration failed - push service error", "AbortError"),
+      pushService: true,
+    },
+    {
+      why: "the rejection names the push service",
+      error: new DOMException("The push service is not available", "UnknownError"),
+      pushService: true,
+    },
+    {
+      why: "subscribing aborts while the device is offline",
+      error: new DOMException("Registration failed - push service error", "AbortError"),
+      offline: true,
+      pushService: false,
+    },
+    {
+      why: "the browser refused for another reason",
+      error: new DOMException("Subscription failed", "InvalidStateError"),
+      pushService: false,
+    },
+    { why: "the rejection is not an error object", error: "refused", pushService: false },
+  ])("says why it could not subscribe when $why", async ({ error, offline, pushService }) => {
+    if (offline) vi.spyOn(Navigator.prototype, "onLine", "get").mockReturnValue(false);
+    installPushBrowser({ subscribeFails: error });
     render(() => <NotificationsCard />);
     fireEvent.click(await turnOn());
-    expect(await screen.findByRole("alert")).toHaveTextContent(/could not set up notifications/);
+    const alert = await screen.findByRole("alert");
+    // The push-messaging setting comes first either way: it is the fix in a
+    // browser that turns push off.
+    expect(alert).toHaveTextContent(
+      /^This browser could not set up notifications\. If it has a setting for push messaging/,
+    );
+    if (pushService) expect(alert).toHaveTextContent(/reach its push service/);
+    else expect(alert).not.toHaveTextContent(/push service/);
     expect(mine()).toBeUndefined();
   });
 

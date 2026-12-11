@@ -262,9 +262,7 @@ describe("writes that change usage refresh the meter", () => {
       </>
     ));
     await meterReads(0);
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await screen.findByTestId("review-accept", undefined, { timeout: 5000 });
     used = 2 * MB;
     fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
     await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());

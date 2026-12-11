@@ -15,6 +15,18 @@ type Props = {
   controller: SignupController;
 };
 
+/** Why the server refused a sign-up, in this app's words: never its own. */
+function refusedCopy(code: string): string {
+  switch (code) {
+    case "invite_required":
+      return "Your invite code is missing or didn't match. Check it and try again.";
+    case "rate_limited":
+      return "Too many sign-ups from your network. Wait an hour and try again.";
+    default:
+      return "Couldn't create your account. Wait a few minutes and try again.";
+  }
+}
+
 /** An account the server has created whose key is not set up yet. */
 type PendingAccount = {
   readonly accountId: string;
@@ -90,7 +102,7 @@ export function StepPassphrase(props: Props) {
         );
       } else if (err instanceof ApiErrorResponse) {
         if (err.code === "invite_required") inviteField?.focus();
-        setError(err.message);
+        setError(refusedCopy(err.code));
       } else {
         setError("Couldn't create your account. Check your connection and try again.");
       }

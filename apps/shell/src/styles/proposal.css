@@ -50,9 +50,21 @@
   font-size: var(--type-prose);
   line-height: 1.7;
   white-space: pre-wrap;
+  /* Each line takes its direction from its own text. */
+  unicode-bidi: plaintext;
   color: var(--color-text-secondary);
   max-height: 16rem;
   overflow-y: auto;
+  /* Holds the diff's screen-reader-only words, which are positioned
+   * absolutely: without it they hang off the page column at the height of
+   * every line the panel scrolls away, and stretch it into blank space. */
+  position: relative;
+}
+/* A changed part is set apart from the text around it, so the parts show in
+ * the order they are saved in. */
+.note-proposal__added,
+.note-proposal__removed {
+  unicode-bidi: isolate;
 }
 .note-proposal__added {
   color: var(--color-text);

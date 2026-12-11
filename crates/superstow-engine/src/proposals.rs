@@ -294,7 +294,7 @@ impl Engine {
             .await?
             .ok_or_else(|| EngineError::not_found("proposal not found"))?;
         if proposal.status != ProposalStatus::Pending {
-            return Err(EngineError::invalid_input("proposal is not pending"));
+            return Err(EngineError::ProposalSettled);
         }
 
         if let Some(note_id) = &proposal.target_note_id {
@@ -302,9 +302,15 @@ impl Engine {
                 .await?
                 .ok_or_else(|| EngineError::not_found("target note not found"))?;
 
-            // Conflict: the note's text changed after the proposal read it. A
-            // re-seal for a share or a rotation, or a rename, keeps the text.
-            let moved = match proposal.base_snapshot_id.as_deref() {
+            // Conflict: the note's text changed after the proposal read it, or
+            // after the head the reviewer merged it against when they name one.
+            // A re-seal for a share or a rotation, or a rename, keeps the text.
+            // A named head that is not this note's never matches, so it conflicts.
+            let base = input
+                .base_snapshot_id
+                .as_deref()
+                .or(proposal.base_snapshot_id.as_deref());
+            let moved = match base {
                 Some(base) => {
                     snapshots::body_moved_from(&mut *tx, account_id, note_id, base).await?
                 }
@@ -500,7 +506,7 @@ impl Engine {
             .await?
             .ok_or_else(|| EngineError::not_found("proposal not found"))?;
         if proposal.status != ProposalStatus::Pending {
-            return Err(EngineError::invalid_input("proposal is not pending"));
+            return Err(EngineError::ProposalSettled);
         }
 
         let now = now_iso();
@@ -920,7 +926,7 @@ mod tests {
         assert!(
             matches!(
                 err,
-                EngineError::InvalidInput(_) | EngineError::Conflict { .. }
+                EngineError::ProposalSettled | EngineError::Conflict { .. }
             ),
             "{err:?}"
         );
@@ -979,7 +985,7 @@ mod tests {
         assert!(
             matches!(
                 result,
-                Err(EngineError::InvalidInput(_) | EngineError::Conflict { .. })
+                Err(EngineError::ProposalSettled | EngineError::Conflict { .. })
             ),
             "the reject must be refused as not pending or as a conflict, got {result:?}"
         );

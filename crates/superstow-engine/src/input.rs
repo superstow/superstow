@@ -187,6 +187,12 @@ pub struct ProposalAcceptInput {
     /// (an older client) = accepted with no origin recorded.
     #[serde(default)]
     pub note_id: Option<String>,
+    /// An edit's accept only: the head the reviewer merged the proposal
+    /// against, after the note changed since the agent read it. The conflict
+    /// check then runs against this head instead of the agent's, so a change
+    /// made after it is still refused. Absent = the proposal's own base.
+    #[serde(default)]
+    pub base_snapshot_id: Option<String>,
 }
 
 /// Undo an accept. `note_id`: as on [`ProposalAcceptInput`], the note a new

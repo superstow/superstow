@@ -249,7 +249,31 @@ export function createRecordSync({
   /** Only if there is something to write. */
   const flushRecord = () => (gate.owner().isDirty() ? syncRecord() : Promise.resolve());
 
+  /** Whether the stored record has the note as private, with what this page knows.
+   *  Only looked at: nothing is taken into the gate, written, or judged by it. */
+  async function privateInRecord(noteId: string): Promise<boolean> {
+    const account = getAccountId();
+    if (!account) return false;
+    if (backend === undefined) backend = defaultDeviceBackend();
+    const store = backend;
+    if (!store) return false;
+    try {
+      const key = getKey();
+      const name = await deviceRecordName(key, account);
+      const stored = await withRecordLock(name, () => store.get(name));
+      // Locked, or another account's page, meanwhile.
+      if (stored === undefined || getAccountId() !== account || getKey() !== key) return false;
+      const ad = adForLocalPrefs(`device-record\0${account}`);
+      const text = new TextDecoder().decode(decryptEnvelope(stored, key, ad));
+      return gate.isPrivateWith(noteId, decodeRecord(text));
+    } catch {
+      return false;
+    }
+  }
+
   return {
+    privateInRecord,
+
     /** At unlock, before anything is sent: read the device record into the gate. */
     async openRecord(): Promise<void> {
       const before = forgotten;

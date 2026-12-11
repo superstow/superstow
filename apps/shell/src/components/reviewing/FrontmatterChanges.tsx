@@ -1,12 +1,22 @@
 import { For, Show } from "solid-js";
 import type { Frontmatter, FrontmatterChange, FrontmatterValue } from "@/lib/api/types";
 import { changedSinceRead } from "@/lib/proposals/frontmatter-changes";
+import { showText } from "./hidden-marks";
 
-/** A value as one short line: lists by their items, a key not there as such. */
+/** A list item in quotes, with its quotes and backslashes escaped. Nothing
+ *  else is escaped, so a control character in it still shows as a mark. */
+const quoted = (item: string) => `"${item.replace(/[\\"]/g, (c) => `\\${c}`)}"`;
+
+/** A value as one short line: lists by their items, a key not there as such.
+ *  A list's text items are quoted, so one item with a comma in it does not
+ *  read as two. */
 function shown(present: boolean, value: FrontmatterValue | undefined): string {
   if (!present) return "not set";
   if (value === null || value === undefined) return "null";
-  if (Array.isArray(value)) return `[${value.join(", ")}]`;
+  if (Array.isArray(value)) {
+    const items = value.map((item) => (typeof item === "string" ? quoted(item) : String(item)));
+    return `[${items.join(", ")}]`;
+  }
   return String(value);
 }
 
@@ -39,12 +49,15 @@ export function FrontmatterChanges(props: {
               data-testid="frontmatter-change"
               data-kept={moved(c) ? "true" : undefined}
             >
-              <span class="min-w-0 [overflow-wrap:anywhere] text-fg">{c.key}:</span>
+              <span class="min-w-0 [overflow-wrap:anywhere] text-fg">
+                <bdi>{showText(c.key)}</bdi>:
+              </span>
               <span
+                dir="auto"
                 class="min-w-0 [overflow-wrap:anywhere] text-fg-tertiary"
                 classList={{ "line-through": !moved(c) }}
               >
-                {before(c)}
+                {showText(before(c))}
               </span>
               <span
                 class="i-iconoir-arrow-right icon-sm self-center text-fg-tertiary"
@@ -52,10 +65,11 @@ export function FrontmatterChanges(props: {
               />
               <span class="sr-only">to</span>
               <span
+                dir="auto"
                 class="min-w-0 [overflow-wrap:anywhere] text-accent-ink"
                 classList={{ "line-through": moved(c) }}
               >
-                {Object.hasOwn(c, "to") ? shown(true, c.to) : "removed"}
+                {Object.hasOwn(c, "to") ? showText(shown(true, c.to)) : "removed"}
               </span>
               <Show when={moved(c)}>
                 <span class="w-full font-sans text-fg-secondary">
