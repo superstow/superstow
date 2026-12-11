@@ -305,26 +305,28 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   });
   onCleanup(() => ui?.setHasFrontmatter(false));
 
-  // The diff is only there for an edit proposal (a new note has nothing to
-  // diff against), which opens in Changes: what the agent changed is the first
-  // thing to judge. The editor is one click away, in Result, and where every
-  // other proposal opens.
+  // A proposal opens in Changes: what the agent changed is the first thing to
+  // judge. A new note is shown against no text, so all of it is added and its
+  // hidden characters are marked before it can be accepted; the editor shows
+  // the note as it will render and would hide them. An edit whose note could
+  // not be read has nothing to diff against, so it opens in Result. The editor
+  // is one click away, in Result.
   const { targetBody, mergeBase } = props.loaded;
-  const [view, setView] = createSignal<"changes" | "result">(
-    targetBody === null ? "result" : "changes",
-  );
+  const base = targetBody ?? (isNewNote ? "" : null);
+  const [view, setView] = createSignal<"changes" | "result">(base === null ? "result" : "changes");
   // Only diff while the Changes view is actually showing. The memo depends on
   // body() (every keystroke); gating on view() keeps typing in Result free and
   // recomputes the moment the user flips to Changes (with the latest body).
   const diff = createMemo(() =>
-    view() === "changes" && targetBody !== null ? diffLines(targetBody, body()) : null,
+    view() === "changes" && base !== null ? diffLines(base, body()) : null,
   );
   // The editor is made when Result first shows, then kept (see below).
   const editorMade = createMemo<boolean>((made) => made || view() === "result", false);
 
   // Where the target note is now; the proposal's own path until the notes are
-  // listed.
+  // listed. A new note's is where it would land.
   const targetPath = createMemo(() => {
+    if (isNewNote) return destination();
     const { target_note_id: id, path } = props.loaded.item.proposal;
     return notesStore.liveNotes().find((n) => n.note_id === id)?.path ?? path ?? null;
   });
@@ -588,7 +590,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
           </span>
         </span>
         <span class="flex-1" />
-        <Show when={targetBody !== null}>
+        <Show when={base !== null}>
           <div class="inline-flex border border-hairline-2 rounded-md p-0.5">
             <button
               type="button"

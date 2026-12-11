@@ -144,6 +144,8 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   color: var(--color-text-secondary);
+  /* Each line takes its direction from its own text. */
+  unicode-bidi: plaintext;
 }
 .note-history__foot {
   display: flex;

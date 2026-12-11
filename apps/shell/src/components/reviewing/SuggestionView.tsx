@@ -1,11 +1,28 @@
-import { createMemo, createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
+import {
+  createContext,
+  createMemo,
+  createSignal,
+  For,
+  type JSX,
+  onCleanup,
+  onMount,
+  Show,
+  useContext,
+} from "solid-js";
 import { DocumentScroll } from "@/components/notes/DocumentScroll";
 import { PaperSheet } from "@/components/notes/PaperSheet";
-import { revealer } from "@/lib/diff/hidden";
+import { mixesDirections, revealedPlain } from "@/lib/diff/hidden";
 import type { InlineSegment } from "@/lib/diff/inline";
 import type { DiffRow, DiffSection, LineDiff } from "@/lib/diff/lines";
 import { displayCombo, useShortcutScope } from "@/lib/keyboard/registry";
-import { showHidden, showText } from "./hidden-marks";
+import {
+  DirectionMark,
+  revealPieces,
+  SavedOrderToggle,
+  savedOrder,
+  showHidden,
+  showText,
+} from "./hidden-marks";
 import { ShortcutsPanel } from "./ShortcutsPanel";
 
 type Props = {
@@ -16,6 +33,9 @@ type Props = {
   /** Mono meta line under the paper top — mirrors the editor's. */
   meta?: JSX.Element;
 };
+
+/** Whether lines that mix directions show in their saved order. */
+const SavedOrder = createContext<() => boolean>(() => false);
 
 type Fold = Extract<DiffSection, { kind: "fold" }>;
 /** A hunk, or the part of it that a page has room for. */
@@ -106,6 +126,11 @@ export function SuggestionView(props: Props) {
   const hunkEls = new Map<number, HTMLElement>();
   const [ringed, setRinged] = createSignal<number | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = createSignal(false);
+  const [saved, setSaved] = createSignal(false);
+  // Whether any line may show its words out of saved order.
+  const anyMixed = createMemo(() =>
+    props.diff.sections.some((section) => section.rows.some((row) => mixesDirections(row.text))),
+  );
 
   // Only so many rows are built at once, or a huge body would freeze the page.
   const paged = createMemo(() => paginate(props.diff));
@@ -198,11 +223,19 @@ export function SuggestionView(props: Props) {
     <div class="flex flex-col h-full min-h-0" data-testid="suggestion-view">
       <div class="flex items-center gap-4 px-4 py-1.5 border-b border-hairline-2 font-mono text-[11.5px] text-fg-tertiary">
         <Show when={props.path}>
-          <span class="min-w-0 truncate text-fg-secondary" title={props.path ?? undefined}>
-            {props.path}
-          </span>
+          {(path) => (
+            <span class="min-w-0 truncate text-fg-secondary" title={revealedPlain(path())}>
+              <Show when={mixesDirections(path())}>
+                <DirectionMark />
+              </Show>
+              <bdi>{showText(path())}</bdi>
+            </span>
+          )}
         </Show>
         <span class="flex-1" />
+        <Show when={anyMixed()}>
+          <SavedOrderToggle pressed={saved()} onToggle={() => setSaved((on) => !on)} />
+        </Show>
         <Show when={props.diff.hunks > 0}>
           <span class="shrink-0" data-testid="diff-counts">
             <span aria-hidden="true">
@@ -267,42 +300,44 @@ export function SuggestionView(props: Props) {
               </p>
             }
           >
-            <div class="font-mono text-code" style={{ "--diff-number": numberWidth() }}>
-              <For each={paged().pages.slice(0, pagesBuilt())}>
-                {(page, index) => (
-                  <div
-                    ref={(el) => {
-                      pageEls[index()] = el;
-                    }}
-                    tabIndex={-1}
-                    class="focus-visible:outline-none"
-                  >
-                    <For each={page}>
-                      {(item) => (
-                        <Show
-                          when={item.kind === "hunk" && item}
-                          fallback={<FoldedRows rows={item.rows} />}
-                        >
-                          {(part) => (
-                            <Hunk
-                              part={part()}
-                              of={props.diff.hunks}
-                              ringed={!part().continued && ringed() === part().number}
-                              ref={(el) => {
-                                if (!part().continued) hunkEls.set(part().number, el);
-                              }}
-                            />
-                          )}
-                        </Show>
-                      )}
-                    </For>
-                  </div>
-                )}
-              </For>
-              <Show when={rest()}>
-                {(words) => <GapButton words={words()} verb="Show more:" onClick={showMore} />}
-              </Show>
-            </div>
+            <SavedOrder.Provider value={saved}>
+              <div class="font-mono text-code" style={{ "--diff-number": numberWidth() }}>
+                <For each={paged().pages.slice(0, pagesBuilt())}>
+                  {(page, index) => (
+                    <div
+                      ref={(el) => {
+                        pageEls[index()] = el;
+                      }}
+                      tabIndex={-1}
+                      class="focus-visible:outline-none"
+                    >
+                      <For each={page}>
+                        {(item) => (
+                          <Show
+                            when={item.kind === "hunk" && item}
+                            fallback={<FoldedRows rows={item.rows} />}
+                          >
+                            {(part) => (
+                              <Hunk
+                                part={part()}
+                                of={props.diff.hunks}
+                                ringed={!part().continued && ringed() === part().number}
+                                ref={(el) => {
+                                  if (!part().continued) hunkEls.set(part().number, el);
+                                }}
+                              />
+                            )}
+                          </Show>
+                        )}
+                      </For>
+                    </div>
+                  )}
+                </For>
+                <Show when={rest()}>
+                  {(words) => <GapButton words={words()} verb="Show more:" onClick={showMore} />}
+                </Show>
+              </div>
+            </SavedOrder.Provider>
           </Show>
         </PaperSheet>
       </DocumentScroll>
@@ -444,7 +479,8 @@ const ROW =
   "relative grid grid-cols-[var(--diff-number)_var(--diff-number)_1.5rem_minmax(0,1fr)] max-md:grid-cols-[var(--diff-number)_1.25rem_minmax(0,1fr)]";
 const NUMBER = "text-right text-fg-tertiary select-none";
 // Spaces take room and wrap: hanging past the edge, their tint would too.
-const TEXT = "whitespace-break-spaces [overflow-wrap:anywhere] pr-2";
+// Stacked marks are clipped to the line, so they cannot cover the next one.
+const TEXT = "whitespace-break-spaces [overflow-wrap:anywhere] [overflow:clip] pr-2";
 
 const KINDS = {
   equal: { row: ROW, sign: "", signClass: "", said: "" },
@@ -464,6 +500,9 @@ const KINDS = {
 
 function renderRow(row: DiffRow) {
   const kind = KINDS[row.kind];
+  const saved = useContext(SavedOrder);
+  const mixed = mixesDirections(row.text);
+  const order = () => savedOrder(mixed && saved());
   return (
     <div class={kind.row} data-diff={row.kind}>
       <span aria-hidden="true" class={`${NUMBER} max-md:hidden`}>
@@ -477,25 +516,30 @@ function renderRow(row: DiffRow) {
       </span>
       <span class={TEXT}>
         {kind.said && <span class="sr-only select-none">{kind.said}</span>}
-        {row.kind !== "equal" && row.words ? renderWords(row.words) : showText(row.text)}
+        {mixed && <DirectionMark />}
+        {/* Each line takes its direction from its own text, apart from the
+            others, so a right-to-left line reads as one. A line that mixes
+            directions can be shown in its saved order. */}
+        <bdi dir={order().dir ?? "auto"} class={order().class}>
+          {row.kind !== "equal" && row.words ? renderWords(row.words) : showText(row.text)}
+        </bdi>
       </span>
     </div>
   );
 }
 
+// A changed part is set apart from the text around it (an isolate), so the
+// parts show in the order they are saved in.
+const CHANGED = "no-underline rounded-sm [unicode-bidi:isolate]";
+
 /** The changed words of a line, each part revealed against the whole line. */
 function renderWords(words: ReadonlyArray<InlineSegment>) {
-  const reveal = revealer(words.map((segment) => segment.text).join(""));
-  let at = 0;
-  return words.map((segment) => {
-    const from = at;
-    at += segment.text.length;
-    const text = showHidden(reveal(from, at));
-    if (segment.kind === "added") {
-      return <ins class="no-underline rounded-sm bg-diff-add-strong">{text}</ins>;
-    }
+  const pieces = revealPieces(words.map((segment) => segment.text));
+  return words.map((segment, i) => {
+    const text = showHidden(pieces[i] ?? []);
+    if (segment.kind === "added") return <ins class={`${CHANGED} bg-diff-add-strong`}>{text}</ins>;
     if (segment.kind === "removed") {
-      return <del class="no-underline rounded-sm bg-diff-remove-strong">{text}</del>;
+      return <del class={`${CHANGED} bg-diff-remove-strong`}>{text}</del>;
     }
     return text;
   });
