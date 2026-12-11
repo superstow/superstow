@@ -141,9 +141,12 @@ const VIRAMA_SCRIPTS = [
   "Takri",
   "Ahom",
 ].map((script) => new RegExp(`\\p{Script=${script}}`, "u"));
-/** Bengali and Malayalam viramas: a ZWJ after one at the end of a word draws
- *  khanda ta or a chillu. */
+/** Letters that a virama and ZWJ at the end of a word turn into khanda ta
+ *  (Bengali ta) or a chillu (Malayalam nna, na, ra, la, lla and ka). */
+const WORD_END_FORM = /[\u09A4\u0D23\u0D28\u0D30\u0D32\u0D33\u0D15]/u;
 const WORD_END_VIRAMA = /[\u09CD\u0D4D]/u;
+/** What may follow the end of a word. */
+const WORD_BREAK = /[\p{P}\p{Z}\s]/u;
 /** Arabic letters, and those among them that join only to the right or not
  *  at all. */
 const ARABIC_LETTER =
@@ -157,9 +160,45 @@ const MARK = /\p{M}/u;
 const RTL_SCRIPT =
   /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Samaritan}\p{Script=Mandaic}\p{Script=Adlam}]/u;
 const RTL_LETTER = new RegExp(`(?=\\p{L})${RTL_SCRIPT.source}`, "u");
-/** A letter written left to right, or a digit: next to right-to-left letters
- *  in one line, the bidi algorithm may move words past each other. */
-const LTR_OR_DIGIT = new RegExp(`\\p{Nd}|(?!${RTL_SCRIPT.source})\\p{L}`, "u");
+/** Code points whose bidi class is R, AL or AN (Unicode 17.0.0), with the
+ *  unassigned ones in right-to-left blocks at their default class, as
+ *  inclusive [first, last] pairs sorted by first. Generated from Python's
+ *  unicodedata.bidirectional() plus the default ranges in the header of
+ *  DerivedBidiClass.txt; regenerate the same way for a later Unicode. */
+const RTL_RANGES: readonly number[] = [
+  0x590, 0x590, 0x5be, 0x5be, 0x5c0, 0x5c0, 0x5c3, 0x5c3, 0x5c6, 0x5c6, 0x5c8, 0x605, 0x608, 0x608,
+  0x60b, 0x60b, 0x60d, 0x60d, 0x61b, 0x64a, 0x660, 0x669, 0x66b, 0x66f, 0x671, 0x6d5, 0x6dd, 0x6dd,
+  0x6e5, 0x6e6, 0x6ee, 0x6ef, 0x6fa, 0x710, 0x712, 0x72f, 0x74b, 0x7a5, 0x7b1, 0x7ea, 0x7f4, 0x7f5,
+  0x7fa, 0x7fc, 0x7fe, 0x815, 0x81a, 0x81a, 0x824, 0x824, 0x828, 0x828, 0x82e, 0x858, 0x85c, 0x896,
+  0x8a0, 0x8c9, 0x8e2, 0x8e2, 0x200f, 0x200f, 0xfb1d, 0xfb1d, 0xfb1f, 0xfb28, 0xfb2a, 0xfbc2,
+  0xfbd3, 0xfd3d, 0xfd50, 0xfd8f, 0xfd92, 0xfdc7, 0xfdf0, 0xfdfc, 0xfe70, 0xfefe, 0x10800, 0x1091e,
+  0x10920, 0x10a00, 0x10a04, 0x10a04, 0x10a07, 0x10a0b, 0x10a10, 0x10a37, 0x10a3b, 0x10a3e, 0x10a40,
+  0x10ae4, 0x10ae7, 0x10b38, 0x10b40, 0x10d23, 0x10d28, 0x10d68, 0x10d6f, 0x10eaa, 0x10ead, 0x10ecf,
+  0x10ed9, 0x10ef9, 0x10f00, 0x10f45, 0x10f51, 0x10f81, 0x10f86, 0x10fff, 0x1e800, 0x1e8cf, 0x1e8d7,
+  0x1e943, 0x1e94b, 0x1eeef, 0x1eef2, 0x1efff,
+];
+/** Code points whose bidi class is EN: digits, and the superscripts and other
+ *  numbers that act as them (same source). */
+const EN_RANGES: readonly number[] = [
+  0x30, 0x39, 0xb2, 0xb3, 0xb9, 0xb9, 0x6f0, 0x6f9, 0x2070, 0x2070, 0x2074, 0x2079, 0x2080, 0x2089,
+  0x2488, 0x249b, 0xff10, 0xff19, 0x102e1, 0x102fb, 0x1ccf0, 0x1ccf9, 0x1d7ce, 0x1d7ff, 0x1f100,
+  0x1f10a, 0x1fbf0, 0x1fbf9,
+];
+
+/** Whether `cp` falls in one of the [first, last] pairs of `ranges`. */
+function inRanges(ranges: readonly number[], cp: number): boolean {
+  let lo = 0;
+  let hi = ranges.length / 2 - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (cp < (ranges[mid * 2] ?? 0)) hi = mid - 1;
+    else if (cp > (ranges[mid * 2 + 1] ?? 0)) lo = mid + 1;
+    else return true;
+  }
+  return false;
+}
+/** A letter or number: left to right, unless it is in RTL_RANGES. */
+const LTR_CHAR = /[\p{L}\p{Nl}\p{Nd}]/u;
 /** What takes no direction of its own: digits, punctuation, spaces. */
 const NEUTRAL = /[\p{Nd}\p{P}\p{Z}]/u;
 const NEUTRAL_OR_MARK = /[\p{Nd}\p{P}\p{Z}\p{M}]/u;
@@ -181,6 +220,9 @@ const ZWJ_BASE =
  *  rainbow, trans and pirate flags, animals, faces and hearts. */
 const ZWJ_SEQUENCE_PART =
   /[\u{1F466}-\u{1F469}\u{1F9D1}\u{1F9D2}\u{1F48B}\u2764\u{1F91D}\u{1FAF2}\u2695\u2696\u2708\u{1F33E}\u{1F373}\u{1F37C}\u{1F384}\u{1F393}\u{1F3A4}\u{1F3A8}\u{1F3EB}\u{1F3ED}\u{1F4BB}\u{1F4BC}\u{1F527}\u{1F52C}\u{1F680}\u{1F692}\u{1F9AF}\u{1F9BC}\u{1F9BD}\u{1F9B0}-\u{1F9B3}\u2640\u2642\u26A7\u{1F308}\u2620\u2B1B\u{1F9BA}\u2744\u{1F525}\u{1F7E9}\u{1F7EB}\u{1F5E8}\u{1F32B}\u{1F4A8}\u{1F4AB}\u2194\u2195\u{1FA79}\u{1F4A5}\u27A1]/u;
+const GENDER_SIGN = /[\u2640\u2642]/u;
+/** People already a man, woman, boy, girl, baby or elder: no sign follows. */
+const GENDERED_PERSON = /[\u{1F466}-\u{1F469}\u{1F474}-\u{1F476}]/u;
 /** The three subdivision flags there are: England, Scotland, Wales. Any other
  *  run of tags after a black flag draws as the flag alone, so it is marked. */
 const TAG_FLAG =
@@ -291,21 +333,35 @@ function mixedWords(text: string): ReadonlyArray<Span> {
   return out;
 }
 
-/** Whether a line of `text` holds right-to-left letters with left-to-right
- *  letters or digits: the bidi algorithm may then show its words in another
- *  order than they are saved in. */
+/** Whether a line of `text` holds a right-to-left character (bidi class R,
+ *  AL or AN) and a left-to-right one or a number: the bidi algorithm may then
+ *  show its words in another order than they are saved in. */
 export function mixesDirections(text: string): boolean {
-  if (!RTL_LETTER.test(text)) return false;
-  return text.split(/\r\n?|\n/).some((line) => RTL_LETTER.test(line) && LTR_OR_DIGIT.test(line));
+  let rtl = false;
+  let ltr = false;
+  for (const c of text) {
+    if (c === "\n" || c === "\r") {
+      rtl = false;
+      ltr = false;
+      continue;
+    }
+    const cp = c.codePointAt(0) ?? 0;
+    if (inRanges(RTL_RANGES, cp)) rtl = true;
+    else if (LTR_CHAR.test(c) || inRanges(EN_RANGES, cp)) ltr = true;
+    if (rtl && ltr) return true;
+  }
+  return false;
 }
 
 /** Whether an emoji that starts a ZWJ sequence ends just before `i`: alone,
  *  with its skin tone, or with its emoji style selector. */
-function sequenceBaseEndsAt(text: string, i: number): boolean {
+function sequenceBaseEndsAt(text: string, i: number, next: string): boolean {
   let prev = before(text, i);
   if (prev === VS16) prev = before(text, i - 1);
   else if (SKIN_TONE.test(charOf(prev))) prev = before(text, i - 2);
   const c = charOf(prev);
+  // A gender sign goes on a role or activity, never on a gendered person.
+  if (GENDER_SIGN.test(next) && GENDERED_PERSON.test(c)) return false;
   return PICTOGRAPH.test(c) && ZWJ_BASE.test(c);
 }
 
@@ -321,7 +377,12 @@ function joins(text: string, i: number, cp: number, prev: string, next: string):
   if (isJoiner(prev) || isJoiner(next)) return false;
   if (VIRAMA.test(prev)) {
     // Khanda ta and the chillus end a word.
-    if (cp === ZWJ && WORD_END_VIRAMA.test(prev) && !LETTER.test(next) && !MARK.test(next)) {
+    if (
+      cp === ZWJ &&
+      WORD_END_VIRAMA.test(prev) &&
+      WORD_END_FORM.test(charOf(before(text, i - 1))) &&
+      (next === "" || WORD_BREAK.test(next))
+    ) {
       return true;
     }
     const script = VIRAMA_SCRIPTS.find((s) => s.test(prev));
@@ -357,7 +418,7 @@ function wanted(
   const size = cp > 0xffff ? 2 : 1;
   const prev = charOf(before(text, i));
   const next = charOf(text.codePointAt(i + size));
-  if (cp === ZWJ && ZWJ_SEQUENCE_PART.test(next) && sequenceBaseEndsAt(text, i)) return true;
+  if (cp === ZWJ && ZWJ_SEQUENCE_PART.test(next) && sequenceBaseEndsAt(text, i, next)) return true;
   if (cp === ZWJ || cp === ZWNJ) return joins(text, i, cp, prev, next);
   // An RLM settles where right-to-left text meets digits, punctuation or a
   // space. Between two letters, or next to another format character, it

@@ -153,7 +153,14 @@ describe("SuggestionView", () => {
       "\u0E01\u0E3A\u200D\u0E01 \u1000\u1039\u200D\u1000 \u05D0\u200F\u05D1\u200F\u05D2",
       "\u0E01\u0E3AZWJ\u0E01 \u1000\u1039ZWJ\u1000 \u05D0RLM\u05D1RLM\u05D2",
     ),
-    same("\u{1F3F3}\uFE0F\u200D\u{1F308} \u2764\uFE0F\u200D\u{1F525} \u{1F415}\u200D\u{1F9BA}"),
+    // A word-end joiner only draws khanda ta after ta, or a chillu after the
+    // consonants that have one, before a space, punctuation or the end; a man
+    // takes no gender sign.
+    same(
+      "a\u09CD\u200D \u0995\u09CD\u200D \u09A4\u09CD\u200D1 \u{1F468}\u200D\u2640",
+      "a\u09CDZWJ \u0995\u09CDZWJ \u09A4\u09CDZWJ1 \u{1F468}ZWJ\u2640",
+    ),
+    same("\u{1F3F3}\uFE0F\u200D\u{1F308}\u2764\uFE0F\u200D\u{1F525} \u{1F415}\u200D\u{1F9BA}"),
     // Combining marks stacked past what any script needs show as one mark.
     same(`a${"\u0301".repeat(50)}b e\u0301\u0302\u0303\u0304`, "a+50 marksb e+4 marks"),
     same("Tie\u0302\u0301ng Vie\u0323\u0302t \u0915\u093C\u093F\u0902"),
@@ -195,6 +202,18 @@ describe("SuggestionView", () => {
     ["100\u05D0200", true],
     ["notes/\u05D0\u05D1/12-x", true],
     ["\u05E9\u05DC\u05D5\u05DD 100", true],
+    // Right to left by bidi class, not only letters of the common scripts.
+    ["pay \u05C0 100 \u05C0 200", true],
+    ["pay \u061F 100 \u061F 200", true],
+    ["pay \uFDFC 100 \uFDFC 200", true],
+    ["pay \u0661\u0662 \u0663\u0664", true],
+    ["pay \u{10900} 100 \u{10901} 200", true],
+    ["pay \u{10A10} 100", true],
+    ["pay \u{10D00} 100", true],
+    ["pay \u05BE 100", true],
+    // Numbers that are not decimal digits still sit left to right.
+    ["\u05E9\u05DC\u05D5\u05DD \u00B2", true],
+    ["\u05E9\u05DC\u05D5\u05DD \u216B", true],
     ["\u05E9\u05DC\u05D5\u05DD \u05E2\u05D5\u05DC\u05DD, \u05D8\u05D5\u05D1!", false],
     ["\u0645\u0631\u062D\u0628\u0627 \u0628\u0643\u0645", false],
     ["send 100 to Bob", false],

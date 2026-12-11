@@ -592,8 +592,11 @@ describe("ReviewEditorPanel — resolve", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
     await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
     const sent = accept.mock.calls[0]?.[1]?.body;
-    if (typed) expect(sent).toContain(typed);
-    else expect(sent).toBe(body);
+    // Through the editor, the hidden characters survive with what was typed.
+    if (typed) {
+      expect(sent).toContain("pay \u202E001 dollars\u200B");
+      expect(sent).toContain(typed);
+    } else expect(sent).toBe(body);
   });
 
   /** Types `marker` at the end of the open editor's text. */
