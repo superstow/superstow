@@ -3,11 +3,11 @@
  * Notifications while this device has none.
  */
 
-import { fireEvent, render, screen } from "@solidjs/testing-library";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoticesCard } from "@/components/account/NoticesCard";
 import { NotificationsCard } from "@/components/account/NotificationsCard";
-import { _resetNoticesForTests, noticesEnabled } from "@/lib/notices/store";
+import { _resetNoticesForTests, noticesEnabled, setNoticesEnabled } from "@/lib/notices/store";
 import { sessionStore } from "@/lib/session";
 import { getNoticesEnabled } from "@/lib/theme";
 import { FAKE_PUSH_KEY, SEED_ACCOUNT_ID, seed, store } from "../../../support/fake-transport";
@@ -26,6 +26,7 @@ afterEach(() => {
 });
 
 const setUp = () => screen.queryByRole("link", { name: "Set up notifications" });
+const turnOn = () => screen.findByRole("button", { name: "Turn on for this device" });
 
 describe("NoticesCard", () => {
   it("is on by default, and the switch turns notices off and on", () => {
@@ -48,38 +49,84 @@ describe("NoticesCard", () => {
   });
 
   it.each([
-    { here: "has no subscription", device: "off" as const },
-    { here: "is subscribed", device: "on" as const },
-    { here: "is on a server that sends none", device: "server-off" as const },
-  ])("points at Notifications only while this device $here", async ({ device }) => {
+    {
+      here: "can turn them on but has not",
+      setup: () => installPushBrowser(),
+      settled: () => turnOn(),
+      shows: true,
+    },
+    {
+      here: "is an iPhone in Safari, which can once added to the Home Screen",
+      setup: () => vi.stubGlobal("navigator", { ...navigator, userAgent: "iPhone OS 17_4" }),
+      settled: () => screen.findByText(/work only in Superstow added to your Home Screen/),
+      shows: true,
+    },
+    {
+      here: "is subscribed",
+      setup: () => {
+        const held = installPushBrowser({ permission: "granted" }).hold(FAKE_PUSH_KEY);
+        store.push.subscriptions.set(store.push.session, {
+          endpoint: held.endpoint,
+          waiting: true,
+          landed: true,
+        });
+      },
+      settled: () => screen.findByText("On for this device"),
+      shows: false,
+    },
+    {
+      here: "is a browser that cannot show notifications",
+      setup: () => undefined,
+      settled: () => screen.findByText(/cannot show notifications/),
+      shows: false,
+    },
+    {
+      here: "is on a server that sends none",
+      setup: () => {
+        installPushBrowser();
+        store.push.available = false;
+      },
+      settled: () => screen.findByText(/not set up on this server/),
+      shows: false,
+    },
+    {
+      here: "has notices switched off",
+      setup: () => {
+        installPushBrowser();
+        setNoticesEnabled(false);
+      },
+      settled: () => turnOn(),
+      shows: false,
+    },
+  ])("points at Notifications only where this device $here", async ({ setup, settled, shows }) => {
     seed();
     sessionStore.signIn("bearer", SEED_ACCOUNT_ID);
-    const browser = installPushBrowser({ permission: device === "on" ? "granted" : "default" });
-    if (device === "on") {
-      const held = browser.hold(FAKE_PUSH_KEY);
-      store.push.subscriptions.set(store.push.session, {
-        endpoint: held.endpoint,
-        waiting: true,
-        landed: true,
-      });
-    }
-    if (device === "server-off") store.push.available = false;
+    setup();
     renderRouted(() => (
       <>
         <NoticesCard />
         <NotificationsCard />
       </>
     ));
-    if (device !== "off") {
-      await screen.findByText(device === "on" ? "On for this device" : /not set up on this server/);
-      expect(setUp()).toBeNull();
-      return;
-    }
-    const link = await screen.findByRole("link", { name: "Set up notifications" });
-    expect(link.getAttribute("href")).toMatch(/#notifications$/);
-    expect(document.getElementById("notifications")).toHaveTextContent(/Turn on for this device/);
-    // Once turned on here, the pointer goes.
-    fireEvent.click(screen.getByRole("button", { name: "Turn on for this device" }));
+    await settled();
+    // Let the status read land before judging the hidden rows.
+    await waitFor(() => expect(Boolean(setUp())).toBe(shows));
+    if (!shows) return;
+    expect(setUp()?.getAttribute("href")).toMatch(/#notifications$/);
+  });
+
+  it("drops the pointer once notifications are turned on here", async () => {
+    seed();
+    sessionStore.signIn("bearer", SEED_ACCOUNT_ID);
+    installPushBrowser();
+    renderRouted(() => (
+      <>
+        <NoticesCard />
+        <NotificationsCard />
+      </>
+    ));
+    expect(await screen.findByRole("link", { name: "Set up notifications" })).toBeInTheDocument();
+    fireEvent.click(await turnOn());
     await screen.findByText("On for this device");
     expect(setUp()).toBeNull();
   });

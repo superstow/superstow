@@ -37,8 +37,10 @@ export type TurnOnResult =
   | "denied"
   /** The prompt was closed without an answer. */
   | "dismissed"
-  /** The browser has no push service to subscribe with: some privacy builds
-   *  of Chromium strip it, and subscribing rejects with an AbortError. */
+  /** The browser could not reach a push service while online: push is
+   *  turned off in its settings (some privacy-focused browsers do this by
+   *  default), or the service is unreachable for now, as behind a firewall.
+   *  Subscribing rejects with an AbortError either way. */
   | "no-push-service"
   /** The browser would not make a subscription for another reason, or the
    *  server would not save it. */
@@ -141,11 +143,14 @@ function applyUpdate(worker: ServiceWorker): void {
   worker.postMessage("skip-waiting");
 }
 
-/** Whether a rejected subscribe means the browser has no push service.
- *  Chromium rejects with an AbortError ("Registration failed - push service
- *  error") when it has none to reach; permission problems are a
+/** Whether a rejected subscribe means the browser could not reach a push
+ *  service. Chromium rejects with an AbortError ("Registration failed - push
+ *  service error") when push is off or its service unreachable, and Firefox
+ *  with an AbortError when it cannot connect. Offline, that says nothing
+ *  about the browser, so it does not count. Permission problems are a
  *  NotAllowedError, and the prompt has already settled those. */
 function noPushService(err: unknown): boolean {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return false;
   // Not `instanceof Error`: a DOMException need not be one in every realm.
   if (typeof err !== "object" || err === null) return false;
   const { name, message } = err as { name?: unknown; message?: unknown };

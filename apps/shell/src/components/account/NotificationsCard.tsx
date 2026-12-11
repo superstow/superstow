@@ -34,17 +34,17 @@ const BLOCKED =
 const FAILED =
   "This browser could not set up notifications. If it has a setting for push messaging, turn it on and try again.";
 const NO_PUSH_SERVICE =
-  "This browser could not set up notifications, likely because it has no push service. Some privacy-focused browsers turn off push. Try Safari's File > Add to Dock, Chrome or Edge, or Firefox in a tab.";
+  "This browser could not set up notifications. If it has a setting for push messaging (some privacy-focused browsers turn it off), turn it on and try again. If not, it could not reach its push service: try again later, or try another browser.";
 const NOT_ON_SERVER = "Notifications are not set up on this server.";
 
 /** Where notifications work, for the major browsers and systems. */
 const WHERE_THEY_WORK: readonly string[] = [
-  "Chrome and Edge: installed or in a tab, while the browser is running.",
-  "Safari on Mac: File > Add to Dock, then turn this on in that app. It works with Safari closed.",
+  "Chrome and Edge on a computer: installed or in a tab, while the browser is running.",
+  "Safari on Mac (macOS Sonoma or later): File > Add to Dock, then turn this on in that app. It works with Safari closed.",
   "Firefox: in a tab. It cannot install Superstow on a Mac.",
   "iPhone and iPad: Share > Add to Home Screen, then turn this on in the Home Screen app.",
-  "Mac: System Settings > Notifications must allow the browser or the installed app. Focus hides them.",
-  "Windows: Settings > System > Notifications must allow the browser. Focus hides them.",
+  "Mac: System Settings > Notifications must allow the browser or the installed app. Focus silences them.",
+  "Windows: Settings > System > Notifications must allow the browser. Do not disturb silences them.",
   "Some privacy-focused browsers turn off push entirely.",
 ];
 
@@ -68,24 +68,24 @@ export function NotificationsCard() {
     const found = pushSupport();
     setSupport(found);
     setPermission(pushPermission());
-    if (found !== "supported") return;
-    transport.push
-      .status()
-      .then(setStatus, () =>
-        setOutcome({ tone: "error", text: "Could not check notifications. Reload to try again." }),
-      );
+    // Read even where this browser cannot turn them on: whether the server
+    // sends any decides if the hints below are worth showing.
+    transport.push.status().then(setStatus, () => {
+      if (found === "supported") {
+        setOutcome({ tone: "error", text: "Could not check notifications. Reload to try again." });
+      }
+    });
   });
 
   const on = () => status()?.subscribed === true && permission() === "granted";
 
-  // For the Notices card: false where this device cannot or does not get
-  // notifications, null while that is not yet known or when the server sends
-  // none (there is nothing to set up).
+  // For the Notices card: false only where notifications could be turned on
+  // here and are not (an iPhone in Safari counts: this card says how), null
+  // where there is nothing to set up or that is not yet known.
   createEffect(() => {
     const found = support();
-    if (found === null) setPushOnHere(null);
-    else if (found !== "supported") setPushOnHere(false);
-    else if (!status()?.available) setPushOnHere(null);
+    if (found === null || found === "unsupported" || !status()?.available) setPushOnHere(null);
+    else if (found === "home-screen-only") setPushOnHere(false);
     else setPushOnHere(on());
   });
   onCleanup(() => setPushOnHere(null));
@@ -237,7 +237,7 @@ export function NotificationsCard() {
       <Show when={outcome()}>
         {(o) => <SettingMessage tone={o().tone}>{o().text}</SettingMessage>}
       </Show>
-      <Show when={support() !== null && status()?.available !== false}>
+      <Show when={status()?.available}>
         <details class="font-sans text-caption text-fg-tertiary">
           <summary class="cursor-pointer text-fg-secondary">Where notifications work</summary>
           <ul class="m-0 mt-2 pl-4 list-disc flex flex-col gap-1">
