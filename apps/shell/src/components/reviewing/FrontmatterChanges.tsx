@@ -3,6 +3,10 @@ import type { Frontmatter, FrontmatterChange, FrontmatterValue } from "@/lib/api
 import { changedSinceRead } from "@/lib/proposals/frontmatter-changes";
 import { showText } from "./hidden-marks";
 
+/** A list item in quotes, with its quotes and backslashes escaped. Nothing
+ *  else is escaped, so a control character in it still shows as a mark. */
+const quoted = (item: string) => `"${item.replace(/[\\"]/g, (c) => `\\${c}`)}"`;
+
 /** A value as one short line: lists by their items, a key not there as such.
  *  A list's text items are quoted, so one item with a comma in it does not
  *  read as two. */
@@ -10,9 +14,7 @@ function shown(present: boolean, value: FrontmatterValue | undefined): string {
   if (!present) return "not set";
   if (value === null || value === undefined) return "null";
   if (Array.isArray(value)) {
-    const items = value.map((item) =>
-      typeof item === "string" ? JSON.stringify(item) : String(item),
-    );
+    const items = value.map((item) => (typeof item === "string" ? quoted(item) : String(item)));
     return `[${items.join(", ")}]`;
   }
   return String(value);

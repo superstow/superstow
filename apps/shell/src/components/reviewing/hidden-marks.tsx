@@ -14,34 +14,13 @@ const encode = (text: string) =>
 const decode = (codes: string) =>
   String.fromCodePoint(...codes.split(" ").map((code) => Number.parseInt(code, 16)));
 
-// A word set apart from its neighbours, so right-to-left letters and digits
-// cannot carry it past another word: the words show in the order saved.
-const WORD = "[unicode-bidi:isolate]";
-
-/** Text with each run of non-spaces as an isolate of its own. */
-function isolateWords(text: string): JSX.Element {
-  return text.split(/(\s+)/).map((piece) =>
-    piece === "" || /^\s+$/.test(piece) ? (
-      piece
-    ) : (
-      <span class={WORD} data-word="">
-        {piece}
-      </span>
-    ),
-  );
-}
-
-/** Revealed parts of an agent's text, with each mark drawn as a box. With
- *  `words`, each word of the plain text is isolated too. */
-export function showHidden(
-  parts: ReadonlyArray<Revealed>,
-  options: { readonly words?: boolean } = {},
-): JSX.Element {
+/** Revealed parts of an agent's text, with each mark drawn as a box. */
+export function showHidden(parts: ReadonlyArray<Revealed>): JSX.Element {
   return parts.map((part) => {
-    if (typeof part === "string") return options.words ? isolateWords(part) : part;
+    if (typeof part === "string") return part;
     hookCopy();
     return part.kind === "mixed" ? (
-      <abbr class={`${MIXED} ${WORD}`} title={part.title} data-mixed="">
+      <abbr class={MIXED} title={part.title} data-mixed="">
         {part.text}
       </abbr>
     ) : (
@@ -53,12 +32,65 @@ export function showHidden(
 }
 
 /** An agent's text with its hidden characters drawn as marks. */
-export function showText(
-  text: string,
-  options?: RevealOptions & { readonly words?: boolean },
-): JSX.Element {
-  return showHidden(revealer(text, options)(), options);
+export function showText(text: string, options?: RevealOptions): JSX.Element {
+  return showHidden(revealer(text, options)());
 }
+
+const MIXED_DIRECTION =
+  "Mixes right-to-left and left-to-right text, so its words may show in a different order from how they are saved. Saved order shows it as saved.";
+
+/**
+ * Marks text whose words the bidi algorithm may show in a different order
+ * from how they are saved: right-to-left letters with left-to-right ones or
+ * digits. Left out of a copy.
+ */
+export function DirectionMark(): JSX.Element {
+  return (
+    <abbr class={`${MARK} select-none`} dir="ltr" title={MIXED_DIRECTION} data-bidi="">
+      RTL+LTR
+    </abbr>
+  );
+}
+
+/** Shows marked text in the order it is saved, character by character. */
+export function SavedOrderToggle(props: { pressed: boolean; onToggle: () => void }): JSX.Element {
+  return (
+    <button
+      type="button"
+      aria-pressed={props.pressed}
+      title="Show the text left to right, in the order it is saved"
+      onClick={() => props.onToggle()}
+      class="shrink-0 font-sans text-[12px] px-2 py-0.5 rounded-sm border border-solid border-hairline-2 cursor-pointer bg-transparent text-fg-secondary hover:text-fg focus-ring aria-pressed:bg-accent-soft aria-pressed:text-accent-ink"
+    >
+      Saved order
+    </button>
+  );
+}
+
+/** Says that some lines of a text may show out of saved order, with the
+ *  toggle that shows them as saved. */
+export function DirectionNote(props: {
+  pressed: boolean;
+  onToggle: () => void;
+  class?: string;
+}): JSX.Element {
+  return (
+    <p
+      class={`m-0 flex flex-wrap items-center gap-2 font-sans text-caption text-fg-secondary ${props.class ?? ""}`}
+    >
+      <DirectionMark />
+      <span class="min-w-0 flex-1">
+        Some lines mix right-to-left and left-to-right text, so their words may show in a different
+        order from how they are saved.
+      </span>
+      <SavedOrderToggle pressed={props.pressed} onToggle={props.onToggle} />
+    </p>
+  );
+}
+
+/** The class and direction that show text in its saved order, when `on`. */
+export const savedOrder = (on: boolean) =>
+  on ? { class: "saved-order", dir: "ltr" as const } : { class: "", dir: undefined };
 
 /** Each piece of a text, revealed against the whole of it, so a joiner at the
  *  edge of a piece is judged by its real neighbours. */
@@ -101,7 +133,11 @@ function plainText(node: Node, out: string[]): void {
       out.push(decode(hidden));
       continue;
     }
-    if (child.getAttribute("aria-hidden") === "true" || child.classList.contains("select-none")) {
+    if (
+      child.getAttribute("aria-hidden") === "true" ||
+      child.classList.contains("select-none") ||
+      child.classList.contains("sr-only")
+    ) {
       continue;
     }
     plainText(child, out);
@@ -111,7 +147,9 @@ function plainText(node: Node, out: string[]): void {
 
 function copyOriginal(event: ClipboardEvent): void {
   const selection = document.getSelection();
-  if (!selection || selection.isCollapsed || !event.clipboardData) return;
+  if (event.defaultPrevented || !selection || selection.isCollapsed || !event.clipboardData) {
+    return;
+  }
   const out: string[] = [];
   let marked = false;
   for (let r = 0; r < selection.rangeCount; r++) {

@@ -97,9 +97,10 @@ const MARK_RUN = new RegExp(MARK_RUN_SOURCE, "u");
 const MARK_RUNS = new RegExp(MARK_RUN_SOURCE, "gu");
 
 /** Viramas, and the Khmer coeng: a joiner right after one picks how a conjunct
- *  is drawn, when a letter of the same script follows. */
+ *  is drawn, when a letter of the same script follows. Thai, Lao and Myanmar
+ *  have virama-like signs but use no joiner after them. */
 const VIRAMA =
-  /[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D3B\u0D3C\u0D4D\u0DCA\u0E3A\u0EBA\u0F84\u1039\u103A\u1714\u1715\u1734\u17D2\u1A60\u1B44\u1BAA\u1BAB\u1BF2\u1BF3\uA806\uA8C4\uA953\uA9C0\uAAF6\uABED\u{10A3F}\u{11046}\u{110B9}\u{11133}\u{11134}\u{111C0}\u{11235}\u{112EA}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{1172B}]/u;
+  /[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D3B\u0D3C\u0D4D\u0DCA\u0F84\u1714\u1715\u1734\u17D2\u1A60\u1B44\u1BAA\u1BAB\u1BF2\u1BF3\uA806\uA8C4\uA953\uA9C0\uAAF6\uABED\u{10A3F}\u{11046}\u{110B9}\u{11133}\u{11134}\u{111C0}\u{11235}\u{112EA}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{1172B}]/u;
 /** The scripts of those viramas. */
 const VIRAMA_SCRIPTS = [
   "Devanagari",
@@ -112,10 +113,7 @@ const VIRAMA_SCRIPTS = [
   "Kannada",
   "Malayalam",
   "Sinhala",
-  "Thai",
-  "Lao",
   "Tibetan",
-  "Myanmar",
   "Tagalog",
   "Hanunoo",
   "Khmer",
@@ -143,6 +141,9 @@ const VIRAMA_SCRIPTS = [
   "Takri",
   "Ahom",
 ].map((script) => new RegExp(`\\p{Script=${script}}`, "u"));
+/** Bengali and Malayalam viramas: a ZWJ after one at the end of a word draws
+ *  khanda ta or a chillu. */
+const WORD_END_VIRAMA = /[\u09CD\u0D4D]/u;
 /** Arabic letters, and those among them that join only to the right or not
  *  at all. */
 const ARABIC_LETTER =
@@ -155,13 +156,26 @@ const MARK = /\p{M}/u;
 /** Letters of the scripts written right to left. */
 const RTL_SCRIPT =
   /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Samaritan}\p{Script=Mandaic}\p{Script=Adlam}]/u;
-/** What sits between words without taking a direction of its own. */
-const BETWEEN_WORDS = /[\p{Z}\p{P}\p{M}]/u;
+const RTL_LETTER = new RegExp(`(?=\\p{L})${RTL_SCRIPT.source}`, "u");
+/** A letter written left to right, or a digit: next to right-to-left letters
+ *  in one line, the bidi algorithm may move words past each other. */
+const LTR_OR_DIGIT = new RegExp(`\\p{Nd}|(?!${RTL_SCRIPT.source})\\p{L}`, "u");
+/** What takes no direction of its own: digits, punctuation, spaces. */
+const NEUTRAL = /[\p{Nd}\p{P}\p{Z}]/u;
+const NEUTRAL_OR_MARK = /[\p{Nd}\p{P}\p{Z}\p{M}]/u;
+const FORMAT = /\p{Cf}/u;
 const MONGOLIAN_LETTER = /[\u1820-\u1878\u1880-\u18AA]/u;
 const PICTOGRAPH = /\p{Extended_Pictographic}/u;
 const SKIN_TONE = /\p{Emoji_Modifier}/u;
 const EMOJI = /\p{Emoji}/u;
-const HAN = /\p{Script=Han}/u;
+/** A keycap's base: an emoji selector after one is wanted only before U+20E3. */
+const KEYCAP_BASE = /[0-9#*]/u;
+const KEYCAP = 0x20e3;
+/** What starts an emoji ZWJ sequence: people and body parts (the skin tone
+ *  bases), and the flags, animals, faces, hearts and things that begin the
+ *  others, or come before a later ZWJ in one. */
+const ZWJ_BASE =
+  /[\p{Emoji_Modifier_Base}\u{1F3F3}\u{1F3F4}\u{1F415}\u{1F408}\u{1F43B}\u{1F426}\u{1F34B}\u{1F344}\u26D3\u{1F642}\u{1F441}\u{1F636}\u{1F62E}\u{1F635}\u2764\u{1F46F}\u{1F93C}\u{1F9DE}\u{1F9DF}\u{1F48B}\u{1F91D}]/u;
 /** What comes after a ZWJ in the emoji sequences there are: family members,
  *  the tools of a profession, hair, gender signs, and the parts of the
  *  rainbow, trans and pirate flags, animals, faces and hearts. */
@@ -176,8 +190,9 @@ const TAG_FLAG =
 const LOOKALIKE =
   /[\u0405\u0406\u0408\u0410\u0412\u0415\u041A\u041C\u041D\u041E\u0420\u0421\u0422\u0425\u0430\u0435\u043E\u0440\u0441\u0443\u0445\u0455\u0456\u0458\u04AE\u04AF\u04BB\u04C0\u04CF\u0501\u051B\u051D\u0391\u0392\u0395\u0396\u0397\u0399\u039A\u039C\u039D\u039F\u03A1\u03A4\u03A5\u03A7\u03B1\u03B9\u03BA\u03BD\u03BF\u03C1\u03C5\u03F2\u03F3]/u;
 const LATIN = /\p{Script=Latin}/u;
+const DIGIT = /\p{Nd}/u;
 const CYRILLIC = /\p{Script=Cyrillic}/u;
-const WORD = /[\p{L}\p{M}]+/gu;
+const WORD = /[\p{L}\p{M}\p{Nd}]+/gu;
 
 type Span = {
   readonly start: number;
@@ -186,7 +201,6 @@ type Span = {
   /** How many characters, for a run of marks. */
   readonly count?: number;
 };
-type Spans = ReadonlyArray<readonly [number, number]>;
 
 const charOf = (cp: number | undefined) => (cp === undefined ? "" : String.fromCodePoint(cp));
 
@@ -221,10 +235,15 @@ function onPast(text: string, i: number, skip: RegExp): string {
   return "";
 }
 
-/** Spans `[start, end)` of the subdivision flags in `text`. */
-function flagSpans(text: string): Spans {
-  if (!text.includes("\u{1F3F4}")) return [];
-  return [...text.matchAll(TAG_FLAG)].map((m) => [m.index, m.index + m[0].length] as const);
+/** Where the tags of the subdivision flags in `text` are. */
+function flagTags(text: string): ReadonlySet<number> {
+  const out = new Set<number>();
+  if (!text.includes("\u{1F3F4}")) return out;
+  // The black flag is two units; the tags after it, two each.
+  for (const m of text.matchAll(TAG_FLAG)) {
+    for (let at = m.index + 2; at < m.index + m[0].length; at += 2) out.add(at);
+  }
+  return out;
 }
 
 function hex(cp: number): string {
@@ -249,77 +268,118 @@ function markRuns(text: string): ReadonlyArray<Span> {
   });
 }
 
-/** Words that mix Latin letters with Cyrillic or Greek look-alikes. */
+/** Words that mix Latin letters, or digits, with Cyrillic or Greek letters
+ *  that look like Latin ones. */
 function mixedWords(text: string): ReadonlyArray<Span> {
-  if (!LOOKALIKE.test(text) || !LATIN.test(text)) return [];
+  if (!LOOKALIKE.test(text) || !(LATIN.test(text) || DIGIT.test(text))) return [];
   const out: Span[] = [];
   for (const m of text.matchAll(WORD)) {
     const letters = Array.from(m[0]);
     const alike = letters.filter((c) => LOOKALIKE.test(c));
-    if (alike.length === 0 || !letters.some((c) => LATIN.test(c))) continue;
+    if (alike.length === 0) continue;
+    const latin = letters.some((c) => LATIN.test(c));
+    if (!latin && !letters.some((c) => DIGIT.test(c))) continue;
     const scripts = [...new Set(alike.map((c) => (CYRILLIC.test(c) ? "Cyrillic" : "Greek")))].sort(
       (a, b) => (a < b ? -1 : 1),
     );
     out.push({
       start: m.index,
       end: m.index + m[0].length,
-      title: `mixes Latin and ${scripts.join(" and ")} letters (${codesOf(alike.join(""))})`,
+      title: `mixes ${latin ? "Latin" : "digits"} and ${scripts.join(" and ")} letters that look like Latin ones (${codesOf(alike.join(""))})`,
     });
   }
   return out;
 }
 
-/** Whether an emoji ends just before `i`: its picture or skin tone, or its
- *  emoji style selector right after its picture. */
-function emojiEndsAt(text: string, i: number): boolean {
-  const prev = before(text, i);
-  if (prev === VS16) return PICTOGRAPH.test(charOf(before(text, i - 1)));
-  const c = charOf(prev);
-  return PICTOGRAPH.test(c) || SKIN_TONE.test(c);
+/** Whether a line of `text` holds right-to-left letters with left-to-right
+ *  letters or digits: the bidi algorithm may then show its words in another
+ *  order than they are saved in. */
+export function mixesDirections(text: string): boolean {
+  if (!RTL_LETTER.test(text)) return false;
+  return text.split(/\r\n?|\n/).some((line) => RTL_LETTER.test(line) && LTR_OR_DIGIT.test(line));
 }
+
+/** Whether an emoji that starts a ZWJ sequence ends just before `i`: alone,
+ *  with its skin tone, or with its emoji style selector. */
+function sequenceBaseEndsAt(text: string, i: number): boolean {
+  let prev = before(text, i);
+  if (prev === VS16) prev = before(text, i - 1);
+  else if (SKIN_TONE.test(charOf(prev))) prev = before(text, i - 2);
+  const c = charOf(prev);
+  return PICTOGRAPH.test(c) && ZWJ_BASE.test(c);
+}
+
+const isJoiner = (c: string) => c === "\u200C" || c === "\u200D";
 
 const isArabicLetter = (c: string) => ARABIC_LETTER.test(c);
 const joinsBothSides = (c: string) => isArabicLetter(c) && !ARABIC_NOT_DUAL.test(c);
 const joinsRight = (c: string) => isArabicLetter(c) && !ARABIC_NON_JOINING.test(c);
 
-/** Whether a joiner at `i`, between `prev` and `next`, changes how they draw. */
+/** Whether a joiner at `i`, between `prev` and `next`, changes how they draw.
+ *  A second joiner next to it never does. */
 function joins(text: string, i: number, cp: number, prev: string, next: string): boolean {
+  if (isJoiner(prev) || isJoiner(next)) return false;
   if (VIRAMA.test(prev)) {
+    // Khanda ta and the chillus end a word.
+    if (cp === ZWJ && WORD_END_VIRAMA.test(prev) && !LETTER.test(next) && !MARK.test(next)) {
+      return true;
+    }
     const script = VIRAMA_SCRIPTS.find((s) => s.test(prev));
     return LETTER.test(next) && !!script?.test(next);
   }
-  // Harakat on the letter before do not change how it joins.
+  // Harakat on either side do not change how the letters join.
   const letter = backPast(text, i, MARK);
+  const after = onPast(text, i + 1, MARK);
+  if (isJoiner(letter) || isJoiner(after)) return false;
   // A ZWNJ stops a join: after a letter that joins on both sides, before one
   // that joins to the right.
-  if (cp === ZWNJ) return joinsBothSides(letter) && joinsRight(next);
+  if (cp === ZWNJ) return joinsBothSides(letter) && joinsRight(after);
   // A ZWJ forces a join on one side only: between letters that join anyway it
   // does nothing.
   return (
-    joinsBothSides(letter) !== joinsRight(next) && (isArabicLetter(letter) || isArabicLetter(next))
+    joinsBothSides(letter) !== joinsRight(after) &&
+    (isArabicLetter(letter) || isArabicLetter(after))
   );
 }
 
+const isRtlLetter = (c: string) => RTL_LETTER.test(c);
+
 /** Whether the code point at `i` is one that reads fine where it is. */
-function wanted(text: string, i: number, cp: number, flags: Spans, multiline: boolean): boolean {
+function wanted(
+  text: string,
+  i: number,
+  cp: number,
+  flags: ReadonlySet<number>,
+  multiline: boolean,
+): boolean {
   if (cp === 0x09) return true;
   if (multiline && (cp === LF || (cp === CR && text.charCodeAt(i + 1) === LF))) return true;
   const size = cp > 0xffff ? 2 : 1;
   const prev = charOf(before(text, i));
   const next = charOf(text.codePointAt(i + size));
-  if (cp === ZWJ && ZWJ_SEQUENCE_PART.test(next) && emojiEndsAt(text, i)) return true;
+  if (cp === ZWJ && ZWJ_SEQUENCE_PART.test(next) && sequenceBaseEndsAt(text, i)) return true;
   if (cp === ZWJ || cp === ZWNJ) return joins(text, i, cp, prev, next);
-  // An RLM between right-to-left words changes nothing in their order.
+  // An RLM settles where right-to-left text meets digits, punctuation or a
+  // space. Between two letters, or next to another format character, it
+  // settles nothing.
   if (cp === RLM) {
-    const rtl = (c: string) => LETTER.test(c) && RTL_SCRIPT.test(c);
-    return rtl(backPast(text, i, BETWEEN_WORDS)) && rtl(onPast(text, i + size, BETWEEN_WORDS));
+    if (!NEUTRAL.test(prev) && !NEUTRAL.test(next)) return false;
+    if (FORMAT.test(prev) || FORMAT.test(next)) return false;
+    return (
+      isRtlLetter(backPast(text, i, NEUTRAL_OR_MARK)) ||
+      isRtlLetter(onPast(text, i + size, NEUTRAL_OR_MARK))
+    );
   }
-  if (cp === VS15 || cp === VS16) return EMOJI.test(prev);
-  if ((cp >= 0xfe00 && cp <= 0xfe0d) || (cp >= 0xe0100 && cp <= 0xe01ef)) return HAN.test(prev);
+  if (cp === VS15 || cp === VS16) {
+    if (KEYCAP_BASE.test(prev)) return text.codePointAt(i + size) === KEYCAP;
+    return EMOJI.test(prev);
+  }
+  // Variation selectors after Han letters are not wanted either: one per
+  // letter can carry a byte of hidden text.
   if (cp === 0x180b || cp === 0x180c || cp === 0x180d || cp === 0x180f) {
     return MONGOLIAN_LETTER.test(prev);
   }
-  if (cp >= 0xe0020 && cp <= 0xe007f) return flags.some(([s, e]) => i > s && i < e);
+  if (cp >= 0xe0020 && cp <= 0xe007f) return flags.has(i);
   return false;
 }
 
@@ -354,22 +414,42 @@ export function revealer(
   options: RevealOptions = {},
 ): (from?: number, to?: number) => ReadonlyArray<Revealed> {
   const multiline = options.multiline ?? false;
-  let found: { flags: Spans; runs: ReadonlyArray<Span>; mixed: ReadonlyArray<Span> } | undefined;
+  let found:
+    | {
+        flags: ReadonlySet<number>;
+        runs: ReadonlyArray<Span>;
+        mixed: ReadonlyArray<Span>;
+        hits: ReadonlyArray<number>;
+      }
+    | undefined;
   let clean: boolean | undefined;
   return (from = 0, to = text.length) => {
     const part = text.slice(from, to);
     // Most text has none: a few native scans, rather than one per character.
     clean ??= !suspect(text);
     if (clean) return part === "" ? [] : [part];
-    found ??= { flags: flagSpans(text), runs: markRuns(text), mixed: mixedWords(text) };
-    const { flags, runs, mixed } = found;
+    found ??= {
+      flags: flagTags(text),
+      runs: markRuns(text),
+      mixed: mixedWords(text),
+      hits: [...text.matchAll(HIDDEN_SCAN)].map((m) => m.index),
+    };
+    const { flags, runs, mixed, hits } = found;
     const out: Revealed[] = [];
+
+    // Both lists are in order and do not overlap, so one pass along each
+    // keeps the whole scan linear: these are the first that end after `from`.
+    let r = firstEndingAfter(runs, from);
+    let w = firstEndingAfter(mixed, from);
+    let h = firstAtOrAfter(hits, from);
 
     // Plain text, with the mixed words in it set apart.
     const plain = (start: number, end: number) => {
       let at = start;
-      for (const word of mixed) {
-        if (word.end <= at || word.start >= end) continue;
+      while (w < mixed.length && (mixed[w]?.end ?? 0) <= at) w++;
+      for (let k = w; k < mixed.length; k++) {
+        const word = mixed[k];
+        if (!word || word.start >= end) break;
         const s = Math.max(word.start, at);
         const e = Math.min(word.end, end);
         if (at < s) out.push(text.slice(at, s));
@@ -381,8 +461,9 @@ export function revealer(
 
     let shown = from;
     for (let i = from; i < to; ) {
-      const run = runs.find((r) => r.start <= i && i < r.end);
-      if (run) {
+      while (r < runs.length && (runs[r]?.end ?? 0) <= i) r++;
+      const run = runs[r];
+      if (run && run.start <= i) {
         if (shown < i) plain(shown, i);
         const end = Math.min(run.end, to);
         out.push({
@@ -395,10 +476,10 @@ export function revealer(
         continue;
       }
       // Skip ahead to the next character that may be hidden, or run of marks.
-      HIDDEN_SCAN.lastIndex = i;
-      const hit = HIDDEN_SCAN.exec(text);
-      let next = hit && hit.index < to ? hit.index : to;
-      for (const r of runs) if (r.start > i && r.start < next) next = r.start;
+      while (h < hits.length && (hits[h] ?? 0) < i) h++;
+      const hit = hits[h];
+      let next = hit !== undefined && hit < to ? hit : to;
+      if (run && run.start < next) next = run.start;
       if (next > i) {
         i = next;
         continue;
@@ -431,6 +512,30 @@ export function revealer(
     if (shown < to) plain(shown, to);
     return out;
   };
+}
+
+/** The index of the first of `sorted` at or after `at`, by halving. */
+function firstAtOrAfter(sorted: ReadonlyArray<number>, at: number): number {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if ((sorted[mid] ?? 0) < at) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** The index of the first span that ends after `at`, by halving. */
+function firstEndingAfter(spans: ReadonlyArray<Span>, at: number): number {
+  let lo = 0;
+  let hi = spans.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if ((spans[mid]?.end ?? 0) <= at) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 /** `text` as one plain line, each mark as its label in brackets: for a hover

@@ -1,7 +1,8 @@
-import { createMemo, type JSX, Show } from "solid-js";
+import { createMemo, createSignal, type JSX, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
-import { showText } from "@/components/reviewing/hidden-marks";
+import { DirectionNote, savedOrder, showText } from "@/components/reviewing/hidden-marks";
 import { changeCount, compactDiff } from "@/lib/diff/compact";
+import { mixesDirections } from "@/lib/diff/hidden";
 import { diffInline } from "@/lib/diff/inline";
 import { DiffParts } from "./DiffParts";
 
@@ -42,6 +43,14 @@ export function ProposalPanelView(props: {
   );
   const changes = createMemo(() => changeCount(segments()));
   const parts = createMemo(() => compactDiff(segments()));
+  const mixed = createMemo(() =>
+    mixesDirections(
+      parts()
+        .map((part) => (part.kind === "gap" ? "\n" : part.text))
+        .join(""),
+    ),
+  );
+  const [saved, setSaved] = createSignal(false);
 
   return (
     <section
@@ -91,8 +100,19 @@ export function ProposalPanelView(props: {
             here. Open it in review to merge.
           </p>
         </Show>
+        <Show when={changes() > 0 && mixed()}>
+          <DirectionNote
+            pressed={saved()}
+            onToggle={() => setSaved((on) => !on)}
+            class="mx-5 mt-3"
+          />
+        </Show>
         <Show when={changes() > 0}>
-          <div class="note-proposal__body" data-testid="note-proposal-diff">
+          <div
+            class={`note-proposal__body ${savedOrder(saved()).class}`}
+            dir={savedOrder(saved()).dir}
+            data-testid="note-proposal-diff"
+          >
             <DiffParts parts={parts()} />
           </div>
         </Show>

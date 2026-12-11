@@ -25,10 +25,17 @@ const same = (text: string, shown = text) => [
 const show = (diff = edited()) =>
   render(() => <SuggestionView diff={diff} path="specs/ref" meta="from laptop" />);
 
+/** A cell's text, without a line's mixed-direction mark (tested on its own). */
+function cellText(cell: Element): string {
+  const copy = cell.cloneNode(true) as Element;
+  for (const mark of copy.querySelectorAll("[data-bidi]")) mark.remove();
+  return copy.textContent ?? "";
+}
+
 /** A hunk's rows as "old new text", with what a screen reader hears first. */
 const rowsOf = (hunk: HTMLElement) =>
   [...hunk.querySelectorAll<HTMLElement>("[data-diff]")].map((row) =>
-    [...row.children].map((cell) => cell.textContent).join("|"),
+    [...row.children].map(cellText).join("|"),
   );
 
 /** A huge diff's parts, found by attribute: role queries over thousands of
@@ -127,10 +134,24 @@ describe("SuggestionView", () => {
       "\u0915\u094D\u200D\u0B95 \u0915\u094D\u200D\u093F \u0915\u094D\u200D\u094D",
       "\u0915\u094DZWJ\u0B95 \u0915\u094DZWJ\u093F \u0915\u094DZWJ\u094D",
     ),
-    // A ZWJ joins emoji only into a known sequence, after a real emoji.
+    // A ZWJ joins emoji only into a known sequence, after a real emoji that
+    // starts one; an emoji selector on a digit only makes a keycap.
     same(
       "\u{1F600}\u200D\u{1F600} 1\uFE0F\u200D\u{1F600} \u{1F600}\uFE0F\uFE0F\u200D\u{1F469}",
-      "\u{1F600}ZWJ\u{1F600} 1\uFE0FZWJ\u{1F600} \u{1F600}\uFE0FU+FE0FZWJ\u{1F469}",
+      "\u{1F600}ZWJ\u{1F600} 1U+FE0FZWJ\u{1F600} \u{1F600}\uFE0FU+FE0FZWJ\u{1F469}",
+    ),
+    same("\u00A9\u200D\u2640 1\uFE0F #\uFE0E", "\u00A9ZWJ\u2640 1U+FE0F #U+FE0E"),
+    // Joiners that pile up, or sit between Arabic letters that join anyway.
+    same(
+      "\u0628\u200D\u200D\u0628 \u0628\u200D\u064E\u0628 \u0647\u200C\u200C\u0627",
+      "\u0628ZWJZWJ\u0628 \u0628ZWJ\u064E\u0628 \u0647ZWNJZWNJ\u0627",
+    ),
+    // Variation selectors after Han can carry hidden bytes, one per letter.
+    same("\u6F22\u{E0150}\u5B57\u{E0161} \u8C48\uFE00", "\u6F22U+E0150\u5B57U+E0161 \u8C48U+FE00"),
+    // Scripts whose viramas take no joiner; an RLM between two letters.
+    same(
+      "\u0E01\u0E3A\u200D\u0E01 \u1000\u1039\u200D\u1000 \u05D0\u200F\u05D1\u200F\u05D2",
+      "\u0E01\u0E3AZWJ\u0E01 \u1000\u1039ZWJ\u1000 \u05D0RLM\u05D1RLM\u05D2",
     ),
     same("\u{1F3F3}\uFE0F\u200D\u{1F308} \u2764\uFE0F\u200D\u{1F525} \u{1F415}\u200D\u{1F9BA}"),
     // Combining marks stacked past what any script needs show as one mark.
@@ -139,15 +160,15 @@ describe("SuggestionView", () => {
     // Scripts that need them: Mongolian variants, joiners after a virama or
     // coeng, Han variants, an RLM inside right-to-left text.
     same("\u1828\u180B\u1820\u180D \u1780\u17D2\u200D\u1780 \u0F40\u0F84\u200D\u0F40"),
-    same("\u1000\u1039\u200D\u1000 \uA98F\uA9C0\u200D\uA98F \u8C48\uFE00"),
-    same("\u05E9\u05DC\u05D5\u05DD\u200F \u05E2\u05D5\u05DC\u05DD"),
+    same("\uA98F\uA9C0\u200D\uA98F \u0D28\u0D4D\u200D \u09A4\u09CD\u200D"),
+    same("\u05E9\u05DC\u05D5\u05DD\u200F \u05E2\u05D5\u05DC\u05DD!\u200F"),
     // A ZWNJ after a letter with harakat; a ZWJ that forces a joining form.
     same("\u0645\u06CC\u064E\u200C\u062E\u0648\u0627\u0647\u0645 \u0647\u200D \u200D\u0647"),
     // A ZWJ between letters that join anyway, an LRM or RLM not inside
     // right-to-left text, or a variant after a letter that has none.
     same(
-      "\u0628\u200D\u0628 \u05E9\u200E\u05DC x\u200Fy a\u180B \u1780\u17D2\u200D\u0915",
-      "\u0628ZWJ\u0628 \u05E9LRM\u05DC xRLMy aU+180B \u1780\u17D2ZWJ\u0915",
+      "\u0628\u200D\u0628 \u05E9\u200E\u05DC x\u200Fy a\u180B \u1780\u17D2\u200D\u0915 \u0915\u094D\u200D",
+      "\u0628ZWJ\u0628 \u05E9LRM\u05DC xRLMy aU+180B \u1780\u17D2ZWJ\u0915 \u0915\u094DZWJ",
     ),
   ])("shows hidden and direction characters as named marks, case %#", (before, after, shownBefore = before, shownAfter = after) => {
     show(diffLines(before, after));
@@ -159,17 +180,40 @@ describe("SuggestionView", () => {
       expect(mark.title).toMatch(/U\+[0-9A-F]{4}/);
       expect(mark).toHaveAttribute("dir", "ltr");
     }
-    // Each line takes its direction from its own text, and each word in it is
-    // isolated too, so right-to-left letters and digits cannot swap words.
-    for (const row of change.querySelectorAll("[data-diff]")) {
-      const line = row.querySelector("bdi");
-      expect(line).not.toBeNull();
-      const walker = document.createTreeWalker(line as Node, NodeFilter.SHOW_TEXT);
-      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        if (node.textContent?.trim())
-          expect(node.parentElement?.matches("[data-word], abbr")).toBe(true);
-      }
+    // Each line takes its direction from its own text, apart from the others.
+    for (const row of change.querySelectorAll("[data-diff]"))
+      expect(row.querySelector("bdi")).not.toBeNull();
+  });
+
+  // The bidi algorithm can show the words of a line that mixes directions in
+  // another order than they are saved in: such a line is marked, and the
+  // saved order is one press away. A line in one direction is left alone.
+  it.each([
+    ["\u05D0 send 100 to Bob", true],
+    ["\u05D0 delete then backup", true],
+    ["\u05E9\u05DC\u05D5\u05DD New York \u05E2\u05D5\u05DC\u05DD", true],
+    ["100\u05D0200", true],
+    ["notes/\u05D0\u05D1/12-x", true],
+    ["\u05E9\u05DC\u05D5\u05DD 100", true],
+    ["\u05E9\u05DC\u05D5\u05DD \u05E2\u05D5\u05DC\u05DD, \u05D8\u05D5\u05D1!", false],
+    ["\u0645\u0631\u062D\u0628\u0627 \u0628\u0643\u0645", false],
+    ["send 100 to Bob", false],
+  ] as const)("marks a line whose words may show out of saved order: %s", (text, mixed) => {
+    show(diffLines("", text));
+    const row = document.querySelector<HTMLElement>('[data-diff="added"]');
+    const mark = row?.querySelector<HTMLElement>("[data-bidi]");
+    if (!mixed) {
+      expect(mark).toBeNull();
+      expect(screen.queryByRole("button", { name: "Saved order" })).toBeNull();
+      return;
     }
+    expect(mark?.title).toMatch(/order/);
+    const toggle = screen.getByRole("button", { name: "Saved order" });
+    expect(row?.querySelector("bdi")).toHaveAttribute("dir", "auto");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    // Shown strictly left to right, character by character, as saved.
+    expect(row?.querySelector("bdi")).toHaveAttribute("dir", "ltr");
   });
 
   it.each([
@@ -179,8 +223,9 @@ describe("SuggestionView", () => {
       ["\u03BFne", "\u043Fp\u0438\u0432\u0435\u0442"],
       /Latin and (Greek|Cyrillic)/,
     ],
+    ["pay 1\u041E\u041E0 now", ["1\u041E\u041E0"], /digits and Cyrillic/],
     [
-      "\u043F\u0440\u0438\u0432\u0435\u0442 \u03BA\u03B1\u03BB\u03B7\u03BC\u03AD\u03C1\u03B1 \u0394x \u03BCm caf\u00E9",
+      "\u043F\u0440\u0438\u0432\u0435\u0442 \u03BA\u03B1\u03BB\u03B7\u03BC\u03AD\u03C1\u03B1 \u0394x \u03BCm caf\u00E9 \u0424 2",
       [],
       /./,
     ],
@@ -207,6 +252,16 @@ describe("SuggestionView", () => {
     added.dispatchEvent(event);
     expect(event.defaultPrevented).toBe(true);
     expect(copied.get("text/plain")).toBe("pay 100\npay \u202E100 \u{1F600}\u200D\u{1F600}");
+
+    // A copy something else already handled is left to it.
+    copied.clear();
+    const handled = new Event("copy", { bubbles: true, cancelable: true });
+    Object.assign(handled, {
+      clipboardData: { setData: (type: string, data: string) => copied.set(type, data) },
+    });
+    handled.preventDefault();
+    added.dispatchEvent(handled);
+    expect(copied.size).toBe(0);
   });
 
   it("unfolds the unchanged lines between changes in place, and moves the focus to them", () => {

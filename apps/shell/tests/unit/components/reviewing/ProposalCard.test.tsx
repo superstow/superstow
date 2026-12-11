@@ -57,7 +57,7 @@ describe("ProposalCard", () => {
         frontmatter_changes: [
           { key: "status", from: "draft", to: "done" },
           { key: "stale", from: true },
-          { key: "ti\u200Btle", from: "a\u00A0b", to: ["x\u202Ey"] },
+          { key: "ti\u200Btle", from: "a\u00A0b", to: ["x\u202Ey", 'b\u0007"\\'] },
           { key: "tags", from: ["a, b"], to: ["a", "b"] },
         ],
       }),
@@ -68,7 +68,7 @@ describe("ProposalCard", () => {
     expect(status).toHaveTextContent("status:drafttodone");
     expect(stale).toHaveTextContent("stale:truetoremoved");
     // Characters that show as nothing, or turn text around, show as marks.
-    expect(hidden).toHaveTextContent('tiZWSPtle:aNBSPbto["xRLOy"]');
+    expect(hidden).toHaveTextContent('tiZWSPtle:aNBSPbto["xRLOy", "bU+0007\\"\\\\"]');
     // One item with a comma in it is not two items.
     expect(list).toHaveTextContent('tags:["a, b"]to["a", "b"]');
     expect(status?.querySelector(".i-iconoir-arrow-right")).toHaveAttribute("aria-hidden", "true");
@@ -118,6 +118,13 @@ describe("ProposalCard", () => {
     expect(screen.getByTestId("proposal-destination")).toHaveTextContent("inRLObox/dm.md");
     expect(screen.getByText(/^sum/)).toHaveTextContent("sumZWSPmary");
     expect(screen.getByText(/^mo/)).toHaveTextContent("moLRIdel");
+  });
+
+  it("marks an excerpt or path whose words may show out of saved order", () => {
+    const proposal = makeProposal({ path: "notes/\u05D0\u05D1/12-x" });
+    render(() => <ProposalCard item={makeItem({ body: "pay \u05D0 100 \u05D1 200", proposal })} />);
+    expect(screen.getByText(/^pay/).querySelector("[data-bidi]")).not.toBeNull();
+    expect(screen.getByTestId("proposal-destination").querySelector("[data-bidi]")).not.toBeNull();
   });
 
   it("surfaces an alert when decryption failed", () => {

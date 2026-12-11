@@ -166,3 +166,13 @@ input.auth-field:focus:not([data-invalid]) {
 [data-theme="superstow-light"] [data-brainmark="light"] {
   display: inline;
 }
+
+/* Text shown in the order it is saved: strictly left to right, character by
+ * character, whatever the bidi algorithm would do with it. Doubled class so it
+ * wins over the isolates and plaintext set on the same elements. */
+.saved-order.saved-order,
+.saved-order.saved-order * {
+  unicode-bidi: isolate-override;
+  direction: ltr;
+  text-align: left;
+}
