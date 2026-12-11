@@ -1,11 +1,11 @@
 import { createMemo, createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
 import { DocumentScroll } from "@/components/notes/DocumentScroll";
 import { PaperSheet } from "@/components/notes/PaperSheet";
-import { revealer } from "@/lib/diff/hidden";
+import { revealedPlain } from "@/lib/diff/hidden";
 import type { InlineSegment } from "@/lib/diff/inline";
 import type { DiffRow, DiffSection, LineDiff } from "@/lib/diff/lines";
 import { displayCombo, useShortcutScope } from "@/lib/keyboard/registry";
-import { showHidden, showText } from "./hidden-marks";
+import { revealPieces, showHidden, showText } from "./hidden-marks";
 import { ShortcutsPanel } from "./ShortcutsPanel";
 
 type Props = {
@@ -198,9 +198,11 @@ export function SuggestionView(props: Props) {
     <div class="flex flex-col h-full min-h-0" data-testid="suggestion-view">
       <div class="flex items-center gap-4 px-4 py-1.5 border-b border-hairline-2 font-mono text-[11.5px] text-fg-tertiary">
         <Show when={props.path}>
-          <span class="min-w-0 truncate text-fg-secondary" title={props.path ?? undefined}>
-            {props.path}
-          </span>
+          {(path) => (
+            <span class="min-w-0 truncate text-fg-secondary" title={revealedPlain(path())}>
+              <bdi>{showText(path())}</bdi>
+            </span>
+          )}
         </Show>
         <span class="flex-1" />
         <Show when={props.diff.hunks > 0}>
@@ -477,25 +479,26 @@ function renderRow(row: DiffRow) {
       </span>
       <span class={TEXT}>
         {kind.said && <span class="sr-only select-none">{kind.said}</span>}
-        {row.kind !== "equal" && row.words ? renderWords(row.words) : showText(row.text)}
+        {/* Each line takes its direction from its own text, apart from the
+            others, so a right-to-left line reads as one. */}
+        <bdi>{row.kind !== "equal" && row.words ? renderWords(row.words) : showText(row.text)}</bdi>
       </span>
     </div>
   );
 }
 
+// A changed part is set apart from the text around it (an isolate), so the
+// parts show in the order they are saved in.
+const CHANGED = "no-underline rounded-sm [unicode-bidi:isolate]";
+
 /** The changed words of a line, each part revealed against the whole line. */
 function renderWords(words: ReadonlyArray<InlineSegment>) {
-  const reveal = revealer(words.map((segment) => segment.text).join(""));
-  let at = 0;
-  return words.map((segment) => {
-    const from = at;
-    at += segment.text.length;
-    const text = showHidden(reveal(from, at));
-    if (segment.kind === "added") {
-      return <ins class="no-underline rounded-sm bg-diff-add-strong">{text}</ins>;
-    }
+  const pieces = revealPieces(words.map((segment) => segment.text));
+  return words.map((segment, i) => {
+    const text = showHidden(pieces[i] ?? []);
+    if (segment.kind === "added") return <ins class={`${CHANGED} bg-diff-add-strong`}>{text}</ins>;
     if (segment.kind === "removed") {
-      return <del class="no-underline rounded-sm bg-diff-remove-strong">{text}</del>;
+      return <del class={`${CHANGED} bg-diff-remove-strong`}>{text}</del>;
     }
     return text;
   });

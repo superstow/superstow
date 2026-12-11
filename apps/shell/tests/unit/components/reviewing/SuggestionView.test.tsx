@@ -120,13 +120,82 @@ describe("SuggestionView", () => {
     // The joiner is unchanged, the word after it is not.
     ["\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645", "\u0645\u06CC\u200C\u0631\u0648\u0645"],
     same("tab\there \u65E5\u672C\u3000\u8A9E"),
+    // After a virama a joiner is wanted only before a letter of its own script.
+    same(
+      "\u0915\u094D\u200D\u0B95 \u0915\u094D\u200D\u093F \u0915\u094D\u200D\u094D",
+      "\u0915\u094DZWJ\u0B95 \u0915\u094DZWJ\u093F \u0915\u094DZWJ\u094D",
+    ),
+    // A ZWJ joins emoji only into a known sequence, after a real emoji.
+    same(
+      "\u{1F600}\u200D\u{1F600} 1\uFE0F\u200D\u{1F600} \u{1F600}\uFE0F\uFE0F\u200D\u{1F469}",
+      "\u{1F600}ZWJ\u{1F600} 1\uFE0FZWJ\u{1F600} \u{1F600}\uFE0FU+FE0FZWJ\u{1F469}",
+    ),
+    same("\u{1F3F3}\uFE0F\u200D\u{1F308} \u2764\uFE0F\u200D\u{1F525} \u{1F415}\u200D\u{1F9BA}"),
+    // Combining marks stacked past what any script needs show as one mark.
+    same(`a${"\u0301".repeat(50)}b e\u0301\u0302\u0303\u0304`, "a+50 marksb e+4 marks"),
+    same("Tie\u0302\u0301ng Vie\u0323\u0302t \u0915\u093C\u093F\u0902"),
+    // Scripts that need them: Mongolian variants, joiners after a virama or
+    // coeng, Han variants, an RLM inside right-to-left text.
+    same("\u1828\u180B\u1820\u180D \u1780\u17D2\u200D\u1780 \u0F40\u0F84\u200D\u0F40"),
+    same("\u1000\u1039\u200D\u1000 \uA98F\uA9C0\u200D\uA98F \u8C48\uFE00"),
+    same("\u05E9\u05DC\u05D5\u05DD\u200F \u05E2\u05D5\u05DC\u05DD"),
+    // A ZWNJ after a letter with harakat; a ZWJ that forces a joining form.
+    same("\u0645\u06CC\u064E\u200C\u062E\u0648\u0627\u0647\u0645 \u0647\u200D \u200D\u0647"),
+    // A ZWJ between letters that join anyway, an LRM or RLM not inside
+    // right-to-left text, or a variant after a letter that has none.
+    same(
+      "\u0628\u200D\u0628 \u05E9\u200E\u05DC x\u200Fy a\u180B \u1780\u17D2\u200D\u0915",
+      "\u0628ZWJ\u0628 \u05E9LRM\u05DC xRLMy aU+180B \u1780\u17D2ZWJ\u0915",
+    ),
   ])("shows hidden and direction characters as named marks, case %#", (before, after, shownBefore = before, shownAfter = after) => {
     show(diffLines(before, after));
     const change = screen.getByRole("group", { name: "Change 1 of 1" });
     expect(rowsOf(change)).toEqual([`1||-|Removed: ${shownBefore}`, `|1|+|Added: ${shownAfter}`]);
-    // Each mark names what it stands for on hover.
-    for (const mark of change.querySelectorAll("abbr"))
+    // Each mark names what it stands for on hover, and is set apart from the
+    // text around it, as is each line, so no character reorders another.
+    for (const mark of change.querySelectorAll<HTMLElement>("abbr[data-hidden]")) {
       expect(mark.title).toMatch(/U\+[0-9A-F]{4}/);
+      expect(mark).toHaveAttribute("dir", "ltr");
+    }
+    for (const row of change.querySelectorAll("[data-diff]"))
+      expect(row.querySelector("bdi")).not.toBeNull();
+  });
+
+  it.each([
+    ["pay p\u0430ypal now", ["p\u0430ypal"], /Latin and Cyrillic/],
+    [
+      "\u03BFne \u043Fp\u0438\u0432\u0435\u0442",
+      ["\u03BFne", "\u043Fp\u0438\u0432\u0435\u0442"],
+      /Latin and (Greek|Cyrillic)/,
+    ],
+    [
+      "\u043F\u0440\u0438\u0432\u0435\u0442 \u03BA\u03B1\u03BB\u03B7\u03BC\u03AD\u03C1\u03B1 \u0394x \u03BCm caf\u00E9",
+      [],
+      /./,
+    ],
+  ])("flags a word that mixes Latin letters with Cyrillic or Greek look-alikes: %s", (text, words, says) => {
+    show(diffLines("", text));
+    const flagged = [...document.querySelectorAll<HTMLElement>("[data-mixed]")];
+    expect(flagged.map((word) => word.textContent)).toEqual(words);
+    for (const word of flagged) expect(word.title).toMatch(says);
+  });
+
+  it("copies the characters that were saved, not the names of their marks", () => {
+    show(diffLines("pay 100", "pay \u202E100 \u{1F600}\u200D\u{1F600}"));
+    const added = document.querySelector<HTMLElement>('[data-diff="added"]');
+    if (!added) throw new Error("no added row");
+    const range = document.createRange();
+    range.selectNodeContents(document.querySelector('[role="group"]') as Node);
+    document.getSelection()?.removeAllRanges();
+    document.getSelection()?.addRange(range);
+    const copied = new Map<string, string>();
+    const event = new Event("copy", { bubbles: true, cancelable: true });
+    Object.assign(event, {
+      clipboardData: { setData: (type: string, data: string) => copied.set(type, data) },
+    });
+    added.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(copied.get("text/plain")).toBe("pay 100\npay \u202E100 \u{1F600}\u200D\u{1F600}");
   });
 
   it("unfolds the unchanged lines between changes in place, and moves the focus to them", () => {
