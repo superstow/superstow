@@ -1,5 +1,6 @@
 /**
- * The proposal panel's header on a narrow screen: it wraps onto a second line
+ * The proposal panel: the agent's text with its hidden characters marked, and its
+ * header on a narrow screen, which wraps onto a second line
  * instead of pushing the change count and the time out of the panel, and the
  * count never shrinks. jsdom does no layout and applies no container queries,
  * so the markup is checked here and the rule that does the wrapping is read
@@ -51,6 +52,31 @@ function renderPanel() {
   ));
   return screen.getByTestId("note-proposal").querySelector("header") as HTMLElement;
 }
+
+describe("ProposalPanelView", () => {
+  it("shows hidden and direction characters in the agent's change and words as marks", () => {
+    render(() => (
+      <ProposalPanelView
+        agent="Claude Desktop"
+        model={"m\u200Bx"}
+        when="4 min ago"
+        summary={"sum\u202Emary"}
+        before={"Plugins run\nin the main process."}
+        after={"Plugins run\nin a sepa\u200Brate \u202Eprocess."}
+        canAccept
+        onAccept={() => {}}
+        onDiscard={() => {}}
+      />
+    ));
+    // Line breaks are the note's own and are not marked.
+    expect(screen.getByTestId("note-proposal-diff").textContent).toContain(
+      "sepaZWSPrate RLOprocess",
+    );
+    expect(screen.getByTestId("note-proposal-diff").textContent).not.toContain("U+000A");
+    expect(screen.getByText(/^sum/)).toHaveTextContent("sumRLOmary");
+    expect(screen.getByRole("banner")).toHaveTextContent("mZWSPx");
+  });
+});
 
 describe("ProposalPanelView header", () => {
   it("marks the separator and the change count so a narrow panel can lay them out", () => {

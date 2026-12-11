@@ -83,6 +83,8 @@ describe("NoteHistoryPanel", () => {
   });
 
   it("shows a version against the note's text now, or plain", async () => {
+    const oldest = store.notes.get(NOTE)?.versions?.[0];
+    if (oldest) oldest.body = "Plan the launch.\u200B";
     renderPanel();
     const [, , first] = await entries();
     fireEvent.click(within(first as HTMLElement).getByRole("button", { name: /^Show version/ }));
@@ -92,9 +94,11 @@ describe("NoteHistoryPanel", () => {
     // Read from the text now to this version: what restoring it would do.
     await waitFor(() => expect(marked("ins")).toMatch(/Plan.*launch/));
     expect(marked("del")).toMatch(/Superstow.*body/);
+    // A character that shows as nothing shows as a mark, in both views.
+    expect(marked("ins")).toMatch(/ZWSP/);
 
     fireEvent.click(screen.getByRole("radio", { name: "Plain" }));
-    expect(screen.getByTestId("history-version-text")).toHaveTextContent(/^Plan the launch\.$/);
+    expect(screen.getByTestId("history-version-text")).toHaveTextContent(/^Plan the launch\.ZWSP$/);
     expect(screen.getByTestId("history-version-text").querySelector("del")).toBeNull();
   });
 

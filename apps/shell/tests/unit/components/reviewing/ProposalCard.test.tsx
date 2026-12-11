@@ -58,16 +58,19 @@ describe("ProposalCard", () => {
           { key: "status", from: "draft", to: "done" },
           { key: "stale", from: true },
           { key: "ti\u200Btle", from: "a\u00A0b", to: ["x\u202Ey"] },
+          { key: "tags", from: ["a, b"], to: ["a", "b"] },
         ],
       }),
     });
     render(() => <ProposalCard item={item} />);
-    const [status, stale, hidden] = screen.getAllByTestId("frontmatter-change");
+    const [status, stale, hidden, list] = screen.getAllByTestId("frontmatter-change");
     // Plain text only: the arrow is an icon, read out as "to".
     expect(status).toHaveTextContent("status:drafttodone");
     expect(stale).toHaveTextContent("stale:truetoremoved");
     // Characters that show as nothing, or turn text around, show as marks.
-    expect(hidden).toHaveTextContent("tiZWSPtle:aNBSPbto[xRLOy]");
+    expect(hidden).toHaveTextContent('tiZWSPtle:aNBSPbto["xRLOy"]');
+    // One item with a comma in it is not two items.
+    expect(list).toHaveTextContent('tags:["a, b"]to["a", "b"]');
     expect(status?.querySelector(".i-iconoir-arrow-right")).toHaveAttribute("aria-hidden", "true");
   });
 
@@ -99,6 +102,22 @@ describe("ProposalCard", () => {
     ));
     expect(screen.getByText("Hello world")).toBeInTheDocument();
     expect(screen.getByText("Claude Code (dev)")).toBeInTheDocument();
+  });
+
+  it("shows hidden and direction characters in the agent's words as marks", () => {
+    const proposal = makeProposal({
+      path: "in\u202Ebox/dm.md",
+      summary: "sum\u200Bmary",
+      model: "mo\u2066del",
+    });
+    render(() => (
+      <ProposalCard item={makeItem({ body: "pay \u202E001 dollars\nnext line", proposal })} />
+    ));
+    // A line break in the body is the body's own; it is not marked.
+    expect(screen.getByText(/^pay/)).toHaveTextContent("pay RLO001 dollars next line");
+    expect(screen.getByTestId("proposal-destination")).toHaveTextContent("inRLObox/dm.md");
+    expect(screen.getByText(/^sum/)).toHaveTextContent("sumZWSPmary");
+    expect(screen.getByText(/^mo/)).toHaveTextContent("moLRIdel");
   });
 
   it("surfaces an alert when decryption failed", () => {

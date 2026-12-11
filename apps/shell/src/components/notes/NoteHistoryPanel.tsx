@@ -15,6 +15,7 @@ import {
 import { Button } from "@/components/primitives/Button";
 import { iconButton } from "@/components/primitives/icon-button";
 import { SegmentedControl } from "@/components/primitives/SegmentedControl";
+import { showText } from "@/components/reviewing/hidden-marks";
 import { errorText, isConflict } from "@/lib/api/errors";
 import type { AgentProvenance } from "@/lib/api/types";
 import { useBridgeDirectory } from "@/lib/bridges/directory";
@@ -484,7 +485,7 @@ function VersionView(props: {
                 when={opened()}
                 fallback={<span class="text-fg-tertiary">This version has no text.</span>}
               >
-                {opened()}
+                {(text) => showText(text(), { multiline: true })}
               </Show>
             </div>
           }

@@ -1,5 +1,6 @@
 import { createMemo, type JSX, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
+import { showText } from "@/components/reviewing/hidden-marks";
 import { changeCount, compactDiff } from "@/lib/diff/compact";
 import { diffInline } from "@/lib/diff/inline";
 import { DiffParts } from "./DiffParts";
@@ -54,7 +55,11 @@ export function ProposalPanelView(props: {
         {/* Who proposed it keeps its room; the model gives way first. */}
         <span class="shrink-0 max-w-[12rem] truncate">{props.agentOpening ?? props.agent}</span>
         <Show when={props.model}>
-          <span class="min-w-0 text-fg-tertiary truncate">{props.model}</span>
+          {(model) => (
+            <span class="min-w-0 text-fg-tertiary truncate">
+              <bdi>{showText(model())}</bdi>
+            </span>
+          )}
         </Show>
         <span class="note-proposal__sep" aria-hidden="true">
           ·
@@ -74,7 +79,11 @@ export function ProposalPanelView(props: {
         }
       >
         <Show when={props.summary}>
-          <p class="note-proposal__summary">{props.summary}</p>
+          {(summary) => (
+            <p class="note-proposal__summary" dir="auto">
+              {showText(summary(), { multiline: true })}
+            </p>
+          )}
         </Show>
         <Show when={props.stale}>
           <p class="note-proposal__summary text-warning">
