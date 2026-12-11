@@ -63,7 +63,7 @@ describe("NotificationsCard", () => {
     {
       why: "an iPhone in Safari, not the Home Screen app",
       setup: () => vi.stubGlobal("navigator", { ...navigator, userAgent: "iPhone OS 17_4" }),
-      says: /Add to Home Screen/,
+      says: /work only in Superstow added to your Home Screen/,
     },
     { why: "a browser without push", setup: () => undefined, says: /cannot show notifications/ },
     {
@@ -99,11 +99,24 @@ describe("NotificationsCard", () => {
     expect(getPushAccount()).toBeNull();
   });
 
-  it("says when the browser could not subscribe", async () => {
-    installPushBrowser({ subscribeFails: true });
+  it.each([
+    {
+      why: "the browser has no push service",
+      error: new DOMException("Registration failed - push service error", "AbortError"),
+      says: /no push service/,
+    },
+    {
+      why: "the browser refused for another reason",
+      error: new DOMException("Subscription failed", "InvalidStateError"),
+      says: /setting for push messaging/,
+    },
+  ])("says why it could not subscribe when $why", async ({ error, says }) => {
+    installPushBrowser({ subscribeFails: error });
     render(() => <NotificationsCard />);
     fireEvent.click(await turnOn());
-    expect(await screen.findByRole("alert")).toHaveTextContent(/could not set up notifications/);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/could not set up notifications/);
+    expect(alert).toHaveTextContent(says);
     expect(mine()).toBeUndefined();
   });
 

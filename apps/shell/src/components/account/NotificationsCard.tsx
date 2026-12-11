@@ -1,4 +1,14 @@
-import { createSignal, type JSX, Match, onMount, Show, Switch } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  For,
+  type JSX,
+  Match,
+  onCleanup,
+  onMount,
+  Show,
+  Switch,
+} from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Toggle } from "@/components/primitives/Toggle";
 import type { PushStatus } from "@/lib/api/types";
@@ -7,6 +17,7 @@ import {
   pushPermission,
   pushSupport,
   savePushSwitches,
+  setPushOnHere,
   turnOffPush,
   turnOnPush,
 } from "@/lib/push/push";
@@ -22,7 +33,20 @@ const BLOCKED =
   "Notifications are blocked for Superstow in this browser's settings. Allow them there, then come back.";
 const FAILED =
   "This browser could not set up notifications. If it has a setting for push messaging, turn it on and try again.";
+const NO_PUSH_SERVICE =
+  "This browser could not set up notifications, likely because it has no push service. Some privacy-focused browsers turn off push. Try Safari's File > Add to Dock, Chrome or Edge, or Firefox in a tab.";
 const NOT_ON_SERVER = "Notifications are not set up on this server.";
+
+/** Where notifications work, for the major browsers and systems. */
+const WHERE_THEY_WORK: readonly string[] = [
+  "Chrome and Edge: installed or in a tab, while the browser is running.",
+  "Safari on Mac: File > Add to Dock, then turn this on in that app. It works with Safari closed.",
+  "Firefox: in a tab. It cannot install Superstow on a Mac.",
+  "iPhone and iPad: Share > Add to Home Screen, then turn this on in the Home Screen app.",
+  "Mac: System Settings > Notifications must allow the browser or the installed app. Focus hides them.",
+  "Windows: Settings > System > Notifications must allow the browser. Focus hides them.",
+  "Some privacy-focused browsers turn off push entirely.",
+];
 
 type Outcome = { readonly tone: "error" | "status"; readonly text: string } | null;
 
@@ -54,6 +78,18 @@ export function NotificationsCard() {
 
   const on = () => status()?.subscribed === true && permission() === "granted";
 
+  // For the Notices card: false where this device cannot or does not get
+  // notifications, null while that is not yet known or when the server sends
+  // none (there is nothing to set up).
+  createEffect(() => {
+    const found = support();
+    if (found === null) setPushOnHere(null);
+    else if (found !== "supported") setPushOnHere(false);
+    else if (!status()?.available) setPushOnHere(null);
+    else setPushOnHere(on());
+  });
+  onCleanup(() => setPushOnHere(null));
+
   async function turnOn(current: PushStatus) {
     const account = accountId();
     if (!account) return;
@@ -68,6 +104,9 @@ export function NotificationsCard() {
       case "updating":
         setOutcome({ tone: "status", text: "Updating Superstow first. It reloads in a moment." });
         return; // stays busy until the reload
+      case "no-push-service":
+        setOutcome({ tone: "error", text: NO_PUSH_SERVICE });
+        break;
       case "failed":
         setOutcome({ tone: "error", text: FAILED });
         break;
@@ -123,6 +162,7 @@ export function NotificationsCard() {
           anything from a note. Each device is set up on its own, and stops when it signs out.
         </>
       }
+      id="notifications"
       data-testid="notifications-card"
     >
       <Switch>
@@ -196,6 +236,14 @@ export function NotificationsCard() {
       </Switch>
       <Show when={outcome()}>
         {(o) => <SettingMessage tone={o().tone}>{o().text}</SettingMessage>}
+      </Show>
+      <Show when={support() !== null && status()?.available !== false}>
+        <details class="font-sans text-caption text-fg-tertiary">
+          <summary class="cursor-pointer text-fg-secondary">Where notifications work</summary>
+          <ul class="m-0 mt-2 pl-4 list-disc flex flex-col gap-1">
+            <For each={WHERE_THEY_WORK}>{(line) => <li>{line}</li>}</For>
+          </ul>
+        </details>
       </Show>
     </SettingsCard>
   );

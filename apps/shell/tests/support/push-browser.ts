@@ -41,8 +41,8 @@ export interface PushBrowserOptions {
   readonly answer?: NotificationPermission;
   /** A newer service worker waits behind the active one. */
   readonly waitingWorker?: boolean;
-  /** The push service refuses to subscribe. */
-  readonly subscribeFails?: boolean;
+  /** What subscribing rejects with: the browser or its push service refused. */
+  readonly subscribeFails?: DOMException;
 }
 
 /** Install the browser for one test; `vi.unstubAllGlobals` takes it away. */
@@ -81,7 +81,7 @@ export function installPushBrowser(options: PushBrowserOptions = {}): PushBrowse
     return sub;
   }
   const subscribe = vi.fn(async (opts: { applicationServerKey: Uint8Array }) => {
-    if (options.subscribeFails) throw new DOMException("push service error", "AbortError");
+    if (options.subscribeFails) throw options.subscribeFails;
     return make(opts.applicationServerKey);
   });
   const postMessage = vi.fn();
