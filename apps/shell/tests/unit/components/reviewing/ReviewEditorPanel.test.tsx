@@ -51,6 +51,9 @@ function renderAtInShell(proposalId: string) {
   return { ui, ...utils };
 }
 
+/** Waits for a proposal's review to load, in whichever view it opens. */
+const reviewOpen = () => screen.findByTestId("review-accept", undefined, { timeout: 5000 });
+
 /** Waits for an edit proposal's review, which opens in Changes. */
 const changesOpen = () => screen.findByTestId("suggestion-view", undefined, { timeout: 5000 });
 
@@ -148,9 +151,7 @@ describe("ReviewEditorPanel — load + ribbon", () => {
       updatedAt: 1,
     });
     renderAtInShell("prop-002");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await reviewOpen();
     // The draft seeds the working copy's frontmatter.
     fireEvent.click(screen.getByTestId("edit-frontmatter"));
     await waitFor(() =>
@@ -462,14 +463,23 @@ describe("ReviewEditorPanel — changes", () => {
     expect(screen.getByTestId("frontmatter-change")).toHaveTextContent("status:");
   });
 
-  it("a new-note proposal opens in the editor, with no Changes/Result toggle", async () => {
+  it("a new-note proposal opens in Changes, all of it added and its hidden characters marked", async () => {
     await unlockForTest();
-    renderAt("prop-002"); // new note (target null)
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeVisible(), {
-      timeout: 5000,
+    await transport.drafts.save({
+      proposalId: "prop-002",
+      body: "Prices\npay \u202E001 dollars",
+      frontmatter: {},
+      path: "inbox/pri\u200Bces",
+      updatedAt: 1,
     });
-    expect(screen.queryByRole("button", { name: /^Changes$/ })).not.toBeInTheDocument();
-    expect(screen.queryByTestId("suggestion-view")).not.toBeInTheDocument();
+    renderAt("prop-002"); // new note (target null)
+    const changes = await changesOpen();
+    const rows = [...changes.querySelectorAll("[data-diff]")];
+    expect(rows.map((row) => row.getAttribute("data-diff"))).toEqual(["added", "added"]);
+    expect(rows[1]).toHaveTextContent("Added: pay RLO001 dollars");
+    // Where it would land, as the reviewer set it.
+    expect(changes).toHaveTextContent("inbox/priZWSPces");
+    expect(await openResult()).toBeVisible();
   });
 });
 
@@ -501,9 +511,7 @@ describe("ReviewEditorPanel — resolve", () => {
       path: "inbox/left behind",
     });
     renderAt("prop-002");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await reviewOpen();
 
     fireEvent.click(screen.getByRole("button", { name: /^Discard$/ }));
 
@@ -644,9 +652,7 @@ describe("ReviewEditorPanel — frontmatter rail and destination", () => {
   it("Edit opens the frontmatter rail as YAML", async () => {
     await unlockForTest();
     renderAtInShell("prop-002");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await reviewOpen();
     fireEvent.click(screen.getByTestId("edit-frontmatter"));
     await waitFor(() => expect(screen.getByTestId("review-frontmatter-yaml")).toBeInTheDocument());
   });
@@ -665,9 +671,7 @@ describe("ReviewEditorPanel — frontmatter rail and destination", () => {
     store.proposals.set("prop-002", { ...p, path: "captures/wrong-folder" });
 
     renderAtInShell("prop-002");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await reviewOpen();
     fireEvent.click(screen.getByTestId("edit-frontmatter"));
 
     const dest = (await screen.findByTestId("review-field-path")) as HTMLInputElement;
@@ -682,9 +686,7 @@ describe("ReviewEditorPanel — frontmatter rail and destination", () => {
     store.proposals.set("prop-002", { ...p, path: "captures/wrong-folder" });
 
     renderAtInShell("prop-002");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await reviewOpen();
     fireEvent.click(screen.getByTestId("edit-frontmatter"));
     const dest = await screen.findByTestId("review-field-path");
     fireEvent.input(dest, { target: { value: "decisions/right-folder" } });
@@ -706,9 +708,7 @@ describe("ReviewEditorPanel — frontmatter rail and destination", () => {
     store.proposals.set("prop-002", { ...p, path: "captures/wrong-folder" });
 
     const first = renderAtInShell("prop-002");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await reviewOpen();
     fireEvent.click(screen.getByTestId("edit-frontmatter"));
     const dest = await screen.findByTestId("review-field-path");
     fireEvent.input(dest, { target: { value: "decisions/right-folder" } });
@@ -719,9 +719,7 @@ describe("ReviewEditorPanel — frontmatter rail and destination", () => {
     );
 
     renderAtInShell("prop-002");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await reviewOpen();
     fireEvent.click(screen.getByTestId("edit-frontmatter"));
     const reloaded = (await screen.findByTestId("review-field-path")) as HTMLInputElement;
     expect(reloaded.value).toBe("decisions/right-folder");
@@ -741,9 +739,7 @@ describe("ReviewEditorPanel — frontmatter rail and destination", () => {
     store.proposals.set("prop-002", { ...p, path: "captures/as-proposed" });
 
     const first = renderAtInShell("prop-002");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await reviewOpen();
     fireEvent.click(screen.getByTestId("edit-frontmatter"));
     const dest = await screen.findByTestId("review-field-path");
     fireEvent.input(dest, { target: { value: "   " } });
@@ -752,9 +748,7 @@ describe("ReviewEditorPanel — frontmatter rail and destination", () => {
     expect((await transport.drafts.load("prop-002"))?.path).toBeNull();
 
     renderAtInShell("prop-002");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await reviewOpen();
     fireEvent.click(screen.getByTestId("edit-frontmatter"));
     const reloaded = (await screen.findByTestId("review-field-path")) as HTMLInputElement;
     expect(reloaded.value).toBe("captures/as-proposed");
@@ -767,9 +761,7 @@ describe("ReviewEditorPanel — frontmatter rail and destination", () => {
     store.proposals.set("prop-002", { ...p, path: "captures/as-proposed" });
 
     renderAtInShell("prop-002");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await reviewOpen();
     fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
     await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
 
@@ -786,9 +778,7 @@ describe("ReviewEditorPanel — frontmatter rail and destination", () => {
     const accept = vi.spyOn(transport.proposals, "accept");
 
     renderAtInShell("prop-002");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await reviewOpen();
     fireEvent.click(screen.getByTestId("edit-frontmatter"));
     const dest = await screen.findByTestId("review-field-path");
     fireEvent.input(dest, { target: { value: "" } });
@@ -817,9 +807,7 @@ describe("ReviewEditorPanel — frontmatter rail and destination", () => {
     const accept = vi.spyOn(transport.proposals, "accept");
 
     renderAtInShell("prop-002");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await reviewOpen();
     fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
     await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
 
@@ -852,9 +840,7 @@ describe("ReviewEditorPanel - the explorer after an accept", () => {
     expect(explorer.liveNotes().some((n) => n.path === "specs/error-handling")).toBe(false);
 
     renderAt("prop-002");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await reviewOpen();
     fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
     await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
 
@@ -889,9 +875,7 @@ describe("ReviewEditorPanel - the explorer after an accept", () => {
     });
 
     renderAt("prop-002");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await reviewOpen();
     fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
 
     await vi.waitFor(

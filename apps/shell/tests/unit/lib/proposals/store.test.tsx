@@ -126,9 +126,7 @@ describe("the shared pending proposals", () => {
     const bridges = vi.spyOn(transport.bridges, "list");
     const opens = vi.spyOn(transport.proposals, "readBody");
     renderRouted(() => <ReviewEditorPanel proposalId="prop-002" />, "/reviewing/edit/prop-002");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await screen.findByTestId("review-accept", undefined, { timeout: 5000 });
     expect(lists).toHaveBeenCalledTimes(1);
     expect(bridges).toHaveBeenCalledTimes(1);
     expect(opens).toHaveBeenCalledTimes(1);

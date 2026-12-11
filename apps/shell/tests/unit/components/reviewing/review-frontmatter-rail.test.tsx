@@ -19,6 +19,9 @@ import { memoryHistoryAt } from "../../../support/router";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 import { createWorkspaceUi, layoutParent, renderWithUi } from "../../../support/workspace-ui";
 
+/** Waits for a proposal's review to load, in whichever view it opens. */
+const reviewOpen = () => screen.findByTestId("review-accept", undefined, { timeout: 5000 });
+
 function PanelAtParam(): JSX.Element {
   const params = useParams<{ id: string }>();
   return <ReviewEditorPanel proposalId={params.id} />;
@@ -96,9 +99,7 @@ describe("ReviewEditorPanel frontmatter rail", () => {
     await unlockForTest();
     seedProposal();
     const { ui } = renderAtInShell("prop-fm");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await reviewOpen();
 
     fireEvent.click(screen.getByTestId("edit-frontmatter"));
     const area = (await screen.findByTestId("review-frontmatter-yaml")) as HTMLTextAreaElement;
@@ -116,9 +117,7 @@ describe("ReviewEditorPanel frontmatter rail", () => {
     await unlockForTest();
     seedProposal();
     const { drawerMount } = renderAtInShell("prop-fm");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await reviewOpen();
     fireEvent.click(screen.getByTestId("edit-frontmatter"));
     const pane = await screen.findByTestId("right-pane");
     expect(drawerMount.contains(pane)).toBe(true);
@@ -129,9 +128,7 @@ describe("ReviewEditorPanel frontmatter rail", () => {
     await unlockForTest();
     seedProposal();
     renderAtInShell("prop-fm");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await reviewOpen();
     fireEvent.click(screen.getByTestId("edit-frontmatter"));
     const area = (await screen.findByTestId("review-frontmatter-yaml")) as HTMLTextAreaElement;
     fireEvent.focus(area);
@@ -150,9 +147,7 @@ describe("ReviewEditorPanel frontmatter rail", () => {
     await unlockForTest();
     seedProposal();
     renderAtInShell("prop-fm");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await reviewOpen();
 
     const toggle = screen.getByTestId("edit-frontmatter");
     expect(toggle).toHaveAccessibleName("Frontmatter");
@@ -168,9 +163,7 @@ describe("ReviewEditorPanel frontmatter rail", () => {
     await unlockForTest();
     seedProposal();
     renderAtInShell("prop-fm");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await reviewOpen();
 
     const toggle = screen.getByTestId("edit-frontmatter");
     expect(toggle.querySelector('[aria-hidden="true"][class*="i-iconoir-"]')).not.toBeNull();
@@ -186,9 +179,7 @@ describe("ReviewEditorPanel frontmatter rail", () => {
     await unlockForTest();
     seedProposal();
     renderAtInShell("prop-fm");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await reviewOpen();
 
     const toggle = screen.getByTestId("edit-frontmatter");
     expect(toggle).toHaveAttribute("aria-pressed", "false");
