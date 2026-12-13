@@ -42,6 +42,13 @@ fn invite_code_from_env() -> Option<Arc<str>> {
     (!code.is_empty()).then(|| Arc::from(code))
 }
 
+/// Whether `PLAN_LIMITS=on` asks for plan limits without payments: the hosted
+/// service's free plan, open before its paid plans are. Anything else leaves
+/// the default, which is plans only where they can be paid for.
+fn plan_limits_from_env() -> bool {
+    std::env::var("PLAN_LIMITS").is_ok_and(|v| v.trim() == "on")
+}
+
 /// Where the engine's events go besides the realtime connection: the push
 /// dispatcher's queue, when push is on.
 type PushQueue = mpsc::Sender<(String, Arc<String>)>;
@@ -148,9 +155,13 @@ impl AppState {
             }
             Err(_) => (None, None),
         };
-        // Plans limit anyone only where they can be paid for.
-        let engine =
-            engine_for(db.clone(), &event_bus, push_queue).with_plan_limits(dodo.is_some());
+        // Plans limit anyone where they can be paid for, or where the
+        // operator turns them on ahead of taking payments.
+        let plan_limits = dodo.is_some() || plan_limits_from_env();
+        if plan_limits && dodo.is_none() {
+            println!("plan limits: on, without payments (PLAN_LIMITS=on)");
+        }
+        let engine = engine_for(db.clone(), &event_bus, push_queue).with_plan_limits(plan_limits);
         let presence = Arc::new(Presence::new());
         let push = push_events.map(|(config, events)| {
             let sender: Arc<dyn PushSender> = Arc::new(HttpSender::new(&config));
