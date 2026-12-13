@@ -21,6 +21,7 @@ import { createWorkspaceUi } from "../../../support/workspace-ui";
 
 const neverPaid: BillingSummary = {
   enabled: true,
+  limits: true,
   plan: "free",
   paid_through_at: null,
   storage_used: 0,
@@ -208,7 +209,12 @@ describe("the notice of paid time ending", () => {
     ["29 days after", () => paidUntil(daysOn(-29)), "ended"],
     ["30 days after, when the history grace is over", () => paidUntil(daysOn(-30)), null],
     ["for an account that never paid", () => neverPaid, null],
-    ["where plans are off", () => ({ ...paidUntil(daysOn(3)), enabled: false }), null],
+    [
+      "where plans are off",
+      () => ({ ...paidUntil(daysOn(3)), enabled: false, limits: false }),
+      null,
+    ],
+    ["before payments open", () => ({ ...paidUntil(daysOn(3)), enabled: false }), "ends"],
     // The server's clock decides: this one may be wrong.
     [
       "past the end by this clock only",

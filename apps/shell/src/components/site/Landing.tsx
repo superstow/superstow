@@ -2,13 +2,13 @@ import { A } from "@solidjs/router";
 import { For, Show } from "solid-js";
 import { ConnectAgentGuide } from "@/components/account/ConnectAgentGuide";
 import { LinkButton } from "@/components/primitives/Button";
-import { cheapestDuration, PLANS, perMonth, SELF_HOSTED } from "@/lib/billing/plans";
+import { cheapestDuration, PAYMENTS_OPEN, PLANS, perMonth, SELF_HOSTED } from "@/lib/billing/plans";
 import { BRIDGE_PUBLISHED } from "@/lib/bridges/setup";
 import { SITE } from "@/lib/site/config";
 import { SOURCE_PUBLIC } from "@/lib/site/source";
 import { LandingStory } from "./landing/LandingStory";
-import { PrivateBetaLine } from "./PrivateBeta";
 import { PointGrid, Section } from "./Section";
+import { SignUpFree } from "./SignUp";
 import { WorksWith } from "./WorksWith";
 
 /** The plans beside each other; self-hosting only once the source is out. */
@@ -109,15 +109,16 @@ export function Landing() {
         </div>
         <p class="font-sans text-ui text-fg-secondary mt-6 mb-0">
           Paid time from {perMonth(cheapest)}, prepaid, no subscription.{" "}
+          {PAYMENTS_OPEN ? "" : "Paid plans open soon. "}
           <A href="/pricing" class="text-fg">
             See pricing
           </A>
         </p>
       </Section>
 
-      <Section title="Accounts are by invite for now.">
+      <Section title="Start with one folder.">
         <div class="flex flex-wrap items-center gap-3">
-          <PrivateBetaLine />
+          <SignUpFree />
           {/* Null until the source is public (see `SOURCE_PUBLIC`). */}
           <Show when={SITE.sourceUrl}>
             {(url) => (

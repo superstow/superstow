@@ -5,6 +5,7 @@ import { shortDate } from "@/lib/format/datetime";
 
 let summary: BillingSummary = {
   enabled: true,
+  limits: true,
   plan: "free",
   paid_through_at: null,
   storage_used: 95 * 1024 * 1024,
@@ -71,6 +72,7 @@ describe("PlanCard", () => {
     billing.summary.mockResolvedValueOnce({
       ...summary,
       enabled,
+      limits: enabled,
       plan: at.plan,
       paid_through_at: end,
     });
@@ -80,17 +82,18 @@ describe("PlanCard", () => {
     else expect(card).not.toHaveTextContent("Your paid time");
   });
 
-  it("says so when the server takes no payments", async () => {
-    summary = { ...summary, enabled: false };
+  it.each([
+    ["has no plans", { limits: false }, /does not take payments, and limits nothing/],
+    ["has plans but takes no payments yet", { limits: true }, /free plan\. Paid plans open soon/],
+  ] as const)("offers no checkout when the server %s", async (_what, at, says) => {
+    summary = { ...summary, enabled: false, ...at };
     render(() => <PlanCard />);
-    await waitFor(() =>
-      expect(screen.getByText(/does not take payments, and limits nothing/)).toBeInTheDocument(),
-    );
+    expect(await screen.findByText(says)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add time" })).toBeNull();
   });
 
   it("stays current after a write that changes usage, such as an accept", async () => {
-    summary = { ...summary, enabled: true, storage_used: 10 * 1024 * 1024 };
+    summary = { ...summary, enabled: true, limits: true, storage_used: 10 * 1024 * 1024 };
     render(() => <PlanCard />);
     await waitFor(() => expect(screen.getByText(/10 MB of 100 MB/)).toBeInTheDocument());
     summary = { ...summary, storage_used: 12 * 1024 * 1024 };
@@ -99,7 +102,7 @@ describe("PlanCard", () => {
   });
 
   it("keeps the last summary when a later read fails", async () => {
-    summary = { ...summary, enabled: true, storage_used: 10 * 1024 * 1024 };
+    summary = { ...summary, enabled: true, limits: true, storage_used: 10 * 1024 * 1024 };
     render(() => <PlanCard />);
     await waitFor(() => expect(screen.getByText(/10 MB of 100 MB/)).toBeInTheDocument());
     const asked = billing.summary.mock.calls.length;

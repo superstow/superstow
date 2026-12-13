@@ -25,7 +25,8 @@ export const PAID_THROUGH_BEFORE_KEY = "superstow.billing.before";
 
 /**
  * Settings → Plan: which plan the account is on, what it uses, and adding
- * time. Time is prepaid and never renews by itself.
+ * time. Time is prepaid and never renews by itself. Adding time is offered
+ * only where the server takes payments.
  */
 export function PlanCard() {
   // The shared summary, so an accept, an import or emptying the trash
@@ -47,16 +48,19 @@ export function PlanCard() {
           <SettingsCard
             id="plan"
             data-testid="plan-card"
-            title={s().enabled ? PLANS[s().plan].name : "No plan limits"}
+            title={s().limits ? PLANS[s().plan].name : "No plan limits"}
             description={
-              !s().enabled
+              !s().limits
                 ? "This server does not take payments, and limits nothing."
                 : s().plan === "paid" && s().paid_through_at
                   ? // The date is in the line below once the end is near.
                     lapse()?.kind === "paid-ending"
                     ? "Paid time does not renew by itself."
                     : `Paid until ${shortDate(s().paid_through_at as string)}. It does not renew by itself.`
-                  : PLANS.free.blurb
+                  : s().enabled
+                    ? PLANS.free.blurb
+                    : // Plans apply, but no checkout opens yet.
+                      "Your account is on the free plan. Paid plans open soon."
             }
             actions={
               s().enabled ? (

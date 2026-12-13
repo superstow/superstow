@@ -399,8 +399,11 @@ export type PushSubscriptionRequest = {
 
 /** The account's plan and what it uses against it (`GET /billing`). */
 export type BillingSummary = {
-  /** Whether this server takes payments at all (self-hosted copies may not). */
+  /** Whether this server takes payments now (self-hosted copies may not). */
   readonly enabled: boolean;
+  /** Whether this server has plans: the limits below apply, and Trusted needs
+   *  paid time. A server can have plans before it takes payments. */
+  readonly limits: boolean;
   readonly plan: "free" | "paid";
   readonly paid_through_at: string | null;
   readonly storage_used: number;

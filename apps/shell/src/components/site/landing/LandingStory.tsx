@@ -3,7 +3,7 @@ import { createSignal, For, lazy, onCleanup, onMount, Show, Suspense } from "sol
 import { createDemoVault, type DemoVault } from "@/components/site/demo/demo-store";
 import { BRIDGE_PUBLISHED, clientSetups } from "@/lib/bridges/setup";
 import { SOURCE_PUBLIC } from "@/lib/site/source";
-import { PrivateBetaLine } from "../PrivateBeta";
+import { SignUpFree } from "../SignUp";
 import { HeroDrum } from "./HeroDrum";
 import { observeNear, observeScrollStep } from "./scroll-step";
 import { LANDING_STEPS, type LandingStep, prefersReducedMotion } from "./steps";
@@ -143,7 +143,7 @@ function Hero() {
         sees.
       </p>
       <div class="flex flex-wrap items-center gap-x-6 gap-y-3 mt-8 md:mt-10">
-        <PrivateBetaLine />
+        <SignUpFree />
         <span class="font-mono text-[11px] text-fg-tertiary">
           {SOURCE_PUBLIC
             ? "Open source. No email needed."

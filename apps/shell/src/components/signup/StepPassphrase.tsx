@@ -43,6 +43,10 @@ export function StepPassphrase(props: Props) {
   // again (which would orphan it), and the passphrase is locked: the account's
   // login hash was made from it, so its key must be wrapped under the same one.
   const [pending, setPending] = createSignal<PendingAccount | null>(null);
+  // Most servers need no invite code, so the field appears only once the
+  // server refuses a sign-up for want of one. An invite link's code is sent
+  // without it, and fills it in if the server refuses that code.
+  const [askInvite, setAskInvite] = createSignal(false);
 
   const rate = createPassphraseRating({
     current: () => state.passphrase,
@@ -101,8 +105,11 @@ export function StepPassphrase(props: Props) {
           "Your account was created, but its key could not be saved. Check your connection and press Continue to try again.",
         );
       } else if (err instanceof ApiErrorResponse) {
-        if (err.code === "invite_required") inviteField?.focus();
         setError(refusedCopy(err.code));
+        if (err.code === "invite_required") {
+          setAskInvite(true);
+          inviteField?.focus();
+        }
       } else {
         setError("Couldn't create your account. Check your connection and try again.");
       }
@@ -126,16 +133,7 @@ export function StepPassphrase(props: Props) {
         "fair" strength or better.
       </StepHeader>
 
-      {/* Accounts are by invite in the private beta: say so before anything is
-          typed, with the code's field ready. An invite link fills it in. */}
-      <div class="flex flex-col gap-2.5">
-        <p
-          id="signup-invite-note"
-          class="font-sans text-[13px] leading-relaxed text-fg-secondary m-0"
-        >
-          Superstow is in private beta, so signing up is invite-only. Enter the invite code you were
-          sent.
-        </p>
+      <Show when={askInvite()}>
         <Input
           ref={(el: HTMLInputElement) => {
             inviteField = el;
@@ -145,7 +143,7 @@ export function StepPassphrase(props: Props) {
           id="signup-invite"
           type="text"
           aria-label="Invite code"
-          aria-describedby="signup-invite-note"
+          aria-describedby="signup-error"
           placeholder="Invite code"
           class="text-[13px]"
           value={state.inviteCode}
@@ -154,7 +152,7 @@ export function StepPassphrase(props: Props) {
           autocomplete="off"
           spellcheck={false}
         />
-      </div>
+      </Show>
 
       <div class="flex flex-col gap-2.5">
         <AuthPassphraseField
@@ -186,7 +184,7 @@ export function StepPassphrase(props: Props) {
       </div>
 
       <Show when={error()}>
-        <p class="font-sans text-caption text-danger m-0" role="alert">
+        <p id="signup-error" class="font-sans text-caption text-danger m-0" role="alert">
           {error()}
         </p>
       </Show>

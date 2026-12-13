@@ -1,8 +1,8 @@
 /**
- * The public site while Superstow is in private beta: accounts are by invite,
- * the source is not published yet and the bridge is not on npm. Nothing on
- * the site may offer what a visitor cannot have today, and every page a
- * payment reviewer looks for is one click from the footer.
+ * The public site: anyone can sign up for the free plan, paid plans open
+ * later, the source is not published yet and the bridge is not on npm.
+ * Nothing on the site may offer what a visitor cannot have today, and every
+ * page a payment reviewer looks for is one click from the footer.
  *
  * The flags are constants, so a test that needs the other value mocks the
  * module before loading the pages fresh.
@@ -57,32 +57,31 @@ async function renderSite(page: PageName | null) {
 const main = () => screen.getByRole("main");
 const footer = () => screen.getByRole("navigation", { name: "Footer" });
 
-describe("private beta", () => {
-  it("marks the header and offers only Sign in", async () => {
+describe("signing up", () => {
+  it("the header offers Sign in and Sign up, and no beta mark", async () => {
     await renderSite(null);
-    expect(within(screen.getByRole("banner")).getByText("Private beta")).toBeInTheDocument();
     expect(screen.getAllByRole("link", { name: "Sign in" })[0]).toHaveAttribute("href", "/signin");
-    expect(screen.queryByRole("link", { name: /Start free/ })).toBeNull();
+    expect(screen.getAllByRole("link", { name: "Sign up" })[0]).toHaveAttribute("href", "/signup");
+    expect(screen.getByRole("banner")).not.toHaveTextContent(/beta/i);
   });
 
-  it.each([
-    "Landing",
-    "Pricing",
-  ] as const)("%s has no way to sign up, only the beta line", async (page) => {
+  it.each(["Landing", "Pricing"] as const)("%s offers a free sign-up", async (page) => {
     await renderSite(page);
-    expect(screen.queryByRole("link", { name: /Start free/ })).toBeNull();
-    const signups = screen
-      .queryAllByRole("link")
-      .filter((a) => a.getAttribute("href")?.startsWith("/signup"));
-    expect(signups).toEqual([]);
-    expect(within(main()).getAllByText("Superstow is in private beta.").length).toBeGreaterThan(0);
+    expect(within(main()).getAllByRole("link", { name: "Sign up free" })[0]).toHaveAttribute(
+      "href",
+      "/signup",
+    );
+    expect(document.body).not.toHaveTextContent(/private beta|by invite/i);
   });
 
-  it("the landing's closing section asks nothing of a visitor", async () => {
-    await renderSite("Landing");
-    expect(screen.queryByRole("heading", { name: "Start with one folder." })).toBeNull();
-    const heading = screen.getByRole("heading", { name: "Accounts are by invite for now." });
-    expect(heading.closest("section")).toHaveTextContent("Superstow is in private beta.");
+  it("pricing shows the prices, says paid plans open soon and offers no way to pay", async () => {
+    await renderSite("Pricing");
+    expect(main()).toHaveTextContent(/Paid plans open soon/);
+    expect(main()).toHaveTextContent(/\$\d+/);
+    expect(screen.queryByRole("link", { name: /Add time/ })).toBeNull();
+    // What the free plan leaves out: trusted writes always wait for review.
+    const trusted = screen.getByRole("rowheader", { name: /without review/ }).closest("tr");
+    expect(trusted).toHaveTextContent(/waits for your review/);
   });
 });
 

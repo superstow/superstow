@@ -51,6 +51,7 @@ const MB = 1024 * 1024;
 /** The footer's storage figure: a free plan with a little used. */
 const DEMO_STORAGE = storageReadout({
   enabled: true,
+  limits: true,
   plan: "free",
   paid_through_at: null,
   storage_used: 4.2 * MB,

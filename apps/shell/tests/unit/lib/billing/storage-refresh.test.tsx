@@ -48,6 +48,7 @@ vi.mock("@/lib/transport", async (importOriginal) => {
           if (hold) await hold;
           return {
             enabled: true,
+            limits: true,
             plan: "free",
             paid_through_at: null,
             storage_used: storageUsed,

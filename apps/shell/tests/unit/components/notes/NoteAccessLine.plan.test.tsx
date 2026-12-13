@@ -13,6 +13,7 @@ import { unlockForTest } from "../../../support/unlock";
 
 const base: BillingSummary = {
   enabled: true,
+  limits: true,
   plan: "free",
   paid_through_at: "2020-01-01T00:00:00Z",
   storage_used: 0,

@@ -1,7 +1,7 @@
 /**
  * The public pages: each renders and quotes the plans from the shared table
- * rather than its own copy. What the private beta hides (sign-up, the source,
- * self-hosting, the bridge's setup) is covered in `private-beta.test.tsx`.
+ * rather than its own copy. What the public site offers and hides (sign-up,
+ * the source, self-hosting, the bridge's setup) is covered in `public-site.test.tsx`.
  */
 
 import { readFileSync } from "node:fs";

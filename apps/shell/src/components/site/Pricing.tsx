@@ -6,14 +6,15 @@ import {
   DURATIONS,
   durationLabel,
   formatBytes,
+  PAYMENTS_OPEN,
   PLANS,
   perMonth,
   SELF_HOSTED,
 } from "@/lib/billing/plans";
 import { levelInfo } from "@/lib/folders/access-levels";
 import { SOURCE_PUBLIC } from "@/lib/site/source";
-import { PrivateBetaLine } from "./PrivateBeta";
 import { Section } from "./Section";
+import { SignUpFree } from "./SignUp";
 
 /** Self-hosting is offered beside the plans only once the source is out. */
 const SELF = SOURCE_PUBLIC;
@@ -83,6 +84,12 @@ const ROWS: ReadonlyArray<Row> = [
     free: computersCell(PLANS.free.bridges),
     paid: computersCell(PLANS.paid.bridges),
     self: "No limit",
+  },
+  {
+    label: "Agents' writes land without review (trusted folders)",
+    free: "No: every change waits for your review",
+    paid: "Yes",
+    self: "Yes",
   },
   {
     label: "Earlier versions of a note",
@@ -290,11 +297,18 @@ export function Pricing() {
           </A>
           .
         </p>
+        <Show when={!PAYMENTS_OPEN}>
+          <p class="font-sans text-body text-fg mt-8 mb-0">
+            Paid plans open soon. The free plan is open now.
+          </p>
+        </Show>
         <div class="flex flex-wrap items-center gap-x-6 gap-y-3 mt-8">
-          <PrivateBetaLine />
-          <LinkButton href="/settings#plan" size="lg" variant="secondary">
-            Add time to your account
-          </LinkButton>
+          <SignUpFree />
+          <Show when={PAYMENTS_OPEN}>
+            <LinkButton href="/settings#plan" size="lg" variant="secondary">
+              Add time to your account
+            </LinkButton>
+          </Show>
         </div>
       </Section>
 

@@ -611,6 +611,7 @@ export function installFakeServer(initialKdf: KdfParams) {
       if (plan === null) return json(500, { code: "internal", message: "billing is down" });
       return json(200, {
         enabled: plan !== "no plans",
+        limits: plan !== "no plans",
         plan: plan === "paid" ? "paid" : "free",
         paid_through_at: plan === "paid" ? "2027-01-01T00:00:00Z" : null,
         storage_used: 0,

@@ -98,30 +98,29 @@ describe("StepPassphrase", () => {
     expect(signup.mock.calls[0]?.[0]).not.toHaveProperty("invite_code");
   });
 
-  it("says up front that sign-up is by invite, with the code's field already there", () => {
-    const controller = createSignupState("");
-    render(() => <StepPassphrase controller={controller} />);
-    expect(screen.getByText(/invite-only/)).toBeInTheDocument();
-    expect(screen.getByLabelText("Invite code")).toHaveValue("");
+  it("asks for no invite code until the server says it needs one", () => {
+    render(() => <StepPassphrase controller={createSignupState("")} />);
+    expect(screen.queryByLabelText("Invite code")).toBeNull();
+    expect(screen.queryByText(/invite/i)).toBeNull();
   });
 
-  it("fills the field in from the invite link", () => {
-    const controller = createSignupState("let-me-in");
-    render(() => <StepPassphrase controller={controller} />);
-    expect(screen.getByLabelText("Invite code")).toHaveValue("let-me-in");
-  });
-
-  it("takes a typed invite code after the server asks for one, then sends it", async () => {
+  it.each([
+    ["typed", "", " let-me-in "],
+    ["kept from the link and corrected", "old-code", "let-me-in"],
+  ] as const)("takes an invite code once the server asks for one: %s", async (_how, fromLink, typed) => {
     vi.spyOn(transport, "unlock").mockResolvedValue(undefined);
     signup.mockRejectedValueOnce(
       new ApiErrorResponse(403, { code: "invite_required", message: "no" }),
     );
-    const controller = createSignupState("");
+    const controller = createSignupState(fromLink);
     render(() => <StepPassphrase controller={controller} />);
 
     await fillAndContinue();
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/invite code/));
-    fireEvent.input(screen.getByLabelText("Invite code"), { target: { value: " let-me-in " } });
+    const field = screen.getByLabelText("Invite code");
+    expect(field).toHaveValue(fromLink);
+    expect(field).toHaveFocus();
+    fireEvent.input(field, { target: { value: typed } });
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 
     await waitFor(() => expect(controller.state.accountNumber).toBe(ACCOUNT));

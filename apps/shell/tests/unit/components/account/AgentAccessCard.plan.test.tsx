@@ -20,6 +20,7 @@ import { unlockForTest } from "../../../support/unlock";
 
 const base: BillingSummary = {
   enabled: true,
+  limits: true,
   plan: "free",
   paid_through_at: null,
   storage_used: 0,
@@ -72,7 +73,13 @@ describe("AgentAccessCard by plan", () => {
   });
 
   it("says nothing about paying on a server without plans", async () => {
-    summary = { ...base, enabled: false, storage_limit: null, bridge_limit: null };
+    summary = {
+      ...base,
+      enabled: false,
+      limits: false,
+      storage_limit: null,
+      bridge_limit: null,
+    };
     render(() => <AgentAccessCard />);
     await screen.findByText(/their changes land straight away/);
     await new Promise((resolve) => setTimeout(resolve, 50));

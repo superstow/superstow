@@ -8,6 +8,7 @@ const GB = 1024 * MB;
 function summary(used: number, over: Partial<BillingSummary> = {}): BillingSummary {
   return {
     enabled: true,
+    limits: true,
     plan: "free",
     paid_through_at: null,
     storage_used: used,
