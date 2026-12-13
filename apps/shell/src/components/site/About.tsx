@@ -88,7 +88,7 @@ export function About() {
               fallback={
                 <>
                   You're not stuck with Superstow. You can export every note as markdown at any
-                  time, and the code will be published under the AGPL at public launch.
+                  time, and the source will be published under the AGPL soon.
                 </>
               }
             >

@@ -157,7 +157,7 @@ export function Security() {
             Every end-to-end encrypted web app shares this limit.{" "}
             {SOURCE_PUBLIC
               ? "The code is open source; if it is outside what you can accept, run your own server."
-              : "The code will be published under the AGPL at public launch, so anyone can read what the server sends."}
+              : "The source will be published under the AGPL soon, so anyone can read what the server sends."}
           </li>
           <li>
             <strong>Your device.</strong> Malware on your computer, or someone at your unlocked
@@ -205,7 +205,7 @@ export function Security() {
           <Show when={SITE.hosting}>{(h) => <>, with servers and backups hosted by {h()}</>}</Show>.{" "}
           <Show
             when={SOURCE_PUBLIC}
-            fallback={<>The code will be published under the AGPL at public launch.</>}
+            fallback={<>The source will be published under the AGPL soon.</>}
           >
             Superstow is open source under the AGPL
             <Show when={SITE.sourceUrl}>
