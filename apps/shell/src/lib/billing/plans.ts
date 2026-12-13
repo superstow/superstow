@@ -119,6 +119,15 @@ export function isDodoCheckout(raw: string): boolean {
 export const PAYMENTS_OPEN = false;
 
 /**
+ * A nudge's offer of paid time: `open` once payments are open, `closed`
+ * (nothing, by default) until then, so no nudge sends someone to the plan
+ * page for something it cannot sell yet.
+ */
+export function onceTimeOnSale(open: string, closed = ""): string {
+  return PAYMENTS_OPEN ? open : closed;
+}
+
+/**
  * Whether this account can mark something trusted: paid time, or a server
  * without plans. While the plan is unknown it can: the server decides what
  * actually lands, so a failed read must not lock out someone who has paid.

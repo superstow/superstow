@@ -1,4 +1,5 @@
 import type { Access } from "@/lib/api/types";
+import { onceTimeOnSale } from "@/lib/billing/plans";
 import { type AccessState, mayRead } from "@/lib/folders/sharing";
 import type { MoveEffect, NarrowerLevel } from "./plan";
 
@@ -34,8 +35,10 @@ export const ACCESS_LEVELS: ReadonlyArray<AccessLevelInfo> = [
 ];
 
 /** What Trusted means once paid time has ended: the mark stays, writes wait. */
-export const TRUSTED_LAPSED =
-  "Agents read it. Your paid time ended, so their changes come to you until you add time.";
+export const TRUSTED_LAPSED = `Agents read it. Your paid time ended, so their changes come to you${onceTimeOnSale(
+  " until you add time",
+  " for review",
+)}.`;
 
 const BY_ACCESS = new Map(ACCESS_LEVELS.map((l) => [l.access, l]));
 

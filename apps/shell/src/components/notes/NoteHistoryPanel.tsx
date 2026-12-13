@@ -18,6 +18,7 @@ import { SegmentedControl } from "@/components/primitives/SegmentedControl";
 import { DirectionNote, savedOrder, showText } from "@/components/reviewing/hidden-marks";
 import { errorText, isConflict } from "@/lib/api/errors";
 import type { AgentProvenance } from "@/lib/api/types";
+import { onceTimeOnSale } from "@/lib/billing/plans";
 import { useBridgeDirectory } from "@/lib/bridges/directory";
 import { changeCount, compactDiff } from "@/lib/diff/compact";
 import { mixesDirections } from "@/lib/diff/hidden";
@@ -283,7 +284,7 @@ export function NoteHistoryPanel(props: Props) {
             <Show when={kept()?.by === "free" ? kept()?.days : undefined}>
               {(days) => (
                 <p class="note-history__line">
-                  {`The free plan keeps ${days()} days of earlier versions. Add time to keep them longer. `}
+                  {`The free plan keeps ${days()} days of earlier versions. ${onceTimeOnSale("Add time to keep them longer.", "Paid plans, which keep them longer, open soon.")} `}
                   <A href="/settings#plan" class="text-fg">
                     See your plan
                   </A>

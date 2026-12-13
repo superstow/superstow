@@ -15,6 +15,7 @@ import {
 import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { seed } from "../../../support/fake-transport";
+import { expectAddTimeOnlyOnceOpen } from "../../../support/payments";
 import { renderRouted } from "../../../support/router";
 import { unlockForTest } from "../../../support/unlock";
 
@@ -92,6 +93,7 @@ describe("AgentAccessCard by plan", () => {
     render(() => <AgentAccessCard />);
     const notice = await screen.findByTestId("agent-access-lapsed");
     expect(notice).toHaveTextContent(/paid time has ended/);
+    expectAddTimeOnlyOnceOpen(notice.textContent);
   });
 
   it("offers Shared and Trusted as the default level only with paid time", async () => {
@@ -119,6 +121,7 @@ describe("AgentAccessCard by plan", () => {
     render(() => <AgentAccessCard />);
     const notice = await screen.findByTestId("default-level-lapsed");
     expect(notice).toHaveTextContent(/new notes are private/);
+    expectAddTimeOnlyOnceOpen(notice.textContent);
     // Still the level they chose, so adding time brings it back.
     expect(screen.getByRole("radio", { name: "Shared" })).toBeChecked();
     expect(screen.getByRole("radio", { name: "Private" })).toBeEnabled();
