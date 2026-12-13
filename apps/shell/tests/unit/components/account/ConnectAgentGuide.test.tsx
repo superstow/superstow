@@ -7,7 +7,6 @@
 import { render, screen, within } from "@solidjs/testing-library";
 import { describe, expect, it } from "vitest";
 import { ConnectAgentGuide } from "@/components/account/ConnectAgentGuide";
-import { BRIDGE_PUBLISHED } from "@/lib/bridges/setup";
 
 describe("ConnectAgentGuide", () => {
   it("states what the bridge needs, including that chat in a web browser can't use it", () => {
@@ -43,10 +42,12 @@ describe("ConnectAgentGuide", () => {
     expect(share).toHaveTextContent(/Nothing is shared yet/);
   });
 
-  it("says how to build the bridge while the package is unpublished", () => {
+  it("gives the pinned npx line and no source build, now the package is public", () => {
     render(() => <ConnectAgentGuide />);
-    const note = screen.queryByTestId("connect-agent-from-source");
-    if (BRIDGE_PUBLISHED) expect(note).toBeNull();
-    else expect(note).toHaveTextContent(/cargo build --release -p superstow-bridge/);
+    expect(screen.getByTestId("connect-agent-snippet")).toHaveTextContent(
+      /npx[\s\S]*-y[\s\S]*@superstow\/bridge@\d+\.\d+\.\d+/,
+    );
+    expect(screen.queryByTestId("connect-agent-from-source")).toBeNull();
+    expect(document.body).not.toHaveTextContent(/isn't published|npm login|cargo build/);
   });
 });

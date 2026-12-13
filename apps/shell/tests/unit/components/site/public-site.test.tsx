@@ -1,6 +1,6 @@
 /**
  * The public site: anyone can sign up for the free plan, paid plans open
- * later, the source is not published yet and the bridge is not on npm.
+ * later, the source is not published yet and the bridge is public on npm.
  * Nothing on the site may offer what a visitor cannot have today, and every
  * page a payment reviewer looks for is one click from the footer.
  *
@@ -17,7 +17,6 @@ const SOURCE = "https://example.com/superstow";
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.doUnmock("@/lib/site/source");
-  vi.doUnmock("@/lib/bridges/setup");
   vi.resetModules();
 });
 
@@ -206,31 +205,13 @@ describe("once the source is public", () => {
   });
 });
 
-describe("while the bridge is not on npm", () => {
-  it("the landing shows no setup to paste, and says invited users get it with their invite", async () => {
+describe("connecting an agent", () => {
+  it("the landing says to sign up for the setup, and shows it with the one line", async () => {
     await renderSite("Landing");
-    expect(screen.queryByText(/claude mcp add superstow/)).toBeNull();
-    expect(screen.queryByTestId("connect-agent-snippet")).toBeNull();
-    expect(screen.queryByRole("radio", { name: "Codex" })).toBeNull();
-    // The connect steps say how it works, without telling anyone to paste now.
     const agents = screen.getByRole("region", { name: "Connect the app you already use." });
     const steps = within(agents).getAllByRole("list")[0] as HTMLElement;
-    expect(steps).not.toHaveTextContent(/\bpaste\b/i);
-    expect(steps).toHaveTextContent(/Invited users get setup details with their invite\./);
-    expect(steps).not.toHaveTextContent(/email/i);
-    // Nor does the list of apps that work today.
-    const works = within(agents).getByTestId("works-with");
-    expect(works).not.toHaveTextContent(/\bpaste\b/i);
-    expect(works).not.toHaveTextContent(/in a terminal|config file/i);
-    expect(works).toHaveTextContent(/Claude Desktop/);
-  });
-
-  it("once published, the landing shows the setup and the one line", async () => {
-    vi.doMock("@/lib/bridges/setup", async (importOriginal) => ({
-      ...(await importOriginal<typeof import("@/lib/bridges/setup")>()),
-      BRIDGE_PUBLISHED: true,
-    }));
-    await renderSite("Landing");
+    expect(steps).toHaveTextContent(/Sign up, then Settings shows the setup for your app\./);
+    expect(steps).not.toHaveTextContent(/invite/i);
     expect(screen.getAllByText(/claude mcp add superstow/).length).toBeGreaterThan(0);
     expect(screen.getByTestId("connect-agent-snippet")).toBeInTheDocument();
     const works = screen.getByTestId("works-with");

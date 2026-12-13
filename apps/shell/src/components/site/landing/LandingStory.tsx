@@ -1,7 +1,7 @@
 import { A } from "@solidjs/router";
 import { createSignal, For, lazy, onCleanup, onMount, Show, Suspense } from "solid-js";
 import { createDemoVault, type DemoVault } from "@/components/site/demo/demo-store";
-import { BRIDGE_PUBLISHED, clientSetups } from "@/lib/bridges/setup";
+import { clientSetups } from "@/lib/bridges/setup";
 import { SOURCE_PUBLIC } from "@/lib/site/source";
 import { SignUpFree } from "../SignUp";
 import { HeroDrum } from "./HeroDrum";
@@ -172,8 +172,7 @@ function StepCopy(props: { readonly step: LandingStep; readonly last: boolean })
       <p class="font-sans text-h3 md:text-[1.3125rem] leading-[1.5] text-fg m-0 max-w-[36rem]">
         {props.step.copy}
       </p>
-      {/* No command to copy until the bridge is on npm. */}
-      <Show when={props.step.command && BRIDGE_PUBLISHED}>
+      <Show when={props.step.command}>
         <ConnectLine />
       </Show>
       <Show when={props.last}>

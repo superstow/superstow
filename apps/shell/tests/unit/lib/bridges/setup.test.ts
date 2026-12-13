@@ -6,12 +6,12 @@ describe("clientSetups", () => {
     const setups = clientSetups("https://notes.example/");
     const claude = setups.find((s) => s.client === "claude-code");
     expect(claude?.snippet).toBe(
-      "claude mcp add superstow -- npx -y @superstow/bridge@0.1.0 --server https://notes.example",
+      "claude mcp add superstow -- npx -y @superstow/bridge@0.2.0 --server https://notes.example",
     );
     const cursor = setups.find((s) => s.client === "cursor");
     expect(JSON.parse(cursor?.snippet ?? "{}").mcpServers.superstow.args).toEqual([
       "-y",
-      "@superstow/bridge@0.1.0",
+      "@superstow/bridge@0.2.0",
       "--server",
       "https://notes.example",
     ]);
@@ -21,7 +21,7 @@ describe("clientSetups", () => {
 describe("every client runs the same bridge command", () => {
   const server = "https://notes.example";
   const setups = clientSetups(server);
-  const command = ["npx", "-y", "@superstow/bridge@0.1.0", "--server", server];
+  const command = ["npx", "-y", "@superstow/bridge@0.2.0", "--server", server];
 
   it("Codex adds it from the terminal", () => {
     expect(setups.find((s) => s.client === "codex")?.snippet).toBe(

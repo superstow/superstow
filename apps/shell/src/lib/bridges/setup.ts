@@ -6,22 +6,14 @@
  * gets the same command; only where it is written differs.
  */
 
-/** The npm package that ships the bridge's prebuilt binaries. */
+/** The public npm package that ships the bridge's prebuilt binaries. */
 export const BRIDGE_PACKAGE = "@superstow/bridge";
 /**
  * The bridge version this app was built with. Pinned, so an agent's client
  * never quietly runs whatever was published last: that process holds the
  * shared key. Bumped with each release of the bridge.
  */
-export const BRIDGE_VERSION = "0.1.0";
-/**
- * Whether `BRIDGE_PACKAGE@BRIDGE_VERSION` is on npm yet. Until it is, every
- * snippet's `npx` fails, so the guide says how to build the bridge instead.
- * Flip with the first publish, and the from-source note goes.
- */
-export const BRIDGE_PUBLISHED = false;
-/** The bridge binary a source build leaves, relative to the checkout. */
-export const BRIDGE_SOURCE_BINARY = "target/release/superstow-bridge";
+export const BRIDGE_VERSION = "0.2.0";
 
 export type AgentClient =
   | "claude-code"

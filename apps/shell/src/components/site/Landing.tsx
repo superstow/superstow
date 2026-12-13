@@ -3,7 +3,6 @@ import { For, Show } from "solid-js";
 import { ConnectAgentGuide } from "@/components/account/ConnectAgentGuide";
 import { LinkButton } from "@/components/primitives/Button";
 import { cheapestDuration, PAYMENTS_OPEN, PLANS, perMonth, SELF_HOSTED } from "@/lib/billing/plans";
-import { BRIDGE_PUBLISHED } from "@/lib/bridges/setup";
 import { SITE } from "@/lib/site/config";
 import { SOURCE_PUBLIC } from "@/lib/site/source";
 import { LandingStory } from "./landing/LandingStory";
@@ -17,11 +16,7 @@ const PLAN_CARDS = SOURCE_PUBLIC ? [PLANS.free, PLANS.paid, SELF_HOSTED] : [PLAN
 const STEPS = [
   {
     title: "1. Add Superstow to your app",
-    // How it works, not a step to take now: until the bridge is on npm the
-    // setup goes to invited users, and the landing shows none.
-    body: BRIDGE_PUBLISHED
-      ? "In Claude Desktop, paste a short setup into its settings. In a coding agent, paste one line. Either way, it starts a small bridge on your computer."
-      : "Claude Desktop takes a short setup in its settings, a coding agent one line. Either way, the app starts a small bridge on your computer. Invited users get setup details with their invite.",
+    body: "Sign up, then Settings shows the setup for your app. In Claude Desktop, paste a short setup into its settings. In a coding agent, paste one line. Either way, it starts a small bridge on your computer.",
   },
   {
     title: "2. Approve the code",
@@ -66,11 +61,9 @@ export function Landing() {
       >
         <PointGrid items={STEPS} />
         <WorksWith />
-        <Show when={BRIDGE_PUBLISHED}>
-          <div class="mt-12">
-            <ConnectAgentGuide layout="split" />
-          </div>
-        </Show>
+        <div class="mt-12">
+          <ConnectAgentGuide layout="split" />
+        </div>
       </Section>
 
       <Section
