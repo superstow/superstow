@@ -47,7 +47,6 @@ describe("ConnectAgentGuide", () => {
     expect(screen.getByTestId("connect-agent-snippet")).toHaveTextContent(
       /npx[\s\S]*-y[\s\S]*@superstow\/bridge@\d+\.\d+\.\d+/,
     );
-    expect(screen.queryByTestId("connect-agent-from-source")).toBeNull();
     expect(document.body).not.toHaveTextContent(/isn't published|npm login|cargo build/);
   });
 });

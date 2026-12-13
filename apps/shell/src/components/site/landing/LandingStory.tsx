@@ -147,7 +147,7 @@ function Hero() {
         <span class="font-mono text-[11px] text-fg-tertiary">
           {SOURCE_PUBLIC
             ? "Open source. No email needed."
-            : "No email needed. The code will be published under the AGPL at public launch."}
+            : "No email needed. The source will be published under the AGPL soon."}
         </span>
       </div>
       <p

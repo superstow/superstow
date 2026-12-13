@@ -139,11 +139,11 @@ describe("while the source is private", () => {
     );
   });
 
-  it("says the code will be published at public launch, not that it is open source", async () => {
+  it("says the source will be published, not that it is open source", async () => {
     await renderSite("Landing");
     expect(document.body).not.toHaveTextContent(/Open source/i);
     expect(screen.getByRole("contentinfo")).toHaveTextContent(
-      /code will be published under the AGPL at public launch/i,
+      /source will be published under the AGPL/i,
     );
   });
 
