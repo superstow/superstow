@@ -72,7 +72,7 @@ describe("InstrumentStatusLine", () => {
   });
 
   it("warns near the limit and points at the upgrade, without a text badge", () => {
-    render(() => <InstrumentStatusLine storage={storageReadout(summary(92 * MB))} />);
+    render(() => <InstrumentStatusLine storage={storageReadout(summary(92 * MB), true)} />);
     const readout = screen.getByTestId("storage-readout");
     expect(readout.getAttribute("aria-label")).toBe("92 MB of 100 MB used. Upgrade plan");
     expect(readout.querySelector(".text-warning")).toBeTruthy();

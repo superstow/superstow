@@ -34,13 +34,15 @@ describe("storageReadout", () => {
     expect(storageReadout(summary(NEAR_LIMIT * 100 * MB - 1)).near).toBe(false);
   });
 
-  it("offers an upgrade only where a bigger plan exists", () => {
-    expect(storageReadout(summary(95 * MB)).canUpgrade).toBe(true);
-    const paid = storageReadout(summary(4.8 * GB, { plan: "paid", storage_limit: 5 * GB }));
+  it("offers an upgrade only where a bigger plan exists and is on sale", () => {
+    expect(storageReadout(summary(95 * MB), true).canUpgrade).toBe(true);
+    const paid = storageReadout(summary(4.8 * GB, { plan: "paid", storage_limit: 5 * GB }), true);
     expect(paid.near).toBe(true);
     expect(paid.canUpgrade).toBe(false);
     expect(paid.action).toBe("Plan and storage");
-    expect(storageReadout(summary(95 * MB, { enabled: false })).canUpgrade).toBe(false);
+    expect(storageReadout(summary(95 * MB, { enabled: false }), true).canUpgrade).toBe(false);
+    // A server that takes payments before they open to the public.
+    expect(storageReadout(summary(95 * MB), false).canUpgrade).toBe(false);
   });
 
   it("caps the meter at full when over the limit", () => {

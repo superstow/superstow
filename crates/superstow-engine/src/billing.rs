@@ -201,8 +201,10 @@ impl Engine {
         if used + incoming > limit {
             return Err(EngineError::quota_exceeded(if plan.paid {
                 "your storage is full: delete or empty the trash to make room"
-            } else {
+            } else if self.payments {
                 "your free storage is full: add time for more room, or delete and empty the trash"
+            } else {
+                "your free storage is full: delete and empty the trash to make room"
             }));
         }
         Ok(())
@@ -221,10 +223,13 @@ impl Engine {
         let plan = Plan::for_paid_through(paid_through, OffsetDateTime::now_utc());
         if let Some(limit) = plan.bridge_limit {
             if billing::active_bridges(&mut **tx, account_id).await? >= limit {
-                return Err(EngineError::quota_exceeded(
+                return Err(EngineError::quota_exceeded(if self.payments {
                     "the free plan connects one bridge, which every app on one computer shares: \
-                     disconnect it, or add time for more",
-                ));
+                     disconnect it, or add time for more"
+                } else {
+                    "the free plan connects one bridge, which every app on one computer shares: \
+                     disconnect it to connect another"
+                }));
             }
         }
         Ok(())
@@ -924,22 +929,30 @@ mod tests {
     }
 
     /// The point of the stored figure is that nothing counts every note's body. Set
-    /// far from what a count finds, so a count cannot pass for reading it.
+    /// far from what a count finds, so a count cannot pass for reading it. The
+    /// refusal offers to add time only where the server takes payments: with
+    /// plans on and no payments, an agent told to add time could not.
     #[tokio::test]
     async fn the_write_check_and_settings_use_the_stored_figure_not_a_count() {
-        let engine = usage_fixture().await;
-        create(&engine, "n", Some(10), 0).await.unwrap();
-        set_stored_figure(&engine, FREE_STORAGE_BYTES).await;
+        for payments in [true, false] {
+            let engine = usage_fixture().await.with_payments(payments);
+            create(&engine, "n", Some(10), 0).await.unwrap();
+            set_stored_figure(&engine, FREE_STORAGE_BYTES).await;
 
-        assert_eq!(
-            engine.usage(USAGE_ACCOUNT).await.unwrap().storage_bytes,
-            FREE_STORAGE_BYTES
-        );
-        let refused = save(&engine, "n", "n-s0", "n-grow", 11).await.unwrap_err();
-        assert!(
-            matches!(refused, EngineError::QuotaExceeded { .. }),
-            "{refused:?}"
-        );
+            assert_eq!(
+                engine.usage(USAGE_ACCOUNT).await.unwrap().storage_bytes,
+                FREE_STORAGE_BYTES
+            );
+            let refused = save(&engine, "n", "n-s0", "n-grow", 11).await.unwrap_err();
+            let EngineError::QuotaExceeded(message) = &refused else {
+                panic!("payments {payments}: {refused:?}");
+            };
+            assert_eq!(
+                message.contains("add time"),
+                payments,
+                "payments {payments}: {message}"
+            );
+        }
     }
 
     #[tokio::test]

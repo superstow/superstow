@@ -46,7 +46,12 @@ fn invite_code_from_env() -> Option<Arc<str>> {
 /// service's free plan, open before its paid plans are. Anything else leaves
 /// the default, which is plans only where they can be paid for.
 fn plan_limits_from_env() -> bool {
-    std::env::var("PLAN_LIMITS").is_ok_and(|v| v.trim() == "on")
+    plan_limits_from(std::env::var("PLAN_LIMITS").ok().as_deref())
+}
+
+/// [`plan_limits_from_env`] for a given value of `PLAN_LIMITS`.
+fn plan_limits_from(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim() == "on")
 }
 
 /// Where the engine's events go besides the realtime connection: the push
@@ -161,7 +166,9 @@ impl AppState {
         if plan_limits && dodo.is_none() {
             println!("plan limits: on, without payments (PLAN_LIMITS=on)");
         }
-        let engine = engine_for(db.clone(), &event_bus, push_queue).with_plan_limits(plan_limits);
+        let engine = engine_for(db.clone(), &event_bus, push_queue)
+            .with_plan_limits(plan_limits)
+            .with_payments(dodo.is_some());
         let presence = Arc::new(Presence::new());
         let push = push_events.map(|(config, events)| {
             let sender: Arc<dyn PushSender> = Arc::new(HttpSender::new(&config));
@@ -251,5 +258,29 @@ impl AppState {
         );
         state.push = Some(Arc::new(PushService::new(config, sender)));
         (state, dispatcher)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only `on` turns plans on without payments; anything else, or nothing,
+    /// leaves plans to wherever payments are set up.
+    #[test]
+    fn plan_limits_turn_on_only_for_on() {
+        let cases: &[(Option<&str>, bool)] = &[
+            (Some("on"), true),
+            (Some(" on\n"), true),
+            (None, false),
+            (Some(""), false),
+            (Some("off"), false),
+            (Some("ON"), false),
+            (Some("true"), false),
+            (Some("1"), false),
+        ];
+        for (value, on) in cases {
+            assert_eq!(plan_limits_from(*value), *on, "PLAN_LIMITS={value:?}");
+        }
     }
 }

@@ -1071,8 +1071,19 @@ async fn a_lapsed_account_over_its_limit_can_lower_a_trusted_folder() {
 
 #[tokio::test]
 async fn the_free_plan_connects_one_bridge() {
+    // The refusal offers to add time only where the server takes payments.
+    for payments in [true, false] {
+        the_free_plan_connects_one_bridge_with(payments).await;
+    }
+}
+
+async fn the_free_plan_connects_one_bridge_with(payments: bool) {
     let mut state = test_state().await;
-    state.engine = state.engine.clone().with_plan_limits(true);
+    state.engine = state
+        .engine
+        .clone()
+        .with_plan_limits(true)
+        .with_payments(payments);
     let app = build_router(state);
     let Signup { session, account } = signup_with_door(&app).await;
     approved_bridge(&app, &session, &account).await;
@@ -1104,13 +1115,12 @@ async fn the_free_plan_connects_one_bridge() {
     assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{body}");
     assert_eq!(body["code"], json!("quota_exceeded"));
     // One bridge is one computer, not one app: every app there shares it.
+    let message = body["message"].as_str().unwrap();
     assert!(
-        body["message"]
-            .as_str()
-            .unwrap()
-            .contains("one bridge, which every app on one computer shares"),
+        message.contains("one bridge, which every app on one computer shares"),
         "{body}"
     );
+    assert_eq!(message.contains("add time"), payments, "{body}");
 }
 
 /// A pairing request belongs to no account until one approves it, and anyone
