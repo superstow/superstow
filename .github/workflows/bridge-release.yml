@@ -20,10 +20,10 @@ on:
 # Read-only by default. Only the release job, which creates the GitHub release,
 # is given more.
 #
-# While the repository is private the packages are published restricted (only
-# the @superstow org can install them) and without provenance, which npm only
-# accepts from a public repository. At the public flip: `--access public
-# --provenance`, and give the release job `id-token: write` again.
+# The packages are public on npm, so anyone can install them. They go out
+# without provenance while the repository is private: npm accepts provenance
+# only from a public repository. When the source is opened, add `--provenance`
+# to each publish and give the release job `id-token: write`.
 permissions:
   contents: read
 
@@ -109,5 +109,6 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           if [ -z "$NODE_AUTH_TOKEN" ]; then echo "NPM_TOKEN is not set; skipping publish"; exit 0; fi
-          for dir in out/bridge-*; do npm publish --access restricted "$dir"; done
-          npm publish --access restricted out/bridge
+          # "./": npm reads a bare "out/bridge-x" as a GitHub repository.
+          for dir in ./out/bridge-*; do npm publish --access public "$dir"; done
+          npm publish --access public ./out/bridge

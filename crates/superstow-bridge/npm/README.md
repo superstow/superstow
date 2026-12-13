@@ -9,8 +9,9 @@ claude mcp add superstow -- npx -y @superstow/bridge --server https://your-super
 ```
 
 The first time an agent uses it, it opens superstow in your browser and prints
-the characters to type there. Type them on that page and approve. See `docs/mcp-setup.md` in the
-repository for Cursor, Claude Desktop and other clients.
+the characters to type there. Type them on that page and approve. Settings in superstow
+shows the setup for Claude Desktop, Cursor and other clients, with your server's address
+filled in.
 
 Commands: `superstow-bridge` (MCP over stdio, the default), `connect` (approve in
 the terminal), `status`, `forget`.
