@@ -44,13 +44,17 @@ scripts/build-crypto-wasm.sh
 RUSTFLAGS="--remap-path-prefix=$CARGO_HOME=/cargo --remap-path-prefix=$RUSTUP_HOME=/rustup" \
   SUPERSTOW_BUILD_COMMIT="$commit" cargo zigbuild \
   --release --locked --target "$target" -p superstow-server
-(cd apps/shell && SUPERSTOW_PUBLIC_SITE=1 bun run build)
+# The commit goes in the web app's /licenses.txt.
+(cd apps/shell && SUPERSTOW_PUBLIC_SITE=1 SUPERSTOW_BUILD_COMMIT="$commit" bun run build)
 
 rm -rf "$out"
 mkdir -p "$out/web"
 cp "$CARGO_TARGET_DIR/$target/release/superstow-server" "$out/superstow-server"
 # -L: the brand icons are symlinks in the build output; the box refuses any.
 cp -RL apps/shell/.output/public/. "$out/web/"
+# The server's licence and notices. In web/, so that they are in the release
+# archive, which is packed as BUILD-INFO, superstow-server and web/ only.
+node scripts/third-party-notices.mjs superstow-server "$target" "$out/web/licenses-server.txt" "$commit"
 if [ -n "$(find "$out" ! -type f ! -type d -print -quit)" ]; then
   echo "release holds something that is not a plain file:" >&2
   find "$out" ! -type f ! -type d >&2
