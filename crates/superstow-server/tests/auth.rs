@@ -116,26 +116,34 @@ async fn signup_from(app: &axum::Router, client: &str, body: Value) -> (StatusCo
     (res.status(), retry_after)
 }
 
-/// An IPv6 /48 is one network here, as it is for logins: keyed per /64, one
-/// ordinary hosting allocation could make accounts without end.
+/// Each host has its own budget and an IPv6 /48 a looser one over its hosts:
+/// without it one ordinary hosting allocation could make accounts without end.
+/// A host over its budget spends none of its neighbours'.
 #[tokio::test]
-async fn signups_are_capped_per_network() {
+async fn signups_are_capped_per_host_and_per_network() {
+    use superstow_server::rate_limit::IpRateLimiter;
+    let hour = std::time::Duration::from_secs(3600);
     let mut state = test_state().await;
-    state.signup_limiter = std::sync::Arc::new(superstow_server::rate_limit::IpRateLimiter::new(
-        1,
-        std::time::Duration::from_secs(3600),
-    ));
+    state.signup_limiter = std::sync::Arc::new(IpRateLimiter::new(2, hour));
+    state.signup_network_limiter = std::sync::Arc::new(IpRateLimiter::new(3, hour));
     let app = build_router(state);
-    for (first, same_network) in [
-        ("203.0.113.7", "203.0.113.7"),
-        ("2001:db8:1:1::1", "2001:db8:1:2::1"),
-        ("2001:db8:2::1", "2001:db8:2:ffff::1"),
+    for (client, allowed, refused) in [
+        ("203.0.113.7", 2, 1),
+        // Past its own two, its attempts leave the /48's third to a neighbour.
+        ("2001:db8:1:1::1", 2, 2),
+        ("2001:db8:1:2::1", 1, 1),
+        // The next /48 has its own.
+        ("2001:db8:2::1", 2, 1),
     ] {
-        let (status, _) = signup_from(&app, first, signup_body(FAKE_HASH)).await;
-        assert_eq!(status, StatusCode::OK, "{first}");
-        let (status, wait) = signup_from(&app, same_network, signup_body(FAKE_HASH)).await;
-        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{same_network}");
-        assert!(matches!(wait, Some(1..=3600)), "{wait:?}");
+        for _ in 0..allowed {
+            let (status, _) = signup_from(&app, client, signup_body(FAKE_HASH)).await;
+            assert_eq!(status, StatusCode::OK, "{client}");
+        }
+        for _ in 0..refused {
+            let (status, wait) = signup_from(&app, client, signup_body(FAKE_HASH)).await;
+            assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{client}");
+            assert!(matches!(wait, Some(1..=3600)), "{wait:?}");
+        }
     }
 }
 

@@ -55,7 +55,8 @@ fn plan_limits_from(value: Option<&str>) -> bool {
 }
 
 /// Accounts created an hour when `SIGNUPS_PER_HOUR` says nothing. Well above
-/// a busy launch hour, and it takes 50 networks at 10 each to reach.
+/// a busy launch hour, and it takes 50 IPv4 addresses at 10 each, or 17 IPv6
+/// /48s at 30 each, to reach.
 const DEFAULT_SIGNUPS_PER_HOUR: u32 = 500;
 
 /// The hourly sign-up ceiling for a given value of `SIGNUPS_PER_HOUR`: a
@@ -117,9 +118,12 @@ pub struct AppState {
     /// once its /48's `login_limiter` budget is spent. So a neighbour in the
     /// same /48 cannot refuse them.
     pub host_guess_limiter: Arc<IpRateLimiter>,
-    /// Sign-ups per network (an IPv6 /48, as logins): each one creates an
-    /// account.
+    /// Sign-up attempts per host (an IPv4 address or an IPv6 /64).
     pub signup_limiter: Arc<IpRateLimiter>,
+    /// Sign-up attempts per IPv6 /48, so the 65,536 /64s of an ordinary
+    /// hosting allocation are not as many budgets. Looser than the host's, so
+    /// one host cannot refuse its neighbours; IPv4 never reaches it.
+    pub signup_network_limiter: Arc<IpRateLimiter>,
     /// Accounts created an hour by everyone together, from
     /// `SIGNUPS_PER_HOUR`: the brake on someone with many networks. Only a
     /// sign-up that makes an account counts, so refused ones cannot spend it.
@@ -208,6 +212,7 @@ impl AppState {
             login_limiter: Arc::new(IpRateLimiter::new(20, Duration::from_secs(60))),
             host_guess_limiter: Arc::new(IpRateLimiter::new(20, Duration::from_secs(60))),
             signup_limiter: Arc::new(IpRateLimiter::new(10, Duration::from_secs(3600))),
+            signup_network_limiter: Arc::new(IpRateLimiter::new(30, Duration::from_secs(3600))),
             signup_ceiling: Arc::new(RateLimiter::new(
                 signups_per_hour_from(std::env::var("SIGNUPS_PER_HOUR").ok().as_deref()),
                 Duration::from_secs(3600),
@@ -241,6 +246,7 @@ impl AppState {
             login_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
             host_guess_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
             signup_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
+            signup_network_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
             signup_ceiling: Arc::new(RateLimiter::new(10_000, Duration::from_secs(60))),
             signup_invite_code: None,
             bridge_request_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),

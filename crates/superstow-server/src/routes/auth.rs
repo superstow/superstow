@@ -97,13 +97,20 @@ pub async fn signup(
     headers: HeaderMap,
     Json(request): Json<AuthSignupRequest>,
 ) -> ApiResult<Response> {
-    // Per-network cap, on every attempt: it comes first, so one network can
-    // take only its own share of the ceiling below. It also slows guesses at
-    // an invite code from one network, but not from many: against those the
-    // code has to be long enough not to be guessed.
+    // Per-host cap, then per-network, on every attempt. The host's comes
+    // first, so a host past it spends nothing of its neighbours' allowance,
+    // and both come before the ceiling below, so one network can take only
+    // its own share of it. They also slow guesses at an invite code from one
+    // network, but not from many: against those the code has to be long
+    // enough not to be guessed.
     state
         .signup_limiter
-        .try_acquire(client_ip.network())
+        .try_acquire(client_ip.0)
+        .and_then(|()| {
+            state
+                .signup_network_limiter
+                .try_acquire(client_ip.network())
+        })
         .map_err(|wait| ApiError::rate_limited_for("too many sign-ups from this network", wait))?;
     if let Some(expected) = state.signup_invite_code.as_deref() {
         if !invite_matches(expected, request.invite_code.as_deref()) {
