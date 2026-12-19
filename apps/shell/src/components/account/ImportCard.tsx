@@ -44,7 +44,9 @@ import {
 } from "@/lib/notes/markdown-import-files";
 import { parentFolder } from "@/lib/notes/paths";
 import { transport } from "@/lib/transport";
+import type { DefaultLevelPreview } from "@/lib/transport/types";
 import { createCopy } from "@/lib/ui/copy";
+import { loadedLatest } from "@/lib/ui/held-latest";
 import { SettingMessage, SettingsCard } from "./SettingsCard";
 
 /** What the advisory counts. */
@@ -398,6 +400,19 @@ function Metric(props: { label: string; value: number; warn?: boolean }) {
   );
 }
 
+/** What the default level shares of each plan, as last read. Kept by plan, which
+ *  the run holds on to, so a card that comes back mid-run still has it. */
+const sharedByPlan = new WeakMap<ImportPlan, Promise<DefaultLevelPreview>>();
+
+/** Read it for `plan`. A read that fails gives the answer before it, if any. */
+function readShared(plan: ImportPlan, paths: string[]): Promise<DefaultLevelPreview> {
+  const before = sharedByPlan.get(plan);
+  const asked = transport.folders.settings.previewDefaultLevel(paths);
+  const answer = before ? asked.catch(() => before) : asked;
+  sharedByPlan.set(plan, answer);
+  return answer;
+}
+
 function PreviewState(props: {
   plan: ImportPlan;
   sourceName: string;
@@ -442,16 +457,25 @@ function PreviewState(props: {
   });
   const toCreate = () => props.plan.stats.total - present().size;
   // What the default level for new notes shares of the notes this run makes, in
-  // the order it makes them. Not known, or nothing: no line. Worked out again when
-  // the rules or the default change, but not for the notes the run itself makes.
+  // the order it makes them. Not known, or nothing: no line. Worked out again
+  // when the rules or the default change, until the run starts: its own writes
+  // change the rules, and what it has shared so far would no longer count.
   onMount(enableFolderSettingsOnClient);
-  const [shares] = createResource(
-    () =>
-      rulesRevision() === null || props.busy
-        ? null
-        : props.plan.notes.filter((n) => !present().has(n.sourcePath)).map((n) => n.path),
-    (paths) => transport.folders.settings.previewDefaultLevel(paths).catch(() => null),
+  const [read] = createResource(
+    () => {
+      const revision = rulesRevision();
+      if (revision === null) return null;
+      return props.busy ? "running" : { revision };
+    },
+    (asked) =>
+      asked === "running"
+        ? sharedByPlan.get(props.plan)
+        : readShared(
+            props.plan,
+            props.plan.notes.filter((n) => !present().has(n.sourcePath)).map((n) => n.path),
+          ),
   );
+  const shares = loadedLatest(read);
   const refTargets = (note: ImportPlan["notes"][number]) => frontmatterLinks(note.frontmatter);
 
   return (
@@ -510,7 +534,7 @@ function PreviewState(props: {
         </div>
       </div>
 
-      <Show when={shares.latest}>
+      <Show when={shares()}>
         {(s) => (
           <Show when={s().notes > 0}>
             <p class="m-0 font-sans text-ui text-fg-secondary" data-testid="import-default-level">
