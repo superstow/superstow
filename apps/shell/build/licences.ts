@@ -85,7 +85,10 @@ export function noteBundledPackages() {
   };
 }
 
-/** Write `<publicDir>/licenses.txt` for the bundle just built from `appDir`. */
+/** Write `<publicDir>/licenses.txt` for the bundle just built from `appDir`.
+ *  It does not name the commit: the service worker's id hashes this file, so
+ *  that would prompt every open app to reload on a release that changed
+ *  nothing in it. `/api/v1/health` reports the commit. */
 export function writeLicences(
   publicDir: string,
   appDir: string,
@@ -111,7 +114,6 @@ export function writeLicences(
     join(publicDir, "licenses.txt"),
     noticesText({
       title: "Superstow web app",
-      commit: env.SUPERSTOW_BUILD_COMMIT,
       sourceUrl: SOURCE_PUBLIC ? env.VITE_SOURCE_URL : null,
       packages: [
         ...bundled,
