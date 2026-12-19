@@ -30,6 +30,8 @@ const FOOTER: ReadonlyArray<{
   { href: "/terms", label: "Terms" },
   { href: "/refunds", label: "Refunds" },
   { href: `mailto:${SUPPORT_EMAIL}`, label: "Contact", external: true },
+  // A plain file the build writes (build/licences.ts), not a page of the app.
+  { href: "/licenses.txt", label: "Licences", external: true },
   // Null until the source is public (see `SOURCE_PUBLIC`).
   ...(SITE.sourceUrl ? [{ href: SITE.sourceUrl, label: "Source", external: true }] : []),
 ];
@@ -160,7 +162,8 @@ export function SiteLayout(props: { readonly children: JSX.Element }) {
             <For each={FOOTER}>
               {(item) =>
                 item.external ? (
-                  <a href={item.href} rel="noopener noreferrer" class={FOOTER_LINK}>
+                  // `external` also keeps the router from opening it as a page.
+                  <a href={item.href} rel="external noopener noreferrer" class={FOOTER_LINK}>
                     {item.label}
                   </a>
                 ) : (

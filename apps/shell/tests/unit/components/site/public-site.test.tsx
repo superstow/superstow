@@ -93,9 +93,15 @@ describe("the footer", () => {
       ["Privacy", "/privacy"],
       ["Refunds", "/refunds"],
       ["Contact", "mailto:support@superstow.com"],
+      ["Licences", "/licenses.txt"],
     ]) {
       expect(within(footer()).getByRole("link", { name })).toHaveAttribute("href", href);
     }
+    // A file, not a page: without this the router would open its not-found page.
+    expect(within(footer()).getByRole("link", { name: "Licences" })).toHaveAttribute(
+      "rel",
+      expect.stringContaining("external"),
+    );
   });
 });
 
