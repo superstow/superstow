@@ -16,6 +16,8 @@ import type { Transport } from "@/lib/transport/types";
 import { type FakeServer, installFakeServer } from "./fake-server";
 import {
   TEST_ACCOUNT as ACCOUNT,
+  intercept,
+  json,
   TEST_KDF as KDF,
   TEST_PASSPHRASE as PASSPHRASE,
   unlockedHttpTransport,
@@ -137,6 +139,53 @@ describe("plain reads of the vault documents", () => {
     await t.folders.dirs.create("work");
     expect(await fetchesOf(() => openNote(t))).toEqual([1, 1]);
     expect(await fetchesOf(() => openNote(t))).toEqual([0, 0]);
+  });
+
+  it.each<[string, (t: Transport) => Promise<unknown>, string[]]>([
+    ["trashing a folder with a level", (t) => t.folders.dirs.delete("work"), ["idea:shared"]],
+    [
+      "renaming a note with a level",
+      async (t) => {
+        const note = (await t.notes.list()).find((n) => n.path === "idea");
+        await t.notes.updateMetadata(note?.note_id ?? "", { path: "plan" });
+      },
+      ["plan:shared", "work:shared"],
+    ],
+    [
+      "making a folder at the default level",
+      (t) => t.folders.dirs.create("new", { stampDefault: true }),
+      ["idea:shared", "new:shared", "work:shared"],
+    ],
+    [
+      "a level whose answer was lost",
+      async (t) => {
+        intercept(async (_method, path, _body, send) => {
+          if (path !== "/notes/batch") return null;
+          await send();
+          return json(502, { error: { code: "internal", message: "gone" } });
+        });
+        await expect(t.folders.settings.set("work", "trusted")).rejects.toThrow();
+      },
+      ["idea:shared", "work:trusted"],
+    ],
+    ["not for a write that leaves them", (t) => t.folders.dirs.create("plain"), []],
+  ])("tells this tab to read the rules again: %s", async (_, write, expected) => {
+    const t = await tab(() => heard);
+    await t.folders.settings.setDefaultAccess("shared");
+    await t.folders.settings.set("work", "shared");
+    await t.notes.createNote({ body: "", path: "idea", stampDefault: true });
+    await openNote(t);
+    let told: Promise<string[]> | undefined;
+    const stop = t.folders.settings.onWritten(() => {
+      told = t.folders.settings
+        .list()
+        .then((rules) => rules.map((r) => `${r.folder_path}:${r.access}`).sort());
+    });
+
+    await write(t);
+
+    expect((await told) ?? []).toEqual(expected);
+    stop();
   });
 
   it("fetches again once the last read is old, whatever the stream says", async () => {

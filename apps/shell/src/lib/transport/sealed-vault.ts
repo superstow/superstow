@@ -300,6 +300,8 @@ interface SealedVaultDeps {
    *  null while nobody can say (see `Realtime.vaultChangesHeard`). Absent: every
    *  plain read fetches them. */
   readonly vaultChanges?: () => number | null;
+  /** A write that sent the rules document ended, landed or not. */
+  readonly onRulesWritten?: () => void;
 }
 
 /**
@@ -392,6 +394,7 @@ export function createSealedVault({
   onRecordGone = () => undefined,
   onForgottenElsewhere = () => false,
   vaultChanges = () => null,
+  onRulesWritten = () => undefined,
 }: SealedVaultDeps) {
   let notes = new Map<string, OpenNote>();
   let notesLoaded = false;
@@ -409,6 +412,8 @@ export function createSealedVault({
   // Moved as each write starts and ends, and on lock. A read that overlaps one
   // may land after what it wrote, or belong to the vault before, and is not reused.
   let writeMark = 0;
+  // Whether the write in progress sent the rules, landed or not.
+  let rulesSent = false;
   // Documents the last read of a write that only reduces sharing could not open.
   // Their value and version above are not current: nothing may plan from them.
   let unreadable: ReadonlyMap<VaultDocName, Error> = new Map();
@@ -1552,6 +1557,7 @@ export function createSealedVault({
           throw rotation ? (refusedOverRevoked(err) ?? err) : err;
         });
     }
+    if (m.rules) rulesSent = true;
     const res = await send();
 
     /** What lands in this page once the batch is answered. */
@@ -1997,6 +2003,10 @@ export function createSealedVault({
         // answer was lost may have landed: the next plain read fetches again.
         writeMark++;
         docsRead = null;
+        // After that, so what is told reads the rules as they are now.
+        const tell = rulesSent && getAccountId() === account;
+        rulesSent = false;
+        if (tell) onRulesWritten();
         // Whatever stopped it, what it learned is kept.
         await flushRecord();
       }

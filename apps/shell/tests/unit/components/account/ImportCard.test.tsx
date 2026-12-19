@@ -116,6 +116,12 @@ describe("ImportCard and the default level for new notes", () => {
     await toPreview(container, 3);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(screen.queryByTestId("import-default-level")).toBeNull();
+
+    // Agent access is on the same page, so the default can change under the preview.
+    await transport.folders.settings.setDefaultAccess("shared");
+    expect(await screen.findByTestId("import-default-level")).toHaveTextContent(/3 notes/);
+    await transport.folders.settings.setDefaultAccess("private");
+    await waitFor(() => expect(screen.queryByTestId("import-default-level")).toBeNull());
   });
 
   it("asks every note it makes to take the default", async () => {

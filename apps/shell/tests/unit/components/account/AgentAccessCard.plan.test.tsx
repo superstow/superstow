@@ -8,11 +8,9 @@ import { render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
 import type { BillingSummary } from "@/lib/api/types";
-import {
-  _resetFolderSettingsStoreForTests,
-  refreshFolderSettings,
-} from "@/lib/folders/settings-store";
+import { _resetFolderSettingsStoreForTests } from "@/lib/folders/settings-store";
 import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
+import { publish } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
 import { seed } from "../../../support/fake-transport";
 import { expectAddTimeOnlyOnceOpen } from "../../../support/payments";
@@ -138,7 +136,7 @@ describe("AgentAccessCard by plan", () => {
     ));
     await screen.findByTestId("agent-access-lapsed");
     const list = vi.spyOn(transport.folders.settings, "list").mockRejectedValue(new Error("502"));
-    refreshFolderSettings();
+    publish({ type: "resync" });
     await waitFor(() => expect(list).toHaveBeenCalled());
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(screen.queryByText("This page stopped working.")).toBeNull();

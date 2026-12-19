@@ -18,7 +18,6 @@ import {
   planNoteMoveRules,
   type SamePathNarrowing,
 } from "@/lib/folders/plan";
-import { refreshFolderSettings } from "@/lib/folders/settings-store";
 import { type AccessRule, mayRead, resolveAccess, rulesFrom } from "@/lib/folders/sharing";
 import { displayNameFromPath, folderLabel, noteDisplayName } from "@/lib/notes/display-name";
 import { nameRefusal, noteAlreadyThere, takenPath } from "@/lib/notes/links";
@@ -215,7 +214,6 @@ export function createExplorerActions(deps: ExplorerDeps) {
     openFolder(name);
     refetchNotes();
     void refetchFolders();
-    refreshFolderSettings();
     if (held) {
       moveToasts.push({
         message: `These notes stayed private. They're now in "${name}", which agents can read.`,
@@ -336,11 +334,9 @@ export function createExplorerActions(deps: ExplorerDeps) {
     }
   }
 
-  // A move can change what agents may do with the item, so refresh the marks
-  // and say so. Trusted is not news when paid time has lapsed: changes still
-  // wait for review.
+  // A move can change what agents may do with the item, so say so. Trusted is
+  // not news when paid time has lapsed: changes still wait for review.
   function announceMove(effect: MoveEffect | null, path: string, dest: string | null) {
-    refreshFolderSettings();
     if (effect === null || (effect === "now-trusted" && !mayMarkTrusted(billing()))) return;
     moveToasts.push({
       message: moveNotice(
@@ -489,7 +485,6 @@ export function createExplorerActions(deps: ExplorerDeps) {
   function writeAccess(key: string, kind: RuleKind, access: Access | null) {
     return mutate("Couldn't change what agents can do here.", async () => {
       await transport.folders.settings.set(key, access, kind);
-      refreshFolderSettings();
     });
   }
 
@@ -506,7 +501,6 @@ export function createExplorerActions(deps: ExplorerDeps) {
   // A restore can hold notes private where the rules would now open them. Those
   // holds are the private note rules it added in a place agents can read.
   async function announceRestore(before: ReadonlyArray<FolderSetting>, scope: string) {
-    refreshFolderSettings();
     const after = await transport.folders.settings.list();
     const resolved = rulesFrom(after);
     const had = new Set(before.map((r) => r.folder_path));

@@ -75,6 +75,8 @@ export function createHttpTransport({
   let keyAccountId: string | null = null;
   // What locks this tab, the way Lock vault does, when another tab forgets the device.
   const forgottenListeners = new Set<() => void>();
+  // What reads the access rules again once this tab has written them.
+  const rulesListeners = new Set<() => void>();
   // Reactive "is unlocked" flag, kept in lock-step with `key` so guards reading
   // `isUnlocked()` react to this transport's own custody state.
   const [unlocked, setUnlocked] = createSignal(false);
@@ -92,6 +94,9 @@ export function createHttpTransport({
     deviceBackend,
     onRecordGone: () => {
       if (unlocked()) lockNow();
+    },
+    onRulesWritten: () => {
+      for (const listener of [...rulesListeners]) listener();
     },
     // Nothing on screen to save first: the vault forgets its copy now, and locks
     // unless this is still unlocking.
@@ -148,7 +153,12 @@ export function createHttpTransport({
   }
 
   const bridges = createBridgesGateway({ api, vault, state });
-  const folders = createFoldersGateway({ vault, writes, forgetDrafts: noteDrafts.forget });
+  const folders = createFoldersGateway({
+    vault,
+    writes,
+    forgetDrafts: noteDrafts.forget,
+    rulesListeners,
+  });
   const accountActions = createAccountActions({ api, vault, session, lockNow });
 
   return {

@@ -245,6 +245,14 @@ function writeFolders(folders: ReadonlyArray<Folder>): void {
 function writeRules(rules: ReadonlyArray<FolderSetting>): void {
   store.folderSettings.clear();
   for (const r of rules) store.folderSettings.set(r.folder_path, { ...r });
+  rulesWritten();
+}
+
+/** As the web transport: a tab hears of its own writes of the rules from here,
+ *  never from the event stream. */
+const rulesListeners = new Set<() => void>();
+function rulesWritten(): void {
+  for (const listener of [...rulesListeners]) listener();
 }
 
 /** Run a planner from `lib/folders/plan`, as the web transport does, and refuse
@@ -813,6 +821,10 @@ export function createFakeTransport(): Transport {
           requireUnlocked();
           return [...store.folderSettings.values()];
         },
+        onWritten(listener) {
+          rulesListeners.add(listener);
+          return () => rulesListeners.delete(listener);
+        },
         async set(key, access, kind = "folder") {
           requireUnlocked();
           return setAccess(key, access, kind);
@@ -824,6 +836,7 @@ export function createFakeTransport(): Transport {
         async setRootProposals(value) {
           requireUnlocked();
           store.rootProposals = value;
+          rulesWritten();
         },
         async defaultAccess() {
           requireUnlocked();
@@ -832,6 +845,7 @@ export function createFakeTransport(): Transport {
         async setDefaultAccess(value) {
           requireUnlocked();
           store.defaultAccess = value;
+          rulesWritten();
         },
         // Stamps nothing itself: says what the web transport would, with paid time.
         async previewDefaultLevel(paths) {

@@ -496,6 +496,11 @@ export interface FolderDirsGateway {
  */
 export interface FolderSettingsGateway {
   list(): Promise<ReadonlyArray<FolderSetting>>;
+  /** Told after every write from this tab that may have changed the rules or the
+   *  settings beside them, whatever it was for (a trash, a rename, a new note at
+   *  the default level), even one whose answer was lost: read them again. The
+   *  server announces a change only to other tabs. Returns the unsubscribe. */
+  onWritten(listener: () => void): () => void;
   /** Set the level on a folder or a note, or clear it with `null` so it
    *  inherits again. Answers with the rule as it now stands, or `null`. */
   set(key: string, access: Access | null, kind?: RuleKind): Promise<FolderSetting | null>;

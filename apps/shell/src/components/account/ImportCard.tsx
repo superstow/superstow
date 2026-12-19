@@ -6,10 +6,12 @@ import {
   createUniqueId,
   For,
   on,
+  onMount,
   Show,
 } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { ACCESS_LEVELS } from "@/lib/folders/access-levels";
+import { enableFolderSettingsOnClient, rulesRevision } from "@/lib/folders/settings-store";
 import {
   activeImport,
   clearFinishedImport,
@@ -440,9 +442,14 @@ function PreviewState(props: {
   });
   const toCreate = () => props.plan.stats.total - present().size;
   // What the default level for new notes shares of the notes this run makes, in
-  // the order it makes them. Not known, or nothing: no line.
+  // the order it makes them. Not known, or nothing: no line. Worked out again when
+  // the rules or the default change, but not for the notes the run itself makes.
+  onMount(enableFolderSettingsOnClient);
   const [shares] = createResource(
-    () => props.plan.notes.filter((n) => !present().has(n.sourcePath)).map((n) => n.path),
+    () =>
+      rulesRevision() === null || props.busy
+        ? null
+        : props.plan.notes.filter((n) => !present().has(n.sourcePath)).map((n) => n.path),
     (paths) => transport.folders.settings.previewDefaultLevel(paths).catch(() => null),
   );
   const refTargets = (note: ImportPlan["notes"][number]) => frontmatterLinks(note.frontmatter);
