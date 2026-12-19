@@ -6,7 +6,9 @@
 // <binaries-dir> holds one binary per platform, named
 // superstow-bridge-<os>-<cpu>[.exe] (as the release workflow uploads them).
 // Writes <out-dir>/bridge (the launcher) and <out-dir>/bridge-<os>-<cpu> for
-// each binary found, every one at <version>. Publishing is a separate step.
+// each binary found, every one at <version>. Each package carries LICENSE and
+// THIRD-PARTY-NOTICES.txt, the notices of what its own binary is built from
+// (this needs cargo). Publishing is a separate step.
 
 import {
   chmodSync,
@@ -17,6 +19,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
+import { cratePackages, noticesText, publicRepository } from "./third-party-notices.mjs";
 
 const [version, binDir, outDir] = process.argv.slice(2);
 if (!version || !binDir || !outDir || !/^\d+\.\d+\.\d+(-[\w.]+)?$/.test(version)) {
@@ -33,14 +36,26 @@ if (crateVersion !== version) {
 }
 
 const PLATFORMS = [
-  { os: "linux", cpu: "x64" },
-  { os: "linux", cpu: "arm64" },
-  { os: "darwin", cpu: "arm64" },
-  { os: "win32", cpu: "x64" },
+  { os: "linux", cpu: "x64", target: "x86_64-unknown-linux-gnu" },
+  { os: "linux", cpu: "arm64", target: "aarch64-unknown-linux-gnu" },
+  { os: "darwin", cpu: "arm64", target: "aarch64-apple-darwin" },
+  { os: "win32", cpu: "x64", target: "x86_64-pc-windows-msvc" },
 ];
 
+const NOTICES = "THIRD-PARTY-NOTICES.txt";
+const sourceUrl = publicRepository(root);
+
+/** Puts LICENSE and the notices for `packages` in the npm package at `dir`. */
+function addLicences(dir, name, packages) {
+  copyFileSync(join(root, "LICENSE"), join(dir, "LICENSE"));
+  const title = `${name} ${version}`;
+  // GitHub Actions says which commit it is building.
+  const commit = process.env.GITHUB_SHA;
+  writeFileSync(join(dir, NOTICES), noticesText({ title, commit, sourceUrl, packages }));
+}
+
 const optional = {};
-for (const { os, cpu } of PLATFORMS) {
+for (const { os, cpu, target: triple } of PLATFORMS) {
   const exe = os === "win32" ? ".exe" : "";
   const source = join(binDir, `superstow-bridge-${os}-${cpu}${exe}`);
   if (!existsSync(source)) {
@@ -53,6 +68,7 @@ for (const { os, cpu } of PLATFORMS) {
   const target = join(dir, `superstow-bridge${exe}`);
   copyFileSync(source, target);
   chmodSync(target, 0o755);
+  addLicences(dir, name, cratePackages(root, "superstow-bridge", triple));
   writeFileSync(
     join(dir, "package.json"),
     `${JSON.stringify(
@@ -64,7 +80,7 @@ for (const { os, cpu } of PLATFORMS) {
         repository: { type: "git", url: "https://github.com/superstow/superstow" },
         os: [os],
         cpu: [cpu],
-        files: [`superstow-bridge${exe}`],
+        files: [`superstow-bridge${exe}`, "LICENSE", NOTICES],
       },
       null,
       2,
@@ -87,6 +103,8 @@ copyFileSync(
 );
 chmodSync(join(launcher, "bin/superstow-bridge.js"), 0o755);
 copyFileSync(join(launcherSrc, "README.md"), join(launcher, "README.md"));
+// Only our own script: each binary comes in its own package, with its notices.
+addLicences(launcher, "@superstow/bridge", []);
 const manifest = JSON.parse(readFileSync(join(launcherSrc, "package.json"), "utf8"));
 manifest.version = version;
 manifest.optionalDependencies = optional;
