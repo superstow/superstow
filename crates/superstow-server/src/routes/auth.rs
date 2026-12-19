@@ -13,6 +13,7 @@ use axum::{
     response::{AppendHeaders, IntoResponse, Response},
     Json,
 };
+use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use superstow_engine::LoginInput;
 
@@ -80,11 +81,14 @@ fn user_agent(headers: &HeaderMap) -> Option<String> {
         .map(String::from)
 }
 
-/// Whether `given` is the server's invite code. Constant-time over the bytes,
-/// so the response time doesn't reveal how much of a guess was right.
+/// Whether `given` is the server's invite code. Compares hashes in constant
+/// time, so the response time reveals neither how much of a guess was right
+/// nor the code's length.
 fn invite_matches(expected: &str, given: Option<&str>) -> bool {
     let given = given.unwrap_or("").trim();
-    expected.as_bytes().ct_eq(given.as_bytes()).into()
+    Sha256::digest(expected)
+        .ct_eq(&Sha256::digest(given))
+        .into()
 }
 
 pub async fn signup(
