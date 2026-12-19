@@ -21,7 +21,7 @@ function refusedCopy(code: string): string {
     case "invite_required":
       return "Your invite code is missing or didn't match. Check it and try again.";
     case "rate_limited":
-      return "Too many sign-ups from your network. Wait an hour and try again.";
+      return "Too many sign-ups right now. Wait an hour and try again.";
     default:
       return "Couldn't create your account. Wait a few minutes and try again.";
   }

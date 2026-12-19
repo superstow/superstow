@@ -89,23 +89,34 @@ fn invite_matches(expected: &str, given: Option<&str>) -> bool {
 
 pub async fn signup(
     State(state): State<AppState>,
-    ClientIp(client_ip): ClientIp,
+    client_ip: ClientIp,
     headers: HeaderMap,
     Json(request): Json<AuthSignupRequest>,
 ) -> ApiResult<Response> {
-    // Per-IP cap: every signup creates an account, and with an invite code set
-    // this is also what bounds guessing it.
-    if !state.signup_limiter.check(client_ip) {
-        return Err(ApiError::rate_limited("too many sign-ups"));
-    }
+    // Per-network cap, on every attempt: it comes first, so one network can
+    // take only its own share of the ceiling below. It also slows guesses at
+    // an invite code from one network, but not from many: against those the
+    // code has to be long enough not to be guessed.
+    state
+        .signup_limiter
+        .try_acquire(client_ip.network())
+        .map_err(|wait| ApiError::rate_limited_for("too many sign-ups from this network", wait))?;
     if let Some(expected) = state.signup_invite_code.as_deref() {
         if !invite_matches(expected, request.invite_code.as_deref()) {
             return Err(ApiError::invite_required());
         }
     }
-    let input = request.input;
-    let (account_row, session_row, bearer_token) =
-        state.engine.signup(input, user_agent(&headers)).await?;
+    // The ceiling across every network. Taken before the account is made, so
+    // sign-ups in flight together cannot pass it, and given back if none was.
+    state.signup_ceiling.try_acquire(()).map_err(|wait| {
+        eprintln!("sign-up refused: the hourly ceiling is reached (SIGNUPS_PER_HOUR)");
+        ApiError::rate_limited_for("too many sign-ups right now", wait)
+    })?;
+    let (account_row, session_row, bearer_token) = state
+        .engine
+        .signup(request.input, user_agent(&headers))
+        .await
+        .inspect_err(|_| state.signup_ceiling.refund(&()))?;
     Ok((
         signed_in(&state, &headers, &account_row.account_id, &bearer_token).await,
         Json(AuthSignupResponse {
@@ -149,7 +160,7 @@ pub async fn login(
     // Past it, a device that signed in to this account before has a per-host
     // budget of its own, so a neighbour in the same /48 cannot keep the owner
     // out. That budget is checked before the device lookup, which it bounds.
-    if !state.login_limiter.check(client_ip.guesses()) {
+    if !state.login_limiter.check(client_ip.network()) {
         let known_device = device.is_some()
             && state.host_guess_limiter.check(client_ip.0)
             && state

@@ -101,26 +101,76 @@ async fn an_open_server_ignores_an_invite_code() {
     assert_eq!(status, StatusCode::OK);
 }
 
+/// Sign up with `body` from `client`, answering the status and `Retry-After`.
+async fn signup_from(app: &axum::Router, client: &str, body: Value) -> (StatusCode, Option<u64>) {
+    let req = request(Method::POST, "/api/v1/auth/signup", Auth::None, Some(body));
+    let res = app
+        .clone()
+        .oneshot(forwarded_for(req, client))
+        .await
+        .unwrap();
+    let retry_after = res
+        .headers()
+        .get(header::RETRY_AFTER)
+        .map(|v| v.to_str().unwrap().parse().unwrap());
+    (res.status(), retry_after)
+}
+
+/// An IPv6 /48 is one network here, as it is for logins: keyed per /64, one
+/// ordinary hosting allocation could make accounts without end.
 #[tokio::test]
-async fn signups_are_capped_per_client() {
+async fn signups_are_capped_per_network() {
     let mut state = test_state().await;
     state.signup_limiter = std::sync::Arc::new(superstow_server::rate_limit::IpRateLimiter::new(
         1,
         std::time::Duration::from_secs(3600),
     ));
     let app = build_router(state);
-    let signup = || {
-        request(
-            Method::POST,
-            "/api/v1/auth/signup",
-            Auth::None,
-            Some(signup_body(FAKE_HASH)),
-        )
-    };
-    let (status, _) = call(&app, signup()).await;
-    assert_eq!(status, StatusCode::OK);
-    let (status, _) = call(&app, signup()).await;
+    for (first, same_network) in [
+        ("203.0.113.7", "203.0.113.7"),
+        ("2001:db8:1:1::1", "2001:db8:1:2::1"),
+        ("2001:db8:2::1", "2001:db8:2:ffff::1"),
+    ] {
+        let (status, _) = signup_from(&app, first, signup_body(FAKE_HASH)).await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        let (status, wait) = signup_from(&app, same_network, signup_body(FAKE_HASH)).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{same_network}");
+        assert!(matches!(wait, Some(1..=3600)), "{wait:?}");
+    }
+}
+
+/// The ceiling counts accounts made, so one network's refused attempts, of
+/// any kind, cannot use it up for everyone else.
+#[tokio::test]
+async fn signups_stop_at_the_ceiling_and_refused_ones_do_not_count() {
+    use superstow_server::rate_limit::{IpRateLimiter, RateLimiter};
+    let hour = std::time::Duration::from_secs(3600);
+    let mut state = test_state().await;
+    state.signup_invite_code = Some("let-me-in".into());
+    state.signup_limiter = std::sync::Arc::new(IpRateLimiter::new(2, hour));
+    state.signup_ceiling = std::sync::Arc::new(RateLimiter::new(2, hour));
+    let app = build_router(state);
+    let good = || signup_body_with_invite(FAKE_HASH, Some("let-me-in"));
+
+    for (body, refusal) in [
+        (signup_body(FAKE_HASH), StatusCode::FORBIDDEN),
+        (
+            signup_body_with_invite("short", Some("let-me-in")),
+            StatusCode::BAD_REQUEST,
+        ),
+        (good(), StatusCode::TOO_MANY_REQUESTS),
+    ] {
+        let (status, _) = signup_from(&app, "203.0.113.7", body).await;
+        assert_eq!(status, refusal);
+    }
+
+    for client in ["198.51.100.1", "198.51.100.2"] {
+        let (status, _) = signup_from(&app, client, good()).await;
+        assert_eq!(status, StatusCode::OK, "{client}");
+    }
+    let (status, wait) = signup_from(&app, "198.51.100.3", good()).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(matches!(wait, Some(1..=3600)), "{wait:?}");
 }
 
 #[tokio::test]

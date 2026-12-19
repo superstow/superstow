@@ -64,6 +64,7 @@ just test    # cargo nextest + vitest
 | `DATABASE_URL` | `sqlite://./data/superstow.db` | SQLite path. File is created on first run; parent directory must exist. |
 | `BIND_ADDR` | `127.0.0.1:3000` | Host and port to listen on. |
 | `PLAN_LIMITS` | unset | `on` applies the free and paid plans' limits even when the server takes no payments. Without it, plans apply only when payments are set up. |
+| `SIGNUPS_PER_HOUR` | `500` | The most accounts the server creates in an hour, across everyone. Each network (an IPv4 address or an IPv6 /48) is also held to 10 attempts an hour. Past either, sign-up answers 429 with `Retry-After`. Must be a positive whole number; anything else gives the default. |
 
 `superstow-server` reads these from its environment only. The admin CLI reads
 `DATABASE_URL` the same way, and also from a `.env` file in the working

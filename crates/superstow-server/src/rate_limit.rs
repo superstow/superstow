@@ -69,13 +69,23 @@ impl<K: Hash + Eq> RateLimiter<K> {
             entry.started = now;
             entry.count = 0;
         }
-        entry.count += 1;
-        if entry.count <= self.max_per_window {
+        // Only what is let through counts, so a refund always frees a slot.
+        if entry.count < self.max_per_window {
+            entry.count += 1;
             Ok(())
         } else {
             Err(self
                 .window
                 .saturating_sub(now.duration_since(entry.started)))
+        }
+    }
+
+    /// Give back a slot [`try_acquire`](Self::try_acquire) took, for work that
+    /// came to nothing.
+    pub fn refund(&self, key: &K) {
+        let mut map = self.inner.lock().expect("rate limiter mutex poisoned");
+        if let Some(entry) = map.get_mut(key) {
+            entry.count = entry.count.saturating_sub(1);
         }
     }
 }
