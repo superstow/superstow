@@ -48,11 +48,22 @@ describe("the notices file", () => {
   const b = { name: "b", version: "2.0.0", license: "ISC", texts: ["shared terms"] };
 
   it("gives each text once under every package it covers, in an order of its own", () => {
-    const text = noticesText({ title: "T", packages: [a, b] });
+    const text = noticesText({ title: "T", packages: [a, b], licence: "beside" });
     expect(text).toContain("a 1.0.0 (MIT)\nb 2.0.0 (ISC)\n\nshared terms");
     expect(text).toContain("a 1.0.0 (MIT)\n\na's terms");
     expect(text.split("shared terms")).toHaveLength(2);
-    expect(noticesText({ title: "T", packages: [b, a] })).toBe(text);
+    expect(noticesText({ title: "T", packages: [b, a], licence: "beside" })).toBe(text);
+  });
+
+  it.each([
+    ["public", { text: "AGPL terms" }, true],
+    ["not public yet", "unpublished" as const, false],
+  ])("claims our own licence only as the site does: source %s", (_when, licence, claimed) => {
+    const text = noticesText({ title: "T", packages: [a, b], licence });
+    expect(text.includes("is free software under")).toBe(claimed);
+    expect(text.includes("AGPL terms")).toBe(claimed);
+    expect(text.includes("source will be published under the AGPL soon")).toBe(!claimed);
+    expect(text).toContain("a's terms");
   });
 });
 

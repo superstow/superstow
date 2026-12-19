@@ -2,6 +2,7 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   cratePackages,
+  licenceAsTheSiteSays,
   noticesText,
   type Package,
   packageWithLicence,
@@ -9,8 +10,9 @@ import {
 import { SOURCE_PUBLIC } from "../src/lib/site/source";
 
 /**
- * The web app's `/licenses.txt`: Superstow's own licence, and the notices of
- * every third-party package a visitor's browser is sent. The packages are the
+ * The web app's `/licenses.txt`: the notices of every third-party package a
+ * visitor's browser is sent, and Superstow's own licence once its source is
+ * public. The packages are the
  * ones the bundler really used, not the ones package.json lists, plus the
  * crates compiled into the crypto wasm and the iconoir icons, which reach the
  * page as CSS and as paths copied into `AccessIcon.tsx`.
@@ -120,7 +122,7 @@ export function writeLicences(
         packageWithLicence(iconoir, kept, kept),
         ...cratePackages(root, "superstow-crypto-wasm", "wasm32-unknown-unknown"),
       ],
-      agpl: readFileSync(join(root, "LICENSE"), "utf8"),
+      licence: licenceAsTheSiteSays(root),
     }),
   );
 }

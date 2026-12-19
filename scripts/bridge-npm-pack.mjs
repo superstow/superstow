@@ -51,7 +51,8 @@ function addLicences(dir, name, packages) {
   const title = `${name} ${version}`;
   // GitHub Actions says which commit it is building.
   const commit = process.env.GITHUB_SHA;
-  writeFileSync(join(dir, NOTICES), noticesText({ title, commit, sourceUrl, packages }));
+  const notices = noticesText({ title, commit, sourceUrl, packages, licence: "beside" });
+  writeFileSync(join(dir, NOTICES), notices);
 }
 
 const optional = {};

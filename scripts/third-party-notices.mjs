@@ -142,19 +142,53 @@ export function cratePackages(root, crate, target) {
 }
 
 /**
+ * Whether the source is published yet: the site's own switch.
+ * @param {string} root
+ */
+function sourceIsPublic(root) {
+  const flag = readFileSync(join(root, "apps/shell/src/lib/site/source.ts"), "utf8").match(
+    /^export const SOURCE_PUBLIC = (true|false);$/m,
+  )?.[1];
+  if (!flag) throw new Error("cannot read SOURCE_PUBLIC from src/lib/site/source.ts");
+  return flag === "true";
+}
+
+/**
  * The repository's address once the source is public, else null: until then
- * it would be a dead link. Follows the site's own switch.
+ * it would be a dead link.
  * @param {string} root
  * @returns {string | null}
  */
 export function publicRepository(root) {
-  const flag = readFileSync(join(root, "apps/shell/src/lib/site/source.ts"), "utf8").match(
-    /^export const SOURCE_PUBLIC = (true|false);$/m,
-  )?.[1];
   const url = readFileSync(join(root, "Cargo.toml"), "utf8").match(/^repository = "(.+)"$/m)?.[1];
-  if (!flag || !url) throw new Error("cannot read SOURCE_PUBLIC or the workspace's repository");
-  return flag === "true" ? url : null;
+  if (!url) throw new Error("cannot read the workspace's repository from Cargo.toml");
+  return sourceIsPublic(root) ? url : null;
 }
+
+/**
+ * Where a notices file says Superstow's own licence is: in the LICENSE file
+ * beside it, in its own text, or nowhere, as the source is not published yet.
+ * @typedef {"beside" | "unpublished" | { text: string }} OwnLicence
+ */
+
+/**
+ * For the web app and the server, which claim the licence only once the site
+ * does. (The bridge packages are handed out under the AGPL already.)
+ * @param {string} root
+ * @returns {OwnLicence}
+ */
+export function licenceAsTheSiteSays(root) {
+  return sourceIsPublic(root)
+    ? { text: readFileSync(join(root, "LICENSE"), "utf8") }
+    : "unpublished";
+}
+
+/** @type {(licence: OwnLicence) => string} Until the source is out, the Terms page's words. */
+const licenceLine = (licence) =>
+  licence === "unpublished"
+    ? "Superstow's source will be published under the AGPL soon."
+    : `Superstow is free software under the GNU Affero General Public License,
+version 3 or later. ${licence === "beside" ? "The full text is in the LICENSE file beside this one." : "The full text is at the end of this file."}`;
 
 const RULE = "=".repeat(78);
 
@@ -165,12 +199,11 @@ const RULE = "=".repeat(78);
  *   commit?: string | null,
  *   sourceUrl?: string | null,
  *   packages: readonly Package[],
- *   agpl?: string,
- * }} about `agpl` puts Superstow's own licence at the end, for an artefact
- *   with no LICENSE file beside it.
+ *   licence: OwnLicence,
+ * }} about
  * @returns {string}
  */
-export function noticesText({ title, commit, sourceUrl, packages, agpl }) {
+export function noticesText({ title, commit, sourceUrl, packages, licence }) {
   /** @type {Map<string, Set<string>>} */
   const namesByText = new Map();
   for (const { name, version, license, texts } of packages) {
@@ -189,15 +222,16 @@ export function noticesText({ title, commit, sourceUrl, packages, agpl }) {
     ...(commit ? [`Built from commit ${commit}`] : []),
     ...(sourceUrl ? [`Source: ${sourceUrl}`] : []),
     "",
-    "Superstow is free software under the GNU Affero General Public License,",
-    `version 3 or later. ${agpl ? "The full text is at the end of this file." : "The full text is in the LICENSE file beside this one."}`,
+    licenceLine(licence),
     "",
     sections.length > 0
       ? "It includes the third-party software listed below, each under its own licence."
       : "This package includes no third-party software.",
   ].join("\n");
   const parts = sections.map(({ heading, text }) => `${heading}\n\n${text}`);
-  if (agpl) parts.push(`Superstow (AGPL-3.0-or-later)\n\n${tidy(agpl)}`);
+  if (typeof licence === "object") {
+    parts.push(`Superstow (AGPL-3.0-or-later)\n\n${tidy(licence.text)}`);
+  }
   return `${[intro, ...parts].join(`\n\n${RULE}\n`)}\n`;
 }
 
@@ -216,7 +250,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       commit,
       sourceUrl: publicRepository(root),
       packages,
-      agpl: readFileSync(join(root, "LICENSE"), "utf8"),
+      licence: licenceAsTheSiteSays(root),
     }),
   );
   console.log(`${crate} ${target}: notices for ${packages.length} packages`);
