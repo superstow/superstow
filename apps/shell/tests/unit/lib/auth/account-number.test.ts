@@ -19,6 +19,19 @@ describe("a number after a prefix that is already in the field", () => {
     expect(extractAccountNumber(input)).toBe(number);
     expect(normalizeAccountNumber(input)).toBe(number);
   });
+
+  it.each([
+    ["the rest of it", CANONICAL.slice(5), CANONICAL],
+    ["all of it", CANONICAL, CANONICAL],
+    ["all of it, first group ACRN", ACRN_FIRST, ACRN_FIRST],
+  ])("is found whole when typed a key at a time: %s", (_how, keys, number) => {
+    // The sign-up field swaps its text for the number as soon as one is found.
+    const field = [...keys].reduce((text, key) => {
+      const typed = text + key;
+      return extractAccountNumber(typed) ?? typed;
+    }, "ACRN-");
+    expect(field).toBe(number);
+  });
 });
 
 describe("normalizeAccountNumber", () => {
