@@ -111,11 +111,84 @@ describe("ImportCard and the default level for new notes", () => {
     expect(line).toHaveTextContent(/shared with agents/i);
   });
 
+  it("keeps the last answer when reading it again fails", async () => {
+    const settings = transport.folders.settings;
+    await settings.setDefaultAccess("shared");
+    const read = vi.spyOn(settings, "previewDefaultLevel");
+    // Every write of the rules has the preview read again.
+    const readAgain = async () => {
+      const before = read.mock.calls.length;
+      await settings.setDefaultAccess("shared");
+      await waitFor(() => expect(read.mock.calls.length).toBeGreaterThan(before));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    };
+
+    // A first read that fails leaves the line out and the preview usable.
+    read.mockRejectedValueOnce(new Error("down"));
+    const { container } = render(() => <ImportCard />);
+    await toPreview(container, 3);
+    await waitFor(() => expect(read).toHaveBeenCalled());
+    expect(screen.queryByTestId("import-default-level")).toBeNull();
+    expect(screen.getByRole("button", { name: /^Import 3 notes$/ })).toBeEnabled();
+    await readAgain();
+    expect(screen.getByTestId("import-default-level")).toHaveTextContent(/3 notes/);
+
+    read.mockRejectedValueOnce(new Error("down"));
+    await readAgain();
+    expect(screen.getByTestId("import-default-level")).toHaveTextContent(/3 notes/);
+  });
+
+  it("still says it during the run: read late, and on coming back to the page", async () => {
+    const settings = transport.folders.settings;
+    await settings.setDefaultAccess("shared");
+    const answer = await settings.previewDefaultLevel(["vault/a", "vault/b", "vault/c"]);
+    let land = () => {};
+    vi.spyOn(settings, "previewDefaultLevel").mockImplementationOnce(
+      () => new Promise((resolve) => (land = () => resolve(answer))),
+    );
+    // The first note is made, and shares its folder; the second holds the run.
+    const realCreate = transport.notes.createNote.bind(transport.notes);
+    let carryOn = () => {};
+    const held = new Promise<void>((resolve) => (carryOn = resolve));
+    const create = vi.spyOn(transport.notes, "createNote");
+    create
+      .mockImplementationOnce(async (input) => {
+        // As the web transport stamps it: the rest of the folder is then
+        // covered, so asking again would count nothing.
+        await settings.set("vault", "shared");
+        return realCreate(input);
+      })
+      .mockImplementation(async (input) => {
+        await held;
+        return realCreate(input);
+      });
+
+    const first = render(() => <ImportCard />);
+    await toPreview(first.container, 3);
+    fireEvent.click(screen.getByRole("button", { name: /^Import 3 notes$/ }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+    expect(screen.queryByTestId("import-default-level")).toBeNull();
+    land();
+    expect(await screen.findByTestId("import-default-level")).toHaveTextContent(/3 notes/);
+
+    first.unmount();
+    render(() => <ImportCard />);
+    expect(await screen.findByTestId("import-default-level")).toHaveTextContent(/3 notes/);
+    carryOn();
+    await waitFor(() => expect(importRunning()).toBe(false));
+  });
+
   it("says nothing of sharing while the default is private", async () => {
     const { container } = render(() => <ImportCard />);
     await toPreview(container, 3);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(screen.queryByTestId("import-default-level")).toBeNull();
+
+    // Agent access is on the same page, so the default can change under the preview.
+    await transport.folders.settings.setDefaultAccess("shared");
+    expect(await screen.findByTestId("import-default-level")).toHaveTextContent(/3 notes/);
+    await transport.folders.settings.setDefaultAccess("private");
+    await waitFor(() => expect(screen.queryByTestId("import-default-level")).toBeNull());
   });
 
   it("asks every note it makes to take the default", async () => {

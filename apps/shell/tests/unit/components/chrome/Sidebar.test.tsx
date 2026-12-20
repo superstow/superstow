@@ -18,7 +18,7 @@ import {
   vi,
 } from "vitest";
 import { Sidebar } from "@/components/chrome/Sidebar";
-import type { FolderSetting } from "@/lib/api/types";
+import type { FolderSetting, RuleKind } from "@/lib/api/types";
 import { _resetFolderSettingsStoreForTests } from "@/lib/folders/settings-store";
 import { takeNewNote } from "@/lib/notes/new-note";
 import { _resetNotesStoreForTests, createNotesStore, refetchNotes } from "@/lib/notes/store";
@@ -1323,6 +1323,44 @@ describe("Sidebar agent access", () => {
     const row = inherited.closest("button") as HTMLElement;
     const name = within(row).getByText("mock-layer");
     expect(name.compareDocumentPosition(inherited) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  // The server tells a tab nothing of its own writes, so each must be read back.
+  it.each<[string, string, RuleKind, () => Promise<void>, string, string | null]>([
+    [
+      "private, once a folder is trashed and an import brings its path back",
+      "decisions",
+      "folder",
+      async () => {
+        await chooseRowMenu("decisions", "Move to trash");
+        await waitFor(() => expect(screen.queryByText("decisions")).toBeNull());
+        await transport.notes.createNote({ body: "", path: "decisions/imported" });
+        refetchNotes();
+      },
+      "imported",
+      null,
+    ],
+    [
+      "the note's own level, once it is renamed",
+      "decisions/mock-layer",
+      "file",
+      async () => void (await renameRow("mock-layer", "renamed")),
+      "renamed",
+      "Trusted, set here",
+    ],
+  ])("shows %s", async (_, key, kind, act, showing, mark) => {
+    await transport.folders.settings.set(key, "trusted", kind);
+    await renderSidebar({ showing: "mock-layer" });
+    await screen.findByRole("img", { name: "Trusted, set here" });
+
+    await act();
+
+    await screen.findByText(showing);
+    await waitFor(() =>
+      expect(
+        screen.queryAllByRole("img", { name: /^(Shared|Trusted)/ }).map((el) => el.ariaLabel),
+      ).toEqual(mark ? [mark] : []),
+    );
   });
 
   /**

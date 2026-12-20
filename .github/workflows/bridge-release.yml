@@ -86,12 +86,18 @@ jobs:
           else
             echo "version=${INPUT_VERSION}" >> "$GITHUB_OUTPUT"
           fi
-      - name: Checksums
-        run: cd dist && sha256sum superstow-bridge-* > SHA256SUMS && cat SHA256SUMS
       - name: Assemble npm packages
         env:
           VERSION: ${{ steps.v.outputs.version }}
         run: node scripts/bridge-npm-pack.mjs "$VERSION" dist out
+      - name: Licence files beside the binaries
+        run: |
+          cp LICENSE dist/
+          for dir in out/bridge-*; do
+            cp "$dir/THIRD-PARTY-NOTICES.txt" "dist/superstow-$(basename "$dir")-THIRD-PARTY-NOTICES.txt"
+          done
+      - name: Checksums
+        run: cd dist && sha256sum LICENSE superstow-bridge-* > SHA256SUMS && cat SHA256SUMS
       - name: GitHub release
         if: github.ref_type == 'tag'
         env:

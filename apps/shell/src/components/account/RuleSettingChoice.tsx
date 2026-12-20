@@ -1,7 +1,7 @@
 import { createSignal, createUniqueId, type JSX, Show } from "solid-js";
 import { SegmentedControl, type SegmentedOption } from "@/components/primitives/SegmentedControl";
 import { errorText } from "@/lib/api/errors";
-import { createRuleSettingResource, refreshFolderSettings } from "@/lib/folders/settings-store";
+import { createRuleSettingResource } from "@/lib/folders/settings-store";
 import { SettingRow } from "./SettingsCard";
 
 /**
@@ -32,9 +32,8 @@ export function RuleSettingChoice<T extends string>(props: {
     setChoosing(() => next);
     try {
       await props.write(next);
-      // Shown as saved now, not as the read the refresh starts finds it later.
+      // Shown as saved now, not as the read the write starts finds it later.
       saved(next);
-      refreshFolderSettings();
     } catch (err) {
       setError(errorText(err, "That did not save. Try again."));
     } finally {

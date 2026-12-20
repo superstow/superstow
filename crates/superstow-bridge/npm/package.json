@@ -13,7 +13,9 @@
   },
   "files": [
     "bin/",
-    "README.md"
+    "README.md",
+    "LICENSE",
+    "THIRD-PARTY-NOTICES.txt"
   ],
   "engines": {
     "node": ">=18"

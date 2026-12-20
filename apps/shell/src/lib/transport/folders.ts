@@ -32,12 +32,15 @@ interface FoldersContext {
   >;
   /** Delete the unsaved text kept on this device for notes deleted for good. */
   readonly forgetDrafts: (noteIds: ReadonlyArray<string>) => Promise<void>;
+  /** Told after each write of the rules (see `onWritten`). */
+  readonly rulesListeners: Set<() => void>;
 }
 
 export function createFoldersGateway({
   vault,
   writes,
   forgetDrafts,
+  rulesListeners,
 }: FoldersContext): FoldersGateway {
   const { canCarryMeta, mutateMoving, defaultLevelOf, stampContext, stampPlan } = writes;
 
@@ -180,6 +183,10 @@ export function createFoldersGateway({
     },
     settings: {
       list: () => vault.listRules(),
+      onWritten(listener) {
+        rulesListeners.add(listener);
+        return () => rulesListeners.delete(listener);
+      },
       async set(key, access, kind = "folder"): Promise<FolderSetting | null> {
         await vault.mutate(
           (s) => ({
