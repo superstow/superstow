@@ -1,7 +1,25 @@
 import { describe, expect, it } from "vitest";
-import { normalizeAccountNumber } from "@/lib/auth/account-number";
+import { extractAccountNumber, normalizeAccountNumber } from "@/lib/auth/account-number";
+import { formatRecoveryCard } from "@/lib/recovery-card";
 
 const CANONICAL = "ACRN-A3F2-7B7C-4D6E-2F2C";
+
+/** A real number can have the prefix's own letters as its first group. */
+const ACRN_FIRST = "ACRN-ACRN-7B7C-4D6E-2F2C";
+
+describe("a number after a prefix that is already in the field", () => {
+  it.each([
+    ["typed after it", CANONICAL, CANONICAL],
+    ["pasted after it", `ACRN-${CANONICAL}`, CANONICAL],
+    ["pasted before it", `${CANONICAL}ACRN-`, CANONICAL],
+    ["the whole card after it", `ACRN-${formatRecoveryCard(CANONICAL)}`, CANONICAL],
+    ["first group ACRN, alone", ACRN_FIRST, ACRN_FIRST],
+    ["first group ACRN, pasted after it", `ACRN-${ACRN_FIRST}`, ACRN_FIRST],
+  ])("is found whole: %s", (_how, input, number) => {
+    expect(extractAccountNumber(input)).toBe(number);
+    expect(normalizeAccountNumber(input)).toBe(number);
+  });
+});
 
 describe("normalizeAccountNumber", () => {
   it("returns the canonical form unchanged", () => {

@@ -4,10 +4,9 @@
 //! handlers subscribe before draining the DB ring-buffer to eliminate the
 //! race between drain and live events.
 //!
-//! Channel entries are never removed after disconnect — acceptable for v1
-//! where the per-process account count is bounded.
-//! TODO: remove channels for accounts that have no active subscribers to
-//! bound memory on long-running servers.
+//! A channel outlives its last subscriber until the next [`EventBus::sweep`],
+//! which the server runs on a timer, so memory follows the accounts connected
+//! lately rather than every account ever seen.
 
 use std::sync::Arc;
 
@@ -41,5 +40,62 @@ impl EventBus {
         if let Some(tx) = self.channels.get(account_id) {
             let _ = tx.send(payload);
         }
+    }
+
+    /// Drop the channels nobody listens to, and say how many.
+    ///
+    /// A subscriber cannot be left on a dropped channel: `subscribe` looks up
+    /// the channel and joins it under the map's lock for that key, and
+    /// `retain` holds the same lock while it checks and removes.
+    pub fn sweep(&self) -> usize {
+        let mut dropped = 0;
+        self.channels.retain(|_, tx| {
+            let listening = tx.receiver_count() > 0;
+            dropped += usize::from(!listening);
+            listening
+        });
+        dropped
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sweep_frees_only_channels_nobody_listens_to() {
+        let bus = EventBus::new();
+        let mut open = bus.subscribe("open");
+        drop(bus.subscribe("gone"));
+
+        assert_eq!(bus.sweep(), 1);
+        assert_eq!(bus.sweep(), 0);
+
+        // Someone already listening, and someone who comes back, both hear.
+        let mut back = bus.subscribe("gone");
+        for (account, rx) in [("open", &mut open), ("gone", &mut back)] {
+            bus.publish(account, Arc::new(account.to_string()));
+            assert_eq!(*rx.try_recv().unwrap(), account);
+        }
+    }
+
+    /// Joining while a sweep runs must never leave a subscriber on a channel
+    /// the bus has forgotten.
+    #[test]
+    fn a_subscriber_joining_during_a_sweep_still_hears_events() {
+        const JOINS: usize = 20_000;
+        let bus = EventBus::new();
+        std::thread::scope(|s| {
+            let joiner = s.spawn(|| {
+                for _ in 0..JOINS {
+                    let mut rx = bus.subscribe("acct");
+                    bus.publish("acct", Arc::new(String::new()));
+                    rx.try_recv().expect("an event after joining");
+                }
+            });
+            while !joiner.is_finished() {
+                bus.sweep();
+            }
+        });
     }
 }
