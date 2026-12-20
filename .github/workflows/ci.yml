@@ -79,7 +79,7 @@ jobs:
       # per run and is not cached by rust-cache. No fallback: a tool the
       # manifest does not know fails instead of installing unchecked.
       - name: install cargo subcommands
-        uses: taiki-e/install-action@4a76afe23f9e08d2d9550fb56e556444e8611d21 # v2.90.4
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-nextest,cargo-deny
           fallback: none
@@ -118,7 +118,7 @@ jobs:
         run: scripts/build-crypto-wasm.sh --print-versions >> "$GITHUB_OUTPUT"
 
       - name: install wasm-pack and wasm-bindgen
-        uses: taiki-e/install-action@4a76afe23f9e08d2d9550fb56e556444e8611d21 # v2.90.4
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: wasm-pack@${{ steps.wasm-tools.outputs.wasm-pack }},wasm-bindgen@${{ steps.wasm-tools.outputs.wasm-bindgen }}
           fallback: none
