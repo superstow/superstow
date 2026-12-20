@@ -21,14 +21,14 @@ keep running.
    for your client. For Claude Code it is:
 
    ```sh
-   claude mcp add superstow -- npx -y @superstow/bridge@0.2.0 --server https://your-superstow-address
+   claude mcp add superstow -- npx -y @superstow/bridge@0.2.1 --server https://your-superstow-address
    ```
 
    Codex takes the same line with `codex mcp add`. OpenCode, Cursor and Claude
    Desktop take the same command as a JSON entry; the page shows each one.
 
    An agent that is not listed works if it can start a local (stdio) MCP
-   server: give it the command `npx -y @superstow/bridge@0.2.0 --server
+   server: give it the command `npx -y @superstow/bridge@0.2.1 --server
    https://your-superstow-address`, usually as `npx` plus a list of arguments.
 2. The first time the agent uses superstow, the bridge opens your browser on
    **Approve a bridge** and prints an address to open and the characters to
@@ -58,7 +58,7 @@ command.
 
 ### Updating the bridge
 
-The connect line pins an exact version (`@superstow/bridge@0.2.0`), on
+The connect line pins an exact version (`@superstow/bridge@0.2.1`), on
 purpose: the bridge holds your shared key, so it never changes under you
 without your say. That also means it never updates by itself.
 
