@@ -1,6 +1,7 @@
 The standard library that the Rust compiler links into every program, and the
-crates it is built with, as of Rust 1.98.1. Where a crate offers a choice of
-licences, its MIT text is given.
+crates it is built with. The versions are those of Rust 1.98.1; a program built
+with another Rust release can hold other versions of them. Where a crate offers
+a choice of licences, its MIT text is given.
 
 ---- The Rust standard library (MIT OR Apache-2.0)
 
