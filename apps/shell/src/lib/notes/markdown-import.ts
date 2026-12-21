@@ -216,7 +216,7 @@ function parseFrontmatter(text: string | null, warn: Warn): Record<string, unkno
       return result as Record<string, unknown>;
     }
   } catch {
-    warn("parse_error", "Frontmatter isn't valid YAML; imported with an empty frontmatter.");
+    warn("parse_error", "Its properties aren't valid YAML, so it was imported with none.");
   }
   return {};
 }
@@ -261,7 +261,7 @@ function planNote(file: ImportFile, path: string, warn: Warn): PlannedNote | nul
   if (metaOver) {
     warn(
       "too_large",
-      `Too large to import: its frontmatter is ${formatSize(metaOver.bytes)}, and a note holds at most ${formatSize(metaOver.max)} of it.`,
+      `Too large to import: its properties are ${formatSize(metaOver.bytes)}, and a note holds at most ${formatSize(metaOver.max)} of it.`,
     );
     return null;
   }

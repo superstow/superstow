@@ -103,7 +103,7 @@ type AdvisoryLine = { readonly count: number; readonly testid?: string; readonly
 /** Every advisory line with its count, whether or not it applies. A new line
  *  is added here and nowhere else. */
 function advisoryLines(counts: AdvisoryCounts): AdvisoryLine[] {
-  const links = (n: number) => `${formatCount(n)} frontmatter link${n === 1 ? "" : "s"}`;
+  const links = (n: number) => `${formatCount(n)} link${n === 1 ? "" : "s"} in properties`;
   const complex = counts.complexNotes;
   return [
     {
@@ -118,7 +118,7 @@ function advisoryLines(counts: AdvisoryCounts): AdvisoryLine[] {
     },
     {
       count: complex,
-      text: `${formatCount(complex)} note${complex === 1 ? "" : "s"} ${complex === 1 ? "carries" : "carry"} unmodeled frontmatter, preserved verbatim and round-tripped on export.`,
+      text: `${formatCount(complex)} note${complex === 1 ? "" : "s"} ${complex === 1 ? "carries" : "carry"} properties the app can't show as fields, kept as written and given back on export.`,
     },
   ];
 }
@@ -263,7 +263,7 @@ export function ImportCard() {
       description={
         <>
           Bring a folder or <span class="font-mono">.zip</span> of markdown notes, from any tool
-          that exports markdown. Frontmatter, links and folder structure come across as they are.
+          that exports markdown. Properties, links and folder structure come across as they are.
         </>
       }
     >
@@ -375,7 +375,7 @@ function RestingState(props: { onPickFolder: () => void; onPickZip: () => void }
     <div class="flex flex-col gap-4">
       <p class="m-0 font-sans text-caption text-fg-tertiary">
         Vaults from rich-markdown apps get the deepest treatment: wikilink refs, callouts and plugin
-        frontmatter are kept intact.
+        properties are kept intact.
       </p>
       <div class="border border-dashed border-hairline-1 rounded-md bg-surface-2 px-5 py-7 text-center">
         <div class="font-sans text-ui text-fg mb-3">Choose a folder or .zip of markdown</div>
@@ -389,7 +389,7 @@ function RestingState(props: { onPickFolder: () => void; onPickZip: () => void }
         </div>
       </div>
       <p class="m-0 font-sans text-caption text-fg-tertiary">
-        Notes, titles, folder names and frontmatter are encrypted in your browser before upload.
+        Notes, titles, folder names and properties are encrypted in your browser before upload.
       </p>
     </div>
   );
