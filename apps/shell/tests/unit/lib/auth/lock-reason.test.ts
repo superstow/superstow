@@ -14,6 +14,7 @@ describe("the lock screen's reason", () => {
     { raw: "reload", says: /lock time had passed/i },
     { raw: "passphrase", says: /passphrase was changed/i },
     { raw: "elsewhere", says: /another tab, or after your lock time/i },
+    { raw: "account", says: /another account signed in/i },
     { raw: undefined, says: /^Enter your passphrase/ },
     { raw: "<script>", says: /^Enter your passphrase/ },
     { raw: ["idle"], says: /^Enter your passphrase/ },

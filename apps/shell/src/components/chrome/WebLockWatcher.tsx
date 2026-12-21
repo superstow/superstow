@@ -14,6 +14,7 @@
 import { onCleanup, onMount } from "solid-js";
 import { startIdleLock } from "@/lib/idle-lock";
 import { importHoldsIdleLock } from "@/lib/notes/import-run";
+import { sessionStore } from "@/lib/session";
 import { hearOtherTabs } from "@/lib/session/other-tabs";
 import { useSessionNav } from "@/lib/session-nav";
 import { getIdleLockMs } from "@/lib/theme";
@@ -53,7 +54,7 @@ export function WebLockWatcher() {
       // in any tab.
       elsewhere: async () => {
         const kept = await transport.keptActivity();
-        return kept && kept !== "gone" ? kept.lastActive : null;
+        return typeof kept === "object" && kept !== null ? kept.lastActive : null;
       },
       onIdle: () => lockOnce("idle"),
       // An import is work the person is waiting on, however long it goes
@@ -84,9 +85,16 @@ export function WebLockWatcher() {
     // signed out or forgot this device, or no tab was used for the lock time.
     // A backstop for a tab that heard nothing of it. This tab cannot tell
     // which, so the lock screen names them all.
+    // Another account's key in its place: a sign-in to that account in another
+    // tab, which moved the session cookie to it. A tab with no session of its
+    // own follows the cookie, so its requests would now go as that account,
+    // under this one's key: it locks. A tab with its own session goes on.
     const look = () =>
       void transport.keptActivity().then((kept) => {
         if (kept === "gone") lockOnce("elsewhere", { othersTold: true });
+        else if (kept === "other-account" && !sessionStore.getBearer()) {
+          lockOnce("account", { othersTold: true });
+        }
       });
     const looking = setInterval(look, LOOK_EVERY_MS);
 

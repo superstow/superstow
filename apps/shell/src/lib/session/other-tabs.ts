@@ -34,6 +34,7 @@ const REASONS: ReadonlySet<string> = new Set<LockReason>([
   "reload",
   "passphrase",
   "elsewhere",
+  "account",
 ]);
 
 /** A message read back, or null for one this app did not send. */

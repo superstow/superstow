@@ -130,14 +130,41 @@ describe("WebLockWatcher", () => {
 
   /** A tab that heard nothing (frozen in the background, or a browser with no
    *  channel between tabs) locks once it sees the kept key gone, and says
-   *  what that can mean. */
-  it("locks when it finds the key kept for a reload wiped by another tab", async () => {
+   *  what that can mean. A sign-in to another account in another tab moves
+   *  the session cookie to it: a tab that follows the cookie locks rather than
+   *  send requests as that account, and a tab with a session of its own goes
+   *  on. */
+  it.each([
+    { name: "wiped by another tab", other: false, bearer: false, lands: "elsewhere" },
+    {
+      name: "another account's, on a page that follows the cookie",
+      other: true,
+      bearer: false,
+      lands: "account",
+    },
+    {
+      name: "another account's, on a page with its own session",
+      other: true,
+      bearer: true,
+      lands: null,
+    },
+  ])("when the key kept for a reload is $name, locks with reason $lands", async ({
+    other,
+    bearer,
+    lands,
+  }) => {
+    if (bearer) sessionStore.signIn("bearer-a", SEED_ACCOUNT_ID);
     const history = mountAt("/notes/n1");
-    store.kept = null;
+    store.kept = other ? { accountId: "ACRN-OTHER-0002", lastActive: Date.now() } : null;
     document.dispatchEvent(new Event("visibilitychange"));
+    if (lands === null) {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(transport.isUnlocked()).toBe(true);
+      return;
+    }
     await vi.waitFor(() => expect(transport.isUnlocked()).toBe(false));
     await vi.waitFor(() =>
-      expect(history.get()).toBe("/unlock?return=%2Fnotes%2Fn1&reason=elsewhere"),
+      expect(history.get()).toBe(`/unlock?return=%2Fnotes%2Fn1&reason=${lands}`),
     );
   });
 
