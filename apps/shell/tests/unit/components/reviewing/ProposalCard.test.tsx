@@ -231,14 +231,14 @@ describe("ProposalCard", () => {
     expect(screen.getByTestId("proposal-destination")).toHaveTextContent("captures/inbox-item");
   });
 
-  it("says vault root when a new note names no destination", () => {
+  it("says Unfiled when a new note names no destination", () => {
     render(() => (
       <ProposalCard
         item={makeItem({ badge: "new", proposal: makeProposal({ target_note_id: null }) })}
       />
     ));
-    // Blank would read as "unknown"; the root IS where it lands.
-    expect(screen.getByTestId("proposal-destination")).toHaveTextContent("vault root");
+    // Blank would read as "unknown"; a note with no path is in Unfiled.
+    expect(screen.getByTestId("proposal-destination")).toHaveTextContent("Unfiled");
   });
 
   it("shows no destination on an edit, which lands wherever its target lives", () => {

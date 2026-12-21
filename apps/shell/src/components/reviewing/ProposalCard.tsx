@@ -218,7 +218,7 @@ export function ProposalCard(props: Props) {
           <span aria-hidden="true">·</span>
           <span>to</span>
           <span class="text-fg-secondary truncate" data-testid="proposal-destination">
-            <Path text={props.item.proposal.path ?? "vault root"} />
+            <Path text={props.item.proposal.path ?? "Unfiled"} />
           </span>
         </Show>
       </div>

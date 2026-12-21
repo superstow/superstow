@@ -38,7 +38,7 @@ export function ReviewFrontmatterRail(props: {
             <FormInput
               id={pathId}
               value={props.path ?? ""}
-              placeholder={props.placeholder ?? "Untitled at the vault root"}
+              placeholder={props.placeholder ?? "None: it goes in Unfiled"}
               onInput={(e) => onPathChange()(e.currentTarget.value)}
               data-testid="review-field-path"
             />
