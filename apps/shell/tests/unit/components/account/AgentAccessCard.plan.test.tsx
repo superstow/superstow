@@ -94,12 +94,12 @@ describe("AgentAccessCard by plan", () => {
     expectAddTimeOnlyOnceOpen(notice.textContent);
   });
 
-  it("offers Shared and Trusted as the default level only with paid time", async () => {
+  it("offers Shared as the default level on the free plan, and Trusted only with paid time", async () => {
     summary = base;
     render(() => <AgentAccessCard />);
     await screen.findByRole("radiogroup", { name: "Default level for new notes" });
-    await waitFor(() => expect(screen.getByRole("radio", { name: "Shared" })).toBeDisabled());
-    expect(screen.getByRole("radio", { name: "Trusted" })).toBeDisabled();
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Trusted" })).toBeDisabled());
+    expect(screen.getByRole("radio", { name: "Shared" })).toBeEnabled();
     expect(screen.getByRole("radio", { name: "Private" })).toBeEnabled();
   });
 
@@ -113,15 +113,16 @@ describe("AgentAccessCard by plan", () => {
     expect(screen.getByRole("radio", { name: "Shared" })).toBeEnabled();
   });
 
-  it("says new notes are private once paid time ends on a shared default", async () => {
+  it("says new notes are private once paid time ends on a trusted default, and not on a shared one", async () => {
     summary = { ...base, paid_through_at: "2020-01-01T00:00:00Z" };
-    await transport.folders.settings.setDefaultAccess("shared");
+    await transport.folders.settings.setDefaultAccess("trusted");
     render(() => <AgentAccessCard />);
     const notice = await screen.findByTestId("default-level-lapsed");
     expect(notice).toHaveTextContent(/new notes are private/);
     expectAddTimeOnlyOnceOpen(notice.textContent);
     // Still the level they chose, so adding time brings it back.
-    expect(screen.getByRole("radio", { name: "Shared" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Trusted" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Shared" })).toBeEnabled();
     expect(screen.getByRole("radio", { name: "Private" })).toBeEnabled();
   });
 

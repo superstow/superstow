@@ -409,10 +409,11 @@ export function createNoteWrites({ api, vault, state, bodies, notes }: NoteWrite
     return read.paid;
   }
 
-  /** The level the default gives what is made now: private without paid time. */
+  /** The level the default gives what is made now. Shared is free; a Trusted
+   *  default needs paid time, and without it what is made starts private. */
   async function defaultLevelOf(settings: RulesSettings): Promise<Access> {
-    if (settings.defaultAccess === "private") return "private";
-    return (await paidNow()) ? settings.defaultAccess : "private";
+    if (settings.defaultAccess !== "trusted") return settings.defaultAccess;
+    return (await paidNow()) ? "trusted" : "private";
   }
 
   /** What a stamp is planned from. `made` is the note being stamped, which says
