@@ -149,7 +149,17 @@ function PropertyList(props: {
    *  failed), so whatever would remove the list can keep it instead. */
   onUnsaved: (unsaved: boolean) => void;
 }) {
-  const [rows, setRows] = createSignal<Row[]>(rowsOf(props.frontmatter) ?? []);
+  const [rows, setRows] = createSignal<Row[]>([]);
+  // The rows as drawn from the note's properties, by row id: a save writes
+  // only what the person changed from these, over the properties as they are
+  // now, so what another device or an agent changed meanwhile stays.
+  let drawn = new Map<number, Row>();
+  function draw(fm: Frontmatter) {
+    const next = rowsOf(fm) ?? [];
+    drawn = new Map(next.map((row) => [row.id, row]));
+    setRows(next);
+  }
+  draw(props.frontmatter);
   const [error, setError] = createSignal<string | null>(null);
   // While a box here has focus, the rows are the person's: a save landing
   // does not redraw them under the caret.
@@ -162,11 +172,30 @@ function PropertyList(props: {
       () => props.frontmatter,
       (fm) => {
         if (editing() || error() !== null) return;
-        setRows(rowsOf(fm) ?? []);
+        draw(fm);
       },
       { defer: true },
     ),
   );
+
+  /** The properties as they are now, with the person's changes to the rows
+   *  drawn (`said` is what all the rows say) laid over them. */
+  function overlaid(next: ReadonlyArray<Row>, said: Frontmatter): Frontmatter {
+    const changed = (row: Row, was: Row | undefined) =>
+      was === undefined || row.key.trim() !== was.key || row.text !== was.text;
+    const out: Record<string, FrontmatterValue> = { ...props.frontmatter };
+    const kept = new Map(next.map((row) => [row.id, row]));
+    for (const [id, was] of drawn) {
+      const row = kept.get(id);
+      if (row === undefined || changed(row, was)) delete out[was.key];
+    }
+    for (const row of next) {
+      const key = row.key.trim();
+      const value = said[key];
+      if (key !== "" && value !== undefined && changed(row, drawn.get(row.id))) out[key] = value;
+    }
+    return { ...out };
+  }
 
   /** Save `next`, returning the save while it is on its way. */
   function save(next: Row[]): Promise<void> | undefined {
@@ -176,8 +205,9 @@ function PropertyList(props: {
       return undefined;
     }
     setError(null);
-    if (sameFrontmatter(built.frontmatter, props.frontmatter)) return undefined;
-    const saving = props.onChange(built.frontmatter);
+    const frontmatter = overlaid(next, built.frontmatter);
+    if (sameFrontmatter(frontmatter, props.frontmatter)) return undefined;
+    const saving = props.onChange(frontmatter);
     if (!(saving instanceof Promise)) return undefined;
     return saving.then(
       () => {},
@@ -192,7 +222,15 @@ function PropertyList(props: {
   // Gone with the caret still in a box (a shortcut, the palette, a lock):
   // the box was never left, so save what it holds now. A lock waits for that
   // save before the key goes, as it does for the note's text.
-  onCleanup(registerEditorFlush(() => (editing() ? save(rows()) : undefined)));
+  // Sent once: the lock then takes the list away, and a second save after
+  // the key has gone would fail.
+  onCleanup(
+    registerEditorFlush(() => {
+      if (!editing()) return undefined;
+      setEditing(false);
+      return save(rows());
+    }),
+  );
   onCleanup(() => {
     if (editing()) void save(rows());
   });
@@ -223,7 +261,7 @@ function PropertyList(props: {
         // dropping a blank row. A save still on its way redraws them as it lands.
         const built = fromRows(rows(), props.frontmatter);
         if ("frontmatter" in built && sameFrontmatter(built.frontmatter, props.frontmatter)) {
-          setRows(rowsOf(props.frontmatter) ?? []);
+          draw(props.frontmatter);
         }
       }}
     >
