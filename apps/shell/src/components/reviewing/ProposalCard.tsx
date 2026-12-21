@@ -25,6 +25,9 @@ type Props = {
   onOpen?: (id: string) => void;
   /** Fires on shift+click anywhere on the card body (not on inner buttons). */
   onShiftSelect?: (id: string) => void;
+  /** Shows a checkbox that selects the card, for selecting by touch or
+   *  keyboard: the queue's Select mode. */
+  onToggleSelect?: (id: string) => void;
   /**
    * Reverse an auto-accepted proposal from the History view. When provided
    * and the item was auto-accepted, a readonly card shows an Undo button.
@@ -66,18 +69,22 @@ const BADGE_LABEL: Record<DecryptedProposal["badge"], string> = {
 
 export function ProposalCard(props: Props) {
   const headline = createMemo(() => cardHeadline(props.item.proposal.path, props.item.body ?? ""));
-  function onCardClick(event: MouseEvent) {
-    if (!event.shiftKey) return;
-    if (!props.onShiftSelect) return;
-    // Don't toggle selection when the click landed on an interactive
-    // element inside the card — Accept / Open / Discard
-    // already own their own clicks.
+  /** A shift+click on the card itself, not on a control inside it: Accept,
+   *  Open, Discard and the checkbox own their own clicks. */
+  const selectsByShift = (event: MouseEvent) => {
+    if (!event.shiftKey || !props.onShiftSelect) return false;
     const target = event.target;
-    if (target instanceof HTMLElement && target.closest("button, input, textarea, a")) {
-      return;
-    }
+    return !(target instanceof Element && target.closest("button, input, textarea, a"));
+  };
+  function onCardClick(event: MouseEvent) {
+    if (!selectsByShift(event)) return;
     event.preventDefault();
-    props.onShiftSelect(props.item.proposal.proposal_id);
+    props.onShiftSelect?.(props.item.proposal.proposal_id);
+  }
+  // A shift+press also extends the page's text selection over the cards
+  // between; one that selects a card selects no text.
+  function onCardMouseDown(event: MouseEvent) {
+    if (selectsByShift(event)) event.preventDefault();
   }
 
   return (
@@ -89,10 +96,22 @@ export function ProposalCard(props: Props) {
       data-testid="proposal-card"
       data-selected={props.selected ? "true" : undefined}
       onClick={onCardClick}
+      onMouseDown={onCardMouseDown}
     >
       <div class="flex items-center justify-between gap-3">
-        {/* Kind badges are mono — the label carries the meaning, not colour. */}
-        <Badge data-badge={props.item.badge}>{BADGE_LABEL[props.item.badge]}</Badge>
+        <span class="flex items-center gap-3 min-w-0">
+          <Show when={props.onToggleSelect}>
+            <input
+              type="checkbox"
+              class="w-4 h-4 m-0 shrink-0 cursor-pointer focus-ring"
+              checked={!!props.selected}
+              aria-label={`Select ${headline().title}`}
+              onChange={() => props.onToggleSelect?.(props.item.proposal.proposal_id)}
+            />
+          </Show>
+          {/* Kind badges are mono: the label carries the meaning, not colour. */}
+          <Badge data-badge={props.item.badge}>{BADGE_LABEL[props.item.badge]}</Badge>
+        </span>
         <span
           class="font-sans text-caption text-fg-tertiary tabular-nums"
           title={shortDate(props.item.proposal.created_at)}

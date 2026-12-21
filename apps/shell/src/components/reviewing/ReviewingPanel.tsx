@@ -152,6 +152,9 @@ export function ReviewingPanel(props: Props) {
   // everything resolved, newest first.
   const filter = () => (isHistory() ? DEFAULT_FILTER_STATE : reviewFilter());
   const [shortcutsOpen, setShortcutsOpen] = createSignal(false);
+  // Select mode: a checkbox on each card, for selecting several without a
+  // Shift key (a phone, a keyboard).
+  const [selecting, setSelecting] = createSignal(false);
   const [focusedIndex, setFocusedIndex] = createSignal(0);
   // Single-active conflict dialog. v1 funnels conflicts one-at-a-time
   // through this dialog; bulk-conflict surfaces are out of scope.
@@ -704,6 +707,16 @@ export function ReviewingPanel(props: Props) {
               onClick={() => setFilterBarOpen((v) => !v)}
             />
             <HeaderToggle
+              label="Select"
+              icon="i-iconoir-check-circle"
+              pressed={selecting()}
+              onClick={() => {
+                // Leaving it lets go of what it selected.
+                if (selecting()) clearSelection();
+                setSelecting((on) => !on);
+              }}
+            />
+            <HeaderToggle
               label="Shortcuts"
               keys="?"
               icon="i-iconoir-key-command"
@@ -800,6 +813,7 @@ export function ReviewingPanel(props: Props) {
                         onOpen={isHistory() ? undefined : onOpen}
                         onUndo={isHistory() ? (id) => void undoAction(id) : undefined}
                         onShiftSelect={isHistory() ? undefined : toggleSelected}
+                        onToggleSelect={!isHistory() && selecting() ? toggleSelected : undefined}
                         selected={selected[item.proposal.proposal_id]}
                         busy={busy[item.proposal.proposal_id]}
                       />
@@ -835,7 +849,7 @@ export function ReviewingPanel(props: Props) {
         <ShortcutsPanel
           open={shortcutsOpen()}
           onClose={() => setShortcutsOpen(false)}
-          tip="Shift-click cards to select several, then discard them together. Accepting is one at a time."
+          tip="Shift-click cards, or press Select, to select several, then discard them together. Accepting is one at a time."
         />
       </Show>
     </div>
@@ -848,7 +862,7 @@ const HEADER_CONTROL =
 /** A page control that shows or hides a panel, naming its key. */
 function HeaderToggle(props: {
   label: string;
-  keys: string;
+  keys?: string;
   icon: string;
   pressed: boolean;
   onClick: () => void;
@@ -858,7 +872,7 @@ function HeaderToggle(props: {
       type="button"
       class={HEADER_CONTROL}
       aria-pressed={props.pressed}
-      title={`${props.label} (${props.keys})`}
+      title={props.keys ? `${props.label} (${props.keys})` : undefined}
       onClick={() => props.onClick()}
     >
       <span aria-hidden="true" class={`${props.icon} icon-sm`} />

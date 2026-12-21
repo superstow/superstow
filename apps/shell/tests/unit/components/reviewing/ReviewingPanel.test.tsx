@@ -719,7 +719,7 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     shortcuts();
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(screen.getByText("Keyboard shortcuts")).toBeInTheDocument();
-    expect(screen.getByText(/Shift-click cards to select several/)).toBeInTheDocument();
+    expect(screen.getByText(/to select several/)).toBeInTheDocument();
   });
 
   it("`?` from a physical keyboard opens the shortcuts panel and closes it again", async () => {
@@ -862,7 +862,24 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     expect(await screen.findByTestId("toast")).toHaveTextContent("Accepted.");
   });
 
-  it("shift+click on a card toggles bulk selection + reveals the action bar", async () => {
+  // Shift+click needs a Shift key: Select gives each card a checkbox, for a
+  // phone or a keyboard. A shift+press that selects a card selects no text.
+  it.each([
+    {
+      way: "shift+click",
+      select: (inner: HTMLElement) => {
+        expect(fireEvent.mouseDown(inner, { shiftKey: true })).toBe(false);
+        fireEvent.click(inner, { shiftKey: true });
+      },
+    },
+    {
+      way: "Select, then its checkbox",
+      select: (inner: HTMLElement) => {
+        fireEvent.click(screen.getByRole("button", { name: "Select" }));
+        fireEvent.click(within(inner).getByRole("checkbox", { name: /^Select / }));
+      },
+    },
+  ])("$way selects a card and reveals the action bar", async ({ select }) => {
     await unlockForTest();
     render(() => <ReviewingPanel />);
     const card = await waitFor(
@@ -871,7 +888,7 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     );
     const inner = within(card).getByTestId("proposal-card");
     expect(screen.queryByTestId("bulk-action-bar")).not.toBeInTheDocument();
-    fireEvent.click(inner, { shiftKey: true });
+    select(inner);
     expect(inner).toHaveAttribute("data-selected", "true");
     expect(screen.getByTestId("bulk-action-bar")).toBeInTheDocument();
   });
