@@ -28,8 +28,13 @@ export function WebLockWatcher() {
       onIdle: () => lockVault("idle"),
       // An import is work the person is waiting on, however long it goes
       // without a click; not while it only waits for the network, though.
-      // Lock vault still locks at once.
-      held: importHoldsIdleLock,
+      // Lock vault still locks at once. The key kept for a reload counts the
+      // import as activity too, or a reload after it would ask for the passphrase.
+      held: () => {
+        const held = importHoldsIdleLock();
+        if (held) transport.markActive();
+        return held;
+      },
     });
 
     // The key kept for a reload counts its lock time from the same activity.

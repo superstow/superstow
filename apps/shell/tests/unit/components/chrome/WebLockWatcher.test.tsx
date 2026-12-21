@@ -19,9 +19,9 @@ import { sessionStore } from "@/lib/session";
 import { useSessionNav } from "@/lib/session-nav";
 import { applyIdleLockMinutes } from "@/lib/theme";
 import { transport } from "@/lib/transport";
-import { seed } from "../../../support/fake-transport";
+import { SEED_ACCOUNT_ID, seed } from "../../../support/fake-transport";
 import { renderRouted } from "../../../support/router";
-import { lockForTest, unlockForTest } from "../../../support/unlock";
+import { lockForTest, reloadForTest, unlockForTest } from "../../../support/unlock";
 
 const MINUTE = 60_000;
 
@@ -123,6 +123,35 @@ describe("WebLockWatcher", () => {
     expect(transport.isUnlocked()).toBe(true);
     await vi.advanceTimersByTimeAsync(MINUTE + 15_000);
     expect(transport.isUnlocked()).toBe(false);
+  });
+
+  /** The key kept for a reload counts from the same activity: a reload just
+   *  after a long import opens without the passphrase. */
+  it("keeps the key for a reload while an import runs", async () => {
+    applyIdleLockMinutes(5);
+    let answer!: () => void;
+    vi.spyOn(transport.notes, "createNote").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ note_id: "n-imported" } as never);
+        }),
+    );
+    const run = startImport({
+      plan: buildImportPlan([{ path: "a.md", text: "A" }]),
+      sourceName: "vault",
+      manifest: null,
+      hidden: 0,
+    });
+    mountAt("/settings");
+
+    await vi.advanceTimersByTimeAsync(30 * MINUTE);
+    answer();
+    await run;
+
+    reloadForTest();
+    expect(await transport.resume({ accountId: SEED_ACCOUNT_ID, timeoutMs: 5 * MINUTE })).toBe(
+      "resume",
+    );
   });
 
   /** Held off for ever by an import stuck offline, an unattended device would
