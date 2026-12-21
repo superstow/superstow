@@ -128,7 +128,11 @@ export function NoteEditor(props: Props) {
       container: containerRef,
       initialDoc,
       onChange: saver.change,
-      onStateChange: toolbar.onStateChange,
+      onStateChange: (state) => {
+        toolbar.onStateChange(state);
+        // A version from elsewhere replaces the doc under the markdown view.
+        if (markdown() !== null) showMarkdown();
+      },
       onSaveShortcut: handleSaveShortcut,
       ...linked.options(),
     });
@@ -193,12 +197,14 @@ export function NoteEditor(props: Props) {
   // The text as markdown, read-only, in the editor's place: read from the
   // editor as the toggle turns it on.
   const [markdown, setMarkdown] = createSignal<string | null>(null);
-  function toggleMarkdown() {
-    if (markdown() !== null) {
-      setMarkdown(null);
-      return;
-    }
+  function showMarkdown() {
     setMarkdown(editor?.read((state) => saver.markdownOf(state.doc)) ?? props.initialSnapshot.body);
+  }
+  function toggleMarkdown() {
+    const on = markdown() === null;
+    if (on) showMarkdown();
+    else setMarkdown(null);
+    toolbar.setReadOnly(on);
   }
 
   // The conflict card's compare view, closed whenever a card goes up anew.

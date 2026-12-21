@@ -140,9 +140,21 @@ describe("NoteReadView", () => {
     const source = screen.getByRole("region", { name: "Markdown" });
     expect(source.textContent).toBe("# Plan\n\nShip **today**.");
     expect(source.querySelector("[contenteditable]")).toBeNull();
+    // Nothing edits the text out of sight while it shows.
+    expect(screen.getByRole("button", { name: "Bold" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Undo" })).toBeDisabled();
+    // A newer version from elsewhere shows here too.
+    await writeElsewhere(made.note_id, "# Plan\n\nShip *tomorrow*.");
+    refetchNotes();
+    await waitFor(() =>
+      expect(screen.getByRole("region", { name: "Markdown" }).textContent).toBe(
+        "# Plan\n\nShip *tomorrow*.",
+      ),
+    );
     fireEvent.click(toggle);
+    expect(screen.getByRole("button", { name: "Bold" })).toBeEnabled();
     expect(screen.queryByRole("region", { name: "Markdown" })).toBeNull();
-    expect(screen.getByText("today")).toBeInTheDocument();
+    expect(screen.getByText("tomorrow")).toBeInTheDocument();
   });
 
   it("calls onUnauthorized when the vault is locked", async () => {

@@ -38,6 +38,9 @@ type Props = {
   state: () => EditorStateSnapshot | null;
   /** The editor handle; null until mounted. Commands run through it. */
   editor: () => EditorHandle | null;
+  /** The text is shown some other way (as markdown), the editor out of sight:
+   *  nothing here may change it unseen. */
+  readOnly?: () => boolean;
 };
 
 const [MARKS, HEADINGS, BLOCKS, HISTORY] = TOOLBAR_GROUPS;
@@ -97,7 +100,7 @@ export function EditorToolbar(props: Props) {
         aria-label={p.label}
         aria-pressed={p.active ?? undefined}
         title={p.label}
-        disabled={p.disabled || s() === null}
+        disabled={p.disabled || s() === null || props.readOnly?.() === true}
         // One tab stop for the whole bar; the arrow keys move within it.
         tabIndex={-1}
         // Keep the editor's selection through the click.
@@ -279,13 +282,16 @@ export function EditorToolbar(props: Props) {
 export function createToolbarBinding() {
   const [state, setState] = createSignal<EditorStateSnapshot | null>(null);
   const [editor, setEditor] = createSignal<EditorHandle | null>(null);
+  const [readOnly, setReadOnly] = createSignal(false);
   return {
     onStateChange: setState,
     attach: (handle: EditorHandle | null) => {
       setEditor(handle);
       if (!handle) setState(null);
     },
-    toolbar: () => <EditorToolbar state={state} editor={editor} />,
-    tableMenu: () => <TableMenu state={state} editor={editor} />,
+    /** Turn every control off while the editor is out of sight, or on again. */
+    setReadOnly,
+    toolbar: () => <EditorToolbar state={state} editor={editor} readOnly={readOnly} />,
+    tableMenu: () => <TableMenu state={() => (readOnly() ? null : state())} editor={editor} />,
   };
 }
