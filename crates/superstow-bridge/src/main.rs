@@ -511,6 +511,7 @@ impl Live {
     /// approval secret goes with the old key pair.
     fn start_over(&mut self) -> Result<(), String> {
         let fresh = State::new(&self.state.server);
+        self.close_way_back();
         let old = std::mem::replace(&mut self.state, fresh);
         self.state.account_id = old.account_id.clone();
         self.state.highest_key_version = old.highest_key_version;
@@ -555,7 +556,10 @@ impl Live {
     /// uses another browser. `None` with no request waiting, or if it could not
     /// start. See `handoff` for what it gives out, and to whom.
     fn way_back(&self) -> Option<String> {
-        let (url, _, _) = self.pending_approval().ok()??;
+        let Some((url, _, _)) = self.pending_approval().ok().flatten() else {
+            self.close_way_back();
+            return None;
+        };
         let handoff = self.handoff.get_or_init(handoff::Handoff::start).as_ref()?;
         handoff.point_at(Some(url));
         Some(handoff.link().to_string())
@@ -727,6 +731,9 @@ impl Live {
                     return self.advance();
                 }
                 self.state.pending = None;
+                // Asking again may fail, or not ask at all while disconnected:
+                // until a new request waits, the local address leads nowhere.
+                self.close_way_back();
                 self.save()?;
                 Err(self.ask()?)
             }
@@ -1526,6 +1533,52 @@ mod tests {
         assert!(requests.len() >= 3, "{requests:?}");
         for request in requests.iter() {
             assert!(!request.contains(&secret), "the server saw it: {request}");
+        }
+    }
+
+    /// The local address leads to the request waiting now, and nowhere once
+    /// that request ends without a new one taking its place: the old address,
+    /// with its secret, is not handed out after it.
+    #[test]
+    fn the_local_address_leads_nowhere_once_its_request_ends() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for (what, disconnected) in [
+            ("declined, and asking again fails", false),
+            ("gone while disconnected", true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = State::new("https://127.0.0.1:1");
+            let code = fingerprint(&state.key_pair().unwrap().public);
+            let asks = AtomicUsize::new(0);
+            let (server, _seen) = api::fake::serve_with(move |method, path, _whole| {
+                match (method, path.ends_with("/poll")) {
+                    // The first request is made; asking again fails.
+                    ("POST", false) if asks.fetch_add(1, Ordering::SeqCst) == 0 => (
+                        "200 OK",
+                        json!({ "request_id": "breq_1", "poll_secret": "s",
+                                "fingerprint": code, "expires_at": "2099-01-01T00:00:00Z" })
+                        .to_string(),
+                    ),
+                    ("POST", false) => ("500 Internal Server Error", "{}".into()),
+                    // Declined in the web app: the request is gone.
+                    _ => ("404 Not Found", "{}".into()),
+                }
+            });
+            state.server = server;
+            let mut live = live_opening(dir.path(), state, remember);
+            let asked = live.advance().unwrap_err();
+            assert!(
+                follow(&asked, BROWSER).location.is_some(),
+                "{what}: {asked}"
+            );
+
+            live.disconnected = disconnected;
+            live.last_poll = None;
+            live.advance().unwrap_err();
+            assert!(live.state.pending.is_none(), "{what}");
+            let after = follow(&asked, BROWSER);
+            assert_eq!(after.location, None, "{what}: {}", after.raw);
+            assert!(!after.raw.contains("#s="), "{what}: {}", after.raw);
         }
     }
 

@@ -28,14 +28,15 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The most of a request read: a browser's request line and headers fit well
 /// inside it.
 const HEAD_MAX_BYTES: usize = 8 * 1024;
 
-/// How long one connection may take to send its request, so a client that
-/// sends nothing cannot hold up the next.
+/// How long one connection may take to send its whole request, so a client
+/// that sends nothing, or a byte at a time, cannot hold up the next: the
+/// connections are answered one by one.
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The local address, and the approval address it sends a browser on to.
@@ -88,17 +89,24 @@ struct Guard {
 }
 
 fn answer(mut stream: TcpStream, guard: &Guard, target: Option<&str>) -> std::io::Result<()> {
-    stream.set_read_timeout(Some(READ_TIMEOUT))?;
-    let head = read_head(&mut stream)?;
+    let deadline = Instant::now() + READ_TIMEOUT;
+    let head = read_head(&mut stream, deadline)?;
+    stream.set_write_timeout(Some(READ_TIMEOUT))?;
     stream.write_all(respond(&head, guard, target).as_bytes())?;
     stream.flush()
 }
 
-/// The request line and headers, up to the blank line or `HEAD_MAX_BYTES`.
-fn read_head(stream: &mut TcpStream) -> std::io::Result<String> {
+/// The request line and headers, up to the blank line or `HEAD_MAX_BYTES`,
+/// read by `deadline` or not at all.
+fn read_head(stream: &mut TcpStream, deadline: Instant) -> std::io::Result<String> {
     let mut head = Vec::new();
     let mut chunk = [0u8; 1024];
     while head.len() < HEAD_MAX_BYTES && !head.windows(4).any(|w| w == b"\r\n\r\n") {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        stream.set_read_timeout(Some(left))?;
         let n = stream.read(&mut chunk)?;
         if n == 0 {
             break;
@@ -286,5 +294,37 @@ mod tests {
             );
             assert_eq!(answer.contains("SECRET"), sent_on, "{what}: {answer}");
         }
+    }
+
+    /// One client sending its request a byte at a time, each in time for the
+    /// read before, cannot hold the address up for the browser after it.
+    #[test]
+    fn a_slow_client_does_not_hold_up_the_next() {
+        let handoff = Handoff::start().expect("a local port");
+        let host = handoff.link()["http://".len()..]
+            .split_once('/')
+            .expect("a path")
+            .0
+            .to_string();
+        let mut slow = TcpStream::connect(&host).unwrap();
+        let trickle = std::thread::spawn(move || {
+            let started = Instant::now();
+            while started.elapsed() < READ_TIMEOUT * 5 {
+                if slow.write_all(b"G").is_err() {
+                    return;
+                }
+                std::thread::sleep(READ_TIMEOUT / 4);
+            }
+        });
+        std::thread::sleep(READ_TIMEOUT / 4);
+
+        let mut next = TcpStream::connect(&host).unwrap();
+        next.set_read_timeout(Some(READ_TIMEOUT * 3)).unwrap();
+        write!(next, "GET / HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        next.read_to_string(&mut answer)
+            .expect("answered before the slow client finished");
+        assert!(answer.starts_with("HTTP/1.1 404"), "{answer}");
+        trickle.join().unwrap();
     }
 }
