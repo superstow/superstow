@@ -142,6 +142,9 @@ export function createApiClient() {
     /** The bearer to send, for a request made after the session's state was
      *  dropped (sign-out). Default: the tab's own, as it is now. */
     bearer: string | null = getBearer(),
+    /** Let the request outlive the page: a sign-out the tab may close straight
+     *  after. The browser caps such a body at 64 KiB, so only small ones. */
+    keepalive = false,
   ): Promise<T> {
     // Stamps the originating tab so the server can skip echoing this client
     // its own `note.updated` events (see lib/client-id.ts).
@@ -175,6 +178,7 @@ export function createApiClient() {
         credentials: "include",
         headers,
         body: sent,
+        ...(keepalive ? { keepalive: true } : {}),
         ...(deadline ? { signal: deadline.signal } : {}),
       });
 
@@ -229,6 +233,7 @@ export function createApiClient() {
           false,
           undefined,
           bearer,
+          true,
         ),
     },
 
@@ -298,6 +303,7 @@ export function createApiClient() {
       status: () => request<PushStatus>("GET", "/push"),
       save: (body: PushSubscriptionRequest) =>
         request<PushStatus>("PUT", "/push/subscription", body),
+      /** `as`: a sign-out's, sent so that it outlives the page. */
       remove: (as?: { readonly bearer: string | null }) =>
         request<void>(
           "DELETE",
@@ -307,6 +313,7 @@ export function createApiClient() {
           false,
           undefined,
           as ? as.bearer : getBearer(),
+          as !== undefined,
         ),
       test: () => request<void>("POST", "/push/test"),
     },
