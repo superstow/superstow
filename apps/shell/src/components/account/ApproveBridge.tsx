@@ -104,7 +104,9 @@ export function ApproveBridge() {
       }
       approvalSecret = approvalSecretFor(half);
       if (approvalSecret === null) {
-        fail(`${LOST} Open the whole address again, here, or type the whole code instead.`);
+        fail(
+          `${LOST} Open the whole address again, here, or type the whole code instead. If your AI app started the bridge, ask your AI app again: a bridge new enough gives an address that opens this page. Open it in this browser.`,
+        );
         return;
       }
       await find(fingerprint);
