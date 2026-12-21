@@ -20,6 +20,7 @@ import { createTabChannel } from "@/lib/session/other-tabs";
 import { useSessionNav } from "@/lib/session-nav";
 import { applyIdleLockMinutes } from "@/lib/theme";
 import { transport } from "@/lib/transport";
+import type { Transport } from "@/lib/transport/types";
 import { SEED_ACCOUNT_ID, seed, store } from "../../../support/fake-transport";
 import { renderRouted } from "../../../support/router";
 import { lockForTest, reloadForTest, unlockForTest } from "../../../support/unlock";
@@ -89,7 +90,8 @@ describe("WebLockWatcher", () => {
   });
 
   /** Lock, Forget this device and Sign out close the vault in every tab, a note
-   *  on screen included, within moments and with no click there. */
+   *  on screen included, within moments and with no click there. A server that
+   *  never answers the sign-out must not hold the key in memory meanwhile. */
   it.each([
     { name: "Lock vault", signal: { kind: "locked", reason: "locked" }, lands: /reason=locked$/ },
     {
@@ -98,7 +100,22 @@ describe("WebLockWatcher", () => {
       lands: /reason=forgot$/,
     },
     { name: "Sign out", signal: { kind: "signed-out" }, lands: /^\/$/ },
-  ] as const)("$name in another tab closes this one", async ({ signal, lands }) => {
+    {
+      name: "Sign out, with the server not answering,",
+      signal: { kind: "signed-out" },
+      lands: /^\/$/,
+      hangs: true,
+    },
+  ] as const)("$name in another tab closes this one", async ({ signal, lands, ...row }) => {
+    if ("hangs" in row) {
+      const never = () => new Promise<never>(() => undefined);
+      const auth = transport.auth;
+      (transport as { auth: Transport["auth"] }).auth = { ...auth, signOut: never };
+      onTestFinished(() => {
+        (transport as { auth: Transport["auth"] }).auth = auth;
+      });
+      vi.spyOn(transport.push, "remove").mockImplementation(never);
+    }
     const history = mountAt("/notes/n1");
     otherTab().tell(signal);
     await vi.waitFor(() => expect(transport.isUnlocked()).toBe(false));

@@ -62,6 +62,14 @@ export const READ_TIMEOUT_MS = 30_000;
  */
 export const LOCKED_WRITE_TIMEOUT_MS = 120_000;
 
+/**
+ * How long the sign-out request may take. Everything readable has already gone
+ * from the tab by the time it is sent; the deadline only stops a server that
+ * never answers from holding the sign-out open. Abandoned, it may still land,
+ * which is what was asked for.
+ */
+export const SIGN_OUT_TIMEOUT_MS = 10_000;
+
 /** A request that outran its deadline. Surfaces treat it as a network error. */
 export class RequestTimeoutError extends Error {
   constructor(path: string) {
@@ -131,13 +139,15 @@ export function createApiClient() {
     whileArriving = false,
     /** The caller giving up: the request is aborted and rejects with the abort. */
     signal?: AbortSignal,
+    /** The bearer to send, for a request made after the session's state was
+     *  dropped (sign-out). Default: the tab's own, as it is now. */
+    bearer: string | null = getBearer(),
   ): Promise<T> {
     // Stamps the originating tab so the server can skip echoing this client
     // its own `note.updated` events (see lib/client-id.ts).
     const headers: Record<string, string> = { "x-client-id": clientIdStore.get() };
     if (body !== undefined) headers["content-type"] = "application/json";
 
-    const bearer = getBearer();
     if (bearer) headers.authorization = `Bearer ${bearer}`;
 
     // Outside the try below: a body or URL that will not build is a bug, and
@@ -210,7 +220,16 @@ export function createApiClient() {
           `/auth/login-params?account_id=${encodeURIComponent(accountId)}`,
         ),
       login: (body: AuthLoginRequest) => request<AuthLoginResponse>("POST", "/auth/login", body),
-      signOut: () => request<void>("POST", "/auth/sign-out"),
+      signOut: (bearer: string | null) =>
+        request<void>(
+          "POST",
+          "/auth/sign-out",
+          undefined,
+          SIGN_OUT_TIMEOUT_MS,
+          false,
+          undefined,
+          bearer,
+        ),
     },
 
     account: {
@@ -279,7 +298,16 @@ export function createApiClient() {
       status: () => request<PushStatus>("GET", "/push"),
       save: (body: PushSubscriptionRequest) =>
         request<PushStatus>("PUT", "/push/subscription", body),
-      remove: () => request<void>("DELETE", "/push/subscription"),
+      remove: (as?: { readonly bearer: string | null }) =>
+        request<void>(
+          "DELETE",
+          "/push/subscription",
+          undefined,
+          undefined,
+          false,
+          undefined,
+          as ? as.bearer : getBearer(),
+        ),
       test: () => request<void>("POST", "/push/test"),
     },
 

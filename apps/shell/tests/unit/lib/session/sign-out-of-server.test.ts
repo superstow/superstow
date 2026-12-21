@@ -11,7 +11,7 @@ import type { Transport } from "@/lib/transport/types";
 import { seed } from "../../../support/fake-transport";
 
 let originalAuth: Transport["auth"];
-const signOut = vi.fn<() => Promise<void>>();
+const signOut = vi.fn<(bearer: string | null) => Promise<void>>();
 
 beforeEach(() => {
   seed();
@@ -36,7 +36,8 @@ describe("signOutOfServer", () => {
     signOut.mockResolvedValue(undefined);
     const revoke = vi.spyOn(transport.sessions, "revoke");
     await signOutOfServer();
-    expect(signOut).toHaveBeenCalledTimes(1);
+    // Sent after the tab's state was dropped, and still naming its session.
+    expect(signOut).toHaveBeenCalledExactlyOnceWith("bearer-a");
     expect(revoke).not.toHaveBeenCalled();
     expect(sessionStore.getBearer()).toBeNull();
   });

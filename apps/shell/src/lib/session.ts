@@ -116,7 +116,7 @@ export async function resumeSession(): Promise<ResumeDecision> {
 }
 
 /**
- * End the server sessions behind this tab, then drop local state.
+ * End the server sessions behind this tab, after dropping local state.
  *
  * Web only. The session cookie is HttpOnly, so JavaScript cannot clear it, and
  * `endSession` alone would leave it authorising requests: anyone opening the
@@ -126,20 +126,23 @@ export async function resumeSession(): Promise<ResumeDecision> {
  * be another tab's, and clears the cookie. Best-effort by design: if the
  * server cannot be reached the local state is still dropped, and the session
  * expires on its own schedule.
+ *
+ * The key and everything read with it go before this first waits, so a
+ * server that is slow or never answers cannot leave the tab readable: a
+ * caller can move on as soon as it has called this. The requests that follow
+ * name the session by the bearer taken first.
  */
 export async function signOutOfServer(): Promise<void> {
-  // At once, before anything is waited on: a tab closed meanwhile must not
-  // leave the key kept on this device.
+  const bearer = sessionStore.getBearer();
   transport.forgetKept();
+  endSession();
+  forgetSignedInPrefs();
   // First, while the session can still remove its subscription: the next
   // person to sign in on this browser starts with notifications off.
-  await turnOffPush();
+  await turnOffPush({ bearer });
   try {
-    await transport.auth.signOut();
+    await transport.auth.signOut(bearer);
   } catch {
-    // Unreachable server: nothing more this tab can do.
-  } finally {
-    endSession();
-    forgetSignedInPrefs();
+    // Unreachable server, or no answer in time: nothing more this tab can do.
   }
 }

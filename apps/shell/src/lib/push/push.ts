@@ -203,15 +203,16 @@ export async function savePushSwitches(waiting: boolean, landed: boolean): Promi
  * Turn notifications off for this device: the server forgets its
  * subscription and the browser drops it. Best effort throughout: sign-out
  * calls it, and the server drops a signed-out session's subscription anyway.
+ * `as` names the session, for a sign-out that has already dropped the tab's own.
  */
-export async function turnOffPush(): Promise<void> {
+export async function turnOffPush(as?: { readonly bearer: string | null }): Promise<void> {
   applyPushAccount(null);
   applyPushSwitches(null);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     // Bounded: a sign-out must not hang on a server that does not answer.
     await Promise.race([
-      transport.push.remove(),
+      transport.push.remove(as),
       new Promise((resolve) => {
         timer = setTimeout(resolve, REMOVE_WAIT_MS);
       }),

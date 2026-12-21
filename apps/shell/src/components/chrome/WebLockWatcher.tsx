@@ -28,9 +28,12 @@ export function WebLockWatcher() {
   onMount(() => {
     // One close at a time: a lock heard from another tab and this tab's own
     // idle lock must not both save, lock and navigate. A sign-out still goes
-    // ahead of a lock under way, since it ends more.
+    // ahead of a lock under way, since it ends more. A lock that comes while a
+    // sign-out waits on open editors drops the key at once instead of waiting
+    // with it; the sign-out carries on to the end.
     let closing: "lock" | "sign-out" | null = null;
     const lockOnce: typeof lockVault = (...args) => {
+      if (closing === "sign-out") transport.lock();
       if (closing) return;
       closing = "lock";
       lockVault(...args);

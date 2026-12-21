@@ -588,7 +588,9 @@ export interface BillingGateway {
 export interface PushGateway {
   status(): Promise<PushStatus>;
   save(body: PushSubscriptionRequest): Promise<PushStatus>;
-  remove(): Promise<void>;
+  /** `as`: the session to name, for a sign-out that has already dropped the
+   *  tab's own state. Default: the tab's session. */
+  remove(as?: { readonly bearer: string | null }): Promise<void>;
   /** Ask the server to send this device the test notification. */
   test(): Promise<void>;
 }
@@ -598,9 +600,10 @@ export interface AuthGateway {
   signup(body: AuthSignupRequest): Promise<AuthSignupResponse>;
   loginParams(accountId: string): Promise<AuthLoginParamsResponse>;
   login(body: AuthLoginRequest): Promise<AuthLoginResponse>;
-  /** End the session this tab's bearer names and the one the session cookie
-   *  carries, and clear the cookie. */
-  signOut(): Promise<void>;
+  /** End the session `bearer` names (the one this tab held, taken before its
+   *  state was dropped) and the one the session cookie carries, and clear the
+   *  cookie. Gives up after a deadline. */
+  signOut(bearer: string | null): Promise<void>;
 }
 
 export interface Transport {
