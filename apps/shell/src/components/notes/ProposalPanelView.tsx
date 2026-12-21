@@ -1,15 +1,14 @@
 import { createMemo, createSignal, type JSX, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { DirectionNote, savedOrder, showText } from "@/components/reviewing/hidden-marks";
-import { changeCount, compactDiff } from "@/lib/diff/compact";
 import { mixesDirections } from "@/lib/diff/hidden";
-import { diffInline } from "@/lib/diff/inline";
-import { DiffParts } from "./DiffParts";
+import { changedBlocks } from "@/lib/diff/lines";
+import { ChangedLines } from "./ChangedLines";
 
 /**
  * An agent's proposal for the open note, as it looks above the text: who
- * wrote it, the change as an inline diff (struck out, underlined in), and
- * Accept and Discard. No data source: `NoteProposals` feeds it decrypted
+ * wrote it, what it changes (yours and the agent's lines apart, see
+ * `ChangedLines`), and Accept and Discard. No data source: `NoteProposals` feeds it decrypted
  * proposals, and the landing page's demo feeds it a sample one.
  */
 export function ProposalPanelView(props: {
@@ -40,16 +39,15 @@ export function ProposalPanelView(props: {
   /** After the buttons, e.g. a link to the review queue. */
   readonly footerEnd?: JSX.Element;
 }) {
-  const segments = createMemo(() =>
-    props.after === null ? [] : diffInline(props.before, props.after),
+  const blocks = createMemo(() =>
+    props.after === null ? [] : changedBlocks(props.before, props.after),
   );
-  const changes = createMemo(() => changeCount(segments()));
-  const parts = createMemo(() => compactDiff(segments()));
+  const changes = () => blocks().length;
   const mixed = createMemo(() =>
     mixesDirections(
-      parts()
-        .map((part) => (part.kind === "gap" ? "\n" : part.text))
-        .join(""),
+      blocks()
+        .flatMap((block) => [...block.removed, ...block.added].map((row) => row.text))
+        .join("\n"),
     ),
   );
   const [saved, setSaved] = createSignal(false);
@@ -122,7 +120,7 @@ export function ProposalPanelView(props: {
             dir={savedOrder(saved()).dir}
             data-testid="note-proposal-diff"
           >
-            <DiffParts parts={parts()} />
+            <ChangedLines blocks={blocks()} />
           </div>
         </Show>
       </Show>

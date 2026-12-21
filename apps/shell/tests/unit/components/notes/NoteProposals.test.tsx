@@ -4,7 +4,7 @@
  * to do instead of failing silently.
  */
 
-import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
+import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoteProposals } from "@/components/notes/NoteProposals";
@@ -55,11 +55,14 @@ describe("NoteProposals", () => {
     renderFor("note-002");
     const blocks = await screen.findAllByTestId("note-proposal");
     expect(blocks).toHaveLength(1);
+    // Each side apart, so neither reads with the other's words in it.
     const diff = screen.getByTestId("note-proposal-diff");
-    const added = [...diff.querySelectorAll("ins")].map((e) => e.textContent).join("");
-    const removed = [...diff.querySelectorAll("del")].map((e) => e.textContent).join("");
-    expect(added).toContain("latency simulator");
-    expect(removed).toContain("original");
+    const yours = within(diff).getByRole("group", { name: "Yours" });
+    const agents = within(diff).getByRole("group", { name: "Agent's" });
+    expect(yours).toHaveTextContent("The original text.");
+    expect(yours).not.toHaveTextContent("latency simulator");
+    expect(agents).toHaveTextContent("Proposed addition: latency simulator");
+    expect(agents).not.toHaveTextContent("original");
   });
 
   it("shows nothing for a note without proposals", async () => {

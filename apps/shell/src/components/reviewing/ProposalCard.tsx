@@ -5,6 +5,7 @@ import { Card } from "@/components/primitives/Card";
 import { mixesDirections } from "@/lib/diff/hidden";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
 import { bridgeName, type DecryptedProposal } from "@/lib/proposals/proposal-data";
+import { EditChanges } from "./EditChanges";
 import { FrontmatterChanges } from "./FrontmatterChanges";
 import { DirectionMark, showText } from "./hidden-marks";
 import { KeptBehindNotice } from "./KeptBehindNotice";
@@ -69,6 +70,20 @@ const BADGE_LABEL: Record<DecryptedProposal["badge"], string> = {
 
 export function ProposalCard(props: Props) {
   const headline = createMemo(() => cardHeadline(props.item.proposal.path, props.item.body ?? ""));
+  // A short excerpt of the agent's text with its line breaks kept.
+  const excerptView = () => (
+    <Show when={headline().excerpt}>
+      {(excerpt) => (
+        <p
+          class="font-sans text-caption text-fg-secondary whitespace-pre-line line-clamp-4 m-0"
+          dir="auto"
+        >
+          {mixesDirections(excerpt()) && <DirectionMark />}
+          {showText(excerpt(), { multiline: true })}
+        </p>
+      )}
+    </Show>
+  );
   /** A shift+click on the card itself, not on a control inside it: Accept,
    *  Open, Discard and the checkbox own their own clicks. */
   const selectsByShift = (event: MouseEvent) => {
@@ -128,22 +143,25 @@ export function ProposalCard(props: Props) {
           </p>
         }
       >
-        {/* The note's name, then a short excerpt of the agent's text with
-            its line breaks kept. Both show hidden characters as marks and take
-            their direction from their own text, apart from the card's. */}
+        {/* The note's name, then what the proposal says. Both show hidden
+            characters as marks and take their direction from their own text,
+            apart from the card's. */}
         <h3 class="font-sans text-body font-medium text-fg m-0 truncate" dir="auto">
           {mixesDirections(headline().title) && <DirectionMark />}
           {showText(headline().title)}
         </h3>
-        <Show when={headline().excerpt}>
-          {(excerpt) => (
-            <p
-              class="font-sans text-caption text-fg-secondary whitespace-pre-line line-clamp-4 m-0"
-              dir="auto"
-            >
-              {mixesDirections(excerpt()) && <DirectionMark />}
-              {showText(excerpt(), { multiline: true })}
-            </p>
+        {/* A waiting edit shows what it changes, not the top of the note it
+            would become. A new note, or one already settled, shows its text. */}
+        <Show
+          when={
+            (props.mode ?? "actionable") === "actionable" &&
+            props.item.body !== null &&
+            props.item.proposal.target_note_id
+          }
+          fallback={excerptView()}
+        >
+          {(noteId) => (
+            <EditChanges noteId={noteId()} body={props.item.body ?? ""} fallback={excerptView()} />
           )}
         </Show>
       </Show>
