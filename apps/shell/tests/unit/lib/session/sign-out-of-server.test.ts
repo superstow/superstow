@@ -42,6 +42,16 @@ describe("signOutOfServer", () => {
     expect(sessionStore.getBearer()).toBeNull();
   });
 
+  /** The tab may close the moment it has gone home: the sign-out is sent at
+   *  once, not after removing notifications, which can take seconds. */
+  it("asks the server to end the session without waiting on notifications", async () => {
+    signOut.mockResolvedValue(undefined);
+    vi.spyOn(transport.push, "remove").mockImplementation(() => new Promise(() => undefined));
+    void signOutOfServer();
+    await Promise.resolve();
+    expect(signOut).toHaveBeenCalledExactlyOnceWith("bearer-a");
+  });
+
   it("still drops local state when the server cannot be reached", async () => {
     signOut.mockRejectedValue(new TypeError("Failed to fetch"));
     await signOutOfServer();

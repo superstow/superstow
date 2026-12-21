@@ -148,12 +148,17 @@ export async function signOutOfServer(): Promise<void> {
   transport.forgetKept();
   endSession();
   forgetSignedInPrefs();
-  // First, while the session can still remove its subscription: the next
-  // person to sign in on this browser starts with notifications off.
-  await turnOffPush({ bearer });
-  try {
-    await transport.auth.signOut(bearer);
-  } catch {
-    // Unreachable server, or no answer in time: nothing more this tab can do.
-  }
+  // Both at once, and sent to outlive the page: the tab may close as soon as
+  // it has gone home, and a sign-out queued behind the push removal would
+  // then never leave, keeping the cookie live. The server drops the session's
+  // subscription with the session anyway; this is so the next person to sign
+  // in on this browser starts with notifications off.
+  const ending = (async () => {
+    try {
+      await transport.auth.signOut(bearer);
+    } catch {
+      // Unreachable server, or no answer in time: nothing more this tab can do.
+    }
+  })();
+  await Promise.all([turnOffPush({ bearer }), ending]);
 }

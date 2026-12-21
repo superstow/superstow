@@ -15,8 +15,9 @@ import {
   startImport,
 } from "@/lib/notes/import-run";
 import { buildImportPlan } from "@/lib/notes/markdown-import";
+import { registerEditorFlush } from "@/lib/notes/unsaved-edits";
 import { sessionStore } from "@/lib/session";
-import { createTabChannel } from "@/lib/session/other-tabs";
+import { createTabChannel, type TabSignal } from "@/lib/session/other-tabs";
 import { useSessionNav } from "@/lib/session-nav";
 import { applyIdleLockMinutes } from "@/lib/theme";
 import { transport } from "@/lib/transport";
@@ -91,8 +92,16 @@ describe("WebLockWatcher", () => {
 
   /** Lock, Forget this device and Sign out close the vault in every tab, a note
    *  on screen included, within moments and with no click there. A server that
-   *  never answers the sign-out must not hold the key in memory meanwhile. */
-  it.each([
+   *  never answers the sign-out must not hold the key in memory meanwhile, and
+   *  a lock heard while a sign-out saves what is open waits for that save, as
+   *  every lock does. A new passphrase closes only the tabs on its account. */
+  it.each<{
+    readonly name: string;
+    readonly signal: TabSignal;
+    readonly lands: RegExp | null;
+    readonly hangs?: true;
+    readonly whileSaving?: TabSignal;
+  }>([
     { name: "Lock vault", signal: { kind: "locked", reason: "locked" }, lands: /reason=locked$/ },
     {
       name: "Forget this device",
@@ -101,8 +110,13 @@ describe("WebLockWatcher", () => {
     },
     {
       name: "A new passphrase",
-      signal: { kind: "locked", reason: "passphrase" },
+      signal: { kind: "locked", reason: "passphrase", accountId: SEED_ACCOUNT_ID },
       lands: /reason=passphrase$/,
+    },
+    {
+      name: "A new passphrase for another account",
+      signal: { kind: "locked", reason: "passphrase", accountId: "ACRN-OTHER-0002" },
+      lands: null,
     },
     { name: "Sign out", signal: { kind: "signed-out" }, lands: /^\/$/ },
     {
@@ -111,8 +125,19 @@ describe("WebLockWatcher", () => {
       lands: /^\/$/,
       hangs: true,
     },
-  ] as const)("$name in another tab closes this one", async ({ signal, lands, ...row }) => {
-    if ("hangs" in row) {
+    {
+      name: "Sign out, with a lock heard while an open note saves,",
+      signal: { kind: "signed-out" },
+      lands: /^\/$/,
+      whileSaving: { kind: "locked", reason: "locked" },
+    },
+  ])("$name in another tab closes this one: $lands", async ({
+    signal,
+    lands,
+    hangs,
+    whileSaving,
+  }) => {
+    if (hangs) {
       const never = () => new Promise<never>(() => undefined);
       const auth = transport.auth;
       (transport as { auth: Transport["auth"] }).auth = { ...auth, signOut: never };
@@ -121,8 +146,27 @@ describe("WebLockWatcher", () => {
       });
       vi.spyOn(transport.push, "remove").mockImplementation(never);
     }
+    // A page that opened the kept key: signed in to the account, on the cookie.
+    sessionStore.signIn(null, SEED_ACCOUNT_ID);
+    let saved: (() => void) | undefined;
+    if (whileSaving) {
+      const saving = new Promise<void>((resolve) => (saved = resolve));
+      onTestFinished(registerEditorFlush(() => saving));
+    }
     const history = mountAt("/notes/n1");
     otherTab().tell(signal);
+    if (lands === null) {
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(transport.isUnlocked()).toBe(true);
+      return;
+    }
+    if (whileSaving) {
+      otherTab().tell(whileSaving);
+      await vi.advanceTimersByTimeAsync(1000);
+      // The note being saved still needs the key to seal what was typed.
+      expect(transport.isUnlocked()).toBe(true);
+      saved?.();
+    }
     await vi.waitFor(() => expect(transport.isUnlocked()).toBe(false));
     expect(sessionStore.getStatus()).toBe("anonymous");
     await vi.waitFor(() => expect(history.get()).toMatch(lands));
@@ -130,14 +174,41 @@ describe("WebLockWatcher", () => {
 
   /** A tab that heard nothing (frozen in the background, or a browser with no
    *  channel between tabs) locks once it sees the kept key gone, and says
-   *  what that can mean. */
-  it("locks when it finds the key kept for a reload wiped by another tab", async () => {
+   *  what that can mean. A sign-in to another account in another tab moves
+   *  the session cookie to it: a tab that follows the cookie locks rather than
+   *  send requests as that account, and a tab with a session of its own goes
+   *  on. */
+  it.each([
+    { name: "wiped by another tab", other: false, bearer: false, lands: "elsewhere" },
+    {
+      name: "another account's, on a page that follows the cookie",
+      other: true,
+      bearer: false,
+      lands: "account",
+    },
+    {
+      name: "another account's, on a page with its own session",
+      other: true,
+      bearer: true,
+      lands: null,
+    },
+  ])("when the key kept for a reload is $name, locks with reason $lands", async ({
+    other,
+    bearer,
+    lands,
+  }) => {
+    if (bearer) sessionStore.signIn("bearer-a", SEED_ACCOUNT_ID);
     const history = mountAt("/notes/n1");
-    store.kept = null;
+    store.kept = other ? { accountId: "ACRN-OTHER-0002", lastActive: Date.now() } : null;
     document.dispatchEvent(new Event("visibilitychange"));
+    if (lands === null) {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(transport.isUnlocked()).toBe(true);
+      return;
+    }
     await vi.waitFor(() => expect(transport.isUnlocked()).toBe(false));
     await vi.waitFor(() =>
-      expect(history.get()).toBe("/unlock?return=%2Fnotes%2Fn1&reason=elsewhere"),
+      expect(history.get()).toBe(`/unlock?return=%2Fnotes%2Fn1&reason=${lands}`),
     );
   });
 

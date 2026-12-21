@@ -224,7 +224,7 @@ describe("the key kept for a reload", () => {
   it.each<{
     readonly name: string;
     readonly after: (t: Transport, other: Transport) => Promise<void> | void;
-    readonly says: "active" | "gone" | null;
+    readonly says: "active" | "gone" | "other-account" | null;
   }>([
     { name: "nothing happened", after: () => undefined, says: "active" },
     { name: "another tab locked", after: (_t, other) => other.lock(), says: "gone" },
@@ -246,7 +246,7 @@ describe("the key kept for a reload", () => {
       after: async () => {
         await kept.write(await sealKept(new Uint8Array(32), "ACRN-OTHER-0002", clock));
       },
-      says: null,
+      says: "other-account",
     },
     {
       name: "this page wiped it itself, for a new passphrase",
@@ -263,7 +263,7 @@ describe("the key kept for a reload", () => {
     await after(t, other);
     await settle();
     const read = await t.keptActivity();
-    expect(read === null || read === "gone" ? read : "active").toBe(says);
+    expect(typeof read === "object" && read !== null ? "active" : read).toBe(says);
     if (says === "active") expect(read).toEqual({ lastActive: clock });
   });
 

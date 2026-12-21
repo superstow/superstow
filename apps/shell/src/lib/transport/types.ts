@@ -667,10 +667,12 @@ export interface Transport {
    * last activity in any tab while it is kept for this account; `"gone"` once
    * it has been wiped since this page kept or opened it (a lock, sign-out or
    * Forget in another tab, or the lock time passing with no tab in use), which
-   * means the vault is locked in this browser; null when nothing is known (no
-   * store, locked, or this page wiped it itself).
+   * means the vault is locked in this browser; `"other-account"` once a sign-in
+   * to another account in another tab has kept its key in its place (and moved
+   * the session cookie to that account); null when nothing is known (no store,
+   * locked, or this page wiped it itself).
    */
-  keptActivity(): Promise<{ readonly lastActive: number } | "gone" | null>;
+  keptActivity(): Promise<{ readonly lastActive: number } | "gone" | "other-account" | null>;
   /** Wipe the key kept on this device for a reload, now, and keep it in memory.
    *  An explicit lock or sign-out does this first, before anything it waits on. */
   forgetKept(): void;

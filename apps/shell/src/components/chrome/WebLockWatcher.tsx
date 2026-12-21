@@ -14,6 +14,8 @@
 import { onCleanup, onMount } from "solid-js";
 import { startIdleLock } from "@/lib/idle-lock";
 import { importHoldsIdleLock } from "@/lib/notes/import-run";
+import { flushOpenEditors } from "@/lib/notes/unsaved-edits";
+import { sessionStore } from "@/lib/session";
 import { hearOtherTabs } from "@/lib/session/other-tabs";
 import { useSessionNav } from "@/lib/session-nav";
 import { getIdleLockMs } from "@/lib/theme";
@@ -22,6 +24,13 @@ import { transport } from "@/lib/transport";
 /** How often an open tab looks at the kept key: as often as the idle lock. */
 const LOOK_EVERY_MS = 15_000;
 
+/** A lock named for another account than this tab's: not this tab's to follow.
+ *  A tab whose account is not known follows every lock. */
+function isOtherAccount(accountId: string | undefined): boolean {
+  const mine = sessionStore.accountId();
+  return accountId !== undefined && mine !== null && accountId !== mine;
+}
+
 export function WebLockWatcher() {
   const { lockVault, signOut } = useSessionNav();
 
@@ -29,11 +38,16 @@ export function WebLockWatcher() {
     // One close at a time: a lock heard from another tab and this tab's own
     // idle lock must not both save, lock and navigate. A sign-out still goes
     // ahead of a lock under way, since it ends more. A lock that comes while a
-    // sign-out waits on open editors drops the key at once instead of waiting
-    // with it; the sign-out carries on to the end.
+    // sign-out waits on open editors drops the key once they have saved, for
+    // at most the same wait as any lock, rather than when the sign-out next
+    // moves on; the sign-out carries on to the end.
     let closing: "lock" | "sign-out" | null = null;
     const lockOnce: typeof lockVault = (...args) => {
-      if (closing === "sign-out") transport.lock();
+      if (closing === "sign-out") {
+        const saving = flushOpenEditors();
+        if (saving) void saving.then(() => transport.lock());
+        else transport.lock();
+      }
       if (closing) return;
       closing = "lock";
       lockVault(...args);
@@ -53,7 +67,7 @@ export function WebLockWatcher() {
       // in any tab.
       elsewhere: async () => {
         const kept = await transport.keptActivity();
-        return kept && kept !== "gone" ? kept.lastActive : null;
+        return typeof kept === "object" && kept !== null ? kept.lastActive : null;
       },
       onIdle: () => lockOnce("idle"),
       // An import is work the person is waiting on, however long it goes
@@ -84,9 +98,16 @@ export function WebLockWatcher() {
     // signed out or forgot this device, or no tab was used for the lock time.
     // A backstop for a tab that heard nothing of it. This tab cannot tell
     // which, so the lock screen names them all.
+    // Another account's key in its place: a sign-in to that account in another
+    // tab, which moved the session cookie to it. A tab with no session of its
+    // own follows the cookie, so its requests would now go as that account,
+    // under this one's key: it locks. A tab with its own session goes on.
     const look = () =>
       void transport.keptActivity().then((kept) => {
         if (kept === "gone") lockOnce("elsewhere", { othersTold: true });
+        else if (kept === "other-account" && !sessionStore.getBearer()) {
+          lockOnce("account", { othersTold: true });
+        }
       });
     const looking = setInterval(look, LOOK_EVERY_MS);
 
@@ -104,6 +125,7 @@ export function WebLockWatcher() {
     // first. Its idle lock only asks this one to look: it may be in use here.
     const stopHearing = hearOtherTabs((signal) => {
       if (signal.kind === "signed-out") signOutOnce();
+      else if (signal.kind === "locked" && isOtherAccount(signal.accountId)) return;
       else if (signal.kind === "locked" && signal.reason === "idle") lock.check();
       else if (signal.kind === "locked") lockOnce(signal.reason, { othersTold: true });
     });

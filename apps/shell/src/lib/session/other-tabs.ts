@@ -21,7 +21,12 @@
 import type { LockReason } from "@/lib/auth/lock-reason";
 
 export type TabSignal =
-  | { readonly kind: "locked"; readonly reason: LockReason }
+  | {
+      readonly kind: "locked";
+      readonly reason: LockReason;
+      /** Only the tabs on this account lock. Absent: every tab. */
+      readonly accountId?: string;
+    }
   | { readonly kind: "signed-out" }
   | { readonly kind: "unlocked"; readonly accountId: string };
 
@@ -34,6 +39,7 @@ const REASONS: ReadonlySet<string> = new Set<LockReason>([
   "reload",
   "passphrase",
   "elsewhere",
+  "account",
 ]);
 
 /** A message read back, or null for one this app did not send. */
@@ -42,9 +48,12 @@ export function tabSignalOf(data: unknown): TabSignal | null {
   const d = data as Record<string, unknown>;
   switch (d.kind) {
     case "locked":
-      return typeof d.reason === "string" && REASONS.has(d.reason)
-        ? { kind: "locked", reason: d.reason as LockReason }
-        : null;
+      if (typeof d.reason !== "string" || !REASONS.has(d.reason)) return null;
+      return {
+        kind: "locked",
+        reason: d.reason as LockReason,
+        ...(typeof d.accountId === "string" ? { accountId: d.accountId } : {}),
+      };
     case "signed-out":
       return { kind: "signed-out" };
     case "unlocked":

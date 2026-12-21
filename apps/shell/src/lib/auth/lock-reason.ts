@@ -17,7 +17,10 @@ export type LockReason =
   /** The key kept on this device went while this page was open, and it was not
    *  told why: a lock, sign-out or Forget in another tab, or the lock time
    *  passing with no tab in use. */
-  | "elsewhere";
+  | "elsewhere"
+  /** Another account signed in on this browser, and this page had no session
+   *  of its own: its requests would have gone as that account. */
+  | "account";
 
 const SENTENCES: Readonly<Record<LockReason, string>> = {
   locked: "You locked your vault. Enter your passphrase to unlock.",
@@ -30,6 +33,8 @@ const SENTENCES: Readonly<Record<LockReason, string>> = {
     "Your passphrase was changed in another tab, so your vault locked. Enter your new passphrase to unlock.",
   elsewhere:
     "Your vault was locked in another tab, or after your lock time passed. Enter your passphrase to unlock.",
+  account:
+    "Another account signed in on this browser, so your vault locked. Enter your passphrase to unlock.",
 };
 
 const UNSAID = "Enter your passphrase to unlock your vault.";
