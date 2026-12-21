@@ -148,6 +148,10 @@ describe("public pages", () => {
     expect(
       screen.getByText(/bridge's code and its approval secret \(in local storage\)/),
     ).toBeInTheDocument();
+    // What lib/notices/store.ts keeps for the bell across a reload.
+    expect(
+      screen.getByText(/proposals it counted, and the counts \(in session storage\)/),
+    ).toBeInTheDocument();
     expect(screen.getByText(/the name on the card/)).toBeInTheDocument();
   });
 
