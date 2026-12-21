@@ -5,7 +5,7 @@
  * subscribes to; the summary is each test's own.
  */
 
-import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BillingSummary, WsEvent } from "@/lib/api/types";
 import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
@@ -83,12 +83,12 @@ const proposed = (id: string, bridge = "pair-001"): WsEvent =>
     proposal: { proposal_id: id, status: "pending" },
   }) as unknown as WsEvent;
 
-const button = () => screen.getByRole("button", { name: /^Notices/ });
+const button = () => screen.getByRole("button", { name: /^Notifications/ });
 
 describe("Notices", () => {
   it("shows nothing new until a bridge does something", () => {
     renderBar();
-    expect(button()).toHaveAccessibleName("Notices");
+    expect(button()).toHaveAccessibleName("Notifications");
   });
 
   it("folds a burst of proposals into one notice naming the bridge and a count", async () => {
@@ -96,15 +96,15 @@ describe("Notices", () => {
     publish(proposed("prop_1"));
     publish(proposed("prop_2"));
     publish(proposed("prop_3"));
-    await waitFor(() => expect(button()).toHaveAccessibleName("Notices, 1 new"));
+    await waitFor(() => expect(button()).toHaveAccessibleName("Notifications, 1 new"));
 
     fireEvent.click(button());
-    const list = await screen.findByRole("list", { name: "Notices" });
+    const list = await screen.findByRole("list", { name: "Notifications" });
     await waitFor(() =>
       expect(within(list).getByText("3 proposals from Claude Code (dev)")).toBeInTheDocument(),
     );
     // Opening the list is reading it.
-    expect(button()).toHaveAccessibleName("Notices");
+    expect(button()).toHaveAccessibleName("Notifications");
   });
 
   it("opens the review queue from a proposal notice", async () => {
@@ -122,7 +122,7 @@ describe("Notices", () => {
     publish({ type: "proposal.created", proposal: { proposal_id: "p" } } as unknown as WsEvent);
     fireEvent.click(button());
     expect(await screen.findByText("Nothing new from your agents.")).toBeInTheDocument();
-    expect(button()).toHaveAccessibleName("Notices");
+    expect(button()).toHaveAccessibleName("Notifications");
   });
 
   it("names a bridge it learns of after loading the names", async () => {
@@ -136,7 +136,7 @@ describe("Notices", () => {
       label: "dev-vps",
     });
     publish(proposed("prop_1", "pair-002"));
-    await waitFor(() => expect(button()).toHaveAccessibleName("Notices, 1 new"));
+    await waitFor(() => expect(button()).toHaveAccessibleName("Notifications, 1 new"));
     // The list is opened only once the name has arrived: opening it re-reads
     // the names itself, which this test is not about.
     await waitFor(() =>
@@ -148,8 +148,8 @@ describe("Notices", () => {
   // decline in place of the proposal, which never waited. On the queue, which
   // says so itself, the bell lists it as read rather than telling it twice.
   it.each([
-    { where: "off the queue", queue: false, bell: "Notices, 1 new" },
-    { where: "on the queue", queue: true, bell: "Notices" },
+    { where: "off the queue", queue: false, bell: "Notifications, 1 new" },
+    { where: "on the queue", queue: true, bell: "Notifications" },
   ])("names a proposal declined into a private folder in place of the proposal, $where", async ({
     queue,
     bell,
@@ -192,11 +192,31 @@ describe("Notices", () => {
     setNoticesEnabled(false);
     renderBar();
     publish(proposed("prop_1"));
-    expect(screen.queryByRole("button", { name: /^Notices/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Notifications/ })).toBeNull();
     setNoticesEnabled(true);
     // What arrived while off is not kept.
-    fireEvent.click(await screen.findByRole("button", { name: "Notices" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Notifications" }));
     expect(await screen.findByText("Nothing new from your agents.")).toBeInTheDocument();
+  });
+
+  // A reload unloads the page without its cleanup, so what this tab kept is
+  // still there for the page that loads next. The bell's count came back at
+  // nothing. Kept for the account it was heard for only.
+  it.each([
+    { who: "the same account", bell: "Notifications, 1 new" },
+    { who: "another account", bell: "Notifications" },
+  ])("after a reload, shows what was new for $who", async ({ who, bell }) => {
+    sessionStore.signIn(null, "acct-one");
+    renderBar();
+    publish(proposed("prop_1"));
+    await waitFor(() => expect(button()).toHaveAccessibleName("Notifications, 1 new"));
+    const left = { ...sessionStorage };
+    cleanup();
+    for (const [key, value] of Object.entries(left)) sessionStorage.setItem(key, value);
+    if (who === "another account") sessionStore.signIn(null, "acct-other");
+
+    renderBar();
+    await waitFor(() => expect(button()).toHaveAccessibleName(bell));
   });
 
   it("clears the list", async () => {
@@ -275,12 +295,12 @@ describe("the notice of paid time ending", () => {
     summary = paidUntil(daysOn(3));
     const unread = renderBar();
     await settle();
-    expect(button()).toHaveAccessibleName("Notices, 1 new");
+    expect(button()).toHaveAccessibleName("Notifications, 1 new");
     unread.unmount();
 
     const read = await openList();
     expect(notice()).toBeInTheDocument();
-    expect(button()).toHaveAccessibleName("Notices");
+    expect(button()).toHaveAccessibleName("Notifications");
     read.unmount();
 
     const again = await openList();
