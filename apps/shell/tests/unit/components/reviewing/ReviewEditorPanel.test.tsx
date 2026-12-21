@@ -714,7 +714,12 @@ describe("ReviewEditorPanel — resolve", () => {
     if (agentReadKept) store.proposals.set("prop-003", { ...p, base_snapshot_id: agentRead });
     await saveNote001("First capture body\n\nadded later by the person");
     const first = renderAt("prop-003");
-    await changesOpen();
+    await reviewOpen();
+    // Markers are deleted in the editor, so a marked merge opens in Result.
+    expect(screen.getByRole("button", { name: marked ? /^Result$/ : /^Changes$/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
     expect(screen.getByTestId("review-merged")).toHaveTextContent(
       agentReadKept ? /Both versions are merged/ : /could not be opened/,
     );
@@ -740,7 +745,6 @@ describe("ReviewEditorPanel — resolve", () => {
     if (marked) {
       expect(screen.getByRole("button", { name: /^Accept$/ })).toBeDisabled();
       expect(screen.getByText(/Resolve the marked parts before you accept/)).toBeInTheDocument();
-      await openResult();
       await settleMarks();
     }
     fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));

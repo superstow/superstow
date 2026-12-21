@@ -406,11 +406,14 @@ function ReviewEditorMounted(props: {
   // judge. A new note is shown against no text, so all of it is added and its
   // hidden characters are marked before it can be accepted; the editor shows
   // the note as it will render and would hide them. An edit whose note could
-  // not be read has nothing to diff against, so it opens in Result. The editor
-  // is one click away, in Result.
+  // not be read has nothing to diff against, so it opens in Result. So does
+  // one a merge marked: its markers are deleted in the editor, and Changes
+  // cannot be typed in. Otherwise the editor is one click away, in Result.
   const { targetBody, mergeBase } = props.loaded;
   const base = targetBody ?? (isNewNote ? "" : null);
-  const [view, setView] = createSignal<"changes" | "result">(base === null ? "result" : "changes");
+  const [view, setView] = createSignal<"changes" | "result">(
+    base === null || unsettled() ? "result" : "changes",
+  );
   // Only diff while the Changes view is actually showing. The memo depends on
   // body() (every keystroke); gating on view() keeps typing in Result free and
   // recomputes the moment the user flips to Changes (with the latest body).
@@ -789,8 +792,8 @@ function ReviewEditorMounted(props: {
           id="review-unsettled"
           class="font-sans text-caption text-fg px-4 py-2 border-b border-hairline-2"
         >
-          Resolve the marked parts before you accept: keep the text you want and delete the marker
-          lines.
+          Resolve the marked parts before you accept: in Result, keep the text you want and delete
+          the marker lines.
         </p>
       </Show>
 
