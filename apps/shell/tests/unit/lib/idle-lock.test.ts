@@ -91,11 +91,25 @@ describe("startIdleLock", () => {
     lock.stop();
   });
 
-  it("does nothing after stop", () => {
+  /** Stopped means unmounted: a lock fired then would navigate a page that has gone. */
+  it.each([
+    { name: "before the period passes", asking: false },
+    { name: "while another tab's activity is being asked for", asking: true },
+  ])("does nothing after stop $name", async ({ asking }) => {
     const onIdle = vi.fn();
-    const lock = startIdleLock({ timeoutMs: () => MINUTE, onIdle, checkEveryMs: CHECK });
+    let answer!: (at: number | null) => void;
+    const lock = startIdleLock({
+      timeoutMs: () => MINUTE,
+      onIdle,
+      checkEveryMs: CHECK,
+      ...(asking
+        ? { elsewhere: () => new Promise<number | null>((resolve) => (answer = resolve)) }
+        : {}),
+    });
+    if (asking) vi.advanceTimersByTime(MINUTE);
     lock.stop();
-    vi.advanceTimersByTime(10 * MINUTE);
+    if (asking) answer(null);
+    await vi.advanceTimersByTimeAsync(10 * MINUTE);
     expect(onIdle).not.toHaveBeenCalled();
   });
   /** A long import is work the person started and is waiting on: the vault

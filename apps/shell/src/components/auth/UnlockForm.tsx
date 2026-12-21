@@ -86,7 +86,7 @@ export function UnlockForm(props: Props) {
           signal.accountId === acct()?.account_id &&
           !submitting()
         ) {
-          void resumeSession().then((decision) => {
+          void resumeSession({ unlockedElsewhere: true }).then((decision) => {
             if (decision === "resume") props.onUnlocked();
           });
         }

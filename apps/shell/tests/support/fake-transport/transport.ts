@@ -1032,13 +1032,14 @@ export function createFakeTransport(): Transport {
       // By the store's account, which a test may switch between unlocks.
       prefsSlot = await prefsSlotFor(LOCAL_PREFS_KEY, store.account_id ?? secret.accountId);
       store.unlocked = true;
+      store.lockedHere = false;
       store.kept = { accountId: secret.accountId, lastActive: Date.now() };
       keptHere = true;
       // The web's unlock signs in afresh, as a new session.
       store.push.session += 1;
     },
-    async resume({ accountId, timeoutMs }) {
-      if (store.unlocked) return "none";
+    async resume({ accountId, timeoutMs, unlockedElsewhere }) {
+      if (store.unlocked || (store.lockedHere && !unlockedElsewhere)) return "none";
       const decision = resumeDecision(store.kept ?? undefined, {
         accountId,
         timeoutMs,
@@ -1047,6 +1048,7 @@ export function createFakeTransport(): Transport {
       if (decision === "resume") {
         prefsSlot = await prefsSlotFor(LOCAL_PREFS_KEY, accountId);
         store.unlocked = true;
+        store.lockedHere = false;
         keptHere = true;
       } else store.kept = null;
       return decision;
@@ -1064,8 +1066,11 @@ export function createFakeTransport(): Transport {
       keptHere = false;
       store.kept = null;
     },
-    lock(idle) {
+    lock(opts = {}) {
       keptHere = false;
+      store.lockedHere = true;
+      store.lockReason = opts.reason ?? null;
+      const idle = opts.ifIdleFor !== undefined ? { ifIdleFor: opts.ifIdleFor } : undefined;
       const kept = store.kept;
       const idleKept =
         idle &&
@@ -1079,6 +1084,7 @@ export function createFakeTransport(): Transport {
       prefsSlot = null;
       if (!idleKept) store.kept = null;
     },
+    lockReason: () => (store.lockedHere ? store.lockReason : null),
     isUnlocked: () => store.unlocked,
   };
   return fake;

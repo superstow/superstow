@@ -35,6 +35,7 @@ import type {
   RuleKind,
   Session,
 } from "@/lib/api/types";
+import type { LockReason } from "@/lib/auth/lock-reason";
 import type { StampPreview } from "@/lib/folders/default-stamp";
 import type { FolderRestoreScope, SamePathNarrowing } from "@/lib/folders/plan";
 import type { ResumeDecision } from "@/lib/idle-lock";
@@ -588,7 +589,9 @@ export interface BillingGateway {
 export interface PushGateway {
   status(): Promise<PushStatus>;
   save(body: PushSubscriptionRequest): Promise<PushStatus>;
-  remove(): Promise<void>;
+  /** `as`: the session to name, for a sign-out that has already dropped the
+   *  tab's own state. Default: the tab's session. */
+  remove(as?: { readonly bearer: string | null }): Promise<void>;
   /** Ask the server to send this device the test notification. */
   test(): Promise<void>;
 }
@@ -598,9 +601,10 @@ export interface AuthGateway {
   signup(body: AuthSignupRequest): Promise<AuthSignupResponse>;
   loginParams(accountId: string): Promise<AuthLoginParamsResponse>;
   login(body: AuthLoginRequest): Promise<AuthLoginResponse>;
-  /** End the session this tab's bearer names and the one the session cookie
-   *  carries, and clear the cookie. */
-  signOut(): Promise<void>;
+  /** End the session `bearer` names (the one this tab held, taken before its
+   *  state was dropped) and the one the session cookie carries, and clear the
+   *  cookie. Gives up after a deadline. */
+  signOut(bearer: string | null): Promise<void>;
 }
 
 export interface Transport {
@@ -642,13 +646,16 @@ export interface Transport {
    * A locked page, signed in to `accountId`: open the key this device kept, if
    * `resumeDecision` allows it under the lock time `timeoutMs` (null: never).
    * Whatever is kept and not opened is wiped. A page that has just loaded asks,
-   * and so does a lock screen once another tab has unlocked. Every lock wipes
-   * what is kept first, so a lock is never undone this way without a passphrase
-   * typed in some tab; a lock that lands while this runs wins.
+   * and so does a lock screen once another tab has unlocked
+   * (`unlockedElsewhere`). A page that locked opens this way only then: an
+   * idle lock keeps the key for a reload while another tab is in use, but the
+   * page that locked stays locked. A lock that lands while this runs wins.
    */
   resume(here: {
     readonly accountId: string;
     readonly timeoutMs: number | null;
+    /** Another tab has just unlocked this account. */
+    readonly unlockedElsewhere?: boolean;
   }): Promise<ResumeDecision>;
   /** The person did something: the kept key's lock time counts from now. */
   markActive(): void;
@@ -671,8 +678,12 @@ export interface Transport {
    * Forget the key, here and as kept on this device. An idle lock passes
    * `ifIdleFor`, its period (null: never): the kept key then goes only if no
    * tab has been in use for that long, since another tab may still be.
+   * `reason` is why, for the lock screen if this page is opened again.
    */
-  lock(idle?: { readonly ifIdleFor: number | null }): void;
+  lock(opts?: { readonly ifIdleFor?: number | null; readonly reason?: LockReason | null }): void;
+  /** Why this page locked, while it stays locked (see `resume`); null when it
+   *  did not lock, or was not told why. */
+  lockReason(): LockReason | null;
   /** Reactive presence check for guards / resource sources. */
   isUnlocked(): boolean;
 }

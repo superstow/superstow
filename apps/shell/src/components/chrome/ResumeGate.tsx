@@ -3,11 +3,13 @@ import { createSignal, type JSX, Match, onMount, Switch } from "solid-js";
 import { unlockUrlReturningTo } from "@/lib/auth/return-to";
 import type { ResumeDecision } from "@/lib/idle-lock";
 import { resumeSession } from "@/lib/session";
+import { transport } from "@/lib/transport";
 
 /**
  * What a locked app page shows while it tries the key kept on this device (see
  * `resumeSession`): nothing, then the page if the key opened, or the lock
- * screen. A key that was kept but whose lock time had passed says so there.
+ * screen. A key that was kept but whose lock time had passed says so there, and
+ * a page that locked itself (and is opened again by Back or a link) says why.
  *
  * Signals, not a resource: a resource settling would re-run the layout above.
  */
@@ -22,7 +24,10 @@ export function ResumeGate(props: { readonly here: string; readonly children: ()
       <Match when={outcome()}>
         {(decided) => (
           <Navigate
-            href={unlockUrlReturningTo(props.here, decided() === "expired" ? "reload" : undefined)}
+            href={unlockUrlReturningTo(
+              props.here,
+              decided() === "expired" ? "reload" : (transport.lockReason() ?? undefined),
+            )}
           />
         )}
       </Match>

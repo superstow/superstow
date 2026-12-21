@@ -11,7 +11,13 @@ export type LockReason =
   /** This device's sharing record was forgotten, here or in another tab. */
   | "forgot"
   /** A page loaded after the lock time had passed, so the kept key was wiped. */
-  | "reload";
+  | "reload"
+  /** The passphrase was changed in another tab. */
+  | "passphrase"
+  /** The key kept on this device went while this page was open, and it was not
+   *  told why: a lock, sign-out or Forget in another tab, or the lock time
+   *  passing with no tab in use. */
+  | "elsewhere";
 
 const SENTENCES: Readonly<Record<LockReason, string>> = {
   locked: "You locked your vault. Enter your passphrase to unlock.",
@@ -20,6 +26,10 @@ const SENTENCES: Readonly<Record<LockReason, string>> = {
     "This device's sharing record was forgotten, so your vault locked. Enter your passphrase to unlock.",
   reload:
     "Your lock time had passed since you last used Superstow here, so the key on this device was wiped. Enter your passphrase to unlock.",
+  passphrase:
+    "Your passphrase was changed in another tab, so your vault locked. Enter your new passphrase to unlock.",
+  elsewhere:
+    "Your vault was locked in another tab, or after your lock time passed. Enter your passphrase to unlock.",
 };
 
 const UNSAID = "Enter your passphrase to unlock your vault.";

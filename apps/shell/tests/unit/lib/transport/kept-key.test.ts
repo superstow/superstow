@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import {
   createMemoryKeptKeyStore,
   type KeptKeyStore,
+  sealKept,
   watchKeptExpiry,
 } from "@/lib/transport/kept-key";
 import type { Transport } from "@/lib/transport/types";
@@ -161,21 +162,51 @@ describe("the key kept for a reload", () => {
   });
 
   /** Locked and open mean the same in every tab: a page that locked opens from
-   *  the key another tab kept since by unlocking, and only then. */
-  it.each([
-    { name: "before another tab unlocks", otherUnlocks: false, resumes: false },
-    { name: "once another tab has unlocked", otherUnlocks: true, resumes: true },
-  ])("a page that locked opens without the passphrase $name: $resumes", async ({
+   *  the key another tab kept since by unlocking, once it hears of that unlock,
+   *  and only then. An idle lock leaves the key kept while another tab is in
+   *  use, for a reload; it does not reopen the page that locked. */
+  it.each<{
+    readonly name: string;
+    readonly lock: (t: Transport) => Promise<void> | void;
+    readonly otherUnlocks: boolean;
+    readonly resumes: boolean;
+  }>([
+    {
+      name: "Lock vault, before another tab unlocks",
+      lock: (t) => t.lock(),
+      otherUnlocks: false,
+      resumes: false,
+    },
+    {
+      name: "Lock vault, once another tab has unlocked",
+      lock: (t) => t.lock(),
+      otherUnlocks: true,
+      resumes: true,
+    },
+    {
+      name: "an idle lock while another tab is in use",
+      lock: async (t) => {
+        const other = page();
+        await other.resume({ accountId: ACCOUNT, timeoutMs: PERIOD });
+        clock += PERIOD;
+        other.markActive();
+        t.lock({ ifIdleFor: PERIOD });
+      },
+      otherUnlocks: false,
+      resumes: false,
+    },
+  ])("a page that locked by $name opens without the passphrase: $resumes", async ({
+    lock,
     otherUnlocks,
     resumes,
   }) => {
     const t = page();
     await t.unlock(TEST_SECRET);
-    t.lock();
+    await lock(t);
     if (otherUnlocks) await page().unlock(TEST_SECRET);
-    expect(await t.resume({ accountId: ACCOUNT, timeoutMs: PERIOD })).toBe(
-      resumes ? "resume" : "none",
-    );
+    expect(
+      await t.resume({ accountId: ACCOUNT, timeoutMs: PERIOD, unlockedElsewhere: otherUnlocks }),
+    ).toBe(resumes ? "resume" : "none");
     expect(t.isUnlocked()).toBe(resumes);
   });
 
@@ -209,6 +240,13 @@ describe("the key kept for a reload", () => {
         page();
       },
       says: "gone",
+    },
+    {
+      name: "another tab signed in to another account",
+      after: async () => {
+        await kept.write(await sealKept(new Uint8Array(32), "ACRN-OTHER-0002", clock));
+      },
+      says: null,
     },
     {
       name: "this page wiped it itself, for a new passphrase",

@@ -56,7 +56,7 @@ export function useSessionNav() {
       const lock = () => {
         // The same account can unlock again, so a running import's result is
         // kept to show then.
-        endSession({ keepImport: true, idle });
+        endSession({ keepImport: true, idle, reason });
         toUnlock(reason ?? undefined);
       };
       const saving = flushOpenEditors();
@@ -65,16 +65,18 @@ export function useSessionNav() {
     },
     /**
      * Sign out of this browser: open editors save first, as for a lock, then
-     * the server session ends (the cookie with it), the key and the session's
-     * state go, and the person leaves for the site home. Every other tab is
-     * told at once and does the same, ending a server session of its own too.
+     * the key and the session's state go and the person leaves for the site
+     * home, and then the server session ends (the cookie with it). Nothing
+     * waits on the server before the key goes. Every other tab is told at once
+     * and does the same, ending a server session of its own too.
      */
     async signOut(opts: CloseOptions = {}) {
       transport.forgetKept();
       if (!opts.othersTold) tellOtherTabs({ kind: "signed-out" });
       await flushOpenEditors();
-      await signOutOfServer();
+      const ending = signOutOfServer();
       navigate(SITE_HOME, { replace: true });
+      await ending;
     },
     /** A surface discovered the key was already gone. Same destination. */
     onUnauthorized() {

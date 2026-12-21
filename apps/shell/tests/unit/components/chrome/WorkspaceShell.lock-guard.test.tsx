@@ -10,7 +10,7 @@ import { Route } from "@solidjs/router";
 import { screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WorkspaceShell } from "@/components/chrome/WorkspaceShell";
-import { sessionStore } from "@/lib/session";
+import { endSession, sessionStore } from "@/lib/session";
 import { applyIdleLockMinutes } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 import { store } from "../../../support/fake-transport";
@@ -75,16 +75,30 @@ describe("a reload", () => {
     expect(store.kept).toBeNull();
   });
 
-  it("after the lock time asks for the passphrase, and says why", async () => {
+  /** The lock screen says why, whether the lock time passed while the page was
+   *  gone or the page locked itself and is opened again (Back, an app link). */
+  it.each([
+    {
+      name: "after the lock time",
+      before: async () => {
+        reloadForTest();
+        vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5 * 60_000);
+      },
+      says: "reload",
+    },
+    {
+      name: "on a page that idle-locked while another tab was in use",
+      before: async () => endSession({ keepImport: true, idle: true, reason: "idle" }),
+      says: "idle",
+    },
+  ])("$name asks for the passphrase, and says why", async ({ before, says }) => {
     applyIdleLockMinutes(5);
     await unlockForTest();
-    reloadForTest();
-    const later = Date.now() + 5 * 60_000;
-    const now = vi.spyOn(Date, "now").mockReturnValue(later);
+    await before();
     try {
-      expect(await guardFrom("/settings")).toBe("/unlock?return=/settings&reason=reload");
+      expect(await guardFrom("/settings")).toBe(`/unlock?return=/settings&reason=${says}`);
     } finally {
-      now.mockRestore();
+      vi.restoreAllMocks();
     }
     expect(transport.isUnlocked()).toBe(false);
   });

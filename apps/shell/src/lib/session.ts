@@ -16,6 +16,7 @@ import { dropSessionToasts } from "@/components/primitives/toast-store";
 import { forgetCarried } from "@/components/reviewing/left-note";
 import { resetReviewFilter } from "@/components/reviewing/review-filter";
 import { ApiErrorResponse } from "./api/errors";
+import type { LockReason } from "./auth/lock-reason";
 import { resetBillingSummary } from "./billing/use-billing-summary";
 import { resetBridgeDirectory } from "./bridges/directory";
 import { clientIdStore } from "./client-id";
@@ -45,10 +46,15 @@ export { sessionStore };
  * `keepImport` is for a lock, which the same account can undo: the import's
  * result is kept to show after unlocking. Anything else (sign-out, a deleted
  * account) keeps none of it. `idle` is for the idle lock, which leaves the key
- * kept for a reload while another tab is still in use.
+ * kept for a reload while another tab is still in use. `reason` is why, for
+ * the lock screen if this page is opened again while locked.
  */
 export function endSession(
-  opts: { readonly keepImport?: boolean; readonly idle?: boolean } = {},
+  opts: {
+    readonly keepImport?: boolean;
+    readonly idle?: boolean;
+    readonly reason?: LockReason | null;
+  } = {},
 ): void {
   // Before the key goes: a running import aborts its request rather than
   // carrying on behind the lock screen.
@@ -56,7 +62,10 @@ export function endSession(
   else discardImport();
   sessionStore.signOut();
   void releaseSignedIn();
-  transport.lock(opts.idle ? { ifIdleFor: getIdleLockMs() } : undefined);
+  transport.lock({
+    ...(opts.idle ? { ifIdleFor: getIdleLockMs() } : {}),
+    reason: opts.reason ?? null,
+  });
   resetNotesStore();
   resetFolderSettingsStore();
   resetBillingSummary();
@@ -97,7 +106,9 @@ export function beginSession(bearer: string | null, accountId: string, sessionId
  * time has not passed since the last activity. The session then runs on the
  * cookie alone. Anything else leaves the vault locked, for the unlock screen.
  */
-export async function resumeSession(): Promise<ResumeDecision> {
+export async function resumeSession(
+  opts: { readonly unlockedElsewhere?: boolean } = {},
+): Promise<ResumeDecision> {
   let accountId: string;
   try {
     accountId = (await transport.account.get()).account_id;
@@ -109,14 +120,14 @@ export async function resumeSession(): Promise<ResumeDecision> {
     return "none";
   }
   const decision = await transport
-    .resume({ accountId, timeoutMs: getIdleLockMs() })
+    .resume({ accountId, timeoutMs: getIdleLockMs(), ...opts })
     .catch((): ResumeDecision => "none");
   if (decision === "resume") beginSession(null, accountId);
   return decision;
 }
 
 /**
- * End the server sessions behind this tab, then drop local state.
+ * End the server sessions behind this tab, after dropping local state.
  *
  * Web only. The session cookie is HttpOnly, so JavaScript cannot clear it, and
  * `endSession` alone would leave it authorising requests: anyone opening the
@@ -126,20 +137,23 @@ export async function resumeSession(): Promise<ResumeDecision> {
  * be another tab's, and clears the cookie. Best-effort by design: if the
  * server cannot be reached the local state is still dropped, and the session
  * expires on its own schedule.
+ *
+ * The key and everything read with it go before this first waits, so a
+ * server that is slow or never answers cannot leave the tab readable: a
+ * caller can move on as soon as it has called this. The requests that follow
+ * name the session by the bearer taken first.
  */
 export async function signOutOfServer(): Promise<void> {
-  // At once, before anything is waited on: a tab closed meanwhile must not
-  // leave the key kept on this device.
+  const bearer = sessionStore.getBearer();
   transport.forgetKept();
+  endSession();
+  forgetSignedInPrefs();
   // First, while the session can still remove its subscription: the next
   // person to sign in on this browser starts with notifications off.
-  await turnOffPush();
+  await turnOffPush({ bearer });
   try {
-    await transport.auth.signOut();
+    await transport.auth.signOut(bearer);
   } catch {
-    // Unreachable server: nothing more this tab can do.
-  } finally {
-    endSession();
-    forgetSignedInPrefs();
+    // Unreachable server, or no answer in time: nothing more this tab can do.
   }
 }
