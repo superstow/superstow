@@ -6,7 +6,7 @@ const { forgetDevice, lockVault } = vi.hoisted(() => ({
   lockVault: vi.fn(),
 }));
 
-vi.mock("@/lib/transport", () => ({ transport: { forgetDevice } }));
+vi.mock("@/lib/transport", () => ({ transport: { forgetDevice, forgetKept: () => undefined } }));
 vi.mock("@/lib/session-nav", () => ({ useSessionNav: () => ({ lockVault }) }));
 
 import { ForgetDeviceCard } from "@/components/account/ForgetDeviceCard";

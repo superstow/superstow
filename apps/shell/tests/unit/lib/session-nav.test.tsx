@@ -8,8 +8,9 @@
  * alone, and the difference was invisible until you tried it.
  */
 
-import { waitFor } from "@solidjs/testing-library";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { ForgetDeviceCard } from "@/components/account/ForgetDeviceCard";
 import { finishedImport, resetImportRunForTest, startImport } from "@/lib/notes/import-run";
 import { buildImportPlan } from "@/lib/notes/markdown-import";
 import { registerEditorFlush } from "@/lib/notes/unsaved-edits";
@@ -52,16 +53,25 @@ describe("useSessionNav", () => {
 
   /** Open editors may take seconds to save. The key kept for a reload goes at
    *  the click, so a tab closed while they save does not leave it on disk. */
-  it.each<{ readonly name: string; readonly act: (nav: ReturnType<typeof useSessionNav>) => void }>(
-    [
-      { name: "lockVault", act: (nav) => nav.lockVault() },
-      { name: "signOut", act: (nav) => void nav.signOut() },
-    ],
-  )("$name wipes the kept key before open editors finish saving", async ({ act }) => {
+  it.each<{ readonly name: string; readonly act: () => void }>([
+    { name: "lockVault", act: () => navAt("/notes/note-001").nav.lockVault() },
+    { name: "signOut", act: () => void navAt("/notes/note-001").nav.signOut() },
+    {
+      name: "Forget this device",
+      act: () => {
+        // The fake server keeps no device record to forget.
+        const forget = vi.spyOn(transport, "forgetDevice").mockResolvedValue();
+        onTestFinished(() => forget.mockRestore());
+        renderRouted(() => <ForgetDeviceCard />, "/settings");
+        fireEvent.click(screen.getByRole("button", { name: "Forget this device" }));
+        fireEvent.click(screen.getByRole("button", { name: "Forget and lock" }));
+      },
+    },
+  ])("$name wipes the kept key before open editors finish saving", async ({ act }) => {
     let saved!: () => void;
     const stop = registerEditorFlush(() => new Promise<void>((resolve) => (saved = resolve)));
     expect(store.kept).not.toBeNull();
-    act(navAt("/notes/note-001").nav);
+    act();
     expect(store.kept).toBeNull();
     saved();
     stop();
