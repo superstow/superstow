@@ -89,6 +89,9 @@ export function startIdleLock(options: IdleLockOptions): IdleLock {
   const now = options.now ?? Date.now;
   let lastActive = Math.min(options.since ?? Number.POSITIVE_INFINITY, now());
   let fired = false;
+  // Set once stopped: the page that would lock has gone, so an answer still
+  // on its way must not fire.
+  let stopped = false;
 
   // Set while another tab's activity is being asked for.
   let asking = false;
@@ -107,7 +110,7 @@ export function startIdleLock(options: IdleLockOptions): IdleLock {
   };
 
   const check = () => {
-    if (fired || asking) return;
+    if (fired || stopped || asking) return;
     if (options.held?.()) {
       // Counted from the last look, so letting go starts a whole period.
       lastActive = now();
@@ -121,7 +124,7 @@ export function startIdleLock(options: IdleLockOptions): IdleLock {
       .catch(() => null)
       .then((at) => {
         asking = false;
-        if (fired) return;
+        if (fired || stopped) return;
         // A time ahead of this clock counts as now, never later.
         if (at !== null && at > lastActive) lastActive = Math.min(at, now());
         if (elapsed()) fire();
@@ -136,6 +139,7 @@ export function startIdleLock(options: IdleLockOptions): IdleLock {
     },
     check,
     stop() {
+      stopped = true;
       clearInterval(timer);
     },
   };
