@@ -112,7 +112,7 @@ describe("vault-derived prefs in local storage", () => {
     expect(getBookmarks()).toEqual(BOOKMARKS);
   });
 
-  it("removes a plain-text copy on first read, even while locked, and keeps device prefs", () => {
+  it("removes a plain-text copy or a by-account-id map on first read, even while locked, and keeps device prefs", () => {
     endSession();
     localStorage.setItem(
       "mv-ui",
@@ -120,6 +120,9 @@ describe("vault-derived prefs in local storage", () => {
         theme: "superstow-dark",
         expandedFolders: OPEN,
         bookmarks: BOOKMARKS,
+        // An earlier build's maps, keyed by the plain account id.
+        vaultPrefsByAccount: { [SEED_ACCOUNT_ID]: "sealed" },
+        openTabsByAccount: { [SEED_ACCOUNT_ID]: ["n_abc"] },
       }),
     );
 
@@ -127,11 +130,13 @@ describe("vault-derived prefs in local storage", () => {
 
     expectNoFolderNames();
     expect(JSON.parse(stored())).toEqual({ theme: "superstow-dark" });
+    expect(stored()).not.toContain(SEED_ACCOUNT_ID);
   });
 
   it("treats a sealed blob this key cannot open as empty, without throwing", async () => {
     const prefs = JSON.parse(stored());
-    prefs.vaultPrefsByAccount[SEED_ACCOUNT_ID] = "not an envelope";
+    for (const slot of Object.keys(prefs.vaultPrefsBySlot))
+      prefs.vaultPrefsBySlot[slot] = "not an envelope";
     localStorage.setItem("mv-ui", JSON.stringify(prefs));
 
     expect(getExpandedFolders()).toEqual([]);
@@ -162,6 +167,8 @@ describe("sign-out", () => {
     markLapseNoticeSeen(seen);
 
     await signOutOfServer();
+    // Nor which accounts used this browser: an account id is its sign-in number.
+    expect(stored()).not.toContain(SEED_ACCOUNT_ID);
     expect(isLapseNoticeSeen(seen)).toBe(false);
     expect(getThemePreference()).toBe("superstow-light");
     expect(getIdleLockMinutes()).toBe(5);
@@ -179,6 +186,9 @@ describe("sign-out", () => {
     expect(getExpandedFolders()).toEqual(OPEN);
     expect(getBookmarks()).toEqual(BOOKMARKS);
     expect(getOpenTabs()).toEqual(["n_abc"]);
+    await signOutOfServer();
+    expect(stored()).not.toContain(SEED_ACCOUNT_ID);
+    expect(stored()).not.toContain("ACRN-OTHER-0002");
   });
 
   it("lock keeps open tabs for the next unlock", async () => {

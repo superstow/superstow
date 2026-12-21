@@ -91,18 +91,19 @@ export type UiPrefs = {
   infoPanelOpen?: boolean;
   /**
    * The open folders and bookmarks (`VaultPrefs`) of each account that used
-   * this browser, by account id, sealed under that account's content key. They
+   * this browser, sealed under that account's content key, by its slot (see
+   * `prefsSlotFor`): never by account id, which is the sign-in number. They
    * name folders, which are encrypted everywhere else, so this is the one form
    * they may take in storage. Unreadable while locked; kept through sign-out,
    * gone with Forget this device or the account.
    */
-  vaultPrefsByAccount?: Record<string, string>;
+  vaultPrefsBySlot?: Record<string, string>;
   /**
-   * Each account's open-note tabs, by note id, in the order shown. Per-device:
-   * it is about how you work on this machine. Kept and removed with the
-   * account's vault prefs.
+   * Each account's open-note tabs, by note id, in the order shown, by slot as
+   * above. Per-device: it is about how you work on this machine. Kept and
+   * removed with the account's vault prefs.
    */
-  openTabsByAccount?: Record<string, string[]>;
+  openTabsBySlot?: Record<string, string[]>;
   /**
    * Minutes without interaction before the vault locks itself, or `null` for
    * never. Absent means the app's default.
@@ -171,7 +172,20 @@ type LegacyPrefs = {
   /** One account's sealed vault prefs, unkeyed. Taken by the account it opens for. */
   sealedVaultPrefs?: string;
   openTabs?: string[];
+  /** Keyed by the plain account id, which named every account used here. */
+  vaultPrefsByAccount?: unknown;
+  openTabsByAccount?: unknown;
 };
+
+/** Removed on sight: plain folder names, tabs of unknown account, and maps
+ *  that name accounts. */
+const DROPPED_ON_SIGHT = [
+  "expandedFolders",
+  "bookmarks",
+  "openTabs",
+  "vaultPrefsByAccount",
+  "openTabsByAccount",
+] as const;
 
 // `typeof` stays inside each `try`: where site data is blocked, even looking at
 // `localStorage` throws, and that is what `typeof` does here.
@@ -183,12 +197,10 @@ function readPrefs(): UiPrefs {
       LegacyPrefs;
     // Older builds kept these in plain text. They are removed on sight rather
     // than sealed: the key may not be here for a long time, and until then the
-    // folder names would stay readable. Older builds' unkeyed tabs go too: they
-    // could be any account's.
-    if ("expandedFolders" in prefs || "bookmarks" in prefs || "openTabs" in prefs) {
-      delete prefs.expandedFolders;
-      delete prefs.bookmarks;
-      delete prefs.openTabs;
+    // folder names (or the account ids) would stay readable. Older builds'
+    // unkeyed tabs go too: they could be any account's.
+    if (DROPPED_ON_SIGHT.some((name) => name in prefs)) {
+      for (const name of DROPPED_ON_SIGHT) delete prefs[name];
       writePrefs(prefs);
     }
     return prefs;
@@ -236,8 +248,8 @@ function setRootData(key: RootDataKey, value: string | undefined): void {
 type PrefsSealer = {
   seal(plaintext: string): string | null;
   open(sealed: string): string | null;
-  /** Whose key it seals with; null while locked. */
-  accountId(): string | null;
+  /** Where the open account's entries sit; null while locked. */
+  slot(): string | null;
 };
 
 let prefsSealer: PrefsSealer | null = null;
@@ -246,26 +258,24 @@ export function setPrefsSealer(sealer: PrefsSealer): void {
   prefsSealer = sealer;
 }
 
-/** The open account, or null while locked. */
-function prefsAccount(): string | null {
-  return prefsSealer?.accountId() ?? null;
+/** The open account's slot, or null while locked. */
+function prefsSlot(): string | null {
+  return prefsSealer?.slot() ?? null;
 }
 
-/** `accountId`'s entry in a by-account map read from storage, if it is one. */
-function entryFor<T>(map: Record<string, T> | undefined, accountId: string): T | undefined {
-  return map && typeof map === "object" && Object.hasOwn(map, accountId)
-    ? map[accountId]
-    : undefined;
+/** `slot`'s entry in a by-slot map read from storage, if it is one. */
+function entryFor<T>(map: Record<string, T> | undefined, slot: string): T | undefined {
+  return map && typeof map === "object" && Object.hasOwn(map, slot) ? map[slot] : undefined;
 }
 
 // Nothing is cached: each read opens what is stored, so no plain copy outlives a
 // lock, and a change from another tab is seen rather than overwritten.
 function readVaultPrefs(): VaultPrefs {
-  const accountId = prefsAccount();
-  if (!accountId || !prefsSealer) return {};
+  const slot = prefsSlot();
+  if (!slot || !prefsSealer) return {};
   const prefs = readPrefs() as UiPrefs & LegacyPrefs;
   // An older build's unkeyed copy counts as this account's if this key opens it.
-  const sealed = entryFor(prefs.vaultPrefsByAccount, accountId) ?? prefs.sealedVaultPrefs;
+  const sealed = entryFor(prefs.vaultPrefsBySlot, slot) ?? prefs.sealedVaultPrefs;
   if (!sealed) return {};
   const plain = prefsSealer.open(sealed);
   if (plain === null) return {};
@@ -279,12 +289,12 @@ function readVaultPrefs(): VaultPrefs {
 /** Merge into the open account's sealed prefs. While locked it writes nothing,
  *  and wipes nothing. */
 function updateVaultPrefs(change: VaultPrefs): void {
-  const accountId = prefsAccount();
+  const slot = prefsSlot();
   const sealed = prefsSealer?.seal(JSON.stringify({ ...readVaultPrefs(), ...change }));
-  if (!accountId || !sealed) return;
+  if (!slot || !sealed) return;
   const prefs = readPrefs() as UiPrefs & LegacyPrefs;
   delete prefs.sealedVaultPrefs;
-  prefs.vaultPrefsByAccount = { ...prefs.vaultPrefsByAccount, [accountId]: sealed };
+  prefs.vaultPrefsBySlot = { ...prefs.vaultPrefsBySlot, [slot]: sealed };
   writePrefs(prefs);
 }
 
@@ -296,20 +306,21 @@ export function forgetSignedInPrefs(): void {
   writePrefs(prefs);
 }
 
-/** Forget this device, or a deleted account: remove `accountId`'s folders,
- *  bookmarks and tabs too. Other accounts' stay. */
-export function forgetAccountPrefs(accountId: string): void {
+/** Forget this device, or a deleted account: remove the folders, bookmarks
+ *  and tabs at `slot` (from `openPrefsSlot`) too. Other accounts' stay. */
+export function forgetAccountPrefs(slot: string): void {
   const prefs = readPrefs() as UiPrefs & LegacyPrefs;
   delete prefs.lapseNoticesSeen;
   delete prefs.sealedVaultPrefs;
-  if (prefs.vaultPrefsByAccount) delete prefs.vaultPrefsByAccount[accountId];
-  if (prefs.openTabsByAccount) delete prefs.openTabsByAccount[accountId];
+  if (prefs.vaultPrefsBySlot) delete prefs.vaultPrefsBySlot[slot];
+  if (prefs.openTabsBySlot) delete prefs.openTabsBySlot[slot];
   writePrefs(prefs);
 }
 
-/** The account whose prefs are open now, for a caller about to lock it away. */
-export function openPrefsAccount(): string | null {
-  return prefsAccount();
+/** The slot of the account whose prefs are open now, for a caller about to
+ *  lock it away. */
+export function openPrefsSlot(): string | null {
+  return prefsSlot();
 }
 
 /** Set the theme preference, persist it, and apply it to the document. */
@@ -337,6 +348,12 @@ export const DEFAULT_IDLE_LOCK_MINUTES = 15;
 export function getIdleLockMinutes(): number | null {
   const stored = readPrefs().idleLockMinutes;
   return stored === undefined ? DEFAULT_IDLE_LOCK_MINUTES : stored;
+}
+
+/** The idle period in milliseconds, or `null` for never. */
+export function getIdleLockMs(): number | null {
+  const minutes = getIdleLockMinutes();
+  return minutes === null ? null : minutes * 60_000;
 }
 
 /** Persist the idle period. `null` means never. */
@@ -451,9 +468,9 @@ export function applyBookmarks(bookmarks: ReadonlyArray<Bookmark>): void {
 
 /** The open account's tabs. Empty while locked. */
 export function getOpenTabs(): ReadonlyArray<string> {
-  const accountId = prefsAccount();
-  if (!accountId) return [];
-  const stored = entryFor(readPrefs().openTabsByAccount, accountId);
+  const slot = prefsSlot();
+  if (!slot) return [];
+  const stored = entryFor(readPrefs().openTabsBySlot, slot);
   if (!Array.isArray(stored)) return [];
   // Storage is editable by anything on the page's origin: keep only values
   // shaped like a note id (they go into a link's path), once each, capped.
@@ -465,10 +482,10 @@ const TAB_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** Persist the open account's tabs, in order. While locked it writes nothing. */
 export function applyOpenTabs(tabs: ReadonlyArray<string>): void {
-  const accountId = prefsAccount();
-  if (!accountId) return;
+  const slot = prefsSlot();
+  if (!slot) return;
   const prefs = readPrefs();
-  prefs.openTabsByAccount = { ...prefs.openTabsByAccount, [accountId]: [...tabs] };
+  prefs.openTabsBySlot = { ...prefs.openTabsBySlot, [slot]: [...tabs] };
   writePrefs(prefs);
 }
 

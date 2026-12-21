@@ -19,7 +19,7 @@ import { sessionStore } from "@/lib/session";
 import { useSessionNav } from "@/lib/session-nav";
 import { applyIdleLockMinutes } from "@/lib/theme";
 import { transport } from "@/lib/transport";
-import { SEED_ACCOUNT_ID, seed } from "../../../support/fake-transport";
+import { SEED_ACCOUNT_ID, seed, store } from "../../../support/fake-transport";
 import { renderRouted } from "../../../support/router";
 import { lockForTest, reloadForTest, unlockForTest } from "../../../support/unlock";
 
@@ -58,6 +58,39 @@ describe("WebLockWatcher", () => {
     await vi.advanceTimersByTimeAsync(MINUTE + 15_000);
     expect(transport.isUnlocked()).toBe(false);
     await vi.waitFor(() => expect(history.get()).toBe("/unlock?return=%2Fnotes%2Fn1&reason=idle"));
+  });
+
+  /** One tab going idle must not wipe the key kept for a reload while the
+   *  person works in another; with no tab in use, the idle lock wipes it. */
+  it.each([
+    { name: "another tab is in use", otherTabActive: true, kept: true },
+    { name: "no tab is in use", otherTabActive: false, kept: false },
+  ])("when $name, the key kept for a reload outlives an idle lock: $kept", async ({
+    otherTabActive,
+    kept,
+  }) => {
+    applyIdleLockMinutes(5);
+    mountAt("/notes/n1");
+    await vi.advanceTimersByTimeAsync(4 * MINUTE);
+    // What another tab's activity does to the shared record.
+    if (otherTabActive && store.kept) store.kept.lastActive = Date.now();
+    await vi.advanceTimersByTimeAsync(MINUTE + 15_000);
+    expect(transport.isUnlocked()).toBe(false);
+    expect(store.kept !== null).toBe(kept);
+  });
+
+  /** A reload is not activity: the lock time runs on from the last activity
+   *  before it, not from the page load. */
+  it("counts a reloaded page's lock time from the last activity before the reload", async () => {
+    applyIdleLockMinutes(5);
+    vi.advanceTimersByTime(4 * MINUTE);
+    reloadForTest();
+    expect(await transport.resume({ accountId: SEED_ACCOUNT_ID, timeoutMs: 5 * MINUTE })).toBe(
+      "resume",
+    );
+    mountAt("/notes/n1");
+    await vi.advanceTimersByTimeAsync(MINUTE + 15_000);
+    expect(transport.isUnlocked()).toBe(false);
   });
 
   /// Forget this device in another tab locks this one at once, through the rail's

@@ -22,6 +22,10 @@ export interface IdleLockOptions {
   readonly held?: () => boolean;
   readonly now?: () => number;
   readonly checkEveryMs?: number;
+  /** When the last activity was, if it came before this lock started: a page
+   *  that opened a key kept for a reload counts on from the activity stored
+   *  with it, since a page load is not activity. Default: now. */
+  readonly since?: number | null;
 }
 
 export interface IdleLock {
@@ -78,7 +82,7 @@ export function resumeDecision(
 
 export function startIdleLock(options: IdleLockOptions): IdleLock {
   const now = options.now ?? Date.now;
-  let lastActive = now();
+  let lastActive = Math.min(options.since ?? Number.POSITIVE_INFINITY, now());
   let fired = false;
 
   const check = () => {

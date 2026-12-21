@@ -13,7 +13,7 @@ import { onCleanup, onMount } from "solid-js";
 import { startIdleLock } from "@/lib/idle-lock";
 import { importHoldsIdleLock } from "@/lib/notes/import-run";
 import { useSessionNav } from "@/lib/session-nav";
-import { getIdleLockMinutes } from "@/lib/theme";
+import { getIdleLockMs } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 
 export function WebLockWatcher() {
@@ -21,10 +21,10 @@ export function WebLockWatcher() {
 
   onMount(() => {
     const lock = startIdleLock({
-      timeoutMs: () => {
-        const minutes = getIdleLockMinutes();
-        return minutes === null ? null : minutes * 60_000;
-      },
+      timeoutMs: getIdleLockMs,
+      // A reload is not activity: the period runs on from the last activity
+      // stored with the kept key.
+      since: transport.lastActiveAt(),
       onIdle: () => lockVault("idle"),
       // An import is work the person is waiting on, however long it goes
       // without a click; not while it only waits for the network, though.

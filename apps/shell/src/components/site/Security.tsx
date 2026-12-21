@@ -32,12 +32,14 @@ export function Security() {
           database does not open it. Your browser unwraps it when you unlock.
         </p>
         <p>
-          The key then stays on this device, encrypted, until the lock time you chose passes with no
-          activity or you lock, so a reload or a new tab does not ask for your passphrase. It is
-          kept in IndexedDB, sealed with AES-GCM under a key your browser will not let any script
-          export. Locking, signing out, forgetting this device, changing your passphrase, or opening
-          Superstow after the lock time has passed wipes it. Someone with access to this device's
-          browser profile during that time could reach it.
+          The key then stays on this device, encrypted, so a reload or a new tab does not ask for
+          your passphrase. It is kept in IndexedDB, sealed with AES-GCM under a key your browser
+          will not let any script export, but which is stored in the same browser profile. It stays
+          until you lock or sign out, or until no Superstow tab here has been used for the lock time
+          you chose. Forgetting this device or changing your passphrase wipes it too. If your lock
+          time passes while Superstow is closed, the key stays until Superstow next opens on this
+          device, which removes it. Anyone with a copy of this browser's profile before then could
+          reach it, so lock or sign out when you leave a shared computer.
         </p>
         <p>
           Signing in sends a hash of your passphrase, made with a separate derivation, and the

@@ -38,7 +38,7 @@ import type { DraftBackend } from "./drafts-store";
 import { TransportLockedError } from "./errors";
 import { createFoldersGateway } from "./folders";
 import { defaultKeptKeyStore, type KeptKeyStore, openKept, sealKept } from "./kept-key";
-import { createLocalSealer } from "./local-sealer";
+import { createLocalSealer, prefsSlotFor } from "./local-sealer";
 import { createNoteBodies } from "./note-bodies";
 import { createNoteDraftsGateway } from "./note-drafts";
 import { createNoteHistory } from "./note-history";
@@ -72,6 +72,8 @@ interface HttpTransportConfig {
 const TOUCH_EVERY_MS = 10_000;
 /** How long a page load waits for the kept key before showing the lock screen. */
 const RESUME_READ_DEADLINE_MS = 3000;
+/** How long an unlock waits for the kept key to be written before going on. */
+const KEEP_WRITE_DEADLINE_MS = 1000;
 
 export function createHttpTransport({
   api,
@@ -87,6 +89,9 @@ export function createHttpTransport({
   // Whose key it is. The wrap's AD is bound to the account, so re-wrapping on
   // a passphrase change needs the id the key was opened for.
   let keyAccountId: string | null = null;
+  // Where this account's preferences sit in this browser's storage: derived
+  // from the key, so storage does not name the account. Null while locked.
+  let prefsSlot: string | null = null;
   // What locks this tab, the way Lock vault does, when another tab forgets the device.
   const forgottenListeners = new Set<() => void>();
   // What reads the access rules again once this tab has written them.
@@ -106,6 +111,8 @@ export function createHttpTransport({
   };
   // Once this page has locked, only the passphrase opens it again.
   let lockedHere = false;
+  // The last activity this page knows of: its own, or for a page that resumed,
+  // the one stored with the kept key. A page load is not activity.
   let lastTouch = 0;
 
   function requireKey(): Uint8Array {
@@ -169,16 +176,48 @@ export function createHttpTransport({
     writes,
   });
 
-  /** Forget the key and everything opened with it. */
-  function lockNow(): void {
+  /** Forget the key and everything opened with it, and the key kept on this
+   *  device too, unless this is an idle lock and another tab is still in use. */
+  function lockNow(idle?: { readonly ifIdleFor: number | null }): void {
     lockedHere = true;
-    onKept((store) => store.clear());
+    const accountId = keyAccountId;
+    if (idle && accountId) {
+      onKept((store) => store.clearIfIdle(accountId, idle.ifIdleFor, now()));
+    } else {
+      onKept((store) => store.clear());
+    }
     if (key) key.fill(0);
     key = null;
     vault.clear();
     resetSessionState(state);
     keyAccountId = null;
+    prefsSlot = null;
     setUnlocked(false);
+  }
+
+  /** Set up the key just opened: what is cached from another goes, and the
+   *  preferences slot is worked out. False when a lock or another key came in
+   *  meanwhile, and this one was not kept. */
+  async function takeKey(opened: Uint8Array, accountId: string): Promise<boolean> {
+    if (key && key !== opened) key.fill(0);
+    key = opened;
+    keyAccountId = accountId;
+    prefsSlot = null;
+    vault.clear();
+    resetSessionState(state);
+    const slot = await prefsSlotFor(opened, accountId);
+    if (key !== opened) return false;
+    prefsSlot = slot;
+    return true;
+  }
+
+  /** Undo `takeKey` for a key that did not open, unless another has taken its place. */
+  function dropKey(opened: Uint8Array): void {
+    if (key !== opened) return;
+    opened.fill(0);
+    key = null;
+    keyAccountId = null;
+    prefsSlot = null;
   }
 
   const bridges = createBridgesGateway({ api, vault, state });
@@ -197,7 +236,9 @@ export function createHttpTransport({
   });
 
   /** Keep the key just opened, for a reload within the lock time. Sealed
-   *  first, then written in turn, unless a lock came in between. */
+   *  first, then written in turn, unless a lock came in between. Storage that
+   *  does not answer must not hold up an unlock, so the write is waited on for
+   *  a short while only; the chain still puts any later wipe after it. */
   async function keepKey(opened: Uint8Array, accountId: string): Promise<void> {
     if (!kept) return;
     const record = await sealKept(opened, accountId, now()).catch(() => null);
@@ -205,7 +246,14 @@ export function createHttpTransport({
     onKept(async (store) => {
       if (key === opened) await store.write(record);
     });
-    await keptOps;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      keptOps,
+      new Promise<void>((resolve) => {
+        deadline = setTimeout(resolve, KEEP_WRITE_DEADLINE_MS);
+      }),
+    ]);
+    clearTimeout(deadline);
   }
 
   return {
@@ -215,7 +263,7 @@ export function createHttpTransport({
     noteDrafts,
     localPrefs: createLocalSealer(
       () => key,
-      () => keyAccountId,
+      () => prefsSlot,
     ),
     bridges,
     billing: {
@@ -244,11 +292,7 @@ export function createHttpTransport({
         },
         { passphrase: secret.passphrase, accountId, kdfParams: secret.kdfParams },
       );
-      if (key && key !== newKey) key.fill(0);
-      key = newKey;
-      keyAccountId = accountId;
-      vault.clear();
-      resetSessionState(state);
+      if (!(await takeKey(newKey, accountId))) throw new TransportLockedError();
       await vault.openRecord();
       setUnlocked(true);
       lastTouch = now();
@@ -277,26 +321,22 @@ export function createHttpTransport({
         opened.fill(0);
         return "none";
       }
-      key = opened;
-      keyAccountId = accountId;
-      vault.clear();
-      resetSessionState(state);
       try {
+        if (!(await takeKey(opened, accountId))) return "none";
         await vault.openRecord();
       } catch {
-        if (key === opened) {
-          opened.fill(0);
-          key = null;
-          keyAccountId = null;
-        }
+        dropKey(opened);
         return "none";
       }
       if (key !== opened) return "none";
       setUnlocked(true);
-      lastTouch = now();
-      onKept((store) => store.touch(accountId, lastTouch));
+      // Not touched: a reload is not activity, so the lock time runs on from
+      // the last activity stored with the key.
+      lastTouch = record.lastActive;
       return "resume";
     },
+    lastActiveAt: () => (keyAccountId ? lastTouch : null),
+    forgetKept: () => onKept((store) => store.clear()),
     markActive() {
       const accountId = keyAccountId;
       const at = now();

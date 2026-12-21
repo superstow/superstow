@@ -54,6 +54,27 @@ describe("the key kept for a reload", () => {
       },
       resumes: false,
     },
+    {
+      name: "a reload with no activity, then the rest of the lock time",
+      before: async () => {
+        clock += PERIOD - MINUTE;
+        await page().resume({ accountId: ACCOUNT, timeoutMs: PERIOD });
+        clock += MINUTE;
+      },
+      resumes: false,
+    },
+    {
+      name: "this tab's idle lock, while another tab was in use",
+      before: async (t) => {
+        clock += PERIOD - MINUTE;
+        const other = page();
+        await other.resume({ accountId: ACCOUNT, timeoutMs: PERIOD });
+        other.markActive();
+        clock += 2 * MINUTE;
+        t.lock({ ifIdleFor: PERIOD });
+      },
+      resumes: true,
+    },
     { name: "the person locked", before: (t) => t.lock(), resumes: false },
     { name: "the person forgot this device", before: (t) => t.forgetDevice(), resumes: false },
     {
@@ -99,4 +120,14 @@ describe("the key kept for a reload", () => {
     expect(await t.resume({ accountId: ACCOUNT, timeoutMs: PERIOD })).toBe("none");
     expect(t.isUnlocked()).toBe(false);
   });
+
+  it("does not hold up an unlock on storage that does not answer", async () => {
+    const stuck: KeptKeyStore = {
+      ...createMemoryKeptKeyStore(),
+      write: () => new Promise(() => undefined),
+    };
+    const t = makeHttpTransport({ keptKeys: stuck, now: () => clock });
+    await t.unlock(TEST_SECRET);
+    expect(t.isUnlocked()).toBe(true);
+  }, 4000);
 });
