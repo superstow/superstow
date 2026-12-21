@@ -45,6 +45,7 @@ import {
   setRule,
 } from "@/lib/folders/plan";
 import { type AccessRule, resolveAccess, rulesFrom } from "@/lib/folders/sharing";
+import { resumeDecision } from "@/lib/idle-lock";
 import {
   freePath,
   type LinkSource,
@@ -685,7 +686,10 @@ export function createFakeTransport(): Transport {
       accept: async (item, opts) => acceptProposal(item, opts),
     },
 
-    localPrefs: createLocalSealer(() => (store.unlocked ? LOCAL_PREFS_KEY : null)),
+    localPrefs: createLocalSealer(
+      () => (store.unlocked ? LOCAL_PREFS_KEY : null),
+      () => store.account_id,
+    ),
 
     drafts: {
       async save(draft: Draft) {
@@ -966,11 +970,27 @@ export function createFakeTransport(): Transport {
         throw new WrongPassphraseError();
       }
       store.unlocked = true;
+      store.kept = { accountId: secret.accountId, lastActive: Date.now() };
       // The web's unlock signs in afresh, as a new session.
       store.push.session += 1;
     },
+    async resume({ accountId, timeoutMs }) {
+      if (store.unlocked) return "none";
+      const decision = resumeDecision(store.kept ?? undefined, {
+        accountId,
+        timeoutMs,
+        now: Date.now(),
+      });
+      if (decision === "resume") store.unlocked = true;
+      else store.kept = null;
+      return decision;
+    },
+    markActive() {
+      if (store.unlocked && store.kept) store.kept.lastActive = Date.now();
+    },
     lock() {
       store.unlocked = false;
+      store.kept = null;
     },
     isUnlocked: () => store.unlocked,
   };

@@ -25,14 +25,23 @@ export function WebLockWatcher() {
         const minutes = getIdleLockMinutes();
         return minutes === null ? null : minutes * 60_000;
       },
-      onIdle: lockVault,
+      onIdle: () => lockVault("idle"),
       // An import is work the person is waiting on, however long it goes
       // without a click; not while it only waits for the network, though.
-      // Lock vault still locks at once.
-      held: importHoldsIdleLock,
+      // Lock vault still locks at once. The key kept for a reload counts the
+      // import as activity too, or a reload after it would ask for the passphrase.
+      held: () => {
+        const held = importHoldsIdleLock();
+        if (held) transport.markActive();
+        return held;
+      },
     });
 
-    const markActive = () => lock.markActive();
+    // The key kept for a reload counts its lock time from the same activity.
+    const markActive = () => {
+      lock.markActive();
+      transport.markActive();
+    };
     // Pointer, key and wheel cover every way this app is driven, including
     // reading a long note by scrolling alone. Capture phase, so a component
     // that stops propagation (a listbox, an editor keymap) still counts as
@@ -49,7 +58,7 @@ export function WebLockWatcher() {
 
     // The person forgot this device in another tab, or its record has gone: what is
     // open saves, then locks.
-    const stopForgotten = transport.onForgottenElsewhere(lockVault);
+    const stopForgotten = transport.onForgottenElsewhere(() => lockVault("forgot"));
 
     onCleanup(() => {
       stopForgotten();

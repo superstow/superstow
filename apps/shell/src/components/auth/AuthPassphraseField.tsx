@@ -15,6 +15,7 @@ type Props = {
   disabled?: boolean;
   readOnly?: boolean;
   describedBy?: string;
+  ref?: (el: HTMLInputElement) => void;
 };
 
 /**
@@ -31,6 +32,7 @@ export function AuthPassphraseField(props: Props) {
       }`}
     >
       <input
+        ref={(el) => props.ref?.(el)}
         id={props.id}
         type={props.visible ? "text" : "password"}
         value={props.value}

@@ -1,6 +1,7 @@
 import { createEffect, createResource, createSignal, Show } from "solid-js";
 import { AuthPassphraseRow } from "@/components/auth/AuthPassphraseRow";
 import { EncryptionCue } from "@/components/auth/EncryptionCue";
+import { type LockReason, lockReasonSentence } from "@/lib/auth/lock-reason";
 import { loadRememberChoice } from "@/lib/auth/remember";
 import { signInWithPassphrase } from "@/lib/auth/sign-in";
 import { NO_KEY_WRAP_COPY, unlockErrorCode } from "@/lib/auth/unlock-error";
@@ -8,6 +9,8 @@ import { releaseSignedIn, signedInElsewhere } from "@/lib/session/signed-in-tabs
 import { transport } from "@/lib/transport";
 
 type Props = {
+  /** Why the vault locked, as `?reason=` said; null or absent when unknown. */
+  reason?: LockReason | null;
   /** The key was re-opened and set. The route navigates back to where the user was. */
   onUnlocked: () => void;
   /** No valid session (the `GET /account` probe failed) — fall through to full sign-in. */
@@ -38,8 +41,8 @@ function accountSuffix(accountId: string): string {
 }
 
 /**
- * The unlock surface: the session is still valid (cookie), but the memory-only
- * content key was lost on reload. The account is already known from the live
+ * The unlock surface: the session is still valid (cookie), but the key is not
+ * open: the vault was locked, or a page loaded after the lock time had passed. The account is already known from the live
  * session, so this asks for the passphrase only, re-opens the key, and
  * returns the user to where they were — no account-number re-entry, no full
  * re-login ceremony. Verifies the passphrase by re-running the existing login
@@ -120,8 +123,7 @@ export function UnlockForm(props: Props) {
           </Show>
         </div>
         <p class="font-sans text-caption text-fg-tertiary leading-relaxed max-w-[340px]">
-          Your key was cleared when the page reloaded — it only lives in this tab's memory. Enter
-          your passphrase to unlock.
+          {lockReasonSentence(props.reason ?? null)}
         </p>
       </div>
 
@@ -130,7 +132,8 @@ export function UnlockForm(props: Props) {
         value={passphrase()}
         onValue={setPassphrase}
         invalid={!!errorCode()}
-        disabled={submitting() || account.loading}
+        disabled={account.loading}
+        busy={submitting()}
         submitLabel="Unlock"
       />
 

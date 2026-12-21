@@ -135,14 +135,17 @@ export function Privacy() {
         <p>
           Your browser also keeps, on your device: your account number and your "stay signed in"
           choice (in local storage), a few preferences such as the theme, which notices about paid
-          time ending you have seen and the day it ends (until you sign out), encrypted drafts (in
-          IndexedDB) of agents' proposals you are reviewing and of text in your notes that is not
-          saved yet, and a record of what this device has seen of your sharing (in IndexedDB), which
-          can hold the paths of your notes and is encrypted under your key. When a bridge sends you
-          here to approve it, your browser keeps the first half of the bridge's code and its
-          approval secret (in local storage) until you approve or deny it; after ten minutes it is
-          no longer used, and it is removed the next time Superstow opens. Your key itself lives
-          only in the tab's memory.
+          time ending you have seen and the day it ends (until you sign out), for each account that
+          signs in here its open folders and bookmarks (encrypted under its key) and its open tabs
+          (note ids), kept through sign-out until you forget this device or delete the account,
+          encrypted drafts (in IndexedDB) of agents' proposals you are reviewing and of text in your
+          notes that is not saved yet, and a record of what this device has seen of your sharing (in
+          IndexedDB), which can hold the paths of your notes and is encrypted under your key. When a
+          bridge sends you here to approve it, your browser keeps the first half of the bridge's
+          code and its approval secret (in local storage) until you approve or deny it; after ten
+          minutes it is no longer used, and it is removed the next time Superstow opens. Your key
+          itself is kept encrypted (in IndexedDB) until you lock or your lock time passes, so that a
+          reload does not ask for your passphrase.
         </p>
 
         <h2>How long we keep it</h2>

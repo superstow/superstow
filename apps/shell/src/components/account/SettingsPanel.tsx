@@ -10,7 +10,6 @@ import { ExportCard } from "./ExportCard";
 import { ForgetDeviceCard } from "./ForgetDeviceCard";
 import { IdleLockCard } from "./IdleLockCard";
 import { ImportCard } from "./ImportCard";
-import { NoticesCard } from "./NoticesCard";
 import { NotificationsCard } from "./NotificationsCard";
 import { PlanCard } from "./PlanCard";
 
@@ -40,7 +39,6 @@ export function SettingsPanel() {
         <div class="flex flex-col gap-4">
           <AppearanceCard />
           <IdleLockCard />
-          <NoticesCard />
           <NotificationsCard />
         </div>
       </SettingsSection>

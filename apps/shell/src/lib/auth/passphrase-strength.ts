@@ -13,6 +13,13 @@
 /** How a passphrase scores, coarse enough to act on. */
 export type StrengthLevel = "too-short" | "weak" | "fair" | "good" | "strong";
 
+/** What a meter shows: a level, or that the check has not rated what is typed
+ *  yet. */
+export type ShownStrength = StrengthLevel | "checking";
+
+/** A verdict, with the value it was given for. */
+export type RatedPassphrase = { readonly value: string; readonly level: StrengthLevel };
+
 /** Below this, no amount of entropy scoring matters — it is simply too short. */
 export const MIN_PASSPHRASE_LENGTH = 12;
 
@@ -60,6 +67,23 @@ export function scoreToLevel(passphrase: string, score: number): StrengthLevel {
   return "strong";
 }
 
+/** Start loading the check before the first keystroke needs it. A failure is
+ *  left for that keystroke to report. */
+export function preloadPassphraseCheck(): void {
+  zxcvbn().catch(() => undefined);
+}
+
+/**
+ * What to show for `value`. Too short is decided from the length at once; a
+ * longer value shows a verdict only once the check has rated that very value,
+ * and is being checked until then, so an older or missing verdict is never
+ * shown for it.
+ */
+export function shownStrength(value: string, rated: RatedPassphrase | null): ShownStrength {
+  if (value.length < MIN_PASSPHRASE_LENGTH) return "too-short";
+  return rated?.value === value ? rated.level : "checking";
+}
+
 /** Score a passphrase, loading the dictionary on first use. */
 export async function ratePassphrase(passphrase: string): Promise<StrengthLevel> {
   const fn = await zxcvbn();
@@ -71,14 +95,15 @@ export async function ratePassphrase(passphrase: string): Promise<StrengthLevel>
  * better. One rule for signup and for changing it, so a passphrase refused at
  * signup cannot be set later through the other door.
  */
-export function clearsNewPassphraseBar(passphrase: string, level: StrengthLevel): boolean {
+export function clearsNewPassphraseBar(passphrase: string, level: ShownStrength): boolean {
   return (
     passphrase.length >= MIN_PASSPHRASE_LENGTH &&
     (level === "fair" || level === "good" || level === "strong")
   );
 }
 
-export const STRENGTH_LABEL: Record<StrengthLevel, string> = {
+export const STRENGTH_LABEL: Record<ShownStrength, string> = {
+  checking: "Checking...",
   "too-short": "Too short",
   weak: "Weak",
   fair: "Fair",
@@ -86,7 +111,8 @@ export const STRENGTH_LABEL: Record<StrengthLevel, string> = {
   strong: "Strong",
 };
 
-export const STRENGTH_BAR_COUNT: Record<StrengthLevel, number> = {
+export const STRENGTH_BAR_COUNT: Record<ShownStrength, number> = {
+  checking: 0,
   "too-short": 0,
   weak: 1,
   fair: 2,

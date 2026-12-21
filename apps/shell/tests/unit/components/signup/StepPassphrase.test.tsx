@@ -52,6 +52,19 @@ async function fillAndContinue() {
 }
 
 describe("StepPassphrase", () => {
+  it("links the Terms and the Privacy policy beside Continue, in a new tab", () => {
+    render(() => <StepPassphrase controller={createSignupState()} />);
+    for (const [name, href] of [
+      ["Terms", "/terms"],
+      ["Privacy policy", "/privacy"],
+    ]) {
+      const link = screen.getByRole("link", { name });
+      expect(link).toHaveAttribute("href", href);
+      expect(link).toHaveAttribute("target", "_blank");
+    }
+    expect(screen.getByText(/16 or older/)).toBeInTheDocument();
+  });
+
   it("retries the key setup for the same account instead of signing up again", async () => {
     const unlock = vi
       .spyOn(transport, "unlock")

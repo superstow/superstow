@@ -1,12 +1,16 @@
-import { For } from "solid-js";
+import { For, Show } from "solid-js";
 import { LinkButton } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { PageHeader } from "@/components/primitives/PageHeader";
+import { mayMarkTrusted } from "@/lib/billing/plans";
+import { useBillingSummary } from "@/lib/billing/use-billing-summary";
 
 type Step = {
   readonly title: string;
   readonly desc: string;
   readonly action?: { readonly label: string; readonly href: string };
+  /** It offers Trusted: say when that needs paid time. */
+  readonly offersTrusted?: true;
 };
 
 /** What a new vault is for, in the order most people do it. */
@@ -18,6 +22,7 @@ const STEPS: ReadonlyArray<Step> = [
   },
   {
     title: "Choose what agents may read",
+    offersTrusted: true,
     desc: "Everything starts private. Mark a folder or note Shared to let agents read it, or Trusted to let their edits land without review. Right-click it in the sidebar, or press and hold on a touch screen.",
   },
   {
@@ -32,6 +37,7 @@ const STEPS: ReadonlyArray<Step> = [
 ];
 
 export default function WelcomeRoute() {
+  const billing = useBillingSummary();
   return (
     <div class="mx-auto w-full max-w-3xl flex flex-col gap-10 px-6 sm:px-8 py-12 sm:py-16">
       <PageHeader
@@ -46,7 +52,13 @@ export default function WelcomeRoute() {
               <Card elevation="flat" padding="md" class="gap-2">
                 <span class="eyebrow-label">Step {i() + 1}</span>
                 <h2 class="font-serif text-h3 text-fg m-0">{step.title}</h2>
-                <p class="font-sans text-body text-fg-secondary m-0">{step.desc}</p>
+                <p class="font-sans text-body text-fg-secondary m-0">
+                  {step.desc}
+                  <Show when={step.offersTrusted && !mayMarkTrusted(billing())}>
+                    {" "}
+                    Trusted needs paid time.
+                  </Show>
+                </p>
                 {step.action && (
                   <div class="pt-2">
                     <LinkButton href={step.action.href} variant="secondary" size="sm">

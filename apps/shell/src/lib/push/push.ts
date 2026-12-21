@@ -268,6 +268,6 @@ export async function closePushNotifications(kind: PushKind): Promise<void> {
 
 /** Whether notifications are on for this device, as the Notifications card
  *  last found: null until it has looked, and again once it unmounts. Only
- *  that card sets it; the Notices card reads it to point at the switch while
+ *  that card sets it; the in-app part of the card reads it to point at the switch while
  *  this device has none. */
 export const [pushOnHere, setPushOnHere] = createSignal<boolean | null>(null);

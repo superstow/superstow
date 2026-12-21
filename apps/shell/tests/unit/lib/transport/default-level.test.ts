@@ -1,7 +1,8 @@
 /**
  * The default level for new notes: sealed beside the rules like root proposals,
  * and stamped by this browser as a visible rule on what it makes where no rule
- * covers the place, while the account has paid time.
+ * covers the place. Shared is free; a Trusted default needs paid time, and
+ * without it what is made starts private.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -156,6 +157,7 @@ describe("the default level in the web transport", () => {
     });
 
     it("leaves a note made with no folder unfiled when the default would not share it", async () => {
+      await transport.folders.settings.setDefaultAccess("trusted");
       server.setPlan("free");
       const lapsed = await transport.notes.createNote({
         body: "",
@@ -202,14 +204,24 @@ describe("the default level in the web transport", () => {
       expect(all.some(([path]) => path === "old")).toBe(false);
     });
 
-    it("stamps nothing once paid time has lapsed, or when the plan cannot be read", async () => {
-      server.setPlan("free");
-      const lapsed = await transport.notes.createNote({ body: "x", path: "a", stampDefault: true });
-      const other = await tab();
-      server.setPlan(null);
-      await other.notes.createNote({ body: "x", path: "b", stampDefault: true });
-      expect(await rules()).toHaveLength(2);
-      expect(held(lapsed.note_id)).toEqual({ access: "private", shared: false });
+    it.each([
+      { level: "shared", plan: "free", stamps: "shared" },
+      { level: "shared", plan: null, stamps: "shared" },
+      { level: "trusted", plan: "free", stamps: "private" },
+      { level: "trusted", plan: null, stamps: "private" },
+    ] as const)("a $level default with the plan $plan stamps $stamps", async ({
+      level,
+      plan,
+      stamps,
+    }) => {
+      await transport.folders.settings.setDefaultAccess(level);
+      server.setPlan(plan);
+      // A page of its own, so no plan read earlier is reused.
+      const page = await tab();
+      const note = await page.notes.createNote({ body: "x", path: "a", stampDefault: true });
+      expect(held(note.note_id).access).toBe(stamps);
+      if (stamps === "private") expect(await rules()).toHaveLength(2);
+      else expect(await rules()).toContainEqual(["a", "file", stamps]);
     });
 
     // An unlock starts a new session, over an open one too: the plan it read is
@@ -224,12 +236,13 @@ describe("the default level in the web transport", () => {
       ],
       ["over the open session", (t: Transport) => t.unlock(TEST_SECRET)],
     ])("reads the plan again on an unlock %s", async (_when, unlockAgain) => {
+      await transport.folders.settings.setDefaultAccess("trusted");
       await transport.notes.createNote({ body: "x", path: "a", stampDefault: true });
       server.setPlan("free");
       await unlockAgain(transport);
       const lapsed = await transport.notes.createNote({ body: "y", path: "b", stampDefault: true });
       expect(held(lapsed.note_id)).toEqual({ access: "private", shared: false });
-      expect(await rules()).not.toContainEqual(["b", "file", "shared"]);
+      expect(await rules()).not.toContainEqual(["b", "file", "trusted"]);
     });
 
     it("stamps on a server without plans", async () => {
@@ -330,6 +343,7 @@ describe("the default level in the web transport", () => {
         folders: 2,
         underRules: { shared: 1, trusted: 0 },
       });
+      await transport.folders.settings.setDefaultAccess("trusted");
       server.setPlan("free");
       const other = await tab();
       expect(await other.folders.settings.previewDefaultLevel(["idea"])).toEqual({

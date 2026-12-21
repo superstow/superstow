@@ -129,4 +129,21 @@ describe("UnlockForm", () => {
     await waitFor(() => expect(revoke).toHaveBeenCalledWith("sess-002"));
     expect(store.sessions.has("sess-002")).toBe(false);
   });
+
+  it("puts the cursor back in the field after a refused passphrase, ready to retype", async () => {
+    vi.spyOn(transport, "unlock").mockRejectedValueOnce(new Error("network"));
+    await submit();
+    await screen.findByRole("alert");
+    const field = screen.getByLabelText("Passphrase") as HTMLInputElement;
+    expect(field).toHaveFocus();
+    expect(field.selectionStart).toBe(0);
+    expect(field.selectionEnd).toBe(SEED_PASSPHRASE.length);
+  });
+
+  it("says why the vault locked", async () => {
+    render(() => (
+      <UnlockForm reason="idle" onUnlocked={vi.fn()} onNoSession={vi.fn()} onSignOut={vi.fn()} />
+    ));
+    expect(await screen.findByText(/locked after your lock time passed/)).toBeInTheDocument();
+  });
 });

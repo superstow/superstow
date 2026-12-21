@@ -37,6 +37,7 @@ import type {
 } from "@/lib/api/types";
 import type { StampPreview } from "@/lib/folders/default-stamp";
 import type { SamePathNarrowing } from "@/lib/folders/plan";
+import type { ResumeDecision } from "@/lib/idle-lock";
 import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import type { EnvelopeErrorCode } from "./errors";
 
@@ -471,6 +472,8 @@ export interface LocalSealer {
   seal(plaintext: string): string | null;
   /** The plain text, or `null` while locked or when this key cannot open it. */
   open(sealed: string): string | null;
+  /** The account whose key seals, or `null` while locked. */
+  accountId(): string | null;
 }
 
 /** Folder markers: the tree, plus the trash lifecycle. */
@@ -608,6 +611,20 @@ export interface Transport {
    *  it gone. The listener saves what is open and locks, as Lock vault does; with none,
    *  this locks at once. */
   onForgottenElsewhere(listener: () => void): () => void;
+  /**
+   * A page that has just loaded, signed in to `accountId`: open the key this
+   * device kept, if `resumeDecision` allows it under the lock time
+   * `timeoutMs` (null: never). Whatever is kept and not opened is wiped.
+   * Refused once this page has locked: a lock is never undone without the
+   * passphrase.
+   */
+  resume(here: {
+    readonly accountId: string;
+    readonly timeoutMs: number | null;
+  }): Promise<ResumeDecision>;
+  /** The person did something: the kept key's lock time counts from now. */
+  markActive(): void;
+  /** Forget the key, here and as kept on this device. */
   lock(): void;
   /** Reactive presence check for guards / resource sources. */
   isUnlocked(): boolean;

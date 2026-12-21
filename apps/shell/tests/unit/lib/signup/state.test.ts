@@ -10,22 +10,26 @@ describe("signup state machine", () => {
 
   it("passphraseValid requires length, matching confirm, and strength fair+", () => {
     const c = createSignupState();
-    c.setState({ passphrase: "short", confirm: "short", strength: "weak" });
+    c.setState({ passphrase: "short", confirm: "short", rated: { value: "short", level: "weak" } });
     expect(c.passphraseValid()).toBe(false);
 
     c.setState({
       passphrase: "correcthorsebatterystaple",
       confirm: "different",
-      strength: "strong",
+      rated: { value: "correcthorsebatterystaple", level: "strong" },
     });
     expect(c.passphraseValid()).toBe(false);
 
     c.setState({
       passphrase: "correcthorsebatterystaple",
       confirm: "correcthorsebatterystaple",
-      strength: "fair",
+      rated: { value: "correcthorsebatterystaple", level: "fair" },
     });
     expect(c.passphraseValid()).toBe(true);
+
+    // A verdict for another value counts for nothing.
+    c.setState({ rated: { value: "correcthorsebattery", level: "fair" } });
+    expect(c.passphraseValid()).toBe(false);
   });
 
   it("step 2 → 3 gate unlocks after copy or download", () => {

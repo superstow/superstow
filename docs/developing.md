@@ -32,15 +32,17 @@ hot-reload; after editing Rust, stop and re-run.
 
 The web app seals every note body, path, frontmatter block and folder name in
 the browser before it is sent, so the server never sees them. Folder moves and
-search therefore run in the browser too. The key lives in the tab's memory,
-which has two visible effects in development:
+search therefore run in the browser too. Between page loads the key is kept
+in IndexedDB, sealed under a non-extractable WebCrypto key, until the idle lock
+time passes or you lock. In development that means:
 
-- **A page reload locks the vault.** The session cookie survives, so you are
-  asked for the passphrase only, not the account number.
+- **A page reload within the lock time stays unlocked.** After it, the session
+  cookie survives, so you are asked for the passphrase only, not the account
+  number. Lock vault, sign-out and Forget this device wipe the kept key.
 - **The first visit to a new screen can reload the page,** while Vite
   optimises a dependency it had not seen yet ("optimized dependencies changed.
-  reloading" in the terminal). That relocks the vault. It happens once per
-  dependency and never in a production build.
+  reloading" in the terminal). Within the lock time it opens again by itself.
+  It happens once per dependency and never in a production build.
 
 ## Dev accounts
 

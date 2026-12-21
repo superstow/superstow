@@ -1,5 +1,6 @@
 import { withoutApprovalSecret } from "@/lib/bridge-approval";
 import { WORKSPACE_HOME } from "@/lib/routes";
+import type { LockReason } from "./lock-reason";
 
 /**
  * Where to land after unlocking.
@@ -40,11 +41,13 @@ export function safeReturnTo(raw: unknown): string {
  * control, the idle lock, the shell's locked-route guard, and a surface that
  * discovers mid-read that the key has gone. They all used to build the query
  * string by hand; one helper keeps the parameter name in step with
- * {@link safeReturnTo}, which reads it back. A `?return=` is sent with the unlock
+ * {@link safeReturnTo}, which reads it back. `reason` says why, for the lock
+ * screen's sentence; none for a surface that found the key already gone. A `?return=` is sent with the unlock
  * page's requests, so a bridge's approval secret never goes in it.
  */
-export function unlockUrlReturningTo(here: string): string {
-  return `/unlock?return=${encodeURIComponent(withoutApprovalSecret(here))}`;
+export function unlockUrlReturningTo(here: string, reason?: LockReason): string {
+  const back = `/unlock?return=${encodeURIComponent(withoutApprovalSecret(here))}`;
+  return reason ? `${back}&reason=${reason}` : back;
 }
 
 /**

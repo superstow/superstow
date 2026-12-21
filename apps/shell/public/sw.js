@@ -125,8 +125,8 @@ self.addEventListener("push", (event) => {
 /** How long an open app has to answer before the worker loads the page in it. */
 const ANSWER_WAIT_MS = 1500;
 
-/** Ask an open app to show `path` itself: a page load would drop the key,
- *  which lives only in memory, and lock it. Resolves to whether it answered. */
+/** Ask an open app to show `path` itself: a page load drops the key from
+ *  memory and has to open it again, or lock. Resolves to whether it answered. */
 function askToOpen(client, path) {
   return new Promise((resolve) => {
     const channel = new MessageChannel();

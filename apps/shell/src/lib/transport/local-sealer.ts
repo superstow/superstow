@@ -13,8 +13,12 @@ import type { LocalSealer } from "./types";
 const AD_NAME = "explorer";
 const textDecoder = new TextDecoder();
 
-export function createLocalSealer(getKey: () => Uint8Array | null): LocalSealer {
+export function createLocalSealer(
+  getKey: () => Uint8Array | null,
+  getAccountId: () => string | null = () => null,
+): LocalSealer {
   return {
+    accountId: () => (getKey() ? getAccountId() : null),
     seal(plaintext) {
       const key = getKey();
       return key ? encryptEnvelope(plaintext, key, adForLocalPrefs(AD_NAME)) : null;

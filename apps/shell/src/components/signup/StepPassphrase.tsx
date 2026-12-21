@@ -1,10 +1,11 @@
-import { createSignal, Show } from "solid-js";
+import { createSignal, onMount, Show } from "solid-js";
 import { AuthPassphraseField } from "@/components/auth/AuthPassphraseField";
 import { AuthSubmit } from "@/components/auth/AuthSubmit";
 import { PassphraseStrengthMeter } from "@/components/auth/PassphraseStrengthMeter";
 import { Input } from "@/components/primitives/Input";
 import type { KdfParams } from "@/lib/api/types";
 import { createPassphraseRating } from "@/lib/auth/passphrase-rating";
+import { preloadPassphraseCheck } from "@/lib/auth/passphrase-strength";
 import { computePassphraseHash, defaultKdfParams } from "@/lib/crypto";
 import { beginSession } from "@/lib/session";
 import type { SignupController } from "@/lib/signup/state";
@@ -34,7 +35,7 @@ type PendingAccount = {
 };
 
 export function StepPassphrase(props: Props) {
-  const { state, setState, passphraseValid, recordMintedAccount } = props.controller;
+  const { state, setState, strength, passphraseValid, recordMintedAccount } = props.controller;
   const [showPassphrase, setShowPassphrase] = createSignal(false);
   const [submitting, setSubmitting] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
@@ -50,10 +51,11 @@ export function StepPassphrase(props: Props) {
 
   const rate = createPassphraseRating({
     current: () => state.passphrase,
-    onRated: (_value, level) => setState("strength", level),
+    onRated: (value, level) => setState("rated", { value, level }),
     error,
     setError,
   });
+  onMount(preloadPassphraseCheck);
 
   function onPassphraseInput(value: string) {
     setState("passphrase", value);
@@ -166,7 +168,7 @@ export function StepPassphrase(props: Props) {
           describedBy="pp-meter"
         />
         <div class="px-0.5">
-          <PassphraseStrengthMeter id="pp-meter" level={state.strength} />
+          <PassphraseStrengthMeter id="pp-meter" level={strength()} />
         </div>
         <AuthPassphraseField
           id="signup-confirm"
@@ -189,9 +191,24 @@ export function StepPassphrase(props: Props) {
         </p>
       </Show>
 
-      <AuthSubmit disabled={!passphraseValid() || submitting()}>
-        {submitting() ? "Creating account…" : "Continue"}
-      </AuthSubmit>
+      <div class="flex flex-col gap-3">
+        <AuthSubmit disabled={!passphraseValid() || submitting()}>
+          {submitting() ? "Creating account…" : "Continue"}
+        </AuthSubmit>
+        {/* Continue creates the account, so this is where it is agreed to. New
+            tabs, so reading them does not lose the step. */}
+        <p class="m-0 px-0.5 font-sans text-caption text-fg-tertiary leading-relaxed">
+          By continuing you agree to the{" "}
+          <a href="/terms" target="_blank" rel="noopener" class="text-fg-secondary underline">
+            Terms
+          </a>{" "}
+          and the{" "}
+          <a href="/privacy" target="_blank" rel="noopener" class="text-fg-secondary underline">
+            Privacy policy
+          </a>
+          , and confirm you are 16 or older.
+        </p>
+      </div>
     </form>
   );
 }

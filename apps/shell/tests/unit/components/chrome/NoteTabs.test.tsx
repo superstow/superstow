@@ -22,8 +22,9 @@ beforeEach(async () => {
   sessionStore.signOut();
   seed();
   _resetNotesStoreForTests();
-  applyOpenTabs([]);
   await unlockForTest();
+  // Tabs are the open account's, so they can be written only once unlocked.
+  applyOpenTabs([]);
 });
 
 afterEach(() => {
