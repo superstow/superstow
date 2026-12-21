@@ -771,20 +771,38 @@ describe("Sidebar moves", () => {
 
 describe("Sidebar trash", () => {
   it.each([
-    ["no note open", "/welcome", "/welcome"],
-    ["another note open", "/notes/note-001", "/notes/note-001"],
+    ["a note, with no note open", "mock-layer", "/welcome", "/welcome", /Moved "mock-layer"/],
+    ["a note, with another open", "mock-layer", "/notes/note-001", "/notes/note-001", /mock-layer/],
     // A live editor over a note in the trash would still take typing, and the
     // next save would target a deleted note. Home, not the public site.
-    ["it open, leaving it for the workspace", "/notes/note-002", WORKSPACE_HOME],
-  ])("moves an unlinked note to the trash in one click, with %s", async (_, at, after) => {
+    [
+      "a note, leaving it open for the workspace",
+      "mock-layer",
+      "/notes/note-002",
+      WORKSPACE_HOME,
+      /mock-layer/,
+    ],
+    [
+      "a folder, with its notes",
+      "decisions",
+      "/welcome",
+      "/welcome",
+      /Moved "decisions" and 1 note/,
+    ],
+  ])("moves %s to the trash in one click, and Undo brings it back", async (_, row, at, after, said) => {
     const { history } = await renderSidebar({ at, showing: "mock-layer" });
 
-    await chooseRowMenu("mock-layer", "Move to trash");
+    await chooseRowMenu(row, "Move to trash");
 
     await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull());
     // In the trash, not deleted for good.
     expect(store.notes.get("note-002")?.deleted_at).toEqual(expect.any(String));
     await waitFor(() => expect(history.get()).toBe(after));
+
+    const toast = (await screen.findByText(said)).closest("[role=status]") as HTMLElement;
+    fireEvent.click(within(toast).getByRole("button", { name: "Undo" }));
+    await screen.findByText("mock-layer");
+    expect(store.notes.get("note-002")?.deleted_at ?? null).toBeNull();
   });
 
   // The notes listed are the ones Referenced by lists: frontmatter and text
