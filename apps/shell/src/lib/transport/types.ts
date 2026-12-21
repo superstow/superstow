@@ -645,13 +645,16 @@ export interface Transport {
    * A locked page, signed in to `accountId`: open the key this device kept, if
    * `resumeDecision` allows it under the lock time `timeoutMs` (null: never).
    * Whatever is kept and not opened is wiped. A page that has just loaded asks,
-   * and so does a lock screen once another tab has unlocked. Every lock wipes
-   * what is kept first, so a lock is never undone this way without a passphrase
-   * typed in some tab; a lock that lands while this runs wins.
+   * and so does a lock screen once another tab has unlocked
+   * (`unlockedElsewhere`). A page that locked opens this way only then: an
+   * idle lock keeps the key for a reload while another tab is in use, but the
+   * page that locked stays locked. A lock that lands while this runs wins.
    */
   resume(here: {
     readonly accountId: string;
     readonly timeoutMs: number | null;
+    /** Another tab has just unlocked this account. */
+    readonly unlockedElsewhere?: boolean;
   }): Promise<ResumeDecision>;
   /** The person did something: the kept key's lock time counts from now. */
   markActive(): void;

@@ -118,6 +118,10 @@ export function createHttpTransport({
   if (lockTimeMs) onKept((store) => sweepKept(store, lockTimeMs(), now()));
   // Moved on by every lock, so a resume a lock overtook does not open.
   let locks = 0;
+  // Set by a lock here, cleared by an unlock here or one heard from another
+  // tab. An idle lock leaves the key kept while another tab is in use, for a
+  // reload; this page, which locked, stays locked until the person unlocks.
+  let lockedHere = false;
   // Whether this page kept the key, or opened the one kept: if it has gone
   // since, another tab locked the vault, or its lock time passed everywhere.
   let keptHere = false;
@@ -195,6 +199,7 @@ export function createHttpTransport({
    *  device too, unless this is an idle lock and another tab is still in use. */
   function lockNow(idle?: { readonly ifIdleFor: number | null }): void {
     locks++;
+    lockedHere = true;
     keptHere = false;
     const accountId = keyAccountId;
     if (idle && accountId) {
@@ -312,12 +317,13 @@ export function createHttpTransport({
       );
       if (!(await takeKey(newKey, accountId))) throw new TransportLockedError();
       await vault.openRecord();
+      lockedHere = false;
       setUnlocked(true);
       lastTouch = now();
       await keepKey(newKey, accountId);
     },
-    async resume({ accountId, timeoutMs }) {
-      if (!kept || key) return "none";
+    async resume({ accountId, timeoutMs, unlockedElsewhere }) {
+      if (!kept || key || (lockedHere && !unlockedElsewhere)) return "none";
       const locksBefore = locks;
       // A page waits on this before it shows anything: storage that does not
       // answer leaves it locked rather than blank.
@@ -348,6 +354,7 @@ export function createHttpTransport({
         return "none";
       }
       if (key !== opened) return "none";
+      lockedHere = false;
       setUnlocked(true);
       keptHere = true;
       // Not touched: a reload is not activity, so the lock time runs on from

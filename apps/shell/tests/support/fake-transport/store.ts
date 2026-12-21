@@ -128,6 +128,9 @@ export type Store = {
   /** The passphrase the vault opens with. */
   passphrase: string | null;
   unlocked: boolean;
+  /** This page locked, and has not been unlocked or heard of an unlock since:
+   *  the kept key does not reopen it. A reload clears it. */
+  lockedHere: boolean;
   /** The key kept on this device for a reload, as the web transport keeps it:
    *  whose it is and the last activity. Null once wiped. */
   kept: { accountId: string; lastActive: number } | null;
@@ -185,6 +188,7 @@ function freshStore(): Store {
     account_id: null,
     passphrase: null,
     unlocked: false,
+    lockedHere: false,
     kept: null,
     account: null,
     notes: new Map(),

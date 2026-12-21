@@ -23,4 +23,5 @@ export function lockForTest(): void {
 /** A page reload: the key leaves memory, and what this device kept stays. */
 export function reloadForTest(): void {
   store.unlocked = false;
+  store.lockedHere = false;
 }

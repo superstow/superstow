@@ -97,7 +97,9 @@ export function beginSession(bearer: string | null, accountId: string, sessionId
  * time has not passed since the last activity. The session then runs on the
  * cookie alone. Anything else leaves the vault locked, for the unlock screen.
  */
-export async function resumeSession(): Promise<ResumeDecision> {
+export async function resumeSession(
+  opts: { readonly unlockedElsewhere?: boolean } = {},
+): Promise<ResumeDecision> {
   let accountId: string;
   try {
     accountId = (await transport.account.get()).account_id;
@@ -109,7 +111,7 @@ export async function resumeSession(): Promise<ResumeDecision> {
     return "none";
   }
   const decision = await transport
-    .resume({ accountId, timeoutMs: getIdleLockMs() })
+    .resume({ accountId, timeoutMs: getIdleLockMs(), ...opts })
     .catch((): ResumeDecision => "none");
   if (decision === "resume") beginSession(null, accountId);
   return decision;

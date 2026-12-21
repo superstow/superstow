@@ -168,6 +168,8 @@ describe("UnlockForm", () => {
     opens,
   }) => {
     const onUnlocked = vi.fn();
+    // This tab locked: hearing the other tab's unlock is what reopens it.
+    transport.lock();
     render(() => <UnlockForm onUnlocked={onUnlocked} onNoSession={vi.fn()} onSignOut={vi.fn()} />);
     await waitFor(() => expect(screen.getByLabelText("Passphrase")).toBeEnabled());
     // What the other tab's unlock left: the key kept on this device.
