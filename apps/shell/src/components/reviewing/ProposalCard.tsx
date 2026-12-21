@@ -1,4 +1,4 @@
-import { For, Show } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 import { Badge } from "@/components/primitives/Badge";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
@@ -34,6 +34,30 @@ type Props = {
   busy?: boolean;
 };
 
+/**
+ * What the card leads with: the note's name (the last part of its path), or
+ * with no path the body's first heading or line, and the excerpt under it. A
+ * name taken from the body is not repeated in the excerpt.
+ */
+export function cardHeadline(
+  path: string | null | undefined,
+  body: string,
+): { readonly title: string; readonly excerpt: string } {
+  const leaf = path?.split("/").pop()?.trim();
+  if (leaf) return { title: leaf, excerpt: body.trim() };
+  const lines = body.split(/\r\n?|\n/);
+  const at = lines.findIndex((line) => line.trim() !== "");
+  if (at === -1) return { title: "Untitled", excerpt: "" };
+  const title = (lines[at] ?? "").replace(/^\s{0,3}#{1,6}\s+/, "").trim();
+  return {
+    title,
+    excerpt: lines
+      .slice(at + 1)
+      .join("\n")
+      .trim(),
+  };
+}
+
 const BADGE_LABEL: Record<DecryptedProposal["badge"], string> = {
   new: "new note",
   edit: "edit",
@@ -41,6 +65,7 @@ const BADGE_LABEL: Record<DecryptedProposal["badge"], string> = {
 };
 
 export function ProposalCard(props: Props) {
+  const headline = createMemo(() => cardHeadline(props.item.proposal.path, props.item.body ?? ""));
   function onCardClick(event: MouseEvent) {
     if (!event.shiftKey) return;
     if (!props.onShiftSelect) return;
@@ -84,12 +109,24 @@ export function ProposalCard(props: Props) {
           </p>
         }
       >
-        {/* The agent's text, so its hidden characters show as marks; it takes
-            its direction from its own text, apart from the card's. */}
-        <p class="font-sans text-body text-fg line-clamp-2" dir="auto">
-          {mixesDirections(props.item.body ?? "") && <DirectionMark />}
-          {showText(props.item.body ?? "", { multiline: true })}
-        </p>
+        {/* The note's name, then a short excerpt of the agent's text with
+            its line breaks kept. Both show hidden characters as marks and take
+            their direction from their own text, apart from the card's. */}
+        <h3 class="font-sans text-body font-medium text-fg m-0 truncate" dir="auto">
+          {mixesDirections(headline().title) && <DirectionMark />}
+          {showText(headline().title)}
+        </h3>
+        <Show when={headline().excerpt}>
+          {(excerpt) => (
+            <p
+              class="font-sans text-caption text-fg-secondary whitespace-pre-line line-clamp-4 m-0"
+              dir="auto"
+            >
+              {mixesDirections(excerpt()) && <DirectionMark />}
+              {showText(excerpt(), { multiline: true })}
+            </p>
+          )}
+        </Show>
       </Show>
 
       <div class="flex items-center gap-2 flex-wrap font-mono text-caption text-fg-tertiary">
@@ -143,6 +180,13 @@ export function ProposalCard(props: Props) {
         <div class="flex flex-col gap-1.5" data-testid="proposal-hints">
           <For each={props.item.proposal.hints}>{(hint) => <ProposalHint hint={hint} />}</For>
         </div>
+      </Show>
+
+      <Show when={props.item.proposal.private_now && (props.mode ?? "actionable") === "actionable"}>
+        <p class="font-sans text-caption text-warning" data-testid="proposal-private-now">
+          This folder is now private. The agent proposed this note before that, so it waits for you:
+          accept it to file it there, or discard it.
+        </p>
       </Show>
 
       <Show when={props.item.proposal.kept_behind && (props.mode ?? "actionable") === "actionable"}>

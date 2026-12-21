@@ -14,12 +14,14 @@ import {
   isLapseNoticeSeen,
   markLapseNoticeSeen,
 } from "@/lib/theme";
+import { type DeclinedProposal, transport } from "@/lib/transport";
 import { createHold } from "@/lib/ui/shared-query";
 import {
   addNotice,
   type LapseNotice,
   type ListedNotice,
   listedNotices,
+  lowerProposals,
   type Notice,
   noticeOf,
 } from "./notices";
@@ -52,6 +54,17 @@ function hear(event: WsEvent, delivery: Delivery): void {
   );
 }
 
+/** Proposals declined unseen never waited: the bell stops counting them. */
+function unhear(declined: ReadonlyArray<DeclinedProposal>): void {
+  const byBridge = new Map<string, number>();
+  for (const d of declined) byBridge.set(d.bridgeId, (byBridge.get(d.bridgeId) ?? 0) + 1);
+  setNotices((list) => {
+    let next = list;
+    for (const [bridgeId, by] of byBridge) next = lowerProposals(next, bridgeId, by);
+    return next;
+  });
+}
+
 /** Hold the notice of the lapse as it now stands, unless it was seen before. */
 function noteLapse(now: Lapse | null): void {
   setLapse((held) => {
@@ -79,8 +92,10 @@ function dropAll(): void {
 /** Hear events while anything shows the notices; drop them when nothing does. */
 const holdHearing = createHold(() => {
   const unsubscribe = realtime.subscribeToEvents(hear);
+  const unsubscribeDeclined = transport.proposals.onDeclined(unhear);
   return () => {
     unsubscribe();
+    unsubscribeDeclined();
     dropAll();
   };
 });

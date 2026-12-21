@@ -24,7 +24,12 @@ type Props = {
   readonly onNoteChanged: () => void;
 };
 
-type Outcome = { readonly id: string; readonly kind: "accepted" | "discarded" };
+type Outcome = {
+  readonly id: string;
+  readonly kind: "accepted" | "discarded";
+  /** Why it cannot be undone, shown in place of Undo. */
+  readonly cannotUndo: string | null;
+};
 
 /** What the page showed when the proposal list was read. */
 type Listed = {
@@ -156,7 +161,7 @@ export function NoteProposals(props: Props) {
     try {
       if (kind === "accepted") await transport.proposals.accept(item);
       else await transport.proposals.dismiss(id);
-      setOutcome({ id, kind });
+      setOutcome({ id, kind, cannotUndo: transport.proposals.cannotUndo(item.proposal) });
       actedOn.set(id, pendingProposals.value());
       setItems((list) => list.filter((p) => p.proposal.proposal_id !== id));
       if (kind === "accepted") {
@@ -167,7 +172,7 @@ export function NoteProposals(props: Props) {
       setError({
         id,
         message: isConflict(err)
-          ? "This note changed after the agent read it. Open it in review to merge."
+          ? "This note changed after the agent read it. Open in review to merge both versions."
           : errorText(err, "That didn't work. Try again."),
       });
     } finally {
@@ -199,7 +204,9 @@ export function NoteProposals(props: Props) {
         {(o) => (
           <p class="note-proposal-outcome m-0 flex items-center gap-3 font-mono text-[11px] text-fg-tertiary">
             {o().kind === "accepted" ? "Proposal accepted." : "Proposal discarded."}
+            <Show when={o().cannotUndo}>{(why) => <span class="font-sans">{why()}</span>}</Show>
             <button
+              hidden={o().cannotUndo !== null}
               type="button"
               class="bg-transparent border-none p-0 font-mono text-[11px] text-accent-ink cursor-pointer underline underline-offset-3 focus-ring rounded-sm"
               disabled={busy() === o().id || !props.canAccept}
@@ -245,6 +252,8 @@ function ProposalBlock(props: {
   readonly onDiscard: () => void;
 }) {
   const p = () => props.item.proposal;
+  // Straight to its review, which merges it onto the note as it is now.
+  const reviewHref = () => `/reviewing/edit/${encodeURIComponent(p().proposal_id)}`;
   return (
     <>
       <Show when={p().kept_behind}>
@@ -259,6 +268,7 @@ function ProposalBlock(props: {
         before={props.body}
         after={props.item.body}
         stale={props.stale}
+        reviewHref={reviewHref()}
         canAccept={props.canAccept}
         refused={p().kept_behind ? "This proposal cannot be accepted." : undefined}
         busy={props.busy}
@@ -266,7 +276,7 @@ function ProposalBlock(props: {
         onAccept={props.onAccept}
         onDiscard={props.onDiscard}
         footerEnd={
-          <A href="/reviewing" class="note-proposal__open focus-ring">
+          <A href={reviewHref()} class="note-proposal__open focus-ring">
             Open in review
           </A>
         }

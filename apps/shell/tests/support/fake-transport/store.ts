@@ -74,8 +74,14 @@ export type FakeProposal = {
    * stale-read verdict from this against the note's current head.
    */
   base_snapshot_id?: string | null;
-  /** A new note's accept: the note it made, whose origin an undo takes off. */
+  /** A new note's accept: the note it made, which an undo takes back. */
   made_note_id?: string;
+  /** That note's head and path as the accept left them: an undo keeps a note
+   *  changed since. */
+  made_as?: { readonly snapshot_id: string; readonly path: string | null };
+  /** The shared key a bridge sealed it under; one below the current
+   *  (`sharedKeyVersion`) cannot be undone once settled. */
+  seal_key?: number;
   /** Test fixture knobs, not wire fields. */
   force_decrypt_error?: boolean;
 };
@@ -158,6 +164,12 @@ export type Store = {
   /** Whose plan rule keeps notes' history, as History says; null where
    *  nothing is removed (a server without plans). */
   historyKept: import("@/lib/transport/types").NoteHistoryPage["kept"];
+  /** The shared key version bridges seal under now: a disconnect or a
+   *  Re-secure moves it on. */
+  sharedKeyVersion: number;
+  /** When the rules were last written, as the server stamps the document;
+   *  null before any write. */
+  rulesChangedAt: string | null;
   /** Monotonic id source, reset on seed so fixtures are stable within a file. */
   nextId: number;
 };
@@ -193,6 +205,8 @@ function freshStore(): Store {
       tests: 0,
     },
     historyKept: null,
+    sharedKeyVersion: 1,
+    rulesChangedAt: null,
     nextId: 1,
   };
 }

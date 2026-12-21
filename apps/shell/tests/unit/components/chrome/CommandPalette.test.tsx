@@ -69,7 +69,7 @@ describe("CommandPalette", () => {
     const history = renderShell();
     openWithKeys();
     fireEvent.input(field(), { target: { value: "review" } });
-    expect(screen.getByRole("option", { name: /Go to review/ })).toHaveAttribute(
+    expect(screen.getByRole("option", { name: /Go to review$/ })).toHaveAttribute(
       "aria-selected",
       "true",
     );
@@ -77,6 +77,14 @@ describe("CommandPalette", () => {
     fireEvent.keyDown(field(), { key: "Enter" });
     await waitFor(() => expect(history.get()).toBe("/reviewing"));
     expect(screen.queryByRole("dialog", { name: "Command palette" })).toBeNull();
+  });
+
+  it("goes to what has been reviewed", async () => {
+    const history = renderShell();
+    openWithKeys();
+    fireEvent.input(field(), { target: { value: "review" } });
+    fireEvent.click(screen.getByRole("option", { name: /Go to reviewed proposals/ }));
+    await waitFor(() => expect(history.get()).toBe("/reviewing/history"));
   });
 
   it("shows the open note's history", async () => {

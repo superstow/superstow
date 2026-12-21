@@ -30,6 +30,9 @@ export function BulkActionBar(props: Props) {
             <span class="font-medium text-fg">{props.count}</span>
             <span class="text-fg-secondary"> selected</span>
           </span>
+          <span class="font-sans text-caption text-fg-tertiary max-md:hidden">
+            Shift-click to select more
+          </span>
           <Button variant="ghost" size="sm" disabled={props.busy} onClick={props.onClear}>
             Clear
           </Button>

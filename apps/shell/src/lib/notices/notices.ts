@@ -110,6 +110,30 @@ export function addNotice(
   return [grown, ...rest].slice(0, MAX_NOTICES);
 }
 
+/**
+ * The list with `by` fewer of a bridge's proposals: ones it sent that this
+ * browser then declined unseen, so they never waited. Taken from its unread
+ * notices, newest first; one left with none goes.
+ */
+export function lowerProposals(
+  list: ReadonlyArray<Notice>,
+  bridgeId: string,
+  by: number,
+): ReadonlyArray<Notice> {
+  let left = by;
+  const out: Notice[] = [];
+  for (const n of list) {
+    if (left === 0 || !n.unread || n.kind !== "proposal" || n.bridgeId !== bridgeId) {
+      out.push(n);
+      continue;
+    }
+    const taken = Math.min(left, n.count);
+    left -= taken;
+    if (n.count > taken) out.push({ ...n, count: n.count - taken });
+  }
+  return out;
+}
+
 /** Both lists as one, newest first. */
 export function listedNotices(
   notices: ReadonlyArray<Notice>,

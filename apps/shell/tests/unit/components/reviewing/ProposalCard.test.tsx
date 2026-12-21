@@ -96,11 +96,36 @@ describe("ProposalCard", () => {
     expect(screen.getByText("m")).toBeInTheDocument();
   });
 
-  it("renders the body and pairing label", () => {
-    render(() => (
-      <ProposalCard item={makeItem({ body: "Hello world", pairingLabel: "Claude Code (dev)" })} />
-    ));
-    expect(screen.getByText("Hello world")).toBeInTheDocument();
+  // The card leads with the note's name, not the body run together, and keeps
+  // the body's line breaks in a short excerpt under it.
+  it.each([
+    {
+      name: "a path",
+      path: "travel/Note ten",
+      body: "Day one\nDay two",
+      title: "Note ten",
+      excerpt: "Day one\nDay two",
+    },
+    {
+      name: "a heading",
+      path: null,
+      body: "# Plan\n\nStep one\nStep two",
+      title: "Plan",
+      excerpt: "Step one\nStep two",
+    },
+    { name: "one line", path: null, body: "Hello world", title: "Hello world", excerpt: null },
+  ])("names the note and shows an excerpt ($name)", ({ path, body, title, excerpt }) => {
+    const item = makeItem({
+      body,
+      pairingLabel: "Claude Code (dev)",
+      proposal: makeProposal(path ? { path } : {}),
+    });
+    render(() => <ProposalCard item={item} />);
+    expect(screen.getByRole("heading", { name: title })).toBeInTheDocument();
+    if (excerpt) {
+      const shown = screen.getByText((_, el) => el?.tagName === "P" && el.textContent === excerpt);
+      expect(shown).toHaveClass("whitespace-pre-line");
+    }
     expect(screen.getByText("Claude Code (dev)")).toBeInTheDocument();
   });
 

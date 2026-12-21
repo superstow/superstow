@@ -8,12 +8,13 @@ import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-lib
 import { createRoot } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
-import { takeMerge } from "@/components/reviewing/edit-first";
 import { carryToQueue } from "@/components/reviewing/left-note";
 import { HISTORY_LIMIT, ReviewingPanel } from "@/components/reviewing/ReviewingPanel";
+import { _resetReviewFilterForTests } from "@/components/reviewing/review-filter";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { _resetShortcutRegistryForTests } from "@/lib/keyboard/registry";
 import { _resetNotesStoreForTests, createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
+import { projectProposals } from "@/lib/proposals/proposal-data";
 import { _resetMockBusForTests, publish } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
@@ -38,6 +39,7 @@ beforeEach(() => {
   _resetShortcutRegistryForTests();
   _resetMockBusForTests();
   _resetNotesStoreForTests();
+  _resetReviewFilterForTests();
   seed();
 });
 
@@ -493,8 +495,8 @@ describe("ReviewingPanel — action loop", () => {
   });
 
   // With no reload: the list the drawer reads carries the agent that proposed
-  // the note, and an undo takes it off again.
-  it("a new note accepted from the queue lists its agent as its origin, until an undo", async () => {
+  // the note, and an undo takes the untouched note back out of it.
+  it("a new note accepted from the queue lists its agent as its origin, until an undo removes it", async () => {
     await unlockForTest();
     const p = store.proposals.get("prop-002");
     if (!p) throw new Error("seed proposal prop-002 is missing");
@@ -523,13 +525,7 @@ describe("ReviewingPanel — action loop", () => {
       name: "Undo",
     });
     fireEvent.click(undo);
-    await vi.waitFor(
-      () => {
-        expect(accepted()).toBeDefined();
-        expect(accepted()?.origin).toBeUndefined();
-      },
-      { timeout: 3000 },
-    );
+    await vi.waitFor(() => expect(accepted()).toBeUndefined(), { timeout: 3000 });
   });
 
   it("clicking Undo on the toast restores the card to the queue", async () => {
@@ -591,13 +587,37 @@ describe("ReviewingPanel — action loop", () => {
     );
   });
 
-  it("244: the review editor's notice shows in the queue it leaves for", async () => {
+  // What the review editor says as it leaves shows in the queue: a note a
+  // discard left, and an accept with the same Undo the queue's own offers.
+  it.each([
+    { carried: "left note", undo: false },
+    { carried: "accept", undo: true },
+  ])("the review editor's notice shows in the queue it leaves for ($carried)", async ({ undo }) => {
     await unlockForTest();
-    carryToQueue("carried over");
+    if (undo) {
+      const [item] = await projectProposals(
+        (await transport.proposals.list("pending")).filter((p) => p.proposal_id === "prop-001"),
+        [],
+      );
+      if (!item) throw new Error("seed proposal prop-001 is missing");
+      await transport.proposals.accept(item);
+      carryToQueue({
+        kind: "resolved",
+        message: "Accepted.",
+        proposalId: "prop-001",
+        undoUntil: Date.now() + 10_000,
+      });
+    } else carryToQueue({ kind: "left", message: "carried over" });
 
     render(() => <ReviewingPanel />);
 
-    expect(await screen.findByTestId("toast")).toHaveTextContent("carried over");
+    const toast = await screen.findByTestId("toast");
+    expect(toast).toHaveTextContent(undo ? "Accepted." : "carried over");
+    if (!undo) return;
+    fireEvent.click(within(toast).getByRole("button", { name: "Undo" }));
+    expect(
+      await screen.findByText(/Proposed addition: latency simulator/, undefined, { timeout: 5000 }),
+    ).toBeInTheDocument();
   });
 
   // Auto-dismiss behaviour lives in the Toast primitive's own test
@@ -607,25 +627,73 @@ describe("ReviewingPanel — action loop", () => {
   // honest place for the timing assertion.
 });
 
+describe("ReviewingPanel: proposals into a private folder", () => {
+  it("names each one it declined, and keeps one that waited from before, marked", async () => {
+    await unlockForTest();
+    await transport.folders.settings.set("travel", "private");
+    const p = store.proposals.get("prop-002");
+    if (!p) throw new Error("seed proposal prop-002 is missing");
+    const later = new Date(Date.now() + 60_000).toISOString();
+    store.proposals.set("prop-002", { ...p, path: "travel/Note ten", created_at: later });
+    store.proposals.set("prop-004", {
+      ...p,
+      proposal_id: "prop-004",
+      path: "travel/Old plan",
+      body: "Proposed before the folder went private",
+      created_at: "2026-01-01T00:00:00.000Z",
+    });
+
+    render(() => <ReviewingPanel />);
+
+    expect(
+      await screen.findByText(
+        "Declined 1 proposal into a private folder: travel/Note ten",
+        undefined,
+        { timeout: 5000 },
+      ),
+    ).toBeInTheDocument();
+    const kept = await screen.findByText(/Proposed before the folder went private/);
+    expect(
+      within(kept.closest("li") as HTMLElement).getByTestId("proposal-private-now"),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Proposed new note: error handling spec/)).toBeNull();
+  });
+});
+
 describe("ReviewingPanel — keyboard + filters + bulk select", () => {
-  it("`/` toggles the filter bar; `?` toggles the shortcuts panel", async () => {
+  // Each tool answers its key and a button on the page, which also names the
+  // key, so a person who has not learnt the keys finds them.
+  const press = (key: string) => () =>
+    document.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  const clickButton = (name: string) => () =>
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${name}`) }));
+  it.each([
+    { how: "keyboard", filter: press("/"), shortcuts: press("?") },
+    { how: "button", filter: clickButton("Filter"), shortcuts: clickButton("Shortcuts") },
+  ])("the filter bar and shortcuts panel open by $how", async ({ filter, shortcuts }) => {
     await unlockForTest();
     render(() => <ReviewingPanel />);
     await waitFor(
       () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
       { timeout: 5000 },
     );
+    expect(screen.getByRole("button", { name: /^Filter/ })).toHaveAttribute("title", "Filter (/)");
+    expect(screen.getByRole("link", { name: "History" })).toHaveAttribute(
+      "href",
+      "/reviewing/history",
+    );
 
     expect(screen.queryByTestId("filter-bar")).not.toBeInTheDocument();
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }));
+    filter();
     expect(screen.getByTestId("filter-bar")).toBeInTheDocument();
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }));
+    filter();
     expect(screen.queryByTestId("filter-bar")).not.toBeInTheDocument();
 
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "?", bubbles: true }));
+    shortcuts();
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(screen.getByText("Keyboard shortcuts")).toBeInTheDocument();
+    expect(screen.getByText(/Shift-click cards to select several/)).toBeInTheDocument();
   });
 
   it("`?` from a physical keyboard opens the shortcuts panel and closes it again", async () => {
@@ -865,44 +933,63 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     expect(document.activeElement).toBe(items[1]);
   });
 
-  it("bulkUndo surfaces a danger toast when the underlying undo fails", async () => {
+  // A discard is named by its note, never by an id, and Undo is offered only
+  // where the server will take it: not for one sealed under a shared key a
+  // disconnect or Re-secure has moved on from.
+  it.each([
+    { via: "single", olderKey: true, undoFails: false },
+    { via: "bulk", olderKey: true, undoFails: false },
+    { via: "bulk", olderKey: false, undoFails: true },
+  ])("a discard says plainly what Undo can do ($via, older key: $olderKey, undo fails: $undoFails)", async ({
+    via,
+    olderKey,
+    undoFails,
+  }) => {
     await unlockForTest();
-
-    // Force every undo to fail at the transport seam. The dismiss itself
-    // genuinely landed in the store, so the card won't reappear — the
-    // danger toast is the only honest signal the user has.
-    vi.spyOn(transport.proposals, "undo").mockRejectedValue(
-      new ApiErrorResponse(500, { code: "server_error", message: "Synthetic undo failure" }),
-    );
+    const p = store.proposals.get("prop-001");
+    if (!p) throw new Error("seed proposal prop-001 is missing");
+    store.proposals.set("prop-001", {
+      ...p,
+      path: "decisions/mock-layer",
+      ...(olderKey ? { seal_key: 1 } : {}),
+    });
+    if (olderKey) store.sharedKeyVersion = 2;
+    if (undoFails) {
+      vi.spyOn(transport.proposals, "undo").mockRejectedValue(
+        new ApiErrorResponse(500, { code: "server_error", message: "Synthetic undo failure" }),
+      );
+    }
 
     render(() => <ReviewingPanel />);
     const card = await waitFor(
       () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
       { timeout: 5000 },
     );
-    fireEvent.click(within(card).getByTestId("proposal-card"), { shiftKey: true });
-    fireEvent.click(
-      within(screen.getByTestId("bulk-action-bar")).getByRole("button", { name: /^Discard$/ }),
-    );
+    if (via === "bulk") {
+      fireEvent.click(within(card).getByTestId("proposal-card"), { shiftKey: true });
+      fireEvent.click(
+        within(screen.getByTestId("bulk-action-bar")).getByRole("button", { name: /^Discard$/ }),
+      );
+    } else fireEvent.click(within(card).getByRole("button", { name: /^Discard$/ }));
     await waitFor(() =>
       expect(screen.queryByText(/Proposed addition: latency simulator/)).not.toBeInTheDocument(),
     );
-    const toast = await screen.findByTestId("toast");
-    fireEvent.click(within(toast).getByRole("button", { name: "Undo" }));
 
-    // Danger toast names the failure so the user isn't left guessing.
-    await waitFor(
-      () => {
-        const dangerToast = screen
-          .queryAllByTestId("toast")
-          .find((t) => t.textContent?.includes("Couldn't restore"));
-        expect(dangerToast).toBeDefined();
-      },
-      { timeout: 5000 },
-    );
-    // The proposal stays gone from the pending queue (it's discarded
-    // server-side; the undo didn't take effect).
-    expect(screen.queryByText(/Proposed addition: latency simulator/)).not.toBeInTheDocument();
+    const toast = await screen.findByTestId("toast");
+    if (olderKey) {
+      expect(toast).toHaveTextContent(/can't be undone/);
+      expect(within(toast).queryByRole("button", { name: "Undo" })).toBeNull();
+    } else {
+      fireEvent.click(within(toast).getByRole("button", { name: "Undo" }));
+      await waitFor(
+        () =>
+          expect(screen.getByTestId("toast-stack")).toHaveTextContent(
+            /Couldn't restore "decisions\/mock-layer"/,
+          ),
+        { timeout: 5000 },
+      );
+    }
+    expect(document.body.textContent).not.toContain("prop-001");
   });
 
   it("focusedIndex clamps visually when items shrink", async () => {
@@ -952,8 +1039,6 @@ describe("ReviewingPanel — open navigation", () => {
 
     expect(onEditProposal).toHaveBeenCalledOnce();
     expect(onEditProposal.mock.calls[0]?.[0]).toMatch(/^prop-/);
-    // Open is not Edit first: the editor accepts against what the agent read.
-    expect(takeMerge(onEditProposal.mock.calls[0]?.[0])).toBe(false);
     // Navigation path is taken, so the inline panel must not mount.
     expect(within(card).queryByTestId("edit-first-panel")).not.toBeInTheDocument();
   });
@@ -1029,9 +1114,8 @@ describe("ReviewingPanel — conflict dialog", () => {
 
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(onEditProposal).toHaveBeenCalledOnce();
-    expect(onEditProposal.mock.calls[0]?.[0]).toMatch(/^prop-/);
-    // The editor it opens merges against the note as it is now.
-    expect(takeMerge(onEditProposal.mock.calls[0]?.[0])).toBe(true);
+    // Straight to this proposal's review, which merges it onto the note as it is now.
+    expect(onEditProposal.mock.calls[0]?.[0]).toBe("prop-003");
   });
 
   it("ConflictDialog → Cancel leaves the card pending in the queue without acting", async () => {

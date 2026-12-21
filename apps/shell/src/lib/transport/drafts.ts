@@ -45,6 +45,7 @@ export function createDraftsGateway({ getKey, backend }: DraftsGatewayConfig): D
         body: draft.body,
         frontmatter: draft.frontmatter,
         path: draft.path,
+        ...(draft.base ? { base: draft.base } : {}),
         updatedAt: draft.updatedAt,
       };
       const envelope = encryptEnvelope(
@@ -76,6 +77,7 @@ export function createDraftsGateway({ getKey, backend }: DraftsGatewayConfig): D
               ? parsed.frontmatter
               : {},
           path: typeof parsed.path === "string" ? parsed.path : null,
+          ...(typeof parsed.base === "string" ? { base: parsed.base } : {}),
           updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : 0,
         };
       } catch (err) {

@@ -40,6 +40,31 @@ function badgeFor(proposal: Proposal): ProposalBadge {
   return proposal.target_note_id === null ? "new" : "edit";
 }
 
+/** The reviewing surface's filter and sort. */
+export type ProposalFilter = {
+  readonly sources: ReadonlySet<string>;
+  readonly badges: ReadonlySet<ProposalBadge>;
+  readonly sort: "newest" | "oldest" | "by_source";
+};
+
+/**
+ * The ids of `proposals` in the order the queue shows them under `filter`,
+ * without opening any: what the review editor counts its place in.
+ */
+export function queueOrder(
+  proposals: ReadonlyArray<Proposal>,
+  bridges: ReadonlyArray<ProposalSource>,
+  filter: ProposalFilter,
+): ReadonlyArray<string> {
+  const labels = new Map(bridges.map((b) => [b.bridge_id, b.label]));
+  const items = proposals.map((proposal) => ({
+    proposal,
+    badge: badgeFor(proposal),
+    pairingLabel: labels.get(proposal.pairing_id) ?? UNKNOWN_BRIDGE,
+  }));
+  return applyFilters(items, filter).map((item) => item.proposal.proposal_id);
+}
+
 /** What a card needs of the bridge a proposal came from. */
 export type ProposalSource = Pick<Bridge, "bridge_id" | "label" | "fingerprint" | "revoked_at">;
 
@@ -88,14 +113,9 @@ export const bridgeNaming = (
  * Filter + sort the projected list per the reviewing-surface controls.
  * Pure: no side effects, no caching — the caller wraps in a createMemo.
  */
-export function applyFilters(
-  items: ReadonlyArray<DecryptedProposal>,
-  filter: {
-    readonly sources: ReadonlySet<string>;
-    readonly badges: ReadonlySet<ProposalBadge>;
-    readonly sort: "newest" | "oldest" | "by_source";
-  },
-): ReadonlyArray<DecryptedProposal> {
+export function applyFilters<
+  T extends Pick<DecryptedProposal, "proposal" | "badge" | "pairingLabel">,
+>(items: ReadonlyArray<T>, filter: ProposalFilter): ReadonlyArray<T> {
   const filtered = items.filter((item) => {
     if (filter.sources.size > 0 && !filter.sources.has(item.proposal.pairing_id)) {
       return false;
@@ -107,7 +127,7 @@ export function applyFilters(
   });
   // When it was resolved, for History: one dealt with just now is the newest,
   // however long it waited. A pending one has only when it was made.
-  const when = (item: DecryptedProposal) => item.proposal.resolved_at ?? item.proposal.created_at;
+  const when = (item: T) => item.proposal.resolved_at ?? item.proposal.created_at;
   const sorted = [...filtered];
   switch (filter.sort) {
     case "newest":

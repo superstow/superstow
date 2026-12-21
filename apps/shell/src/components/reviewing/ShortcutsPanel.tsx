@@ -7,6 +7,8 @@ const TITLE_ID = "shortcuts-panel-title";
 type Props = {
   open: boolean;
   onClose: () => void;
+  /** A mouse gesture the keys do not cover, said under them. */
+  tip?: string;
 };
 
 /**
@@ -86,6 +88,9 @@ export function ShortcutsPanel(props: Props) {
               </div>
             )}
           </For>
+        </Show>
+        <Show when={props.tip}>
+          <p class="font-sans text-caption text-fg-secondary mt-3 mb-0">{props.tip}</p>
         </Show>
       </ModalBody>
     </Modal>

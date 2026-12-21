@@ -169,6 +169,12 @@ export function CommandPalette(props: {
         run: () => navigate("/reviewing"),
       },
       {
+        id: "review-history",
+        label: "Go to reviewed proposals",
+        icon: "i-iconoir-archive",
+        run: () => navigate("/reviewing/history"),
+      },
+      {
         id: "explorer",
         label: explorerOpen ? "Hide explorer" : "Show explorer",
         icon: "i-iconoir-layout-left",

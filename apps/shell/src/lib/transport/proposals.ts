@@ -23,11 +23,11 @@ import {
 } from "@/lib/proposals/frontmatter-changes";
 import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import type { ApiClient, KeySession, NoteChanges, SealedVault, SessionState } from "./context";
-import { ALREADY_SETTLED, keptBehindMessage } from "./errors";
+import { ALREADY_SETTLED, keptBehindMessage, UNDO_OLDER_KEY, UNDO_REFUSED } from "./errors";
 import { type NoteBodies, sealedHead, wasResealed } from "./note-bodies";
 import { liveNoteIn, type NoteWrites } from "./note-writes";
 import { OLDER_KEY_MESSAGE, type Writer } from "./sealed-vault";
-import type { LeftNote, ProposalBodyResult, Transport } from "./types";
+import type { DeclinedProposal, LeftNote, ProposalBodyResult, Transport } from "./types";
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -231,6 +231,44 @@ export function createProposalsGateway({
   }
 
   /**
+   * After an undo of a new note's accept has landed: the note the accept made
+   * goes too, unless anything has touched it since the accept (a save, a move,
+   * the trash), which may be the person's own work. One that stays is returned,
+   * so the person is told it is there. `acceptedAt` is when the accept landed,
+   * as History lists it; with no time known, only a note this page made and
+   * nothing has touched since goes.
+   */
+  async function dropAcceptedNote(
+    noteId: string,
+    acceptedAt: string | null,
+  ): Promise<LeftNote | null> {
+    const kept = async (): Promise<LeftNote | null> => {
+      const note = vault.peek(noteId);
+      return note && !note.origin && note.deleted_at === null ? { noteId, path: note.path } : null;
+    };
+    return (
+      vault
+        .writing(async (w) => {
+          await w.refreshNotes();
+          const note = vault.peek(noteId);
+          // Not a note this accept made, or one an agent filed since.
+          if (!note || note.origin || note.deleted_at !== null) return null;
+          if (vault.metaVersionOf(noteId) !== META_VERSION_AT_CREATE) return kept();
+          const head = await api.notes.get(noteId);
+          const untouched =
+            firstHeads.get(noteId)?.has(head.snapshot_id) ||
+            (acceptedAt !== null && Date.parse(head.created_at) <= Date.parse(acceptedAt));
+          if (!untouched) return kept();
+          await w.mutate(purgePlan(noteId));
+          firstHeads.delete(noteId);
+          return null;
+        })
+        // The undo landed: a note left behind is better than an undo that reads as failed.
+        .catch(kept)
+    );
+  }
+
+  /**
    * After a reject or discard has landed: a note a try at accepting the proposal
    * made, and that got no answer, goes too, or agents could read text the person
    * turned down. Only one this page made and nothing has touched since: a note
@@ -364,7 +402,7 @@ export function createProposalsGateway({
 
   // Declines this page has sent and not yet heard back from, so lists that run
   // together send one.
-  const declining = new Map<string, Promise<void>>();
+  const declining = new Map<string, Promise<boolean>>();
 
   /**
    * A new note an agent proposed where a private rule decides: declined, and
@@ -379,21 +417,23 @@ export function createProposalsGateway({
    * Decline it. No reason goes with it, since nothing yet reads one, and the
    * bridge learns nothing at the time. Another tab may decline it first, and its
    * refusal of this one is fine; one with no answer is tried on the next list.
+   * Says whether this call declined it, so the person is told once.
    */
-  function decline(proposalId: string): Promise<void> {
-    let sent = declining.get(proposalId);
-    if (!sent) {
-      sent = proposals
-        .reject(proposalId)
-        .then(
-          () => undefined,
-          () => undefined,
-        )
-        .finally(() => declining.delete(proposalId));
-      declining.set(proposalId, sent);
-    }
+  function decline(proposalId: string): Promise<boolean> {
+    const already = declining.get(proposalId);
+    if (already) return already.then(() => false);
+    const sent = proposals
+      .reject(proposalId)
+      .then(
+        () => true,
+        () => false,
+      )
+      .finally(() => declining.delete(proposalId));
+    declining.set(proposalId, sent);
     return sent;
   }
+
+  const declinedListeners = new Set<(declined: ReadonlyArray<DeclinedProposal>) => void>();
 
   const proposals = {
     async list(status: "pending" | "resolved") {
@@ -410,14 +450,31 @@ export function createProposalsGateway({
         openProposal(row),
       );
       if (status !== "pending") return rows;
+      // A proposal that was waiting before the rules last changed may have come
+      // before its folder went private: it stays, marked, and the person decides.
+      // Unknown counts as before.
+      const rulesAt = vault.rulesChangedAt();
+      const cameAfter = (p: Proposal) =>
+        rulesAt !== null && Date.parse(p.created_at) > Date.parse(rulesAt);
       const shown: Proposal[] = [];
-      const refused: string[] = [];
+      const refused: Proposal[] = [];
       for (const p of rows) {
-        if (refusedPlace(p, isPrivate)) refused.push(p.proposal_id);
-        else shown.push(vault.keptBehind(p) === "yes" ? { ...p, kept_behind: true as const } : p);
+        const privateNow = refusedPlace(p, isPrivate);
+        if (privateNow && cameAfter(p)) {
+          refused.push(p);
+          continue;
+        }
+        const marked = privateNow ? { ...p, private_now: true as const } : p;
+        shown.push(
+          vault.keptBehind(p) === "yes" ? { ...marked, kept_behind: true as const } : marked,
+        );
       }
       // After the check above: a decline can read the vault again.
-      await Promise.all(refused.map(decline));
+      const sent = await Promise.all(refused.map((p) => decline(p.proposal_id)));
+      const declined = refused.flatMap((p, i) =>
+        sent[i] ? [{ proposalId: p.proposal_id, path: p.path ?? "", bridgeId: p.pairing_id }] : [],
+      );
+      if (declined.length > 0) for (const listener of declinedListeners) listener(declined);
       return shown;
     },
     // The reason stays client-side: sending it would mean sealing a field no
@@ -441,7 +498,14 @@ export function createProposalsGateway({
       // edit (one accepted before a reload or in another tab).
       const key = session.getKey();
       const made = target === undefined && key ? await noteIdForProposal(key, proposalId) : null;
-      await api.proposals.undo(proposalId, made ? { note_id: made } : undefined);
+      const row = (await listed("resolved"))?.find((p) => p.proposal_id === proposalId);
+      try {
+        await api.proposals.undo(proposalId, made ? { note_id: made } : undefined);
+      } catch (err) {
+        // The server's words are not the person's: say why in theirs.
+        if (!(err instanceof ApiErrorResponse) || err.code !== "invalid_input") throw err;
+        throw personRefusal(row && proposals.cannotUndo(row) ? UNDO_OLDER_KEY : UNDO_REFUSED);
+      }
       // The head went back to an earlier snapshot this tab has no id for.
       acceptedTargets.delete(proposalId);
       acceptedChanges.delete(proposalId);
@@ -460,7 +524,19 @@ export function createProposalsGateway({
           );
         }
       }
+      // A new note's accept made the note: it goes with the accept.
+      return made && row?.status === "accepted" && row.target_note_id === null
+        ? dropAcceptedNote(made, row.resolved_at)
+        : null;
     },
+    onDeclined(listener: (declined: ReadonlyArray<DeclinedProposal>) => void) {
+      declinedListeners.add(listener);
+      return () => {
+        declinedListeners.delete(listener);
+      };
+    },
+    cannotUndo: (p: Proposal) =>
+      p.seal_key && p.seal_key < vault.gate.version() ? UNDO_OLDER_KEY : null,
 
     async readBody(proposal: Proposal): Promise<ProposalBodyResult> {
       const ad = adForProposal(proposal.proposal_id, proposal.pairing_id);

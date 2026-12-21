@@ -25,6 +25,7 @@ import {
 import { UNKNOWN_BRIDGE } from "@/lib/bridges/label";
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { refetchNotes } from "@/lib/notes/store";
+import { declinedMessage, useDeclined } from "@/lib/proposals/declined";
 import { applyFilters, projectProposals } from "@/lib/proposals/proposal-data";
 import { pendingProposals, useOpenedPending } from "@/lib/proposals/store";
 import { realtime } from "@/lib/realtime";
@@ -33,11 +34,11 @@ import { heldLatest } from "@/lib/ui/held-latest";
 import { BulkActionBar } from "./BulkActionBar";
 import { ConflictDialog } from "./ConflictDialog";
 import { EmptyQueue } from "./EmptyQueue";
-import { openForMerge } from "./edit-first";
-import { DEFAULT_FILTER_STATE, FilterBar, type FilterState } from "./FilterBar";
+import { DEFAULT_FILTER_STATE, FilterBar } from "./FilterBar";
 import { LandedOutsideCard } from "./LandedOutsideCard";
-import { leftNoteMessage, takeCarried } from "./left-note";
+import { keptAfterUndoMessage, leftNoteMessage, takeCarried, UNDO_TIMEOUT_MS } from "./left-note";
 import { ProposalCard } from "./ProposalCard";
+import { filterBarOpen, reviewFilter, setFilterBarOpen, setReviewFilter } from "./review-filter";
 import { ShortcutsPanel } from "./ShortcutsPanel";
 
 type Props = {
@@ -53,6 +54,7 @@ type Props = {
 };
 
 type LoadError = "unauthorized" | "network";
+
 type LoadResult = Awaited<ReturnType<typeof projectProposals>>;
 
 /** An ended server session sends the person to sign in; anything else is a
@@ -60,8 +62,11 @@ type LoadResult = Awaited<ReturnType<typeof projectProposals>>;
 const loadErrorOf = (err: unknown): LoadError =>
   err instanceof ApiErrorResponse && err.code === "not_authenticated" ? "unauthorized" : "network";
 
-/** Duration the user has to undo an action before it's committed. */
-const UNDO_TIMEOUT_MS = 10_000;
+/** A proposal by its note, as a person knows it: never by its id. */
+function proposalName(item: { proposal: { path?: string | null } } | undefined): string {
+  const path = item?.proposal.path?.trim();
+  return path ? `"${path}"` : "a proposal";
+}
 
 /** How many resolved proposals the server returns for History: the most
  *  recently resolved. Older ones are not listed, so cannot be undone from here. */
@@ -143,28 +148,58 @@ export function ReviewingPanel(props: Props) {
   const [hidden, setHidden] = createStore<Record<string, boolean>>({});
   const [busy, setBusy] = createStore<Record<string, boolean>>({});
   const [selected, setSelected] = createStore<Record<string, boolean>>({});
-  const [filter, setFilter] = createSignal<FilterState>(DEFAULT_FILTER_STATE);
-  const [filterBarOpen, setFilterBarOpen] = createSignal(false);
+  // The queue's filter outlives the page: see `review-filter`. History lists
+  // everything resolved, newest first.
+  const filter = () => (isHistory() ? DEFAULT_FILTER_STATE : reviewFilter());
   const [shortcutsOpen, setShortcutsOpen] = createSignal(false);
   const [focusedIndex, setFocusedIndex] = createSignal(0);
   // Single-active conflict dialog. v1 funnels conflicts one-at-a-time
   // through this dialog; bulk-conflict surfaces are out of scope.
   const [conflict, setConflict] = createSignal<{ proposalId: string } | null>(null);
   const toasts = createToastStack();
+  /** Tell the person something they must read, until they close it. */
+  const tellLeftMessage = (message: string) =>
+    toasts.push({ message, tone: "warning", durationMs: Number.POSITIVE_INFINITY });
   /** Tell the person about a note a discard left, until they close it. */
   const tellLeft = (left: LeftNote | null) => {
-    if (left) {
-      toasts.push({
-        message: leftNoteMessage(left),
-        tone: "warning",
-        durationMs: Number.POSITIVE_INFINITY,
-      });
-    }
+    if (left) tellLeftMessage(leftNoteMessage(left));
   };
+  /**
+   * Say an accept or discard landed, with Undo for `undoMs` while it can be
+   * undone. One that cannot says why instead.
+   */
+  function pushResolved(
+    proposalId: string,
+    message: string,
+    cannotUndo: string | null,
+    undoMs: number = UNDO_TIMEOUT_MS,
+  ): void {
+    if (cannotUndo) {
+      toasts.push({ message: `${message} ${cannotUndo}`, tone: "info", durationMs: 6_000 });
+      return;
+    }
+    toasts.push({
+      message,
+      tone: "info",
+      durationMs: undoMs,
+      action: { label: "Undo", onAct: () => void undoAction(proposalId) },
+    });
+  }
+  // A new note an agent proposed into a private folder is declined unseen,
+  // wherever the list was read; the queue names each one.
+  if (!isHistory()) useDeclined((declined) => tellLeftMessage(declinedMessage(declined)));
+  // What the review editor left for this queue: a note a discard left, and the
+  // accept or discard itself, with Undo for what is left of its window.
   onMount(() => {
-    const carried = takeCarried();
-    if (carried) {
-      toasts.push({ message: carried, tone: "warning", durationMs: Number.POSITIVE_INFINITY });
+    for (const notice of takeCarried()) {
+      if (notice.kind === "left") tellLeftMessage(notice.message);
+      else {
+        // One whose window has passed is old news.
+        const remaining = notice.undoUntil - Date.now();
+        if (remaining > 0) {
+          pushResolved(notice.proposalId, notice.message, notice.cannotUndo ?? null, remaining);
+        }
+      }
     }
   });
 
@@ -205,17 +240,13 @@ export function ReviewingPanel(props: Props) {
     fn: () => Promise<unknown>,
     onSuccess?: () => void,
   ): Promise<void> {
+    const item = itemById(proposalId);
     setBusy(proposalId, true);
     setHidden(proposalId, true);
     try {
       await fn();
       onSuccess?.();
-      toasts.push({
-        message: label,
-        durationMs: UNDO_TIMEOUT_MS,
-        tone: "info",
-        action: { label: "Undo", onAct: () => void undoAction(proposalId) },
-      });
+      pushResolved(proposalId, label, item ? transport.proposals.cannotUndo(item.proposal) : null);
     } catch (err) {
       setHidden(proposalId, false);
       // 409 conflicts route through the dedicated dialog so the user
@@ -265,9 +296,11 @@ export function ReviewingPanel(props: Props) {
   async function undoAction(proposalId: string): Promise<void> {
     setBusy(proposalId, true);
     try {
-      await transport.proposals.undo(proposalId);
-      // An undone new note loses the origin its accept recorded. Refetch now
-      // so the drawer shows it at once, without waiting for the event.
+      const kept = await transport.proposals.undo(proposalId);
+      if (kept) tellLeftMessage(keptAfterUndoMessage(kept));
+      // An undone new note's note goes, or loses the origin its accept
+      // recorded. Refetch now so the drawer shows it at once, without waiting
+      // for the event.
       refetchNotes();
       // An undone accept takes back what it stored. (An undone discard
       // stored nothing; it costs one spare request.)
@@ -282,8 +315,12 @@ export function ReviewingPanel(props: Props) {
     }
   }
 
+  /** A listed proposal by id. */
+  const itemById = (proposalId: string) =>
+    proposals()?.find((p) => p.proposal.proposal_id === proposalId);
+
   function onAccept(proposalId: string) {
-    const item = proposals()?.find((p) => p.proposal.proposal_id === proposalId);
+    const item = itemById(proposalId);
     void runActionWithUndo(
       proposalId,
       "Accepted.",
@@ -320,8 +357,7 @@ export function ReviewingPanel(props: Props) {
     const current = conflict();
     if (!current) return;
     setConflict(null);
-    // Only from here does the editor merge against the note as it is now.
-    openForMerge(current.proposalId);
+    // The editor merges the proposal onto the note as it is now.
     onOpen(current.proposalId);
   }
 
@@ -381,6 +417,14 @@ export function ReviewingPanel(props: Props) {
   async function bulkDiscard(): Promise<void> {
     const ids = selectedIds();
     if (ids.length === 0) return;
+    // Named and judged before they leave the list.
+    const names = new Map(ids.map((id) => [id, proposalName(itemById(id))]));
+    const blocked = new Set(
+      ids.filter((id) => {
+        const item = itemById(id);
+        return item ? transport.proposals.cannotUndo(item.proposal) !== null : false;
+      }),
+    );
     clearSelection();
     setBulkBusy(true);
     for (const id of ids) {
@@ -398,24 +442,30 @@ export function ReviewingPanel(props: Props) {
       } else {
         setHidden(id, false);
         toasts.push({
-          message: `Couldn't discard ${id}.`,
+          message: `Couldn't discard ${names.get(id)}. ${errorText(r.reason, "")}`.trim(),
           tone: "danger",
           durationMs: 4_000,
         });
       }
     });
     setBulkBusy(false);
-    if (succeeded.length > 0) {
-      toasts.push({
-        message: `Discarded ${succeeded.length}.`,
-        tone: "info",
-        durationMs: UNDO_TIMEOUT_MS,
-        action: {
-          label: "Undo",
-          onAct: () => void bulkUndo(succeeded),
-        },
-      });
-    }
+    if (succeeded.length === 0) return;
+    // One sealed under a shared key that has moved on cannot be undone, so
+    // Undo is offered for the rest only, and the toast names those it leaves.
+    const undoable = succeeded.filter((id) => !blocked.has(id));
+    const stuck = succeeded.filter((id) => blocked.has(id));
+    const why =
+      stuck.length === 0
+        ? ""
+        : ` ${stuck.map((id) => names.get(id)).join(", ")} can't be undone: the shared key changed after ${stuck.length === 1 ? "it was" : "they were"} proposed.`;
+    toasts.push({
+      message: `Discarded ${succeeded.length}.${why}`,
+      tone: "info",
+      durationMs: undoable.length > 0 ? UNDO_TIMEOUT_MS : 6_000,
+      ...(undoable.length > 0
+        ? { action: { label: "Undo", onAct: () => void bulkUndo(undoable, names) } }
+        : {}),
+    });
   }
 
   // Single source of truth for "which card is virtually focused."
@@ -567,7 +617,10 @@ export function ReviewingPanel(props: Props) {
     },
   ]);
 
-  async function bulkUndo(ids: ReadonlyArray<string>): Promise<void> {
+  async function bulkUndo(
+    ids: ReadonlyArray<string>,
+    names: ReadonlyMap<string, string>,
+  ): Promise<void> {
     setBulkBusy(true);
     const results = await Promise.allSettled(ids.map((id) => transport.proposals.undo(id)));
     await reload();
@@ -581,7 +634,7 @@ export function ReviewingPanel(props: Props) {
       setHidden(id, false);
       if (r.status === "rejected") {
         toasts.push({
-          message: `Couldn't restore ${id}.`,
+          message: `Couldn't restore ${names.get(id)}. ${errorText(r.reason, "")}`.trim(),
           tone: "danger",
           durationMs: 4_000,
         });
@@ -616,13 +669,39 @@ export function ReviewingPanel(props: Props) {
 
   return (
     <div class="mx-auto w-full max-w-3xl px-8 py-12 flex flex-col gap-8">
-      <PageHeader eyebrow="Reviewing" title={heading()} description={subtitle()} />
+      <PageHeader
+        eyebrow="Reviewing"
+        title={heading()}
+        description={subtitle()}
+        actions={
+          <Show
+            when={!isHistory()}
+            fallback={<HeaderLink href="/reviewing" icon="i-iconoir-arrow-left" label="Queue" />}
+          >
+            <HeaderToggle
+              label="Filter"
+              keys="/"
+              icon="i-iconoir-filter"
+              pressed={filterBarOpen()}
+              onClick={() => setFilterBarOpen((v) => !v)}
+            />
+            <HeaderToggle
+              label="Shortcuts"
+              keys="?"
+              icon="i-iconoir-key-command"
+              pressed={shortcutsOpen()}
+              onClick={() => setShortcutsOpen((v) => !v)}
+            />
+            <HeaderLink href="/reviewing/history" icon="i-iconoir-archive" label="History" />
+          </Show>
+        }
+      />
       <Show when={!isHistory()}>
         <FilterBar
           open={filterBarOpen()}
           sources={filterSources()}
           state={filter()}
-          onChange={setFilter}
+          onChange={setReviewFilter}
         />
       </Show>
 
@@ -727,8 +806,48 @@ export function ReviewingPanel(props: Props) {
           onDiscard={() => void bulkDiscard()}
           onClear={clearSelection}
         />
-        <ShortcutsPanel open={shortcutsOpen()} onClose={() => setShortcutsOpen(false)} />
+        <ShortcutsPanel
+          open={shortcutsOpen()}
+          onClose={() => setShortcutsOpen(false)}
+          tip="Shift-click cards to select several, then discard them together. Accepting is one at a time."
+        />
       </Show>
     </div>
+  );
+}
+
+const HEADER_CONTROL =
+  "inline-flex items-center gap-1.5 font-sans text-[12px] px-2.5 py-1 rounded-md border-none bg-transparent text-fg-secondary hover:text-fg hover:bg-[rgba(234,236,238,0.05)] cursor-pointer no-underline focus-ring aria-pressed:bg-accent-soft aria-pressed:text-accent-ink";
+
+/** A page control that shows or hides a panel, naming its key. */
+function HeaderToggle(props: {
+  label: string;
+  keys: string;
+  icon: string;
+  pressed: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      class={HEADER_CONTROL}
+      aria-pressed={props.pressed}
+      title={`${props.label} (${props.keys})`}
+      onClick={() => props.onClick()}
+    >
+      <span aria-hidden="true" class={`${props.icon} icon-sm`} />
+      {props.label}
+    </button>
+  );
+}
+
+/** A page control that goes to another reviewing page. A plain link: the
+ *  router takes it over. */
+function HeaderLink(props: { href: string; icon: string; label: string }) {
+  return (
+    <a href={props.href} class={HEADER_CONTROL}>
+      <span aria-hidden="true" class={`${props.icon} icon-sm`} />
+      {props.label}
+    </a>
   );
 }
