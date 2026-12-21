@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, on, Show } from "solid-js";
+import { createEffect, createSignal, Index, on, Show } from "solid-js";
 import { FrontmatterYamlField } from "@/components/notes/FrontmatterYamlField";
 import type { LinkSuggestSource } from "@/components/notes/LinkSuggest";
 import { errorText } from "@/lib/api/errors";
@@ -197,25 +197,31 @@ function PropertyList(props: {
       onFocusOut={(e) => {
         if (e.relatedTarget instanceof Node && list?.contains(e.relatedTarget)) return;
         setEditing(false);
-        // Left with nothing to fix: show the note's own properties again.
-        if (error() === null) setRows(rowsOf(props.frontmatter) ?? []);
+        // Left with nothing pending: show the note's own properties again,
+        // dropping a blank row. A save still on its way redraws them as it lands.
+        const built = fromRows(rows(), props.frontmatter);
+        if ("frontmatter" in built && sameFrontmatter(built.frontmatter, props.frontmatter)) {
+          setRows(rowsOf(props.frontmatter) ?? []);
+        }
       }}
     >
       <Show when={rows().length === 0}>
         <p class="m-0 mb-1 font-sans text-caption text-fg-tertiary">No properties yet.</p>
       </Show>
-      <For each={rows()}>
-        {(row) => {
-          const name = () => row.key.trim() || "new property";
+      {/* By position, not by row: typing replaces a row's value, and a list
+          keyed by row would make its boxes anew, dropping the caret. */}
+      <Index each={rows()}>
+        {(row, i) => {
+          const name = () => row().key.trim() || "new property";
           return (
             <div data-row class="flex items-center gap-1 mb-1">
               <input
                 class={`${INPUT} w-[38%] shrink-0`}
-                aria-label={`Name of ${name()}`}
+                aria-label={`Property name ${i + 1}`}
                 placeholder="name"
                 spellcheck={false}
-                value={row.key}
-                onInput={(e) => update(row.id, { key: e.currentTarget.value })}
+                value={row().key}
+                onInput={(e) => update(row().id, { key: e.currentTarget.value })}
                 onChange={() => save(rows())}
               />
               <input
@@ -223,8 +229,8 @@ function PropertyList(props: {
                 aria-label={`Value of ${name()}`}
                 placeholder="value"
                 spellcheck={false}
-                value={row.text}
-                onInput={(e) => update(row.id, { text: e.currentTarget.value })}
+                value={row().text}
+                onInput={(e) => update(row().id, { text: e.currentTarget.value })}
                 onChange={() => save(rows())}
               />
               <button
@@ -232,14 +238,14 @@ function PropertyList(props: {
                 class="inline-flex items-center justify-center w-6 h-6 shrink-0 rounded-sm text-fg-tertiary hover:text-fg hover-surface cursor-pointer bg-transparent focus-ring"
                 aria-label={`Remove ${name()}`}
                 title="Remove"
-                onClick={() => remove(row.id)}
+                onClick={() => remove(row().id)}
               >
                 <span aria-hidden="true" class="i-iconoir-xmark icon-xs" />
               </button>
             </div>
           );
         }}
-      </For>
+      </Index>
       <Show when={error()}>
         {(message) => (
           <p class="m-0 mb-1 font-sans text-caption text-warning" role="alert">

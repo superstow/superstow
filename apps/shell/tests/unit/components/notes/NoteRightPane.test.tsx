@@ -41,11 +41,15 @@ describe("NoteRightPane (properties as a list)", () => {
     fireEvent.input(box, { target: { value: text } });
     fireEvent.change(box);
     fireEvent.focusOut(box);
+    // The box typed in stays on the page, with its name, so the caret and a
+    // screen reader's place hold.
+    expect(box.isConnected).toBe(true);
+    expect(box).toHaveAccessibleName(name);
   }
 
   it("shows each property as a name and a value, a list in brackets", () => {
     renderList({ status: "draft", tags: ["a", "b"], count: 3 }, () => {});
-    const names = screen.getAllByRole("textbox", { name: /^Name of / });
+    const names = screen.getAllByRole("textbox", { name: /^Property name \d+$/ });
     expect(names.map((box) => (box as HTMLInputElement).value)).toEqual([
       "status",
       "tags",
@@ -78,7 +82,7 @@ describe("NoteRightPane (properties as a list)", () => {
     },
     {
       name: "renaming a property",
-      act: () => typeIn("Name of status", "state"),
+      act: () => typeIn("Property name 1", "state"),
       saved: { state: "draft", ...kept },
     },
     {
@@ -90,7 +94,7 @@ describe("NoteRightPane (properties as a list)", () => {
       name: "adding a property",
       act: () => {
         fireEvent.click(screen.getByRole("button", { name: "Add property" }));
-        fireEvent.input(screen.getByRole("textbox", { name: "Name of new property" }), {
+        fireEvent.input(screen.getByRole("textbox", { name: "Property name 6" }), {
           target: { value: "owner" },
         });
         typeIn("Value of owner", "Sam: lead");
@@ -107,13 +111,13 @@ describe("NoteRightPane (properties as a list)", () => {
   it.each<{ name: string; act: () => void; text: string; says: RegExp }>([
     {
       name: "a name it can't store",
-      act: () => typeIn("Name of status", "bad.key"),
+      act: () => typeIn("Property name 1", "bad.key"),
       text: "bad.key",
       says: /usable key/,
     },
     {
       name: "a name twice",
-      act: () => typeIn("Name of status", "n"),
+      act: () => typeIn("Property name 1", "n"),
       text: "n",
       says: /two properties called "n"/,
     },
@@ -156,7 +160,7 @@ describe("NoteRightPane (properties as a list)", () => {
   it("carries an import's kept leftovers through an edit, without listing them", () => {
     const onChange = vi.fn();
     renderList({ status: "draft", _import_raw: "weird: {a: 1}\n" }, onChange);
-    expect(screen.getAllByRole("textbox", { name: /^Name of / })).toHaveLength(1);
+    expect(screen.getAllByRole("textbox", { name: /^Property name \d+$/ })).toHaveLength(1);
     typeIn("Value of status", "done");
     expect(onChange).toHaveBeenLastCalledWith({ status: "done", _import_raw: "weird: {a: 1}\n" });
   });
