@@ -297,8 +297,8 @@ export function ApproveBridge() {
             </Match>
             <Match when={stage().kind === "missing"}>
               <p class="font-sans text-caption text-fg-secondary m-0">
-                No bridge is waiting with that code. Check it against the one the bridge shows, or
-                start the bridge again: a code lasts ten minutes.
+                No bridge is waiting with that code. Check it against the one your AI app or
+                terminal shows, or ask your agent again for a new one: a code lasts ten minutes.
               </p>
             </Match>
             <Match when={pending()}>
@@ -341,10 +341,11 @@ export function ApproveBridge() {
                     data-testid="bridge-name"
                   />
                   <p class="font-sans text-caption text-fg-secondary m-0 max-w-prose">
-                    Approve only if this code matches the one your bridge shows. It will be able to
-                    read the notes and folders you share with agents, and propose changes. Your
-                    private notes stay unreadable to it. You can disconnect it at any time in
-                    Settings.
+                    Approve only if you started this bridge just now. Its code ends in the five
+                    characters your AI app showed you, or matches the whole code your terminal
+                    printed. It will be able to read the notes and folders you share with agents,
+                    and propose changes. Your private notes stay unreadable to it. You can
+                    disconnect it at any time in Settings.
                   </p>
                   <div class="flex gap-3">
                     <Button
