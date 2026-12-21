@@ -116,7 +116,7 @@ export function NoteRightPane(props: Props) {
   }
 
   return (
-    <RightPane label="Frontmatter" info={<FrontmatterHelp />}>
+    <RightPane label="Properties" info={<FrontmatterHelp />}>
       <FrontmatterYamlField
         frontmatter={props.frontmatter}
         onChange={props.onChange}

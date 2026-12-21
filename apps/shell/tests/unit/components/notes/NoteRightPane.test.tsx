@@ -448,10 +448,10 @@ describe("NoteRightPane (header)", () => {
     expect(screen.queryByRole("button", { name: /collapse/i })).not.toBeInTheDocument();
   });
 
-  it("explains frontmatter behind the info button", () => {
+  it("explains properties behind the info button", () => {
     renderRouted(() => <NoteRightPane frontmatter={{}} onChange={() => {}} />);
-    fireEvent.click(screen.getByRole("button", { name: "About frontmatter" }));
-    const tip = screen.getByRole("note", { name: "About frontmatter" }).textContent ?? "";
+    fireEvent.click(screen.getByRole("button", { name: "About properties" }));
+    const tip = screen.getByRole("note", { name: "About properties" }).textContent ?? "";
     expect(tip).toContain("YAML");
     expect(tip).toContain("plain markdown");
     expect(tip).toContain("Tip:");
@@ -459,8 +459,8 @@ describe("NoteRightPane (header)", () => {
 
   it("ties the meta line and referenced by to a saved note, true in the review rail too", () => {
     renderRouted(() => <NoteRightPane frontmatter={{}} onChange={() => {}} />);
-    fireEvent.click(screen.getByRole("button", { name: "About frontmatter" }));
-    const tip = screen.getByRole("note", { name: "About frontmatter" });
+    fireEvent.click(screen.getByRole("button", { name: "About properties" }));
+    const tip = screen.getByRole("note", { name: "About properties" });
     expect(tip.textContent).toContain(
       "Once a note is saved, Superstow shows its status and date on the line above the title",
     );

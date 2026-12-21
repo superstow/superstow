@@ -230,7 +230,7 @@ export function NoteHistoryPanel(props: Props) {
           <span class="i-iconoir-xmark icon-sm" aria-hidden="true" />
         </button>
       </header>
-      <p class="note-history__line">History covers the note's text, not its name or frontmatter.</p>
+      <p class="note-history__line">History covers the note's text, not its name or properties.</p>
       <p role="status" class="note-history__line">
         {notice()}
       </p>

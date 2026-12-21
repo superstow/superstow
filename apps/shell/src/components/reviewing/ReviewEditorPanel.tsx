@@ -616,9 +616,9 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
             size="sm"
             disabled={busy()}
             aria-pressed={ui?.infoOpen()}
-            aria-label="Frontmatter"
+            aria-label="Properties"
             onClick={() => ui?.toggleInfo()}
-            title={`${ui?.infoOpen() ? "Hide" : "Show"} frontmatter (${displayCombo("Shift+Mod+\\")})`}
+            title={`${ui?.infoOpen() ? "Hide" : "Show"} properties (${displayCombo("Shift+Mod+\\")})`}
             class="review-fm-toggle aria-pressed:bg-accent-soft aria-pressed:text-accent-ink aria-pressed:hover:bg-accent-soft aria-pressed:hover:text-accent-ink"
             data-testid="edit-frontmatter"
           >
@@ -632,7 +632,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
               aria-hidden="true"
               class={`review-fm-toggle__icon ${ui?.infoOpen() ? "i-iconoir-fast-arrow-right" : "i-iconoir-fast-arrow-left"} icon-md`}
             />
-            <span class="review-fm-toggle__word">Frontmatter</span>
+            <span class="review-fm-toggle__word">Properties</span>
           </Button>
         </Show>
         <div class="flex items-center gap-3">

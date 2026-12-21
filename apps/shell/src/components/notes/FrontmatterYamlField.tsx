@@ -105,9 +105,12 @@ export function FrontmatterYamlField(props: {
 
   return (
     <div class="px-3 py-[10px]">
-      <label for={id} class="font-mono text-[10.5px] text-fg-tertiary tracking-[0.04em] block mb-1">
-        frontmatter
+      <label for={id} class="font-mono text-[10.5px] text-fg-tertiary tracking-[0.04em] block">
+        properties
       </label>
+      <p id={`${id}-hint`} class="m-0 mb-1 font-sans text-caption text-fg-tertiary">
+        Written as YAML: one <code class="font-mono">key: value</code> per line.
+      </p>
       <textarea
         ref={area}
         id={id}
@@ -117,7 +120,7 @@ export function FrontmatterYamlField(props: {
         placeholder="status: draft"
         value={draft()}
         aria-invalid={error() !== null}
-        aria-describedby={error() !== null ? `${id}-error` : undefined}
+        aria-describedby={error() !== null ? `${id}-hint ${id}-error` : `${id}-hint`}
         onFocus={() => setEditing(true)}
         onInput={(e) => {
           setDraft(e.currentTarget.value);

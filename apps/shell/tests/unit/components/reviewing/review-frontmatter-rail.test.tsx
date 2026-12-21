@@ -143,23 +143,23 @@ describe("ReviewEditorPanel frontmatter rail", () => {
     expect(created?.frontmatter).toEqual({ date: "2026-09-06", status: "draft" });
   });
 
-  it("labels the rail toggle Frontmatter, not Edit, since it only toggles the pane", async () => {
+  it("labels the rail toggle Properties, not Edit, since it only toggles the pane", async () => {
     await unlockForTest();
     seedProposal();
     renderAtInShell("prop-fm");
     await reviewOpen();
 
     const toggle = screen.getByTestId("edit-frontmatter");
-    expect(toggle).toHaveAccessibleName("Frontmatter");
-    expect(toggle).toHaveAttribute("title", expect.stringMatching(/^Show frontmatter \(/));
+    expect(toggle).toHaveAccessibleName("Properties");
+    expect(toggle).toHaveAttribute("title", expect.stringMatching(/^Show properties \(/));
     expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
 
     fireEvent.click(toggle);
     await screen.findByTestId("review-frontmatter-yaml");
-    expect(toggle).toHaveAttribute("title", expect.stringMatching(/^Hide frontmatter \(/));
+    expect(toggle).toHaveAttribute("title", expect.stringMatching(/^Hide properties \(/));
   });
 
-  it("keeps the name Frontmatter when a narrow screen shows only its icon", async () => {
+  it("keeps the name Properties when a narrow screen shows only its icon", async () => {
     await unlockForTest();
     seedProposal();
     renderAtInShell("prop-fm");
@@ -170,9 +170,9 @@ describe("ReviewEditorPanel frontmatter rail", () => {
     // jsdom applies no media queries, so hide the word the way shell.css does
     // below 768px.
     const word = toggle.querySelector<HTMLElement>(".review-fm-toggle__word");
-    expect(word).toHaveTextContent("Frontmatter");
+    expect(word).toHaveTextContent("Properties");
     if (word) word.style.display = "none";
-    expect(toggle).toHaveAccessibleName("Frontmatter");
+    expect(toggle).toHaveAccessibleName("Properties");
   });
 
   it("looks pressed while the pane is open, like the toolbar's other toggles", async () => {

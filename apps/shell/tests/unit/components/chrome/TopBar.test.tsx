@@ -126,11 +126,11 @@ describe("TopBar", () => {
     );
   });
 
-  it("offers the frontmatter toggle only on a page that has frontmatter", () => {
+  it("offers the properties toggle only on a page that has properties", () => {
     const { ui } = renderBar();
-    expect(screen.queryByRole("button", { name: /frontmatter/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /properties/ })).toBeNull();
     ui.setHasFrontmatter(true);
-    fireEvent.click(screen.getByRole("button", { name: "Show frontmatter" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show properties" }));
     expect(ui.infoOpen()).toBe(true);
   });
 
