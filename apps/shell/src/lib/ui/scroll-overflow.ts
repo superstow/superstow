@@ -18,6 +18,22 @@ export function scrollEdges(box: {
   };
 }
 
+/** How far to scroll a sideways strip so `item` sits wholly inside it, clear
+ *  of `inset` at each end (where a fade can cover it), or its start does when
+ *  it is wider than that. Both boxes are on-screen rects; 0 when it is in view.
+ *  Scrolling clamps at the strip's ends, so an item there still reaches them. */
+export function scrollToShow(
+  box: { readonly left: number; readonly right: number },
+  item: { readonly left: number; readonly right: number },
+  inset: number,
+): number {
+  const start = box.left + inset;
+  const end = box.right - inset;
+  if (item.left < start || item.right - item.left > end - start) return item.left - start;
+  if (item.right > end) return item.right - end;
+  return 0;
+}
+
 /**
  * Tracks which ends of a sideways-scrolling element hide content, so it can
  * show a fade and buttons there. Kept current on scroll, on resize of the

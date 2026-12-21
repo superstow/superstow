@@ -16,7 +16,7 @@
 export function EncryptionCue() {
   return (
     <p class="font-mono text-[10.5px] leading-[1.75] tracking-[0.01em] text-fg-tertiary max-w-[340px]">
-      Your notes, their titles, folder names and frontmatter are encrypted on this device before
+      Your notes, their titles, folder names and properties are encrypted on this device before
       upload, so the server can't read them. Your passphrase unlocks the key here. It stays on this
       device, encrypted, until you lock or sign out, or your lock time passes with Superstow not in
       use. Then an open Superstow page removes it soon after, or if none is open, the next one to

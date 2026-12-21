@@ -372,12 +372,12 @@ describe("NoteReadView", () => {
       </MemoryRouter>
     ));
     await waitFor(() => expect(screen.getByText(/First capture body/)).toBeInTheDocument());
-    // Its text would stand for an empty mapping, and saving it would wipe the real one.
-    expect(document.querySelector("textarea")).toBeNull();
+    // Its fields would stand for an empty mapping, and saving them would wipe the real one.
+    expect(screen.queryByTestId("properties-list")).toBeNull();
 
     list.mockRestore();
     refetchNotes();
-    await waitFor(() => expect(document.querySelector("textarea")).not.toBeNull());
+    await waitFor(() => expect(screen.getByTestId("properties-list")).toBeInTheDocument());
   });
 
   it("lays its frontmatter pane out in the column itself, so the pane fills it", async () => {

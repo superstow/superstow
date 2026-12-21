@@ -19,9 +19,9 @@ export function Security() {
     >
       <Prose>
         <p>
-          Your notes, their titles, folder names and frontmatter are encrypted in your browser
-          before they are uploaded, under a key the server never holds. It stores sealed bytes it
-          cannot read. This page says exactly how, and where the limits are.
+          Your notes, their titles, folder names and properties are encrypted in your browser before
+          they are uploaded, under a key the server never holds. It stores sealed bytes it cannot
+          read. This page says exactly how, and where the limits are.
         </p>
 
         <h2>Your keys</h2>
@@ -53,7 +53,7 @@ export function Security() {
         <h2>What is encrypted</h2>
         <ul>
           <li>Every note body, and every earlier version of it.</li>
-          <li>Each note's path (and so its title and folder) and its frontmatter.</li>
+          <li>Each note's path (and so its title and folder) and its properties.</li>
           <li>Your folder list and your agent access rules.</li>
           <li>What agents propose, including their summaries.</li>
         </ul>

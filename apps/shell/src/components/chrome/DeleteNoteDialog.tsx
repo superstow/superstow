@@ -23,7 +23,7 @@ export function DeleteNoteDialog(props: Props) {
   return (
     <ConfirmDialog
       titleId="delete-note-title"
-      title={<>Delete “{props.noteName}”?</>}
+      title={<>Move “{props.noteName}” to Trash?</>}
       confirmLabel="Move to Trash"
       tone="danger"
       onConfirm={props.onConfirm}

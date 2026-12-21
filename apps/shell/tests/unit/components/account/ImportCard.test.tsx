@@ -361,10 +361,10 @@ describe("ImportCard result advisory", () => {
       "1 file in hidden folders skipped",
     );
     expect(screen.getByText(/did not resolve/)).toHaveTextContent(
-      "1 frontmatter link did not resolve, kept as written",
+      "1 link in properties did not resolve, kept as written",
     );
-    expect(screen.getByText(/unmodeled frontmatter/)).toHaveTextContent(
-      "1 note carries unmodeled frontmatter",
+    expect(screen.getByText(/properties the app can.t show as fields/)).toHaveTextContent(
+      "1 note carries properties",
     );
     // Plain words: nothing sets a flag on the note, so the copy names none.
     expect(screen.queryByText(/unknown_ref/)).not.toBeInTheDocument();
@@ -382,16 +382,16 @@ describe("ImportCard result advisory", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: /^Import 1 note$/ })).toBeInTheDocument(),
     );
-    expect(screen.getByText(/unmodeled frontmatter/)).toHaveTextContent(
-      "1 note carries unmodeled frontmatter",
+    expect(screen.getByText(/properties the app can.t show as fields/)).toHaveTextContent(
+      "1 note carries properties",
     );
 
     fireEvent.click(screen.getByRole("button", { name: /^Import 1 note$/ }));
     await waitFor(() => expect(screen.getByText("Import complete")).toBeInTheDocument(), {
       timeout: 8000,
     });
-    expect(screen.getByText(/unmodeled frontmatter/)).toHaveTextContent(
-      "1 note carries unmodeled frontmatter",
+    expect(screen.getByText(/properties the app can.t show as fields/)).toHaveTextContent(
+      "1 note carries properties",
     );
   }, 15000);
 
@@ -497,7 +497,7 @@ describe("ImportCard result advisory", () => {
     const one = (await transport.notes.list()).find((n) => n.path === "vault/one");
     expect(one?.frontmatter).toEqual({ project: "[\u005bAlpha]]", client: "[\u005bGhost]]" });
     expect(screen.getByTestId("import-links-unresolved")).toHaveTextContent(
-      "1 frontmatter link did not resolve, kept as written.",
+      "1 link in properties did not resolve, kept as written.",
     );
     expect(screen.queryByTestId("import-failure-summary")).not.toBeInTheDocument();
   }, 15000);
@@ -727,7 +727,7 @@ describe("ImportCard preview checks", () => {
       timeout: 8000,
     });
     // The kept-aside note shows the advisory, which must not claim nothing was.
-    expect(screen.getByText(/unmodeled frontmatter/)).toBeInTheDocument();
+    expect(screen.getByText(/properties the app can.t show as fields/)).toBeInTheDocument();
     expect(screen.queryByText(/Nothing is rejected/)).not.toBeInTheDocument();
     expect(screen.getByTestId("import-result-summary")).toHaveTextContent(
       "2 notes imported, 1 not imported",

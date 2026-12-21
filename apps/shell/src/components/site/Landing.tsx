@@ -31,7 +31,7 @@ const STEPS = [
 const SIMPLE = [
   {
     title: "Folders and notes",
-    body: "Plain markdown with frontmatter, in folders. No databases to design, no blocks to learn.",
+    body: "Plain markdown with properties, in folders. No databases to design, no blocks to learn.",
   },
   {
     title: "Search on your device",
@@ -39,7 +39,7 @@ const SIMPLE = [
   },
   {
     title: "Bring your vault",
-    body: "Import a folder of markdown notes as it is, YAML frontmatter and links included. Frontmatter the app can't store as fields is kept aside and comes back when you export. Export everything as markdown whenever you like.",
+    body: "Import a folder of markdown notes as it is, properties and links included. Properties the app can't store as fields are kept aside and come back when you export. Export everything as markdown whenever you like.",
   },
   {
     title: "Three levels, one control",

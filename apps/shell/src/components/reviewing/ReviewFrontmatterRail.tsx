@@ -1,7 +1,7 @@
 import { createUniqueId, Show } from "solid-js";
 import { FrontmatterHelp } from "@/components/notes/FrontmatterHelp";
-import { FrontmatterYamlField } from "@/components/notes/FrontmatterYamlField";
 import type { LinkSuggestSource } from "@/components/notes/LinkSuggest";
+import { PropertiesField } from "@/components/notes/PropertiesField";
 import { FormInput, FormRow } from "@/components/primitives/FormRow";
 import { RightPane } from "@/components/primitives/RightPane";
 import type { Frontmatter } from "@/lib/api/types";
@@ -45,7 +45,7 @@ export function ReviewFrontmatterRail(props: {
           </FormRow>
         )}
       </Show>
-      <FrontmatterYamlField
+      <PropertiesField
         frontmatter={props.frontmatter}
         onChange={props.onChange}
         links={props.links}

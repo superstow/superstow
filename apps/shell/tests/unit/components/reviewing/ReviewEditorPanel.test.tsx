@@ -178,9 +178,9 @@ describe("ReviewEditorPanel — load + ribbon", () => {
     // The draft seeds the working copy's frontmatter.
     fireEvent.click(screen.getByTestId("edit-frontmatter"));
     await waitFor(() =>
-      expect(
-        (screen.getByTestId("review-frontmatter-yaml") as HTMLTextAreaElement).value,
-      ).toContain("https://example.test"),
+      expect(screen.getByRole("textbox", { name: "Value of source" })).toHaveValue(
+        "https://example.test",
+      ),
     );
 
     const updateSpy = vi.spyOn(transport.notes, "updateMetadata");
@@ -714,7 +714,12 @@ describe("ReviewEditorPanel — resolve", () => {
     if (agentReadKept) store.proposals.set("prop-003", { ...p, base_snapshot_id: agentRead });
     await saveNote001("First capture body\n\nadded later by the person");
     const first = renderAt("prop-003");
-    await changesOpen();
+    await reviewOpen();
+    // Markers are deleted in the editor, so a marked merge opens in Result.
+    expect(screen.getByRole("button", { name: marked ? /^Result$/ : /^Changes$/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
     expect(screen.getByTestId("review-merged")).toHaveTextContent(
       agentReadKept ? /Both versions are merged/ : /could not be opened/,
     );
@@ -740,7 +745,6 @@ describe("ReviewEditorPanel — resolve", () => {
     if (marked) {
       expect(screen.getByRole("button", { name: /^Accept$/ })).toBeDisabled();
       expect(screen.getByText(/Resolve the marked parts before you accept/)).toBeInTheDocument();
-      await openResult();
       await settleMarks();
     }
     fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
@@ -760,12 +764,12 @@ describe("ReviewEditorPanel — resolve", () => {
 });
 
 describe("ReviewEditorPanel — frontmatter rail and destination", () => {
-  it("Edit opens the frontmatter rail as YAML", async () => {
+  it("Edit opens the properties rail", async () => {
     await unlockForTest();
     renderAtInShell("prop-002");
     await reviewOpen();
     fireEvent.click(screen.getByTestId("edit-frontmatter"));
-    await waitFor(() => expect(screen.getByTestId("review-frontmatter-yaml")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("properties-list")).toBeInTheDocument());
   });
 
   /* ── destination ──────────────────────────────────────────────────────────

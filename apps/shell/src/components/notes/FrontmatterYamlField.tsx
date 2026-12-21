@@ -7,8 +7,8 @@ import { openLinkAt, yamlLinkEdit } from "@/lib/notes/link-suggest";
 import { textareaCaretRect } from "@/lib/ui/caret-rect";
 
 /**
- * Frontmatter as one plain YAML text area, shared by the note drawer and the
- * review rail. The draft is committed on blur (or when the field goes away
+ * A note's properties as one plain YAML text area: "Edit as text" in
+ * `PropertiesField`, shared by the note drawer and the review rail. The draft is committed on blur (or when the field goes away
  * mid-edit), and only when it parses; a draft that does not parse, or whose
  * save fails, stays on screen with the reason beneath it.
  *
@@ -25,12 +25,16 @@ export function FrontmatterYamlField(props: {
   onChange: (next: Frontmatter) => unknown;
   /** The notes a link typed here can name. */
   links?: LinkSuggestSource;
+  /** Told whether text here is unsaved (it does not parse, or its save
+   *  failed), so whatever would remove the field can keep it instead. */
+  onUnsaved?: (unsaved: boolean) => void;
   "data-testid"?: string;
 }) {
   const id = `fm-yaml-${createUniqueId()}`;
   const [draft, setDraft] = createSignal(frontmatterToYaml(props.frontmatter));
   const [error, setError] = createSignal<string | null>(null);
   const [editing, setEditing] = createSignal(false);
+  createEffect(() => props.onUnsaved?.(error() !== null));
 
   createEffect(
     on(
@@ -104,9 +108,10 @@ export function FrontmatterYamlField(props: {
   }
 
   return (
-    <div class="px-3 py-[10px]">
-      <label for={id} class="font-mono text-[10.5px] text-fg-tertiary tracking-[0.04em] block">
-        properties
+    <div>
+      {/* The pane above is headed Properties already: named once on screen. */}
+      <label for={id} class="sr-only">
+        Properties as text
       </label>
       <p id={`${id}-hint`} class="m-0 mb-1 font-sans text-caption text-fg-tertiary">
         Written as YAML: one <code class="font-mono">key: value</code> per line.

@@ -7,8 +7,8 @@ import { isMenuKey } from "@/lib/ui/workspace-layout";
 type Place = { readonly top: number; readonly right: number };
 
 /**
- * The table's own row and column actions, as a small menu button at the top
- * right of the table the cursor is in. They used to join the toolbar, which
+ * The table's own row and column actions, as a small menu button on the top
+ * right corner of the table the cursor is in. They used to join the toolbar, which
  * then pushed undo and redo out of reach on a narrow page. Rendered inside a
  * positioned box around the editor, which it places itself against.
  */
@@ -24,12 +24,16 @@ export function TableMenu(props: {
 
   /** Against the table now: after each change, and as the page resizes. */
   function measure() {
-    const table = inTable() ? props.editor()?.tableAtSelection() : null;
+    const wrap = inTable() ? props.editor()?.tableAtSelection() : null;
     const host = button?.offsetParent ?? button?.parentElement;
-    if (!table || !host) return;
-    const box = table.getBoundingClientRect();
+    if (!wrap || !host) return;
+    // The node's box is a full-width block around the table, which put the
+    // button far from a narrow table: go by the table itself, and by the
+    // block's edge where a wide table scrolls inside it.
+    const box = wrap.getBoundingClientRect();
+    const table = wrap.querySelector("table")?.getBoundingClientRect() ?? box;
     const frame = host.getBoundingClientRect();
-    setPlace({ top: box.top - frame.top, right: frame.right - box.right });
+    setPlace({ top: table.top - frame.top, right: frame.right - Math.min(table.right, box.right) });
   }
   createEffect(
     on(props.state, () => {

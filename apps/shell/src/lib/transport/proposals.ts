@@ -520,7 +520,7 @@ export function createProposalsGateway({
           );
         } catch {
           throw new Error(
-            "Undone, but the frontmatter could not be put back. Open the note to set it again.",
+            "Undone, but the properties could not be put back. Open the note to set them again.",
           );
         }
       }
@@ -646,7 +646,7 @@ export function createProposalsGateway({
           }
         } catch {
           throw new Error(
-            "Accepted, but the frontmatter changes could not be saved. Open the note to set them again.",
+            "Accepted, but the property changes could not be saved. Open the note to set them again.",
           );
         }
         return targetId;

@@ -37,7 +37,7 @@ export function keyError(key: string, { typed = false } = {}): string | null {
   if (KEY_RULE.test(key)) return null;
   return typed
     ? `"${key}" isn't a usable key: start with a letter, then letters, digits, _, - or spaces.`
-    : `"${key}" isn't a usable frontmatter key.`;
+    : `"${key}" isn't a usable property name.`;
 }
 
 /** One value as the server will store it, or the reason it would refuse it.
@@ -105,7 +105,7 @@ export function parseFrontmatterYaml(text: string): YamlParseResult {
   }
   if (parsed === null || parsed === undefined) return { ok: true, frontmatter: {} };
   if (typeof parsed !== "object" || Array.isArray(parsed)) {
-    return { ok: false, error: "Frontmatter must be a list of key: value lines." };
+    return { ok: false, error: "Properties must be key: value lines, one per line." };
   }
   // Null prototype, so a key literally named `__proto__` is kept as a key
   // rather than swallowed by the prototype setter.
@@ -118,4 +118,71 @@ export function parseFrontmatterYaml(text: string): YamlParseResult {
     out[key] = checked.value;
   }
   return { ok: true, frontmatter: { ...out } };
+}
+
+/*
+ * One property's value as the properties list shows it in a text box. Plain
+ * text stays plain: typing `Note: see this` or `# heading` keeps the words,
+ * where as YAML they would be a mapping or a comment. A number, true, false
+ * and an empty box read as YAML would read them, a list is written in
+ * brackets, `[one, two]`, and quotes keep text that would read as something
+ * else, `"2"`. A value is shown so that it reads back as the same value.
+ */
+
+const NULL_WORDS = new Set(["null", "Null", "NULL", "~"]);
+
+/** Parse `text` as YAML, or `undefined` where it is not valid YAML. */
+function yamlOf(text: string): unknown {
+  try {
+    return parseYaml(text);
+  } catch {
+    return undefined;
+  }
+}
+
+/** What `text`, typed as `key`'s value, stores, or why it can't be stored. */
+export function parseValueText(
+  key: string,
+  text: string,
+): { value: FrontmatterValue } | { error: string } {
+  const t = text.trim();
+  if (t === "") return { value: null };
+  if (t.startsWith("[") && !t.startsWith("[[")) {
+    const list = yamlOf(t);
+    if (!Array.isArray(list)) {
+      return { error: `"${key}": write a list as [one, two], or quote text that starts with [.` };
+    }
+    return checkValue(key, list);
+  }
+  const parsed = yamlOf(t);
+  if (t.startsWith('"') || t.startsWith("'")) {
+    return checkValue(key, typeof parsed === "string" ? parsed : t);
+  }
+  if (typeof parsed === "boolean") return { value: parsed };
+  if (typeof parsed === "number" && Number.isFinite(parsed)) return { value: parsed };
+  if (parsed === null && NULL_WORDS.has(t)) return { value: null };
+  return checkValue(key, t);
+}
+
+const sameValue = (a: unknown, b: FrontmatterValue): boolean =>
+  Array.isArray(a) && Array.isArray(b)
+    ? a.length === b.length && a.every((x, i) => x === b[i])
+    : a === b;
+
+/** `value` as the text that reads back as it, or `null` where none does
+ *  (the person edits it as YAML instead). */
+export function valueText(value: FrontmatterValue): string | null {
+  const readsBack = (text: string) => {
+    const r = parseValueText("value", text);
+    return "value" in r && sameValue(r.value, value);
+  };
+  const candidates =
+    value === null
+      ? [""]
+      : Array.isArray(value)
+        ? [`[${value.join(", ")}]`, `[${value.map((item) => JSON.stringify(item)).join(", ")}]`]
+        : typeof value === "string"
+          ? [value, JSON.stringify(value)]
+          : [String(value)];
+  return candidates.find(readsBack) ?? null;
 }

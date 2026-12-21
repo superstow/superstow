@@ -30,9 +30,153 @@ afterEach(() => {
   lockForTest();
 });
 
+describe("NoteRightPane (properties as a list)", () => {
+  function renderList(frontmatter: Frontmatter, onChange: (next: Frontmatter) => unknown) {
+    renderRouted(() => <NoteRightPane frontmatter={frontmatter} onChange={onChange} />);
+  }
+  /** Types `text` into the box named `name` and leaves it, as a person would. */
+  function typeIn(name: string, text: string) {
+    const box = screen.getByRole("textbox", { name });
+    fireEvent.focusIn(box);
+    fireEvent.input(box, { target: { value: text } });
+    fireEvent.change(box);
+    fireEvent.focusOut(box);
+    // The box typed in stays on the page, with its name, so the caret and a
+    // screen reader's place hold.
+    expect(box.isConnected).toBe(true);
+    expect(box).toHaveAccessibleName(name);
+  }
+
+  it("shows each property as a name and a value, a list in brackets", () => {
+    renderList({ status: "draft", tags: ["a", "b"], count: 3 }, () => {});
+    const names = screen.getAllByRole("textbox", { name: /^Property name \d+$/ });
+    expect(names.map((box) => (box as HTMLInputElement).value)).toEqual([
+      "status",
+      "tags",
+      "count",
+    ]);
+    expect(screen.getByRole("textbox", { name: "Value of tags" })).toHaveValue("[a, b]");
+    // Named once: by the pane's heading, not again above the fields.
+    expect(screen.queryByText("properties")).toBeNull();
+  });
+
+  // Every edit saves the whole mapping, and an untouched value comes back
+  // exactly as it was: text that reads as a number stays text, a list stays
+  // a list, an empty value stays empty.
+  const kept = { n: "2", tags: ["x, y", "z"], empty: null, flag: true };
+  it.each<{ name: string; act: () => void; saved: Frontmatter }>([
+    {
+      name: "changing a value",
+      act: () => typeIn("Value of status", "done"),
+      saved: { status: "done", ...kept },
+    },
+    {
+      name: "typing a number",
+      act: () => typeIn("Value of status", "7"),
+      saved: { status: 7, ...kept },
+    },
+    {
+      name: "typing a list",
+      act: () => typeIn("Value of status", "[one, two]"),
+      saved: { status: ["one", "two"], ...kept },
+    },
+    {
+      name: "renaming a property",
+      act: () => typeIn("Property name 1", "state"),
+      saved: { state: "draft", ...kept },
+    },
+    {
+      name: "removing a property",
+      act: () => fireEvent.click(screen.getByRole("button", { name: "Remove status" })),
+      saved: kept,
+    },
+    {
+      name: "adding a property",
+      act: () => {
+        fireEvent.click(screen.getByRole("button", { name: "Add property" }));
+        fireEvent.input(screen.getByRole("textbox", { name: "Property name 6" }), {
+          target: { value: "owner" },
+        });
+        typeIn("Value of owner", "Sam: lead");
+      },
+      saved: { status: "draft", ...kept, owner: "Sam: lead" },
+    },
+  ])("saves $name, keeping the rest as it was", ({ act, saved }) => {
+    const onChange = vi.fn();
+    renderList({ status: "draft", ...kept }, onChange);
+    act();
+    expect(onChange).toHaveBeenLastCalledWith(saved);
+  });
+
+  it.each<{ name: string; act: () => void; text: string; says: RegExp }>([
+    {
+      name: "a name it can't store",
+      act: () => typeIn("Property name 1", "bad.key"),
+      text: "bad.key",
+      says: /usable key/,
+    },
+    {
+      name: "a name twice",
+      act: () => typeIn("Property name 1", "n"),
+      text: "n",
+      says: /two properties called "n"/,
+    },
+    {
+      name: "a list it can't read",
+      act: () => typeIn("Value of status", "[open"),
+      text: "[open",
+      says: /\[one, two\]/,
+    },
+    {
+      // Back to the list would drop the text box, and the text in it.
+      name: "text that doesn't parse, when switching back to the list",
+      act: () => {
+        fireEvent.click(screen.getByRole("button", { name: "Edit as text" }));
+        const area = screen.getByRole("textbox", { name: "Properties as text" });
+        fireEvent.focus(area);
+        fireEvent.input(area, { target: { value: "status: [open" } });
+        fireEvent.blur(area);
+        fireEvent.click(screen.getByRole("button", { name: "Edit as a list" }));
+      },
+      text: "status: [open",
+      says: /isn't saved/,
+    },
+  ])("keeps $name on screen, says why, and saves nothing", ({ act, text, says }) => {
+    const onChange = vi.fn();
+    renderList({ status: "draft", n: 1 }, onChange);
+    act();
+    expect(onChange).not.toHaveBeenCalled();
+    expect(
+      screen
+        .getAllByRole("alert")
+        .map((a) => a.textContent)
+        .join(" "),
+    ).toMatch(says);
+    expect(screen.getAllByRole("textbox").map((b) => (b as HTMLInputElement).value)).toContain(
+      text,
+    );
+  });
+
+  it("carries an import's kept leftovers through an edit, without listing them", () => {
+    const onChange = vi.fn();
+    renderList({ status: "draft", _import_raw: "weird: {a: 1}\n" }, onChange);
+    expect(screen.getAllByRole("textbox", { name: /^Property name \d+$/ })).toHaveLength(1);
+    typeIn("Value of status", "done");
+    expect(onChange).toHaveBeenLastCalledWith({ status: "done", _import_raw: "weird: {a: 1}\n" });
+  });
+
+  it("does not save a value left as it was", () => {
+    const onChange = vi.fn();
+    renderList({ n: "2" }, onChange);
+    typeIn("Value of n", '"2"');
+    expect(onChange).not.toHaveBeenCalled();
+  });
+});
+
 describe("NoteRightPane (frontmatter as YAML)", () => {
   function renderYaml(frontmatter: Frontmatter, onChange: (next: Frontmatter) => void) {
     renderRouted(() => <NoteRightPane frontmatter={frontmatter} onChange={onChange} />);
+    fireEvent.click(screen.getByRole("button", { name: "Edit as text" }));
     return screen.getByTestId("frontmatter-yaml") as HTMLTextAreaElement;
   }
 
@@ -269,7 +413,7 @@ describe("NoteRightPane (referenced by)", () => {
         onChange={() => {}}
       />
     ));
-    await waitFor(() => expect(screen.getByTestId("frontmatter-yaml")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("properties-list")).toBeInTheDocument());
     expect(screen.queryByTestId("referenced-by")).not.toBeInTheDocument();
   });
 

@@ -17,7 +17,7 @@ type Step = {
 const STEPS: ReadonlyArray<Step> = [
   {
     title: "Write, or bring your notes",
-    desc: "Start a note with + in the sidebar, or import a folder of markdown, frontmatter and links included.",
+    desc: "Start a note with + in the sidebar, or import a folder of markdown, properties and links included.",
     action: { label: "Import notes", href: "/settings#notes" },
   },
   {
