@@ -22,6 +22,9 @@ export type NarrowLayoutOptions = {
   /** Runs as the layout becomes narrow, before `narrow()` says so: drawers
    *  left open would cover the page, so it closes them. */
   readonly onNarrow: () => void;
+  /** Runs when the layout is wide as it mounts, and each time it becomes wide
+   *  again: columns a narrow screen closed open again as the person left them. */
+  readonly onWide?: () => void;
   /** Measure this element's own width rather than the window's: a workspace
    *  shown in a frame on a page, such as the landing page's demo. */
   readonly frame?: () => Element | undefined;
@@ -34,14 +37,19 @@ export type NarrowLayoutOptions = {
  */
 export function createNarrowLayout(opts: NarrowLayoutOptions): Accessor<boolean> {
   const [narrow, setNarrow] = createSignal(false);
+  // Undefined until the first reading, which runs `onWide` when it is wide.
+  let was: boolean | undefined;
   const follow = (isNarrow: boolean) => {
-    if (isNarrow && !narrow()) opts.onNarrow();
+    if (isNarrow === was) return;
+    if (isNarrow) opts.onNarrow();
+    else opts.onWide?.();
+    was = isNarrow;
     setNarrow(isNarrow);
   };
   onMount(() => {
     const frame = opts.frame?.();
     if (frame) {
-      if (typeof ResizeObserver !== "function") return;
+      if (typeof ResizeObserver !== "function") return follow(false);
       const observer = new ResizeObserver(([entry]) => {
         if (entry) follow(entry.contentRect.width <= NARROW_MAX_PX);
       });
@@ -50,7 +58,7 @@ export function createNarrowLayout(opts: NarrowLayoutOptions): Accessor<boolean>
       return;
     }
     const media = typeof window.matchMedia === "function" ? window.matchMedia(NARROW_QUERY) : null;
-    if (!media) return;
+    if (!media) return follow(false);
     const sync = () => follow(media.matches);
     sync();
     media.addEventListener("change", sync);
