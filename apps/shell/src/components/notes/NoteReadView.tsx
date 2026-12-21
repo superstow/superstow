@@ -239,6 +239,7 @@ export function NoteReadView(props: Props) {
       async () => {
         if (resource.state !== "ready" || trashed()) return;
         const read = ++headRead;
+        const shownBefore = untrack(() => liveSnapshot() ?? resource());
         let head: DecryptedSnapshot;
         try {
           head = await transport.notes.readBody(props.noteId, { opened: true });
@@ -248,6 +249,9 @@ export function NoteReadView(props: Props) {
         }
         const shown = untrack(() => liveSnapshot() ?? resource());
         if (read !== headRead || head.noteId !== props.noteId) return;
+        // A save here moved the page on while this read was out: what it read
+        // may be older than what shows, so it is dropped.
+        if (shown !== shownBefore) return;
         if (shown && head.snapshotId !== shown.snapshotId) setLiveSnapshot(head);
       },
       { defer: true },

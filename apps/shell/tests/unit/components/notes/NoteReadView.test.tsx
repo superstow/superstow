@@ -127,6 +127,40 @@ describe("NoteReadView", () => {
     expect(compare.querySelector("del")?.textContent).toContain("Typed here");
   });
 
+  it("never puts back an older version read before this page saved", async () => {
+    await unlockForTest();
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    const real = transport.notes.readBody.bind(transport.notes);
+    renderRouted(() => <NoteReadView noteId="note-002" />);
+    const surface = await screen.findByTestId("note-editor-surface");
+    const saved = vi.spyOn(transport.notes, "patchBody");
+    onTestFinished(() => saved.mockRestore());
+    // The head as it is now, read slowly: it lands after the save below.
+    const read = vi.spyOn(transport.notes, "readBody").mockImplementation(async (id, opts) => {
+      const head = real(id, opts);
+      if (!opts?.fresh) await held;
+      return head;
+    });
+    onTestFinished(() => read.mockRestore());
+    // The row moves without its text (a rename elsewhere), so the page reads the head.
+    const row = store.notes.get("note-002");
+    if (!row) throw new Error("seed changed");
+    row.updated_at = new Date(Date.now() + 1000).toISOString();
+    refetchNotes();
+    await waitFor(() => expect(read).toHaveBeenCalled());
+
+    typeInto(surface, " Typed here.");
+    await waitFor(() => expect(saved).toHaveBeenCalled());
+    await saved.mock.results[0]?.value;
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(surface.textContent).toContain("Typed here.");
+  });
+
   it("shows the note's text as markdown, read-only, from a toggle", async () => {
     await unlockForTest();
     const made = await transport.notes.createNote({
