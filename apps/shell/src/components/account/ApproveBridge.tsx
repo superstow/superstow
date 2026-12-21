@@ -78,6 +78,18 @@ export function ApproveBridge() {
   // For the request on screen. Never in a stage: a stage's text can reach the page.
   let approvalSecret: string | null = null;
 
+  // The plan has no room for another bridge: said before the person types a
+  // code, since the approve would be refused. The form stays, for once they
+  // have disconnected one elsewhere.
+  const [full, setFull] = createSignal(false);
+  onMount(() => {
+    transport.billing.summary().then(
+      (s) => setFull(s.bridge_limit !== null && s.bridges_used >= s.bridge_limit),
+      // Nothing known: the approve itself still says so if it is refused.
+      () => {},
+    );
+  });
+
   const fail = (message: string) => setStage({ kind: "failed", message });
 
   async function look() {
@@ -86,7 +98,7 @@ export function ApproveBridge() {
       const fingerprint = typed.length === 5 ? normaliseCode(half + typed) : null;
       if (fingerprint === null) {
         fail(
-          'Type the five characters your bridge printed after "type these five characters on the page", or the last five of an older bridge\'s short code.',
+          "Type the five characters your AI app shows in its chat, or your terminal shows if you ran connect, or the last five of an older bridge's short code.",
         );
         return;
       }
@@ -181,6 +193,19 @@ export function ApproveBridge() {
         title="Approve a bridge"
         description="A bridge lets an AI agent read the notes you share and propose changes to them. It runs on your own computer."
       />
+      <Show when={full() && !approved()}>
+        <p
+          role="note"
+          class="font-sans text-caption text-fg m-0 px-3 py-2 border border-warning/20 bg-warning-soft max-w-prose"
+          data-testid="bridge-limit"
+        >
+          {BRIDGE_LIMIT_MESSAGE} It is listed in{" "}
+          <A href="/settings#bridges" class="text-fg">
+            Settings, Bridges
+          </A>
+          .
+        </p>
+      </Show>
       <Card elevation="flat">
         {/* Once approved there is nothing left to type: the form goes, so the page
             reads as done rather than as waiting for another code. */}
@@ -215,7 +240,7 @@ export function ApproveBridge() {
             >
               <div class="flex flex-col gap-2">
                 <label for="bridge-code-confirm" class="font-sans text-caption text-fg-tertiary">
-                  Type these five characters from your terminal
+                  Type the five characters your AI app shows
                 </label>
                 <Input
                   value={confirmation()}
@@ -233,10 +258,11 @@ export function ApproveBridge() {
                   id="bridge-code-confirm-hint"
                   class="font-sans text-caption text-fg-secondary max-w-prose"
                 >
-                  Your bridge printed them on the line "Then type these five characters on the
-                  page". An older bridge printed a short code instead: type its last five
-                  characters. They are not in the link or on this page, so a link alone cannot fill
-                  them in. If you did not start a bridge, close this page.
+                  Your AI app shows them in its chat. If you ran connect in a terminal, they are on
+                  the line "Then type these five characters on the page". An older bridge printed a
+                  short code instead: type its last five characters. They are not in the link or on
+                  this page, so a link alone cannot fill them in. If you did not start a bridge,
+                  close this page.
                 </span>
               </div>
             </Show>

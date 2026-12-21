@@ -26,6 +26,10 @@ describe("ConnectAgentGuide", () => {
     render(() => <ConnectAgentGuide />);
     expect(screen.getByTestId("connect-agent-snippet")).toHaveTextContent(/"mcpServers"/);
     expect(screen.getByText(/claude_desktop_config\.json/)).toBeInTheDocument();
+    // The bridge's own output is hidden under the app, so the app shows the code.
+    expect(screen.getByTestId("connect-agent-next")).toHaveTextContent(
+      /Claude shows you five characters to type/,
+    );
   });
 
   it("mentions sharing quietly when it is not known whether anything is shared", () => {

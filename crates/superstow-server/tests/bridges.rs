@@ -1086,7 +1086,7 @@ async fn the_free_plan_connects_one_bridge_with(payments: bool) {
         .with_payments(payments);
     let app = build_router(state);
     let Signup { session, account } = signup_with_door(&app).await;
-    approved_bridge(&app, &session, &account).await;
+    let (_, first) = approved_bridge(&app, &session, &account).await;
     let pair = BridgeKeyPair::generate();
     let (_, created) = send(
         &app,
@@ -1097,21 +1097,34 @@ async fn the_free_plan_connects_one_bridge_with(payments: bool) {
     )
     .await;
     let wrap = seal_to(&pair.public, &[1; 32], &ad_for_bridge_wrap(&account, 1)).unwrap();
-    let (status, body) = send(
-        &app,
-        Method::POST,
-        &format!(
-            "/api/v1/bridges/requests/{}/approve",
-            created["request_id"].as_str().unwrap()
-        ),
-        Auth::Session(&session),
-        Some(json!({
-            "bridge_id": "pair_second",
-            "wrapped_shared_key": wrap,
-            "shared_key_version": 1,
-        })),
-    )
-    .await;
+    let request_id = created["request_id"].as_str().unwrap();
+    let (approve_at, poll_at) = (
+        format!("/api/v1/bridges/requests/{request_id}/approve"),
+        format!("/api/v1/bridge/requests/{request_id}/poll"),
+    );
+    let approve = || {
+        send(
+            &app,
+            Method::POST,
+            &approve_at,
+            Auth::Session(&session),
+            Some(json!({
+                "bridge_id": "pair_second",
+                "wrapped_shared_key": wrap,
+                "shared_key_version": 1,
+            })),
+        )
+    };
+    let poll = || {
+        send(
+            &app,
+            Method::POST,
+            &poll_at,
+            Auth::None,
+            Some(json!({ "poll_secret": created["poll_secret"] })),
+        )
+    };
+    let (status, body) = approve().await;
     assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{body}");
     assert_eq!(body["code"], json!("quota_exceeded"));
     // One bridge is one computer, not one app: every app there shares it.
@@ -1121,6 +1134,28 @@ async fn the_free_plan_connects_one_bridge_with(payments: bool) {
         "{body}"
     );
     assert_eq!(message.contains("add time"), payments, "{body}");
+
+    // The request still waits, so the same code can be approved once the old
+    // bridge is gone, and the waiting bridge is told why it was refused.
+    let (_, polled) = poll().await;
+    assert_eq!(
+        polled,
+        json!({ "status": "pending", "blocked_reason": "bridge_limit" })
+    );
+    let first_id = first.split('.').next().unwrap();
+    let (status, _) = send(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/bridges/{first_id}"),
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, body) = approve().await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, polled) = poll().await;
+    assert_eq!(polled["status"], json!("approved"), "{polled}");
 }
 
 /// A pairing request belongs to no account until one approves it, and anyone
