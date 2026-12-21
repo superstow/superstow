@@ -31,7 +31,7 @@ describe("AgentAccessCard", () => {
   it("explains the three levels and where to set them", async () => {
     render(() => <AgentAccessCard />);
     expect(await screen.findByText(/Agents can't see it\./)).toBeInTheDocument();
-    expect(screen.getByText(/Deletes still come to you\./)).toBeInTheDocument();
+    expect(screen.getByText(/Agents can't delete notes\./)).toBeInTheDocument();
     expect(screen.getByText(/their changes land straight away/)).toBeInTheDocument();
     expect(screen.getByText(/right-click a folder or note in the explorer/)).toBeInTheDocument();
   });

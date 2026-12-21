@@ -30,7 +30,7 @@ export const ACCESS_LEVELS: ReadonlyArray<AccessLevelInfo> = [
   {
     access: "trusted",
     label: "Trusted",
-    description: "Agents read it, and their changes land straight away. Deletes still come to you.",
+    description: "Agents read it, and their changes land straight away. Agents can't delete notes.",
   },
 ];
 
