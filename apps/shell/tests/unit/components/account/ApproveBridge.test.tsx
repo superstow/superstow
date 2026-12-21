@@ -246,12 +246,14 @@ describe("ApproveBridge", () => {
     expect(bridges.approve).toHaveBeenCalledWith(request, SECRET, "bridge on laptop");
   });
 
-  it("a code from a link that lost its secret looks nothing up, and says to open the address again", async () => {
+  it("a code from a link that lost its secret looks nothing up, and says how to get the address again", async () => {
     renderAt("/connect?code=KG48S");
     confirmCode("00QZX");
 
     // The person did open an address, so they are not told to open it.
     expect(screen.getByRole("alert")).toHaveTextContent(/did not get the end of the address/);
+    // An agent's bridge printed nothing they can see: their AI app gives it again.
+    expect(screen.getByRole("alert")).toHaveTextContent(/ask your AI app again/i);
     expect(bridges.find).not.toHaveBeenCalled();
   });
 

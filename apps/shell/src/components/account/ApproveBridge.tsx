@@ -104,7 +104,9 @@ export function ApproveBridge() {
       }
       approvalSecret = approvalSecretFor(half);
       if (approvalSecret === null) {
-        fail(`${LOST} Open the whole address again, here, or type the whole code instead.`);
+        fail(
+          `${LOST} Open the whole address again, here, or type the whole code instead. If your AI app started the bridge, ask your AI app again: a bridge new enough gives an address that opens this page. Open it in this browser.`,
+        );
         return;
       }
       await find(fingerprint);
@@ -284,6 +286,14 @@ export function ApproveBridge() {
               </Show>
             </div>
           </form>
+          {/* The whole code is only ever in a terminal. A person who lost the page
+              their agent sent them to gets back by the address it gives instead. */}
+          <Show when={!halfFromLink()}>
+            <p class="font-sans text-caption text-fg-secondary mt-3 mb-0 max-w-prose">
+              Lost the approval page? Ask your AI app again: it gives an address that opens the
+              page. Open it in this browser.
+            </p>
+          </Show>
         </Show>
 
         {/* Outside the live region: focus moves to its heading, which announces it,
