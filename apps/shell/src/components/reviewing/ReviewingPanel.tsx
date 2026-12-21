@@ -33,7 +33,7 @@ import { ApiErrorResponse, type LeftNote, transport } from "@/lib/transport";
 import { heldLatest } from "@/lib/ui/held-latest";
 import { BulkActionBar } from "./BulkActionBar";
 import { ConflictDialog } from "./ConflictDialog";
-import { EmptyQueue } from "./EmptyQueue";
+import { EmptyQueue, FilterHidden } from "./EmptyQueue";
 import { DEFAULT_FILTER_STATE, FilterBar } from "./FilterBar";
 import { LandedOutsideCard } from "./LandedOutsideCard";
 import { keptAfterUndoMessage, leftNoteMessage, takeCarried, UNDO_TIMEOUT_MS } from "./left-note";
@@ -372,10 +372,12 @@ export function ReviewingPanel(props: Props) {
     setConflict(null);
   }
 
-  const visibleItems = createMemo(() => {
-    const unhidden = (proposals() ?? []).filter((item) => !hidden[item.proposal.proposal_id]);
-    return applyFilters(unhidden, filter());
-  });
+  const unhiddenItems = createMemo(() =>
+    (proposals() ?? []).filter((item) => !hidden[item.proposal.proposal_id]),
+  );
+  const visibleItems = createMemo(() => applyFilters(unhiddenItems(), filter()));
+  /** How many waiting proposals the filter keeps out of the list. */
+  const hiddenByFilter = createMemo(() => unhiddenItems().length - visibleItems().length);
 
   // Sources for the filter bar: the bridges the listed proposals came from,
   // once each, by the label each was projected with.
@@ -388,6 +390,19 @@ export function ReviewingPanel(props: Props) {
       }
     }
     return Array.from(seen.entries()).map(([id, label]) => ({ id, label }));
+  });
+
+  // A kept source filter for a bridge no longer listed has no chip to clear
+  // it by, and would hide everything; drop it once the list has landed.
+  createEffect(() => {
+    if (isHistory() || proposals() === undefined) return;
+    const current = reviewFilter();
+    if (current.sources.size === 0) return;
+    const listed = new Set(filterSources().map((source) => source.id));
+    const kept = [...current.sources].filter((id) => listed.has(id));
+    if (kept.length < current.sources.size) {
+      setReviewFilter({ ...current, sources: new Set(kept) });
+    }
   });
 
   // O(1) per-read once derived. Recomputes only when `selected`
@@ -742,10 +757,18 @@ export function ReviewingPanel(props: Props) {
           <Show
             when={visibleItems().length > 0}
             fallback={
-              // Not "nothing to review" while a landed note above waits.
-              <Show when={isHistory() || landedItems().length === 0}>
-                <EmptyQueue variant={view()} />
-              </Show>
+              <Switch>
+                <Match when={!isHistory() && hiddenByFilter() > 0}>
+                  <FilterHidden
+                    count={hiddenByFilter()}
+                    onClear={() => setReviewFilter(DEFAULT_FILTER_STATE)}
+                  />
+                </Match>
+                {/* Not "nothing to review" while a landed note above waits. */}
+                <Match when={isHistory() || landedItems().length === 0}>
+                  <EmptyQueue variant={view()} />
+                </Match>
+              </Switch>
             }
           >
             <ul class="flex flex-col gap-4 list-none pl-0" data-testid="proposal-queue">
