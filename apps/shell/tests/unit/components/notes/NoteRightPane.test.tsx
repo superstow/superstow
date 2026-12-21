@@ -3,12 +3,13 @@
  * one, and the agent origin line.
  */
 
-import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
+import { cleanup, fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
 import { NoteRightPane } from "@/components/notes/NoteRightPane";
 import type { Frontmatter } from "@/lib/api/types";
 import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
+import { flushOpenEditors } from "@/lib/notes/unsaved-edits";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { store as fakeStore, seed } from "../../../support/fake-transport";
@@ -101,6 +102,18 @@ describe("NoteRightPane (properties as a list)", () => {
       },
       saved: { status: "draft", ...kept, owner: "Sam: lead" },
     },
+    {
+      // A shortcut, the palette or a lock takes the pane away with the caret
+      // still in the box, so the box is never left and says no change.
+      name: "a value still being typed when the pane goes",
+      act: () => {
+        const box = screen.getByRole("textbox", { name: "Value of status" });
+        fireEvent.focusIn(box);
+        fireEvent.input(box, { target: { value: "done" } });
+        cleanup();
+      },
+      saved: { status: "done", ...kept },
+    },
   ])("saves $name, keeping the rest as it was", ({ act, saved }) => {
     const onChange = vi.fn();
     renderList({ status: "draft", ...kept }, onChange);
@@ -141,6 +154,16 @@ describe("NoteRightPane (properties as a list)", () => {
       text: "status: [open",
       says: /isn't saved/,
     },
+    {
+      // To the text would drop the list's rows, and the value in them.
+      name: "a value that doesn't save, when switching to text",
+      act: () => {
+        typeIn("Value of status", "[open");
+        fireEvent.click(screen.getByRole("button", { name: "Edit as text" }));
+      },
+      text: "[open",
+      says: /isn't saved/,
+    },
   ])("keeps $name on screen, says why, and saves nothing", ({ act, text, says }) => {
     const onChange = vi.fn();
     renderList({ status: "draft", n: 1 }, onChange);
@@ -170,6 +193,46 @@ describe("NoteRightPane (properties as a list)", () => {
     renderList({ n: "2" }, onChange);
     typeIn("Value of n", '"2"');
     expect(onChange).not.toHaveBeenCalled();
+  });
+});
+
+// A lock waits, for a while, for open editors to save before the key goes.
+// A property being typed takes part: its save is sent and waited on, in the
+// list and in the text alike, and nothing waits once the box is left.
+describe("NoteRightPane (a lock waits for a property being typed)", () => {
+  it.each([
+    {
+      view: "the list",
+      type: () => {
+        const box = screen.getByRole("textbox", { name: "Value of status" });
+        fireEvent.focusIn(box);
+        fireEvent.input(box, { target: { value: "done" } });
+      },
+    },
+    {
+      view: "the text",
+      type: () => {
+        fireEvent.click(screen.getByRole("button", { name: "Edit as text" }));
+        const area = screen.getByRole("textbox", { name: "Properties as text" });
+        fireEvent.focus(area);
+        fireEvent.input(area, { target: { value: "status: done\n" } });
+      },
+    },
+  ])("in $view", async ({ type }) => {
+    let land = () => {};
+    const onChange = vi.fn(() => new Promise<void>((resolve) => (land = resolve)));
+    renderRouted(() => <NoteRightPane frontmatter={{ status: "draft" }} onChange={onChange} />);
+    type();
+
+    let settled = false;
+    const waiting = flushOpenEditors();
+    void waiting?.then(() => (settled = true));
+    expect(onChange).toHaveBeenLastCalledWith({ status: "done" });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    land();
+    await waiting;
+    expect(settled).toBe(true);
   });
 });
 

@@ -73,7 +73,6 @@ describe("valueText and parseValueText", () => {
     ["text that reads as true", "true"],
     ["text that reads as nothing", "null"],
     ["text with spaces at its ends", " padded "],
-    ["text on two lines", "one\ntwo"],
     ["text that starts like a list", "[draft] notes"],
     ["text in quotes", '"quoted"'],
     ["a link", "[\u005bApollo]]"],
@@ -88,8 +87,21 @@ describe("valueText and parseValueText", () => {
     ["a list whose items hold commas", ["a, b", "c"]],
     ["a list of links", ["[\u005bApollo]]", "[\u005bGemini]]"]],
     ["a list of text that reads as numbers", ["1", "2"]],
-  ])("shows %s as text that reads back the same", (_, value) => {
-    expect(read(valueText(value) ?? "")).toEqual(value);
+  ])("shows %s as one line of text that reads back the same", (_, value) => {
+    const text = valueText(value);
+    expect(text).not.toBeNull();
+    expect(text).not.toMatch(/[\r\n]/);
+    expect(read(text ?? "")).toEqual(value);
+  });
+
+  // A list box holds one line and drops the breaks typed or pasted into it,
+  // so a value on several lines is left to the YAML, which keeps them.
+  it.each<[string, FrontmatterValue]>([
+    ["text on two lines", "one\ntwo"],
+    ["text with a carriage return", "one\r\ntwo"],
+    ["a list with an item on two lines", ["one\ntwo", "three"]],
+  ])("has no one-line text for %s", (_, value) => {
+    expect(valueText(value)).toBeNull();
   });
 
   it.each<[string, FrontmatterValue]>([

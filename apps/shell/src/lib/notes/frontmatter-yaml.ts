@@ -169,9 +169,17 @@ const sameValue = (a: unknown, b: FrontmatterValue): boolean =>
     ? a.length === b.length && a.every((x, i) => x === b[i])
     : a === b;
 
-/** `value` as the text that reads back as it, or `null` where none does
- *  (the person edits it as YAML instead). */
+/** Whether `value` holds a line break: a one-line box would drop it. */
+const breaksLines = (value: FrontmatterValue): boolean =>
+  Array.isArray(value)
+    ? value.some((item) => /[\r\n]/.test(item))
+    : typeof value === "string" && /[\r\n]/.test(value);
+
+/** `value` as the one line of text that reads back as it, or `null` where
+ *  none does (the person edits it as YAML instead). A value on several lines
+ *  has none: a list box holds one line and drops the breaks. */
 export function valueText(value: FrontmatterValue): string | null {
+  if (breaksLines(value)) return null;
   const readsBack = (text: string) => {
     const r = parseValueText("value", text);
     return "value" in r && sameValue(r.value, value);

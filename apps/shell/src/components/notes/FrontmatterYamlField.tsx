@@ -4,6 +4,7 @@ import { errorText } from "@/lib/api/errors";
 import type { Frontmatter } from "@/lib/api/types";
 import { frontmatterToYaml, parseFrontmatterYaml } from "@/lib/notes/frontmatter-yaml";
 import { openLinkAt, yamlLinkEdit } from "@/lib/notes/link-suggest";
+import { registerEditorFlush } from "@/lib/notes/unsaved-edits";
 import { textareaCaretRect } from "@/lib/ui/caret-rect";
 
 /**
@@ -47,29 +48,37 @@ export function FrontmatterYamlField(props: {
     ),
   );
 
-  function commit() {
+  /** Save the draft if it parses, returning the save while it is on its way. */
+  function commit(): Promise<void> | undefined {
     setEditing(false);
     const result = parseFrontmatterYaml(draft());
     if (!result.ok) {
       setError(result.error);
-      return;
+      return undefined;
     }
     setError(null);
     // Unchanged text is not a change: re-saving would bump the note for nothing.
-    if (frontmatterToYaml(result.frontmatter) === frontmatterToYaml(props.frontmatter)) return;
+    if (frontmatterToYaml(result.frontmatter) === frontmatterToYaml(props.frontmatter)) {
+      return undefined;
+    }
     const text = draft();
     const saving = props.onChange(result.frontmatter);
-    if (saving instanceof Promise) {
-      saving.catch((e: unknown) => {
+    if (!(saving instanceof Promise)) return undefined;
+    return saving.then(
+      () => {},
+      (e: unknown) => {
         // The store has reverted by now; put the person's text back with why.
         setDraft(text);
         setError(`Couldn't save: ${errorText(e, "the server refused it.")}`);
-      });
-    }
+      },
+    );
   }
 
+  // A lock waits for the draft being typed to save before the key goes, as it
+  // does for the note's text.
+  onCleanup(registerEditorFlush(() => (editing() ? commit() : undefined)));
   onCleanup(() => {
-    if (editing()) commit();
+    if (editing()) void commit();
   });
 
   let area: HTMLTextAreaElement | undefined;

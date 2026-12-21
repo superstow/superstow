@@ -85,6 +85,14 @@ const proposed = (id: string, bridge = "pair-001"): WsEvent =>
 
 const button = () => screen.getByRole("button", { name: /^Notifications/ });
 
+/** Reload the page: it unloads without its cleanup, so what this tab kept in
+ *  session storage is still there for the bar that renders next. */
+function reload(): void {
+  const left = { ...sessionStorage };
+  cleanup();
+  for (const [key, value] of Object.entries(left)) sessionStorage.setItem(key, value);
+}
+
 describe("Notices", () => {
   it("shows nothing new until a bridge does something", () => {
     renderBar();
@@ -148,23 +156,50 @@ describe("Notices", () => {
   // decline in place of the proposal, which never waited. On the queue, which
   // says so itself, the bell lists it as read rather than telling it twice.
   // Declined by another tab or device, this one hears only that it was
-  // declined, and says the same.
+  // declined, and says the same. A reload in between still counts the
+  // decline in place of the proposal heard before it.
   it.each([
-    { where: "off the queue", by: "this tab", queue: false, bell: "Notifications, 1 new" },
-    { where: "on the queue", by: "this tab", queue: true, bell: "Notifications" },
-    { where: "by another tab", by: "another tab", queue: false, bell: "Notifications, 1 new" },
+    {
+      where: "off the queue",
+      by: "this tab",
+      queue: false,
+      reloaded: false,
+      bell: "Notifications, 1 new",
+    },
+    { where: "on the queue", by: "this tab", queue: true, reloaded: false, bell: "Notifications" },
+    {
+      where: "by another tab",
+      by: "another tab",
+      queue: false,
+      reloaded: false,
+      bell: "Notifications, 1 new",
+    },
+    {
+      where: "after a reload",
+      by: "another tab",
+      queue: false,
+      reloaded: true,
+      bell: "Notifications, 1 new",
+    },
   ])("names a proposal declined into a private folder in place of the proposal, $where", async ({
     by,
     queue,
+    reloaded,
     bell,
   }) => {
-    const { history } = renderBar();
+    sessionStore.signIn(null, "acct-one");
+    let { history } = renderBar();
     await transport.folders.settings.set("travel", "private");
     const p = store.proposals.get("prop-002");
     if (!p) throw new Error("seed proposal prop-002 is missing");
     const later = new Date(Date.now() + 60_000).toISOString();
     store.proposals.set("prop-002", { ...p, path: "travel/Note ten", created_at: later });
     publish(proposed("prop-002"));
+    if (reloaded) {
+      await waitFor(() => expect(button()).toHaveAccessibleName("Notifications, 1 new"));
+      reload();
+      ({ history } = renderBar());
+    }
     if (queue) {
       render(() => <ReviewingPanel />);
       expect(
@@ -216,9 +251,7 @@ describe("Notices", () => {
     renderBar();
     publish(proposed("prop_1"));
     await waitFor(() => expect(button()).toHaveAccessibleName("Notifications, 1 new"));
-    const left = { ...sessionStorage };
-    cleanup();
-    for (const [key, value] of Object.entries(left)) sessionStorage.setItem(key, value);
+    reload();
     if (who === "another account") sessionStore.signIn(null, "acct-other");
 
     renderBar();
