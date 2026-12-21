@@ -10,12 +10,14 @@ use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
 
 const SECRET: &str = "TESTSECRET000000";
+/// The command a bridge built from source names for `connect`, for its server.
+const CONNECT: &str = "superstow-bridge --server https://127.0.0.1:1 connect";
 
 /// The approval secret a waiting request was made with is printed nowhere in
 /// `connect`'s output, in the address or in the whole code.
 #[test]
 fn a_log_never_gets_the_approval_secret() {
-    let output = connect_output_until("superstow-bridge connect");
+    let output = connect_output_until(CONNECT);
 
     assert!(output.contains("these five characters on"), "{output}");
     assert!(!output.contains(SECRET), "{output}");
@@ -47,7 +49,7 @@ fn connect_in_a_log_names_the_page_without_the_secret() {
     assert!(!linked.contains(to_type.trim()), "{named}");
     assert!(output.contains("browser"), "{output}");
     assert!(
-        output.contains("run `superstow-bridge connect` in their own terminal"),
+        output.contains(&format!("run `{CONNECT}` in their own terminal")),
         "{output}"
     );
     assert!(

@@ -90,6 +90,9 @@ export function ConnectAgentGuide(props: Props) {
                 {copied() === setup().snippet ? "Copied" : "Copy"}
               </Button>
             </div>
+            <p class={NOTE} data-testid="connect-agent-next">
+              {setup().next}
+            </p>
           </div>
         )}
       </Show>
@@ -98,10 +101,9 @@ export function ConnectAgentGuide(props: Props) {
 
   const FirstUse = () => (
     <p class="font-sans text-caption text-fg-tertiary m-0">
-      The first time the agent uses Superstow, the bridge opens Superstow in your browser and asks
-      you to approve it. On a machine with no browser (over SSH, say), open the link it prints
-      instead. Check the code matches the one the bridge shows. It can then read only what you
-      share, and what it writes waits for your review unless you trusted that place.
+      On a machine with no browser (over SSH, say), your agent gives you a command to run in a
+      terminal there, which prints the page's address. Once approved, the bridge can read only what
+      you share, and what it writes waits for your review unless you trusted that place.
     </p>
   );
 

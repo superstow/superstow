@@ -6,9 +6,9 @@
  */
 
 import { Route } from "@solidjs/router";
-import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
+import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { BridgeRequest } from "@/lib/api/types";
+import type { BillingSummary, BridgeRequest } from "@/lib/api/types";
 import { renderRoutes } from "../../../support/router";
 
 const request: BridgeRequest = {
@@ -39,9 +39,22 @@ const bridges = {
   revoke: vi.fn(async () => undefined),
 };
 
+const freePlan: BillingSummary = {
+  enabled: false,
+  limits: true,
+  plan: "free",
+  paid_through_at: null,
+  storage_used: 0,
+  storage_limit: 1,
+  bridges_used: 0,
+  bridge_limit: 1,
+  payments: [],
+};
+const billing = { summary: vi.fn(async () => freePlan) };
+
 vi.mock("@/lib/transport", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/transport")>();
-  return { ...actual, transport: { ...actual.transport, bridges } };
+  return { ...actual, transport: { ...actual.transport, bridges, billing } };
 });
 
 const { ApproveBridge } = await import("@/components/account/ApproveBridge");
@@ -62,6 +75,7 @@ function renderAt(url: string) {
 
 beforeEach(() => {
   for (const f of Object.values(bridges)) f.mockClear();
+  billing.summary.mockClear();
   window.sessionStorage.clear();
   localStorage.clear();
 });
@@ -74,9 +88,9 @@ function confirmCode(lastFive: string) {
 
 describe("ApproveBridge", () => {
   // The link holds the code's first half only. The other half is the check that
-  // the link came from the person's own terminal: nothing on the page or in the
+  // the link came from the person's own bridge: nothing on the page or in the
   // link can supply it, so a link someone else sent finds nothing.
-  it("looks up a linked code only with the five characters the person types from their terminal", async () => {
+  it("looks up a linked code only with the five characters the person types from their AI app or terminal", async () => {
     openedByLink("ABCDE");
     renderAt("/connect?code=ABCDE");
     expect(document.body).not.toHaveTextContent(/FGHJK/);
@@ -86,7 +100,7 @@ describe("ApproveBridge", () => {
     // Anything but five characters does not look anything up.
     confirmCode("FGHJ");
     expect(bridges.find).not.toHaveBeenCalled();
-    expect(screen.getByRole("alert")).toHaveTextContent(/these five characters/);
+    expect(screen.getByRole("alert")).toHaveTextContent(/the five characters your AI app shows/);
 
     confirmCode("fghjk");
     await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
@@ -248,8 +262,9 @@ describe("ApproveBridge", () => {
     openedByLink("KG48S");
     renderAt("/connect?code=KG48S");
 
-    const five = screen.getByLabelText("Type these five characters from your terminal");
+    const five = screen.getByLabelText("Type the five characters your AI app shows");
     expect(five).toHaveAttribute("data-testid", "bridge-code-confirm");
+    expect(five).toHaveAccessibleDescription(/Your AI app shows them in its chat/);
     expect(five).toHaveAccessibleDescription(/type these five characters on the page/);
     expect(five).toHaveAccessibleDescription(/did not start a bridge, close this page/);
     expect(screen.queryByTestId("bridge-code")).toBeNull();
@@ -281,7 +296,7 @@ describe("ApproveBridge", () => {
     openedByLink("KG48S-00QZX");
     renderAt("/connect?code=KG48S-00QZX");
 
-    expect(screen.getByLabelText("Type these five characters from your terminal")).toHaveValue("");
+    expect(screen.getByLabelText("Type the five characters your AI app shows")).toHaveValue("");
     expect(screen.queryByTestId("bridge-code")).toBeNull();
     expect(document.body).not.toHaveTextContent(/00QZX/);
     for (const input of screen.getAllByRole("textbox")) {
@@ -339,6 +354,30 @@ describe("ApproveBridge", () => {
 
     expect(screen.getByRole("alert")).toHaveTextContent(/only the first part/);
     expect(bridges.find).not.toHaveBeenCalled();
+  });
+
+  // The approve would be refused, so the page says so before asking for a code,
+  // and where to disconnect the bridge that uses up the plan; room left, nothing.
+  it.each([
+    [0, 1, false],
+    [1, 1, true],
+    [3, null, false],
+  ])("with %s of %s bridges connected, warns up front: %s", async (used, limit, warns) => {
+    billing.summary.mockResolvedValueOnce({ ...freePlan, bridges_used: used, bridge_limit: limit });
+    openedByLink("KG48S");
+    renderAt("/connect?code=KG48S");
+    await waitFor(() => expect(billing.summary).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+    const note = screen.queryByTestId("bridge-limit");
+    expect(note !== null).toBe(warns);
+    if (note) {
+      expect(note).toHaveTextContent(/The free plan connects one bridge/);
+      expect(within(note).getByRole("link", { name: "Settings, Bridges" })).toHaveAttribute(
+        "href",
+        "/settings#bridges",
+      );
+    }
+    expect(screen.getByTestId("bridge-code-confirm")).toBeInTheDocument();
   });
 
   it("says so when no bridge waits with that code, and shows a refusal plainly", async () => {

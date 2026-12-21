@@ -162,7 +162,7 @@ pub async fn poll_request(
         .poll_bridge_request(&request_id, &req.poll_secret)
         .await?;
     Ok(Json(match outcome {
-        PollOutcome::Pending => BridgePoll::Pending,
+        PollOutcome::Pending { blocked_reason } => BridgePoll::Pending { blocked_reason },
         PollOutcome::Approved { token } => BridgePoll::Approved { token },
         PollOutcome::Expired => BridgePoll::Expired,
     }))
