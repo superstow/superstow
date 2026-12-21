@@ -40,13 +40,13 @@ pub enum VaultError {
     UnverifiedKey,
     #[error(
         "this bridge was approved for account {bound}, but the server now offers account \
-         {offered}. Not connecting. To switch accounts, run `superstow-bridge forget` and connect again."
+         {offered}. Not connecting. To switch accounts, forget this bridge and connect again."
     )]
     OtherAccount { bound: String, offered: String },
     #[error(
         "this server sent an older shared key than this bridge has used. Not sending anything: \
          a bridge that was disconnected may still hold that key. If your server was restored \
-         from a backup, run `superstow-bridge forget` and connect again."
+         from a backup, forget this bridge and connect again."
     )]
     OlderKey,
     #[error("no shared note matches {0}")]

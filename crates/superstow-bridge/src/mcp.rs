@@ -32,6 +32,11 @@ pub trait Backend {
     }
     /// Keep what a call learned for the next run (the highest rules version read).
     fn record(&mut self) {}
+    /// What the agent reads for a tool's error, with any command it names in
+    /// the form this bridge's install runs.
+    fn describe(&self, e: &VaultError) -> String {
+        e.to_string()
+    }
 }
 
 const INSTRUCTIONS: &str =
@@ -230,7 +235,7 @@ fn call_tool(backend: &mut dyn Backend, name: &str, args: &Map<String, Value>) -
             // rotated), or this bridge was disconnected: open the vault again,
             // which starts a new approval for a token refused, and retry once.
             Err(e) if attempt == 0 && key_changed(&e) => backend.reset(),
-            Err(e) => return text_result(e.to_string(), true),
+            Err(e) => return text_result(backend.describe(&e), true),
         }
     }
     text_result("The bridge could not reopen the vault.".into(), true)
