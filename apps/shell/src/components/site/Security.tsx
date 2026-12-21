@@ -36,10 +36,12 @@ export function Security() {
           your passphrase. It is kept in IndexedDB, sealed with AES-GCM under a key your browser
           will not let any script export, but which is stored in the same browser profile. It stays
           until you lock or sign out, or until no Superstow tab here has been used for the lock time
-          you chose. Forgetting this device or changing your passphrase wipes it too. If your lock
-          time passes while Superstow is closed, the key stays until Superstow next opens on this
-          device, which removes it. Anyone with a copy of this browser's profile before then could
-          reach it, so lock or sign out when you leave a shared computer.
+          you chose. Forgetting this device or changing your passphrase wipes it too. Once that time
+          passes, any Superstow page open on this device, the lock screen included, removes it
+          within about a minute, longer if the browser holds back a hidden tab. If none is open, the
+          key stays until Superstow next opens here, which removes it. Anyone with a copy of this
+          browser's profile before then could reach it, so lock or sign out when you leave a shared
+          computer.
         </p>
         <p>
           Signing in sends a hash of your passphrase, made with a separate derivation, and the

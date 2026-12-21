@@ -37,7 +37,7 @@ import { createDraftsGateway } from "./drafts";
 import type { DraftBackend } from "./drafts-store";
 import { TransportLockedError } from "./errors";
 import { createFoldersGateway } from "./folders";
-import { defaultKeptKeyStore, type KeptKeyStore, openKept, sealKept } from "./kept-key";
+import { defaultKeptKeyStore, type KeptKeyStore, openKept, sealKept, sweepKept } from "./kept-key";
 import { createLocalSealer, prefsSlotFor } from "./local-sealer";
 import { createNoteBodies } from "./note-bodies";
 import { createNoteDraftsGateway } from "./note-drafts";
@@ -64,6 +64,9 @@ interface HttpTransportConfig {
   /** Where the unlocked key is kept between page loads. Null: nowhere, and
    *  every reload asks for the passphrase. Absent: IndexedDB where there is one. */
   readonly keptKeys?: KeptKeyStore | null;
+  /** The lock time (null: never). Given, the key kept on this device is wiped
+   *  as the transport is made if that time has passed since its last activity. */
+  readonly lockTimeMs?: () => number | null;
   readonly now?: () => number;
 }
 
@@ -81,6 +84,7 @@ export function createHttpTransport({
   deviceBackend,
   vaultChanges,
   keptKeys,
+  lockTimeMs,
   now = Date.now,
 }: HttpTransportConfig): Transport {
   // The unlocked content key. Private to this closure — never exported, never
@@ -109,6 +113,9 @@ export function createHttpTransport({
     if (!kept) return;
     keptOps = keptOps.then(() => op(kept)).catch(() => undefined);
   };
+  // A key whose lock time has passed goes as soon as a page is made, before
+  // anything else reads it.
+  if (lockTimeMs) onKept((store) => sweepKept(store, lockTimeMs(), now()));
   // Once this page has locked, only the passphrase opens it again.
   let lockedHere = false;
   // The last activity this page knows of: its own, or for a page that resumed,

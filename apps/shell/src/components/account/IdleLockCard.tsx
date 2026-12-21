@@ -38,10 +38,11 @@ export function IdleLockCard() {
         <>
           Your vault locks itself after a period without interaction, and asks for your passphrase
           to open again. Until then your key stays on this device, encrypted, so a reload or a new
-          tab opens without asking. Locking or signing out wipes it. If the time passes while
-          Superstow is closed, it is wiped the next time Superstow opens here. On a shared computer,
-          lock or sign out when you leave. Your notes stay on the server, encrypted, either way.
-          This is a setting for this browser, not for your vault.
+          tab opens without asking. Locking or signing out wipes it. Once the time passes with
+          Superstow not in use, an open Superstow page wipes it soon after, or if none is open, the
+          next one to open does. On a shared computer, lock or sign out when you leave. Your notes
+          stay on the server, encrypted, either way. This is a setting for this browser, not for
+          your vault.
         </>
       }
     >

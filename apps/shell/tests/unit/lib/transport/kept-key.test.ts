@@ -6,8 +6,12 @@
  * reload opens is the account's own key.
  */
 
-import { beforeEach, describe, expect, it } from "vitest";
-import { createMemoryKeptKeyStore, type KeptKeyStore } from "@/lib/transport/kept-key";
+import { beforeEach, describe, expect, it, onTestFinished } from "vitest";
+import {
+  createMemoryKeptKeyStore,
+  type KeptKeyStore,
+  watchKeptExpiry,
+} from "@/lib/transport/kept-key";
 import type { Transport } from "@/lib/transport/types";
 import { installFakeServer } from "./fake-server";
 import {
@@ -23,7 +27,11 @@ const PERIOD = 15 * MINUTE;
 let clock = 0;
 let kept: KeptKeyStore;
 
-const page = () => makeHttpTransport({ keptKeys: kept, now: () => clock });
+const page = () =>
+  makeHttpTransport({ keptKeys: kept, lockTimeMs: () => PERIOD, now: () => clock });
+let watching = false;
+/** Let what a page queued on the store run. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 beforeEach(() => {
   installFakeServer(KDF);
@@ -99,6 +107,47 @@ describe("the key kept for a reload", () => {
     if (resumes) expect(reload.localPrefs.open(sealed as string)).toBe("Legal/Divorce");
     // Whatever was not opened is gone, so a later reload cannot open it either.
     if (!resumes) expect(await kept.read()).toBeUndefined();
+  });
+
+  // No resume: a page that never unlocks (the lock screen, a public page, a
+  // page opened offline) still wipes a key whose lock time has passed.
+  it.each<{
+    readonly name: string;
+    readonly sweep: () => Promise<void>;
+  }>([
+    {
+      name: "a page opening",
+      sweep: async () => {
+        page();
+        await settle();
+      },
+    },
+    {
+      name: "a page already open, such as the lock screen",
+      sweep: async () => {
+        // Opened once, on the first look; it looks again by itself.
+        if (!watching) {
+          watching = true;
+          const stop = watchKeptExpiry({
+            store: kept,
+            periodMs: () => PERIOD,
+            now: () => clock,
+            everyMs: 1,
+          });
+          onTestFinished(stop);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      },
+    },
+  ])("is wiped without a resume by $name, once the lock time passes", async ({ sweep }) => {
+    watching = false;
+    await page().unlock(TEST_SECRET);
+    clock += PERIOD - MINUTE;
+    await sweep();
+    expect(await kept.read()).toBeDefined();
+    clock += MINUTE;
+    await sweep();
+    expect(await kept.read()).toBeUndefined();
   });
 
   it("is never opened for another account, and is wiped when asked", async () => {
