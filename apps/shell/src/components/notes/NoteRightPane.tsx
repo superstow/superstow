@@ -10,8 +10,8 @@ import {
 } from "solid-js";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { FrontmatterHelp } from "@/components/notes/FrontmatterHelp";
-import { FrontmatterYamlField } from "@/components/notes/FrontmatterYamlField";
 import { NoteOriginView } from "@/components/notes/NoteOriginView";
+import { PropertiesField } from "@/components/notes/PropertiesField";
 import { RightPane } from "@/components/primitives/RightPane";
 import type { AgentProvenance, Frontmatter } from "@/lib/api/types";
 import { useBridgeDirectory } from "@/lib/bridges/directory";
@@ -117,7 +117,7 @@ export function NoteRightPane(props: Props) {
 
   return (
     <RightPane label="Properties" info={<FrontmatterHelp />}>
-      <FrontmatterYamlField
+      <PropertiesField
         frontmatter={props.frontmatter}
         onChange={props.onChange}
         links={{ notes: store.liveNotes, path: ownPath }}

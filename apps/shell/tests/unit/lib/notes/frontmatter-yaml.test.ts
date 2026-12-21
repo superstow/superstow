@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { frontmatterToYaml, parseFrontmatterYaml } from "@/lib/notes/frontmatter-yaml";
+import type { FrontmatterValue } from "@/lib/api/types";
+import {
+  frontmatterToYaml,
+  parseFrontmatterYaml,
+  parseValueText,
+  valueText,
+} from "@/lib/notes/frontmatter-yaml";
 
 const ok = (text: string) => {
   const r = parseFrontmatterYaml(text);
@@ -50,5 +56,64 @@ describe("parseFrontmatterYaml", () => {
       /more than 32/,
     );
     expect(err(`big: ${"é".repeat(40_000)}\n`)).toMatch(/64 KB/);
+  });
+});
+
+// One property's value as the properties list shows it, and back.
+describe("valueText and parseValueText", () => {
+  const read = (text: string) => {
+    const r = parseValueText("k", text);
+    if ("error" in r) throw new Error(r.error);
+    return r.value;
+  };
+
+  it.each<[string, FrontmatterValue]>([
+    ["text", "draft"],
+    ["text that reads as a number", "2"],
+    ["text that reads as true", "true"],
+    ["text that reads as nothing", "null"],
+    ["text with spaces at its ends", " padded "],
+    ["text on two lines", "one\ntwo"],
+    ["text that starts like a list", "[draft] notes"],
+    ["text in quotes", '"quoted"'],
+    ["a link", "[\u005bApollo]]"],
+    ["empty text", ""],
+    ["a number", 3.5],
+    ["a negative number", -2],
+    ["true", true],
+    ["false", false],
+    ["nothing", null],
+    ["a list", ["a", "b"]],
+    ["an empty list", []],
+    ["a list whose items hold commas", ["a, b", "c"]],
+    ["a list of links", ["[\u005bApollo]]", "[\u005bGemini]]"]],
+    ["a list of text that reads as numbers", ["1", "2"]],
+  ])("shows %s as text that reads back the same", (_, value) => {
+    expect(read(valueText(value) ?? "")).toEqual(value);
+  });
+
+  it.each<[string, FrontmatterValue]>([
+    ["draft", "draft"],
+    ["  draft  ", "draft"],
+    ["2", 2],
+    ["true", true],
+    ["", null],
+    ["[a, b]", ["a", "b"]],
+    ['"2"', "2"],
+    ["Note: see this", "Note: see this"],
+    ["# heading", "# heading"],
+    ["[\u005bApollo]]", "[\u005bApollo]]"],
+    [".inf", ".inf"],
+  ])("reads %j as typed", (text, value) => {
+    expect(read(text)).toEqual(value);
+  });
+
+  it("refuses a list it cannot store, saying how to write one", () => {
+    expect(parseValueText("tags", "[unclosed")).toEqual({
+      error: expect.stringMatching(/\[one, two\]/),
+    });
+    expect(parseValueText("tags", "[1, true]")).toEqual({
+      error: expect.stringMatching(/list items must be text/),
+    });
   });
 });

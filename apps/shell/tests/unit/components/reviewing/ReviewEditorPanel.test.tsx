@@ -178,9 +178,9 @@ describe("ReviewEditorPanel — load + ribbon", () => {
     // The draft seeds the working copy's frontmatter.
     fireEvent.click(screen.getByTestId("edit-frontmatter"));
     await waitFor(() =>
-      expect(
-        (screen.getByTestId("review-frontmatter-yaml") as HTMLTextAreaElement).value,
-      ).toContain("https://example.test"),
+      expect(screen.getByRole("textbox", { name: "Value of source" })).toHaveValue(
+        "https://example.test",
+      ),
     );
 
     const updateSpy = vi.spyOn(transport.notes, "updateMetadata");
@@ -764,12 +764,12 @@ describe("ReviewEditorPanel — resolve", () => {
 });
 
 describe("ReviewEditorPanel — frontmatter rail and destination", () => {
-  it("Edit opens the frontmatter rail as YAML", async () => {
+  it("Edit opens the properties rail", async () => {
     await unlockForTest();
     renderAtInShell("prop-002");
     await reviewOpen();
     fireEvent.click(screen.getByTestId("edit-frontmatter"));
-    await waitFor(() => expect(screen.getByTestId("review-frontmatter-yaml")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("properties-list")).toBeInTheDocument());
   });
 
   /* ── destination ──────────────────────────────────────────────────────────

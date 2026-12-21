@@ -10,8 +10,9 @@ export function FrontmatterHelp() {
   return (
     <>
       <p class="m-0">
-        Properties are the fields at the top of a note, one <code class={key}>key: value</code> per
-        line in YAML. In a markdown file they are its frontmatter, the block it starts with, so an
+        Properties are the fields at the top of a note: a name and a value each, and a list in
+        brackets, <code class={key}>[one, two]</code>. Edit as text shows them as YAML, one{" "}
+        <code class={key}>key: value</code> per line, as a markdown file starts with them, so an
         export gives you plain markdown files.
       </p>
       <p class="m-0">

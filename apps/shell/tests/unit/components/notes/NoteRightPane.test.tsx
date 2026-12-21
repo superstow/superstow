@@ -30,9 +30,115 @@ afterEach(() => {
   lockForTest();
 });
 
+describe("NoteRightPane (properties as a list)", () => {
+  function renderList(frontmatter: Frontmatter, onChange: (next: Frontmatter) => unknown) {
+    renderRouted(() => <NoteRightPane frontmatter={frontmatter} onChange={onChange} />);
+  }
+  /** Types `text` into the box named `name` and leaves it, as a person would. */
+  function typeIn(name: string, text: string) {
+    const box = screen.getByRole("textbox", { name });
+    fireEvent.focusIn(box);
+    fireEvent.input(box, { target: { value: text } });
+    fireEvent.change(box);
+    fireEvent.focusOut(box);
+  }
+
+  it("shows each property as a name and a value, a list in brackets", () => {
+    renderList({ status: "draft", tags: ["a", "b"], count: 3 }, () => {});
+    const names = screen.getAllByRole("textbox", { name: /^Name of / });
+    expect(names.map((box) => (box as HTMLInputElement).value)).toEqual([
+      "status",
+      "tags",
+      "count",
+    ]);
+    expect(screen.getByRole("textbox", { name: "Value of tags" })).toHaveValue("[a, b]");
+    // Named once: by the pane's heading, not again above the fields.
+    expect(screen.queryByText("properties")).toBeNull();
+  });
+
+  // Every edit saves the whole mapping, and an untouched value comes back
+  // exactly as it was: text that reads as a number stays text, a list stays
+  // a list, an empty value stays empty.
+  const kept = { n: "2", tags: ["x, y", "z"], empty: null, flag: true };
+  it.each<{ name: string; act: () => void; saved: Frontmatter }>([
+    {
+      name: "changing a value",
+      act: () => typeIn("Value of status", "done"),
+      saved: { status: "done", ...kept },
+    },
+    {
+      name: "typing a number",
+      act: () => typeIn("Value of status", "7"),
+      saved: { status: 7, ...kept },
+    },
+    {
+      name: "typing a list",
+      act: () => typeIn("Value of status", "[one, two]"),
+      saved: { status: ["one", "two"], ...kept },
+    },
+    {
+      name: "renaming a property",
+      act: () => typeIn("Name of status", "state"),
+      saved: { state: "draft", ...kept },
+    },
+    {
+      name: "removing a property",
+      act: () => fireEvent.click(screen.getByRole("button", { name: "Remove status" })),
+      saved: kept,
+    },
+    {
+      name: "adding a property",
+      act: () => {
+        fireEvent.click(screen.getByRole("button", { name: "Add property" }));
+        fireEvent.input(screen.getByRole("textbox", { name: "Name of new property" }), {
+          target: { value: "owner" },
+        });
+        typeIn("Value of owner", "Sam: lead");
+      },
+      saved: { status: "draft", ...kept, owner: "Sam: lead" },
+    },
+  ])("saves $name, keeping the rest as it was", ({ act, saved }) => {
+    const onChange = vi.fn();
+    renderList({ status: "draft", ...kept }, onChange);
+    act();
+    expect(onChange).toHaveBeenLastCalledWith(saved);
+  });
+
+  it.each([
+    { name: "a name it can't store", box: "Name of status", text: "bad.key", says: /usable key/ },
+    { name: "a name twice", box: "Name of status", text: "n", says: /two properties called "n"/ },
+    { name: "a list it can't read", box: "Value of status", text: "[open", says: /\[one, two\]/ },
+  ])("keeps $name on screen, says why, and saves nothing", ({ box, text, says }) => {
+    const onChange = vi.fn();
+    renderList({ status: "draft", n: 1 }, onChange);
+    typeIn(box, text);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent(says);
+    expect(screen.getAllByRole("textbox").map((b) => (b as HTMLInputElement).value)).toContain(
+      text,
+    );
+  });
+
+  it("carries an import's kept leftovers through an edit, without listing them", () => {
+    const onChange = vi.fn();
+    renderList({ status: "draft", _import_raw: "weird: {a: 1}\n" }, onChange);
+    expect(screen.getAllByRole("textbox", { name: /^Name of / })).toHaveLength(1);
+    typeIn("Value of status", "done");
+    expect(onChange).toHaveBeenLastCalledWith({ status: "done", _import_raw: "weird: {a: 1}\n" });
+  });
+
+  it("does not save a value left as it was", () => {
+    const onChange = vi.fn();
+    renderList({ n: "2" }, onChange);
+    typeIn("Value of n", '"2"');
+    expect(onChange).not.toHaveBeenCalled();
+  });
+});
+
 describe("NoteRightPane (frontmatter as YAML)", () => {
   function renderYaml(frontmatter: Frontmatter, onChange: (next: Frontmatter) => void) {
     renderRouted(() => <NoteRightPane frontmatter={frontmatter} onChange={onChange} />);
+    fireEvent.click(screen.getByRole("button", { name: "Edit as text" }));
     return screen.getByTestId("frontmatter-yaml") as HTMLTextAreaElement;
   }
 
@@ -269,7 +375,7 @@ describe("NoteRightPane (referenced by)", () => {
         onChange={() => {}}
       />
     ));
-    await waitFor(() => expect(screen.getByTestId("frontmatter-yaml")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("properties-list")).toBeInTheDocument());
     expect(screen.queryByTestId("referenced-by")).not.toBeInTheDocument();
   });
 
