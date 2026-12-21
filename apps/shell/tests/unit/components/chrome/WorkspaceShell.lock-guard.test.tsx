@@ -13,6 +13,7 @@ import { WorkspaceShell } from "@/components/chrome/WorkspaceShell";
 import { sessionStore } from "@/lib/session";
 import { applyIdleLockMinutes } from "@/lib/theme";
 import { transport } from "@/lib/transport";
+import { store } from "../../../support/fake-transport";
 import { renderRoutes } from "../../../support/router";
 import { reloadForTest, unlockForTest } from "../../../support/unlock";
 
@@ -64,6 +65,14 @@ describe("a reload", () => {
     expect(history.get()).toBe("/settings");
     expect(transport.isUnlocked()).toBe(true);
     expect(sessionStore.getStatus()).toBe("authenticated");
+  });
+
+  it("with no server session wipes the kept key", async () => {
+    await unlockForTest();
+    reloadForTest();
+    store.account = null;
+    await guardFrom("/settings");
+    expect(store.kept).toBeNull();
   });
 
   it("after the lock time asks for the passphrase, and says why", async () => {

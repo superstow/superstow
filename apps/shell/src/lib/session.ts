@@ -12,6 +12,7 @@
  * `signOutOfServer` is how that cookie stops working.
  */
 
+import { ApiErrorResponse } from "./api/errors";
 import { resetBillingSummary } from "./billing/use-billing-summary";
 import { resetBridgeDirectory } from "./bridges/directory";
 import { clientIdStore } from "./client-id";
@@ -80,8 +81,11 @@ export async function resumeSession(): Promise<ResumeDecision> {
   let accountId: string;
   try {
     accountId = (await transport.account.get()).account_id;
-  } catch {
-    // No session, or no answer: the unlock screen sorts out which.
+  } catch (err) {
+    // The server refused: no session for this browser, so what was kept is of
+    // no use and goes now. No answer, or a failing server, leaves it. The unlock screen sorts out
+    // which it was.
+    if (err instanceof ApiErrorResponse && err.status < 500) transport.lock();
     return "none";
   }
   const minutes = getIdleLockMinutes();
