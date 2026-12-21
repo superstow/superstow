@@ -1337,13 +1337,32 @@ describe("Sidebar agent access", () => {
     }
   });
 
-  it("says in the level menu what applies when the row has no rule of its own", async () => {
-    await transport.folders.settings.set("decisions", "shared");
+  it.each([
+    {
+      name: "a folder above sets one",
+      setUp: () => transport.folders.settings.set("decisions", "shared"),
+      label: "Inherited: shared",
+      says: /From decisions/,
+    },
+    {
+      // The default level is for new notes; this one was here before it.
+      name: "nothing does, while new notes default to shared",
+      setUp: () => transport.folders.settings.setDefaultAccess("shared"),
+      label: "Not set: private",
+      says: /only to new notes/,
+    },
+  ])("says in the level menu what applies when the row has no rule of its own: $name", async ({
+    setUp,
+    label,
+    says,
+  }) => {
+    await setUp();
     await renderSidebar({ showing: "mock-layer" });
 
     await openAccessMenu("mock-layer");
 
-    const current = screen.getByRole("menuitemradio", { name: "Inherited: shared" });
+    const current = screen.getByRole("menuitemradio", { name: label });
+    expect(current).toHaveAccessibleDescription(says);
     expect(current).toBeDisabled();
     expect(current).toHaveAttribute("aria-checked", "true");
     // Every level is offered, each with its one-line description.

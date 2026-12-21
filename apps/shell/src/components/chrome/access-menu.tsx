@@ -51,13 +51,17 @@ export function accessLevelItems(
       onSelect: () => choose(null),
     });
   } else {
-    // Nothing is checked among the levels, so say what applies now.
+    // Nothing is checked among the levels, so say what applies now. With no
+    // rule above either it is private, whatever the default level for new
+    // notes says: that is stamped on a note or folder as it is made, so one
+    // made before it keeps no rule. Called "Default", this read as that
+    // setting and contradicted it.
     const now = levelInfo(state.level).label.toLowerCase();
     items.unshift({
-      label: state.from ? `Inherited: ${now}` : `Default: ${now}`,
+      label: state.from ? `Inherited: ${now}` : `Not set: ${now}`,
       description: state.from
         ? `From ${folderLabel(state.from)}. Pick a level to set one here.`
-        : "Nothing above sets a level. Pick one to set it here.",
+        : "Nothing above sets a level, and the default level applies only to new notes. Pick one to set it here.",
       checked: true,
       disabled: true,
       onSelect: () => {},
