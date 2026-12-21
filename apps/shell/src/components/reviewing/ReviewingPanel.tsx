@@ -33,7 +33,6 @@ import { heldLatest } from "@/lib/ui/held-latest";
 import { BulkActionBar } from "./BulkActionBar";
 import { ConflictDialog } from "./ConflictDialog";
 import { EmptyQueue } from "./EmptyQueue";
-import { openForMerge } from "./edit-first";
 import { DEFAULT_FILTER_STATE, FilterBar, type FilterState } from "./FilterBar";
 import { LandedOutsideCard } from "./LandedOutsideCard";
 import { leftNoteMessage, takeCarried } from "./left-note";
@@ -320,8 +319,7 @@ export function ReviewingPanel(props: Props) {
     const current = conflict();
     if (!current) return;
     setConflict(null);
-    // Only from here does the editor merge against the note as it is now.
-    openForMerge(current.proposalId);
+    // The editor merges the proposal onto the note as it is now.
     onOpen(current.proposalId);
   }
 

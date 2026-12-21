@@ -401,6 +401,10 @@ export interface Draft {
   readonly frontmatter: Record<string, unknown>;
   /** Destination path (new-note proposals); null = unfiled / inherit. */
   readonly path: string | null;
+  /** An edit's: the version of the note this text was merged onto, so a note
+   *  that changed since is merged again from here. Absent on a draft of the
+   *  agent's text, which was written against the version the agent read. */
+  readonly base?: string;
   /** Epoch ms of the last edit. Diagnostics + last-write ordering only. */
   readonly updatedAt: number;
 }

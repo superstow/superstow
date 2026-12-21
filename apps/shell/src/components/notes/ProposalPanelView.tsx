@@ -28,6 +28,8 @@ export function ProposalPanelView(props: {
   readonly after: string | null;
   /** Written against an older version of the note than the one shown. */
   readonly stale?: boolean;
+  /** Where this proposal opens in review, merged with the note as it is now. */
+  readonly reviewHref?: string;
   readonly canAccept: boolean;
   /** Why this one can never be accepted, if so. */
   readonly refused?: string;
@@ -97,7 +99,14 @@ export function ProposalPanelView(props: {
         <Show when={props.stale}>
           <p class="note-proposal__summary text-warning">
             Written against an earlier version of this note, so your later edits show as removals
-            here. Open it in review to merge.
+            here.{" "}
+            <Show when={props.reviewHref} fallback="Open it in review to merge.">
+              {(href) => (
+                <a href={href()} class="text-accent-ink underline underline-offset-3 focus-ring">
+                  Open it in review to merge both versions.
+                </a>
+              )}
+            </Show>
           </p>
         </Show>
         <Show when={changes() > 0 && mixed()}>

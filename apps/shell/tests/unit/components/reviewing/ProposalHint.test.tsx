@@ -21,8 +21,8 @@ describe("ProposalHint — stale_read", () => {
         }}
       />
     ));
-    expect(screen.getByText(/Stale read/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Stale read/ }));
+    expect(screen.getByText(/Note changed since the agent read it/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Note changed since the agent read it/ }));
     expect(screen.getByText("para-007")).toBeInTheDocument();
     expect(screen.getByText("decisions/mock-layer")).toBeInTheDocument();
   });
@@ -40,8 +40,8 @@ describe("ProposalHint — stale_read", () => {
         }}
       />
     ));
-    expect(screen.getByText(/Stale read/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Stale read/ }));
+    expect(screen.getByText(/Note changed since the agent read it/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Note changed since the agent read it/ }));
     expect(screen.getByText(/Written against an older version/)).toBeInTheDocument();
     expect(screen.getByText("decisions/mock-layer")).toBeInTheDocument();
     // The paragraph sentence must not leak an empty placeholder.

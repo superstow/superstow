@@ -167,7 +167,7 @@ export function NoteProposals(props: Props) {
       setError({
         id,
         message: isConflict(err)
-          ? "This note changed after the agent read it. Open it in review to merge."
+          ? "This note changed after the agent read it. Open in review to merge both versions."
           : errorText(err, "That didn't work. Try again."),
       });
     } finally {
@@ -245,6 +245,8 @@ function ProposalBlock(props: {
   readonly onDiscard: () => void;
 }) {
   const p = () => props.item.proposal;
+  // Straight to its review, which merges it onto the note as it is now.
+  const reviewHref = () => `/reviewing/edit/${encodeURIComponent(p().proposal_id)}`;
   return (
     <>
       <Show when={p().kept_behind}>
@@ -259,6 +261,7 @@ function ProposalBlock(props: {
         before={props.body}
         after={props.item.body}
         stale={props.stale}
+        reviewHref={reviewHref()}
         canAccept={props.canAccept}
         refused={p().kept_behind ? "This proposal cannot be accepted." : undefined}
         busy={props.busy}
@@ -266,7 +269,7 @@ function ProposalBlock(props: {
         onAccept={props.onAccept}
         onDiscard={props.onDiscard}
         footerEnd={
-          <A href="/reviewing" class="note-proposal__open focus-ring">
+          <A href={reviewHref()} class="note-proposal__open focus-ring">
             Open in review
           </A>
         }

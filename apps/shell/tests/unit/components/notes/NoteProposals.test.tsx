@@ -124,7 +124,11 @@ describe("NoteProposals", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Accept" }));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("changed after the agent read it");
-    expect(screen.getByTestId("note-proposal")).toBeTruthy();
+    // Straight to its review, which merges it, not to the queue to go round again.
+    expect(screen.getByRole("link", { name: "Open in review" })).toHaveAttribute(
+      "href",
+      "/reviewing/edit/prop-003",
+    );
   });
 
   it("warns when the proposal was written against an older version", async () => {
@@ -132,6 +136,10 @@ describe("NoteProposals", () => {
     if (row) row.base_snapshot_id = "the-head-the-agent-read";
     renderFor("note-002", { snapshotId: "a-newer-head" });
     expect(await screen.findByText(/Written against an earlier version/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Open it in review/ })).toHaveAttribute(
+      "href",
+      "/reviewing/edit/prop-001",
+    );
   });
 
   it("does not warn when the agent read the version shown", async () => {
@@ -190,6 +198,10 @@ describe("NoteProposals", () => {
     serverSays(true);
     renderFor("note-002", { snapshotId: "a-newer-head" });
     expect(await screen.findByText(/Written against an earlier version/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Open it in review/ })).toHaveAttribute(
+      "href",
+      "/reviewing/edit/prop-001",
+    );
   });
 
   it("warns when the page is behind an edit the agent read", async () => {

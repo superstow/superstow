@@ -4,7 +4,7 @@ import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/primiti
 
 type Props = {
   open: boolean;
-  /** Open the edit-first panel so the user can rebase their accept on the new head. */
+  /** Open the proposal in the review editor, merged onto the note as it is now. */
   onEditFirst: () => void;
   /** Discard the proposal entirely: the changed note is not worth a rewrite. */
   onDiscard: () => void;
@@ -15,7 +15,7 @@ type Props = {
 /**
  * Surfaces when an accept request returns 409 with `code: "conflict"`.
  * The target note has changed since the proposal was created; the
- * user picks between rebasing via edit-first, discarding the proposal,
+ * user picks between merging in the review editor, discarding the proposal,
  * or cancelling to leave it pending.
  */
 export function ConflictDialog(props: Props) {
@@ -28,9 +28,9 @@ export function ConflictDialog(props: Props) {
       <ModalHeader id={titleId}>Target note changed</ModalHeader>
       <ModalBody>
         <p>
-          The note this proposal targets has been edited since the agent read it. Accepting the
-          proposal as-is would overwrite or duplicate the more recent content. Choose how to
-          proceed.
+          This note changed after the agent read it, so accepting the proposal as it is would
+          replace the newer text. Edit first opens both versions merged, for you to check before
+          accepting.
         </p>
       </ModalBody>
       <ModalFooter>

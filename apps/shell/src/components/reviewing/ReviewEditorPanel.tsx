@@ -23,6 +23,7 @@ import {
   useBridgeDirectory,
 } from "@/lib/bridges/directory";
 import { diffLines } from "@/lib/diff/lines";
+import { merge3 } from "@/lib/diff/merge3";
 import { relativeTime } from "@/lib/format/datetime";
 import { displayCombo } from "@/lib/keyboard/registry";
 import { createNotesStore, refetchNotes } from "@/lib/notes/store";
@@ -33,7 +34,6 @@ import {
 } from "@/lib/proposals/proposal-data";
 import { pendingProposals } from "@/lib/proposals/store";
 import { ApiErrorResponse, transport } from "@/lib/transport";
-import { takeMerge } from "./edit-first";
 import { FrontmatterChanges } from "./FrontmatterChanges";
 import { KeptBehindNotice } from "./KeptBehindNotice";
 import { carryToQueue, leftNoteMessage } from "./left-note";
@@ -68,10 +68,14 @@ type Loaded = {
   /** The body the suggestion-mark diff is computed against: the target note's
    *  current body. Null = no diff available. */
   readonly targetBody: string | null;
-  /** Opened by the changed-note dialog's Edit first: the head `targetBody` was
-   *  read from. The accept names it, so the merge is checked against the text
-   *  the reviewer merged on. Null otherwise: the agent's read decides. */
+  /** An edit's: the head `targetBody` was read from. The accept names it, so
+   *  what the person saw is what it is checked against, and a change made since
+   *  is refused rather than written over. Null when the note could not be read:
+   *  the agent's read decides. */
   readonly mergeBase: string | null;
+  /** The note changed after the agent read it (or after the text here was
+   *  merged), so the text starts as both versions merged. Null otherwise. */
+  readonly merged: Merged | null;
   /** The target note's frontmatter now, to show an agent's changes against.
    *  Null when it has none to show, or the note could not be read. */
   readonly targetFrontmatter: Frontmatter | null;
@@ -87,14 +91,40 @@ type LoadFail =
   | { readonly kind: "unauthorized" };
 type LoadState = Loaded | LoadFail;
 
+/** How the text was merged with the note as it is now. */
+type Merged = {
+  /** Parts both sides changed, kept twice and marked. */
+  readonly clashes: number;
+  /** The version the agent read could not be opened: the agent's text follows
+   *  the note's, for the person to merge by hand. */
+  readonly baseMissing: boolean;
+  /** Merged again after the note changed while the review was open. */
+  readonly again: boolean;
+};
+
+/** Text typed in a review the accept found out of date: merged again onto the
+ *  note as it is now, from the head it was merged on. */
+type Rebase = { readonly body: string; readonly ontoBody: string };
+
+/** An earlier version of a note's text, or null when it cannot be opened. */
+async function readVersion(noteId: string, snapshotId: string): Promise<string | null> {
+  try {
+    return await transport.notes.readVersion(noteId, snapshotId);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The proposal under review, its place in the queue, and what it is shown
  * against. The queue is the shared pending list, read on mount; only this
  * proposal is opened.
  */
-async function loadForReview(proposalId: string, bridges: BridgeDirectory): Promise<LoadState> {
-  // Taken first, on every load, so it never outlives the open it was for.
-  const merging = takeMerge(proposalId);
+async function loadForReview(
+  proposalId: string,
+  bridges: BridgeDirectory,
+  rebase?: Rebase,
+): Promise<LoadState> {
   if (!transport.isUnlocked()) return { kind: "unauthorized" };
   // Fresh: a read sent before the editor opened may still hold one settled
   // just now.
@@ -120,7 +150,33 @@ async function loadForReview(proposalId: string, bridges: BridgeDirectory): Prom
   const wcKey = proposalId;
   const { wc, unread: draftUnread } = await loadWorkingCopy(wcKey);
   const initialFrontmatter = (wc?.frontmatter ?? item.proposal.frontmatter ?? {}) as Frontmatter;
-  const target = await loadSnapshot(item.proposal.target_note_id);
+  const targetId = item.proposal.target_note_id;
+  const target = await loadSnapshot(targetId);
+  // An edit written against an older version of the note is merged onto the
+  // note as it is now, however it was opened: seeding the agent's whole text
+  // would put back what the note lost since, and the accept would replace the
+  // person's newer words. A draft was written against the version it was
+  // merged on, else (the agent's text) against what the agent read.
+  let initialBody = wc?.body ?? item.body;
+  let merged: Merged | null = null;
+  if (targetId !== null && target !== null) {
+    if (rebase) {
+      const m = merge3(rebase.ontoBody, target.body, rebase.body);
+      initialBody = m.text;
+      merged = { clashes: m.clashes, baseMissing: false, again: true };
+    } else {
+      const writtenOn = wc?.base ?? item.proposal.base_snapshot_id ?? null;
+      if (writtenOn !== null && writtenOn !== target.snapshotId) {
+        const read = await readVersion(targetId, writtenOn);
+        // A re-seal names a new head for the same text: nothing to merge.
+        if (read !== target.body) {
+          const m = merge3(read, target.body, initialBody);
+          initialBody = m.text;
+          merged = { clashes: m.clashes, baseMissing: read === null, again: false };
+        }
+      }
+    }
+  }
   const position = {
     index,
     total: listed.length,
@@ -132,12 +188,13 @@ async function loadForReview(proposalId: string, bridges: BridgeDirectory): Prom
     kind: "ok",
     item,
     wcKey,
-    initialBody: wc?.body ?? item.body,
+    initialBody,
     initialFrontmatter,
     initialPath: wc?.path ?? item.proposal.path ?? "",
     draftUnread,
     targetBody: target?.body ?? null,
-    mergeBase: merging ? (target?.snapshotId ?? null) : null,
+    mergeBase: targetId !== null ? (target?.snapshotId ?? null) : null,
+    merged,
     targetFrontmatter: item.proposal.frontmatter_changes?.length
       ? await loadFrontmatter(item.proposal.target_note_id)
       : null,
@@ -197,9 +254,10 @@ export function ReviewEditorPanel(props: Props) {
   // loaded from are this session's. Read by the load below, not on mount.
   pendingProposals.use({ read: "none" });
   const bridges = useBridgeDirectory({ read: "none" });
-  const [state] = createResource(
+  const [state, { refetch }] = createResource<LoadState, string, Rebase>(
     () => props.proposalId,
-    (id) => loadForReview(id, bridges),
+    (id, { refetching }) =>
+      loadForReview(id, bridges, typeof refetching === "object" ? refetching : undefined),
   );
 
   return (
@@ -213,7 +271,11 @@ export function ReviewEditorPanel(props: Props) {
             the loading flash to unmount. */}
         <Show when={state() as Loaded} keyed>
           {(loaded) => (
-            <ReviewEditorMounted loaded={loaded} onUnauthorized={props.onUnauthorized} />
+            <ReviewEditorMounted
+              loaded={loaded}
+              onUnauthorized={props.onUnauthorized}
+              onRebase={(rebase) => void refetch(rebase)}
+            />
           )}
         </Show>
       </Match>
@@ -260,7 +322,27 @@ function ReviewLoadFailure(props: { kind: LoadFail["kind"] }) {
   );
 }
 
-function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => void }) {
+/** What the person is told about text merged with the note as it is now. */
+function mergedMessage(m: Merged): string {
+  const changed = m.again
+    ? "This note changed again while you were reviewing it."
+    : "This note changed after the agent read it.";
+  if (m.baseMissing) {
+    return `${changed} The version the agent read could not be opened, so the note as it is now comes first and the agent's text follows it, marked. Merge them by hand before you accept.`;
+  }
+  const check =
+    m.clashes === 0
+      ? "Check the changes before you accept."
+      : `${m.clashes === 1 ? "One part" : `${m.clashes} parts`} changed on both sides ${m.clashes === 1 ? "is" : "are"} marked. Check ${m.clashes === 1 ? "it" : "them"} before you accept.`;
+  return `${changed} Both versions are merged here. ${check}`;
+}
+
+function ReviewEditorMounted(props: {
+  loaded: Loaded;
+  onUnauthorized?: () => void;
+  /** The note changed while this was open: merge the text here onto it. */
+  onRebase: (rebase: Rebase) => void;
+}) {
   const navigate = useNavigate();
   const ui = useWorkspaceUi();
   const proposalId = props.loaded.item.proposal.proposal_id;
@@ -347,9 +429,6 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   // until a read finds none, and the person is told their typing is not kept.
   let draftUnread = props.loaded.draftUnread;
   const [draftKept, setDraftKept] = createSignal(false);
-  // Whether the last save of this text landed (or nothing was typed over a draft
-  // that was read). Only then is the person told their text is kept.
-  let stored = !draftUnread;
 
   // The destination a draft keeps: only a new note has one, and a blank field
   // saves as null so a reload falls back to the proposal's path. The raw text
@@ -368,7 +447,6 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
       .then(async () => {
         if (draftUnread) {
           if ((await transport.drafts.load(wcKey)) !== null) {
-            stored = false;
             setDraftKept(true);
             return;
           }
@@ -379,13 +457,12 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
           body: body(),
           frontmatter: frontmatter(),
           path: draftPath(),
+          ...(mergeBase ? { base: mergeBase } : {}),
           updatedAt: Date.now(),
         });
-        stored = true;
       })
       .catch(() => {
         /* best-effort: degrade to in-session-only when IDB is unavailable */
-        stored = false;
       });
   }
 
@@ -451,9 +528,8 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
       navigate(QUEUE_PATH);
     } catch (err) {
       // Resolve failed: re-enable saving and let the user retry or keep editing.
-      // Typing the cancelled debounce had not saved yet is saved now, so leaving
-      // to merge again does not lose it. Awaited, so what the person is then
-      // told about their text is what happened to it.
+      // Typing the cancelled debounce had not saved yet is saved now, so a
+      // reload or a merge onto a newer version of the note does not lose it.
       resolving = false;
       if (unsaved) {
         persist();
@@ -487,9 +563,8 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
       // with something the reviewer never saw (an empty map on most edits).
       // An agent's own changes to an edit's frontmatter, shown above the
       // editor, land key by key with the accept.
-      // Opened by Edit first, an edit is checked against the head the Changes
-      // view showed, so the merge lands and a change made since is refused.
-      // Otherwise against what the agent read, as an accept from the queue is.
+      // An edit is checked against the head the Changes view showed, so the
+      // merge lands and a change made since is refused.
       try {
         await transport.proposals.accept(
           props.loaded.item,
@@ -510,17 +585,15 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
       }
     };
     void resolveWith(action).catch((err) => {
+      // The note changed while this was open: the text here is merged onto it
+      // as it is now, and shown again to check before accepting.
+      if (isConflict(err) && targetBody !== null && !isNewNote) {
+        props.onRebase({ body: body(), ontoBody: targetBody });
+        return;
+      }
       setError(
         isConflict(err)
-          ? `${
-              mergeBase
-                ? "This note changed while you were merging."
-                : "This note changed after the agent read it."
-            }${
-              // Only once a save has landed: one that failed, or a draft that
-              // could not be read and is not saved over, keeps nothing.
-              stored ? " Your text here is kept." : ""
-            } Go back to the queue and accept it there, then choose Edit first to merge it with the latest version.`
+          ? "This note changed after the agent read it, and it could not be read here to merge. Try again in a moment."
           : err instanceof ApiErrorResponse
             ? errorText(err, "Couldn't accept the proposal.")
             : "Couldn't accept the proposal.",
@@ -665,6 +738,18 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
           <div class="px-4 py-2 border-b border-hairline-2">
             <FrontmatterChanges changes={changes()} current={props.loaded.targetFrontmatter} />
           </div>
+        )}
+      </Show>
+
+      <Show when={props.loaded.merged}>
+        {(m) => (
+          <p
+            class="font-sans text-caption text-fg px-4 py-2 bg-warning-soft border-b border-hairline-2"
+            role="status"
+            data-testid="review-merged"
+          >
+            {mergedMessage(m())}
+          </p>
         )}
       </Show>
 
