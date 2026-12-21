@@ -80,6 +80,22 @@ export function PropertiesField(props: {
 }) {
   const listable = () => rowsOf(props.frontmatter) !== null;
   const [asText, setAsText] = createSignal(!listable());
+  // Text in the YAML box that is not saved goes with the box: no switch
+  // back to the list until it is fixed or saved.
+  const [textUnsaved, setTextUnsaved] = createSignal(false);
+  const [kept, setKept] = createSignal(false);
+  function toggle() {
+    if (asText() && textUnsaved()) {
+      setKept(true);
+      return;
+    }
+    setKept(false);
+    setTextUnsaved(false);
+    setAsText((text) => !text);
+  }
+  createEffect(() => {
+    if (!textUnsaved()) setKept(false);
+  });
   // A value from elsewhere that the list cannot show: the YAML can.
   createEffect(() => {
     if (!listable()) setAsText(true);
@@ -94,6 +110,7 @@ export function PropertiesField(props: {
             frontmatter={props.frontmatter}
             onChange={props.onChange}
             links={props.links}
+            onUnsaved={setTextUnsaved}
             data-testid={props["data-testid"]}
           />
         }
@@ -105,10 +122,15 @@ export function PropertiesField(props: {
         class="mt-2 font-sans text-caption text-fg-tertiary underline underline-offset-2 hover:text-fg cursor-pointer bg-transparent focus-ring disabled:no-underline disabled:cursor-default disabled:hover:text-fg-tertiary"
         disabled={asText() && !listable()}
         title={asText() && !listable() ? "A value here can only be written as text." : undefined}
-        onClick={() => setAsText((text) => !text)}
+        onClick={toggle}
       >
         {asText() ? "Edit as a list" : "Edit as text"}
       </button>
+      <Show when={kept()}>
+        <p class="m-0 mt-1 font-sans text-caption text-warning" role="alert">
+          The text isn't saved yet: fix it before going back to the list.
+        </p>
+      </Show>
     </div>
   );
 }

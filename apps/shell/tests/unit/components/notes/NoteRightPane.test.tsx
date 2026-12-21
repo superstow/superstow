@@ -104,16 +104,50 @@ describe("NoteRightPane (properties as a list)", () => {
     expect(onChange).toHaveBeenLastCalledWith(saved);
   });
 
-  it.each([
-    { name: "a name it can't store", box: "Name of status", text: "bad.key", says: /usable key/ },
-    { name: "a name twice", box: "Name of status", text: "n", says: /two properties called "n"/ },
-    { name: "a list it can't read", box: "Value of status", text: "[open", says: /\[one, two\]/ },
-  ])("keeps $name on screen, says why, and saves nothing", ({ box, text, says }) => {
+  it.each<{ name: string; act: () => void; text: string; says: RegExp }>([
+    {
+      name: "a name it can't store",
+      act: () => typeIn("Name of status", "bad.key"),
+      text: "bad.key",
+      says: /usable key/,
+    },
+    {
+      name: "a name twice",
+      act: () => typeIn("Name of status", "n"),
+      text: "n",
+      says: /two properties called "n"/,
+    },
+    {
+      name: "a list it can't read",
+      act: () => typeIn("Value of status", "[open"),
+      text: "[open",
+      says: /\[one, two\]/,
+    },
+    {
+      // Back to the list would drop the text box, and the text in it.
+      name: "text that doesn't parse, when switching back to the list",
+      act: () => {
+        fireEvent.click(screen.getByRole("button", { name: "Edit as text" }));
+        const area = screen.getByRole("textbox", { name: "Properties as text" });
+        fireEvent.focus(area);
+        fireEvent.input(area, { target: { value: "status: [open" } });
+        fireEvent.blur(area);
+        fireEvent.click(screen.getByRole("button", { name: "Edit as a list" }));
+      },
+      text: "status: [open",
+      says: /isn't saved/,
+    },
+  ])("keeps $name on screen, says why, and saves nothing", ({ act, text, says }) => {
     const onChange = vi.fn();
     renderList({ status: "draft", n: 1 }, onChange);
-    typeIn(box, text);
+    act();
     expect(onChange).not.toHaveBeenCalled();
-    expect(screen.getByRole("alert")).toHaveTextContent(says);
+    expect(
+      screen
+        .getAllByRole("alert")
+        .map((a) => a.textContent)
+        .join(" "),
+    ).toMatch(says);
     expect(screen.getAllByRole("textbox").map((b) => (b as HTMLInputElement).value)).toContain(
       text,
     );

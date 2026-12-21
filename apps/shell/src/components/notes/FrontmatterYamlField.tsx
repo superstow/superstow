@@ -25,12 +25,16 @@ export function FrontmatterYamlField(props: {
   onChange: (next: Frontmatter) => unknown;
   /** The notes a link typed here can name. */
   links?: LinkSuggestSource;
+  /** Told whether text here is unsaved (it does not parse, or its save
+   *  failed), so whatever would remove the field can keep it instead. */
+  onUnsaved?: (unsaved: boolean) => void;
   "data-testid"?: string;
 }) {
   const id = `fm-yaml-${createUniqueId()}`;
   const [draft, setDraft] = createSignal(frontmatterToYaml(props.frontmatter));
   const [error, setError] = createSignal<string | null>(null);
   const [editing, setEditing] = createSignal(false);
+  createEffect(() => props.onUnsaved?.(error() !== null));
 
   createEffect(
     on(
