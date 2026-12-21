@@ -20,6 +20,9 @@ export function ForgetDeviceCard() {
   async function forget() {
     setBusy(true);
     setError(null);
+    // The key kept for a reload goes at once, before the save below is waited
+    // on, so a tab closed meanwhile does not leave it on this device.
+    transport.forgetKept();
     try {
       // Typing not yet saved needs the key to be sealed, and the record to be sealed
       // against: after this the page has neither. Capped, as Lock vault's wait is.

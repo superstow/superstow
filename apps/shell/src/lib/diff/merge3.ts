@@ -23,13 +23,14 @@ export const ALONGSIDE_START =
 /** The marker text alone, as it reads once the editor has written it out:
  *  without the bold and any escaping around it. */
 const bare = (line: string) => line.replace(/[*\\]/g, "").trim();
-const OPENERS = new Set([bare(CLASH_START), bare(ALONGSIDE_START)]);
+/** Every marker line: any one left in the text would land in the note. */
+const MARKERS = new Set([CLASH_START, CLASH_AGENT, CLASH_END, ALONGSIDE_START].map(bare));
 
 /** Whether `text` still holds a marked part the person has not settled. */
 export function hasUnsettledMarks(text: string): boolean {
-  // Checked on every keystroke: most text holds neither, so skip the split.
-  for (const opener of OPENERS) {
-    if (text.includes(opener)) return splitLines(text).some((line) => OPENERS.has(bare(line)));
+  // Checked on every keystroke: most text holds none, so skip the split.
+  for (const marker of MARKERS) {
+    if (text.includes(marker)) return splitLines(text).some((line) => MARKERS.has(bare(line)));
   }
   return false;
 }

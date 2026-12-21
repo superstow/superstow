@@ -6,7 +6,8 @@ import { createToastStack, ToastHost } from "@/components/primitives/Toast";
 import { listenForNotificationTaps } from "@/lib/push/notification-taps";
 import { registerServiceWorker } from "@/lib/pwa";
 import { SITE_HOME } from "@/lib/routes";
-import { getThemePreference, resolveTheme, watchSystemTheme } from "@/lib/theme";
+import { getIdleLockMs, getThemePreference, resolveTheme, watchSystemTheme } from "@/lib/theme";
+import { defaultKeptKeyStore, watchKeptExpiry } from "@/lib/transport/kept-key";
 import { listenForLoadFailures } from "@/lib/ui/load-failures";
 import "virtual:uno.css";
 import "./styles/reset.css";
@@ -42,6 +43,9 @@ export default function App() {
     // Only matters while the preference is "system", where the OS flipping
     // mid-session should flip the app with it.
     onCleanup(watchSystemTheme());
+    // The key kept for a reload goes once its lock time passes, whichever page
+    // is open: the lock screen, a public page, one opened offline.
+    onCleanup(watchKeptExpiry({ store: defaultKeptKeyStore(), periodMs: getIdleLockMs }));
     // A page whose code could not be fetched would otherwise leave its link
     // doing nothing. One notice at a time, however many chunks failed.
     onCleanup(

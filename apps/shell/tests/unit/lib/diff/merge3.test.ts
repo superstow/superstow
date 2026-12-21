@@ -73,4 +73,37 @@ describe("merge3", () => {
     // What it marked holds back an accept until the person settles it.
     expect(hasUnsettledMarks(text)).toBe(clashes > 0);
   });
+
+  // A marked part is settled only once every marker line is gone: one left
+  // behind would land in the note as text.
+  it.each([
+    {
+      name: "only the opener deleted",
+      text: lines("note", "", CLASH_AGENT, "", "agent", "", CLASH_END),
+      unsettled: true,
+    },
+    {
+      name: "only the end marker left",
+      text: lines("note", "", "agent", "", CLASH_END),
+      unsettled: true,
+    },
+    {
+      name: "only the agent's marker left",
+      text: lines("note", "", CLASH_AGENT, "", "agent"),
+      unsettled: true,
+    },
+    {
+      name: "the end marker as the editor escapes it",
+      text: lines("note", "\\*\\*End of both versions.\\*\\*"),
+      unsettled: true,
+    },
+    { name: "every marker deleted", text: lines("note", "", "agent"), unsettled: false },
+    {
+      name: "a marker's words inside a sentence",
+      text: lines("I wrote End of both versions. here"),
+      unsettled: false,
+    },
+  ])("with $name, unsettled: $unsettled", ({ text, unsettled }) => {
+    expect(hasUnsettledMarks(text)).toBe(unsettled);
+  });
 });

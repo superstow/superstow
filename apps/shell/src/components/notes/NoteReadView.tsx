@@ -249,10 +249,12 @@ export function NoteReadView(props: Props) {
         }
         const shown = untrack(() => liveSnapshot() ?? resource());
         if (read !== headRead || head.noteId !== props.noteId) return;
+        if (!shown || head.snapshotId === shown.snapshotId) return;
         // A save here moved the page on while this read was out: what it read
-        // may be older than what shows, so it is dropped.
-        if (shown !== shownBefore) return;
-        if (shown && head.snapshotId !== shown.snapshotId) setLiveSnapshot(head);
+        // is shown only if it is newer than that save (another writer's, on
+        // top of it), never an older head put back over it.
+        if (shown !== shownBefore && head.opCount <= shown.opCount) return;
+        setLiveSnapshot(head);
       },
       { defer: true },
     ),

@@ -13,7 +13,9 @@
  * account all wipe it (through the transport). The idle lock wipes it only when
  * no tab has been in use for the lock time: one tab going idle must not end the
  * reload of another the person is working in. Whether a new page may open it is
- * `resumeDecision`'s rule; a record past it is wiped the next time a page opens.
+ * `resumeDecision`'s rule. A record past it is wiped by whichever page of the
+ * app is open, the lock screen and the public pages included (`watchKeptExpiry`),
+ * or else by the next page to open.
  */
 
 import { resumeDecision } from "@/lib/idle-lock";
@@ -52,6 +54,42 @@ function idleBy(
   now: number,
 ): boolean {
   return resumeDecision(kept, { accountId, timeoutMs: periodMs, now }) === "expired";
+}
+
+/** Wipe what `store` keeps if its lock time `periodMs` (null: never) has
+ *  passed by `now`, whichever account it is for. Needs no session or network,
+ *  so it runs offline and on pages that never unlock. */
+export async function sweepKept(
+  store: KeptKeyStore,
+  periodMs: number | null,
+  now: number,
+): Promise<void> {
+  const record = await store.read();
+  if (record) await store.clearIfIdle(record.accountId, periodMs, now);
+}
+
+/** How often an open page looks: well under the shortest lock time. */
+const SWEEP_EVERY_MS = 30_000;
+
+/**
+ * Sweep now and then every `everyMs` until stopped, so a key whose lock time
+ * passes while a page sits open (on the lock screen, or after the tab in use
+ * was closed) is wiped soon after. A hidden tab's timers are throttled, so
+ * "soon" can be a minute or more there. No store: nothing to do.
+ */
+export function watchKeptExpiry(options: {
+  readonly store: KeptKeyStore | null;
+  readonly periodMs: () => number | null;
+  readonly now?: () => number;
+  readonly everyMs?: number;
+}): () => void {
+  const { store } = options;
+  if (!store) return () => undefined;
+  const now = options.now ?? Date.now;
+  const sweep = () => void sweepKept(store, options.periodMs(), now()).catch(() => undefined);
+  sweep();
+  const timer = setInterval(sweep, options.everyMs ?? SWEEP_EVERY_MS);
+  return () => clearInterval(timer);
 }
 
 const enc = new TextEncoder();
