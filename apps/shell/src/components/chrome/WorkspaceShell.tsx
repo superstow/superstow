@@ -84,7 +84,7 @@ export function WorkspaceShell(props: Props) {
   // overwrites the wide-screen preference.
   // Becoming narrow with drawers open would leave them covering the page:
   // close them, as a phone starts.
-  const narrow = createNarrowLayout(() => closeDrawers());
+  const narrow = createNarrowLayout({ onNarrow: () => closeDrawers() });
 
   onMount(() => {
     if (!narrow()) {

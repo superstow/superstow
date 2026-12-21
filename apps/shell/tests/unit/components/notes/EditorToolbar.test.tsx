@@ -45,7 +45,10 @@ function mount(body: string) {
     return (
       <>
         {toolbar.toolbar()}
-        <div ref={host} />
+        <div class="relative">
+          <div ref={host} />
+          {toolbar.tableMenu()}
+        </div>
       </>
     );
   });
@@ -174,15 +177,18 @@ describe("EditorToolbar", () => {
     expect(document.activeElement).toBe(button("Bold"));
   });
 
-  it("shows the table controls only while the cursor is in a table", () => {
+  it("offers the table's actions on the table, only while the cursor is in one", () => {
     mount("Intro\n\n| a | b |\n| --- | --- |\n| 1 | 2 |");
     select(3);
-    expect(screen.queryByTestId("table-controls")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Table options" })).toBeNull();
     // Into the first header cell: past the paragraph, then table > row > cell.
     select(7 + 3);
-    expect(screen.getByTestId("table-controls")).toBeTruthy();
-    fireEvent.click(button("Add row below"));
+    // Not in the bar, where they pushed undo and redo out of reach.
+    expect(screen.getByRole("toolbar").contains(button("Table options"))).toBe(false);
+    fireEvent.click(button("Table options"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Add row below" }));
     expect(markdown.split("\n")).toHaveLength(6);
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it("undoes from the toolbar", () => {

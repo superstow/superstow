@@ -100,10 +100,16 @@ type AccessMenu = {
  */
 export function AppDemo(props: { readonly vault?: DemoVault; readonly class?: string }) {
   const vault = props.vault ?? createDemoVault();
-  // As the app starts on a phone: drawers closed.
-  const narrow = createNarrowLayout(() => {
-    vault.closeExplorer();
-    if (vault.frontmatterOpen()) vault.toggleFrontmatter();
+  // As the app starts on a phone: drawers closed. Narrow by the frame's own
+  // width, not the window's: on a wide window the frame is a slot on the page,
+  // and columns beside the note would squeeze it to a sliver.
+  let frame: HTMLElement | undefined;
+  const narrow = createNarrowLayout({
+    onNarrow: () => {
+      vault.closeExplorer();
+      if (vault.frontmatterOpen()) vault.toggleFrontmatter();
+    },
+    frame: () => frame,
   });
   // False until the browser has run this: before then the server's markup
   // shows no drawer open, so a phone never paints the explorer over the page
@@ -167,6 +173,7 @@ export function AppDemo(props: { readonly vault?: DemoVault; readonly class?: st
 
   return (
     <section
+      ref={frame}
       class={`app-frame app-demo ${props.class ?? ""}`}
       data-explorer={vault.explorerOpen() ? "open" : "closed"}
       data-frontmatter={frontmatterOpen() ? "open" : "closed"}

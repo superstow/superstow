@@ -197,6 +197,7 @@ export function NoteEditor(props: Props) {
   return (
     <EditorPaper
       toolbar={toolbar.toolbar()}
+      overText={toolbar.tableMenu()}
       linked={linked}
       status={
         // The save status sits in the shell's top bar; outside a shell (tests,

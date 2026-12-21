@@ -12,11 +12,11 @@ import {
   linkHref,
   setHeading,
   setLink,
-  TABLE_ACTIONS,
   toggleBlockquote,
   toggleCodeBlock,
   toggleList,
 } from "@/lib/editor/view";
+import { TableMenu } from "./TableMenu";
 import {
   ToolbarSep as Sep,
   TOOLBAR_GROUPS,
@@ -50,8 +50,8 @@ const [MARKS, HEADINGS, BLOCKS, HISTORY] = TOOLBAR_GROUPS;
  *
  * Marks: bold, italic, code, link. Blocks: H1 to H3, lists, a to-do list,
  * quote, code block, divider, table. Underline and strikethrough are absent:
- * the Markdown the note saves as has no way to write them. While the cursor
- * is in a table, a second group edits its rows and columns.
+ * the Markdown the note saves as has no way to write them. A table's rows and
+ * columns are edited from its own menu (`TableMenu`), not from here.
  */
 export function EditorToolbar(props: Props) {
   const s = () => props.state();
@@ -151,6 +151,11 @@ export function EditorToolbar(props: Props) {
     );
   }
 
+  /** A group of buttons, kept together on one row when the bar wraps. */
+  function Group(p: { readonly children: JSX.Element }) {
+    return <span class="flex items-center gap-0.5">{p.children}</span>;
+  }
+
   /** The link field, in the toolbar's place while it is open. */
   function linkField() {
     return (
@@ -200,7 +205,7 @@ export function EditorToolbar(props: Props) {
       b.tabIndex = b === to ? 0 : -1;
     }
   }
-  // The buttons re-render (the link field, the table group) and enable as the
+  // The buttons re-render (the link field) and enable as the
   // selection moves: keep exactly one of them reachable.
   createEffect(() => {
     s();
@@ -235,7 +240,9 @@ export function EditorToolbar(props: Props) {
       ref={bar}
       role="toolbar"
       aria-label="Formatting"
-      class="flex items-center gap-0.5"
+      // Wraps onto a second row, a group at a time, rather than scrolling
+      // sideways and hiding the last buttons behind a scrollbar.
+      class="flex flex-wrap items-center justify-center gap-0.5"
       data-testid="editor-toolbar"
       onKeyDown={onKeyDown}
       onFocusIn={(e) => {
@@ -243,31 +250,21 @@ export function EditorToolbar(props: Props) {
       }}
     >
       <Show when={!linking()} fallback={linkField()}>
-        <Tools group={MARKS} />
+        <Group>
+          <Tools group={MARKS} />
+        </Group>
         <Sep />
-        <Tools group={HEADINGS} />
+        <Group>
+          <Tools group={HEADINGS} />
+        </Group>
         <Sep />
-        <Tools group={BLOCKS} />
-
-        <Show when={s()?.table}>
-          <Sep />
-          <div class="contents" data-testid="table-controls">
-            <For each={TABLE_ACTIONS}>
-              {(action) => (
-                <ToolButton
-                  icon={"icon" in action ? action.icon : undefined}
-                  glyph={"glyph" in action ? action.glyph : undefined}
-                  glyphSize={10}
-                  label={action.label}
-                  onClick={() => run(action.run)}
-                />
-              )}
-            </For>
-          </div>
-        </Show>
-
+        <Group>
+          <Tools group={BLOCKS} />
+        </Group>
         <Sep />
-        <Tools group={HISTORY} />
+        <Group>
+          <Tools group={HISTORY} />
+        </Group>
       </Show>
     </div>
   ) as JSX.Element;
@@ -276,7 +273,8 @@ export function EditorToolbar(props: Props) {
 /**
  * The two signals a surface needs to show the toolbar for its editor: pass
  * `onStateChange` to `createEditor`, `attach` the handle it returns, and
- * render `toolbar()`. `attach(null)` on cleanup disables the controls.
+ * render `toolbar()`, and `tableMenu()` in a positioned box around the editor.
+ * `attach(null)` on cleanup disables the controls.
  */
 export function createToolbarBinding() {
   const [state, setState] = createSignal<EditorStateSnapshot | null>(null);
@@ -288,5 +286,6 @@ export function createToolbarBinding() {
       if (!handle) setState(null);
     },
     toolbar: () => <EditorToolbar state={state} editor={editor} />,
+    tableMenu: () => <TableMenu state={state} editor={editor} />,
   };
 }

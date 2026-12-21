@@ -67,6 +67,8 @@ export function createLinkedEditorOptions(
 type EditorPaperProps = {
   /** The formatting toolbar, pinned over the page. */
   readonly toolbar: JSX.Element;
+  /** Controls placed over the text, such as a table's menu. */
+  readonly overText?: JSX.Element;
   readonly linked: LinkedEditor;
   /** Between the toolbar and the page, outside its scroll. */
   readonly status?: JSX.Element;
@@ -92,11 +94,14 @@ export function EditorPaper(props: EditorPaperProps) {
         <PaperSheet>
           {props.children}
           <DocumentSurface>
-            <div
-              ref={props.surfaceRef}
-              class="superstow-editor min-h-[16rem]"
-              data-testid={props.surfaceTestId}
-            />
+            <div class="relative">
+              <div
+                ref={props.surfaceRef}
+                class="superstow-editor min-h-[16rem]"
+                data-testid={props.surfaceTestId}
+              />
+              {props.overText}
+            </div>
           </DocumentSurface>
         </PaperSheet>
       </DocumentScroll>
