@@ -24,7 +24,12 @@ type Props = {
   readonly onNoteChanged: () => void;
 };
 
-type Outcome = { readonly id: string; readonly kind: "accepted" | "discarded" };
+type Outcome = {
+  readonly id: string;
+  readonly kind: "accepted" | "discarded";
+  /** Why it cannot be undone, shown in place of Undo. */
+  readonly cannotUndo: string | null;
+};
 
 /** What the page showed when the proposal list was read. */
 type Listed = {
@@ -156,7 +161,7 @@ export function NoteProposals(props: Props) {
     try {
       if (kind === "accepted") await transport.proposals.accept(item);
       else await transport.proposals.dismiss(id);
-      setOutcome({ id, kind });
+      setOutcome({ id, kind, cannotUndo: transport.proposals.cannotUndo(item.proposal) });
       actedOn.set(id, pendingProposals.value());
       setItems((list) => list.filter((p) => p.proposal.proposal_id !== id));
       if (kind === "accepted") {
@@ -199,7 +204,9 @@ export function NoteProposals(props: Props) {
         {(o) => (
           <p class="note-proposal-outcome m-0 flex items-center gap-3 font-mono text-[11px] text-fg-tertiary">
             {o().kind === "accepted" ? "Proposal accepted." : "Proposal discarded."}
+            <Show when={o().cannotUndo}>{(why) => <span class="font-sans">{why()}</span>}</Show>
             <button
+              hidden={o().cannotUndo !== null}
               type="button"
               class="bg-transparent border-none p-0 font-mono text-[11px] text-accent-ink cursor-pointer underline underline-offset-3 focus-ring rounded-sm"
               disabled={busy() === o().id || !props.canAccept}

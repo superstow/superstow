@@ -295,9 +295,16 @@ export interface ProposalsGateway {
   reject(proposalId: string, body: { reason?: string }): Promise<Proposal>;
   /** Discard it. Returns a note an earlier try at accepting it left, if any. */
   dismiss(proposalId: string): Promise<LeftNote | null>;
-  /** Take back an accepted proposal. An edit's frontmatter changes go back
-   *  too, each key only while it still holds the agent's value. */
-  undo(proposalId: string): Promise<void>;
+  /** Take back an accepted or discarded proposal. An edit's frontmatter
+   *  changes go back too, each key only while it still holds the agent's
+   *  value. A new note's accept made a note: it goes too, unless it changed
+   *  since the accept, and then it is returned, so the person is told it is
+   *  still there. A refusal is said in words for the person. */
+  undo(proposalId: string): Promise<LeftNote | null>;
+  /** Why `proposal` could not be undone once settled, or null when it could:
+   *  one sealed under a shared key that has moved on since (a bridge was
+   *  disconnected or re-secured) is refused by the server. */
+  cannotUndo(proposal: Proposal): string | null;
 
   /** Read one proposal's body, opened in the browser. */
   readBody(proposal: Proposal): Promise<ProposalBodyResult>;

@@ -438,22 +438,42 @@ describe("HttpTransport", () => {
     key.fill(0);
   });
 
-  it("an undo of a new note's accept names the note, so its origin comes off again", async () => {
+  // The note a new note's accept made goes with an undo, unless it changed
+  // after the accept: then it stays, without the agent as its origin, and the
+  // undo says where it is.
+  it.each([
+    { name: "untouched", edited: false },
+    { name: "edited after the accept", edited: true },
+  ])("an undo of a new note's accept takes its note back ($name)", async ({ edited }) => {
     const key = await contentKeyFromServer();
     const item = {
-      proposal: proposal({}, "agent wrote this", key),
+      proposal: proposal({ path: "inbox/made" }, "agent wrote this", key),
       body: "agent wrote this",
     } as unknown as DecryptedProposal;
     const noteId = await transport.proposals.accept(item);
+    if (edited) {
+      const head = await transport.notes.readBody(noteId);
+      await transport.notes.patchBody(noteId, {
+        body: "the person's words",
+        opCount: head.opCount + 1,
+        previousSnapshotId: head.snapshotId,
+      });
+    }
 
-    await transport.proposals.undo("prop_1");
+    const left = await transport.proposals.undo("prop_1");
 
     const undo = server.calls.find((c) => c.path === "/proposals/prop_1/undo");
     expect(undo?.body).toEqual({ note_id: noteId });
     const listed = (await transport.notes.list()).find((n) => n.note_id === noteId);
-    expect(listed?.origin).toBeUndefined();
-    // Reopened, it can be accepted onto the same note again.
-    expect(await transport.proposals.accept(item)).toBe(noteId);
+    if (edited) {
+      expect(left).toEqual({ noteId, path: "inbox/made" });
+      expect(listed?.origin).toBeUndefined();
+    } else {
+      expect(left).toBeNull();
+      expect(listed).toBeUndefined();
+      // Reopened, it can be accepted again.
+      expect(await transport.proposals.accept(item)).toBe(noteId);
+    }
     key.fill(0);
   });
 

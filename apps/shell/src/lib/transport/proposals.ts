@@ -23,7 +23,7 @@ import {
 } from "@/lib/proposals/frontmatter-changes";
 import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import type { ApiClient, KeySession, NoteChanges, SealedVault, SessionState } from "./context";
-import { ALREADY_SETTLED, keptBehindMessage } from "./errors";
+import { ALREADY_SETTLED, keptBehindMessage, UNDO_OLDER_KEY, UNDO_REFUSED } from "./errors";
 import { type NoteBodies, sealedHead, wasResealed } from "./note-bodies";
 import { liveNoteIn, type NoteWrites } from "./note-writes";
 import { OLDER_KEY_MESSAGE, type Writer } from "./sealed-vault";
@@ -228,6 +228,44 @@ export function createProposalsGateway({
     await w.mutate(purgePlan(noteId));
     firstHeads.delete(noteId);
     return true;
+  }
+
+  /**
+   * After an undo of a new note's accept has landed: the note the accept made
+   * goes too, unless anything has touched it since the accept (a save, a move,
+   * the trash), which may be the person's own work. One that stays is returned,
+   * so the person is told it is there. `acceptedAt` is when the accept landed,
+   * as History lists it; with no time known, only a note this page made and
+   * nothing has touched since goes.
+   */
+  async function dropAcceptedNote(
+    noteId: string,
+    acceptedAt: string | null,
+  ): Promise<LeftNote | null> {
+    const kept = async (): Promise<LeftNote | null> => {
+      const note = vault.peek(noteId);
+      return note && !note.origin && note.deleted_at === null ? { noteId, path: note.path } : null;
+    };
+    return (
+      vault
+        .writing(async (w) => {
+          await w.refreshNotes();
+          const note = vault.peek(noteId);
+          // Not a note this accept made, or one an agent filed since.
+          if (!note || note.origin || note.deleted_at !== null) return null;
+          if (vault.metaVersionOf(noteId) !== META_VERSION_AT_CREATE) return kept();
+          const head = await api.notes.get(noteId);
+          const untouched =
+            firstHeads.get(noteId)?.has(head.snapshot_id) ||
+            (acceptedAt !== null && Date.parse(head.created_at) <= Date.parse(acceptedAt));
+          if (!untouched) return kept();
+          await w.mutate(purgePlan(noteId));
+          firstHeads.delete(noteId);
+          return null;
+        })
+        // The undo landed: a note left behind is better than an undo that reads as failed.
+        .catch(kept)
+    );
   }
 
   /**
@@ -441,7 +479,14 @@ export function createProposalsGateway({
       // edit (one accepted before a reload or in another tab).
       const key = session.getKey();
       const made = target === undefined && key ? await noteIdForProposal(key, proposalId) : null;
-      await api.proposals.undo(proposalId, made ? { note_id: made } : undefined);
+      const row = (await listed("resolved"))?.find((p) => p.proposal_id === proposalId);
+      try {
+        await api.proposals.undo(proposalId, made ? { note_id: made } : undefined);
+      } catch (err) {
+        // The server's words are not the person's: say why in theirs.
+        if (!(err instanceof ApiErrorResponse) || err.code !== "invalid_input") throw err;
+        throw personRefusal(row && proposals.cannotUndo(row) ? UNDO_OLDER_KEY : UNDO_REFUSED);
+      }
       // The head went back to an earlier snapshot this tab has no id for.
       acceptedTargets.delete(proposalId);
       acceptedChanges.delete(proposalId);
@@ -460,7 +505,13 @@ export function createProposalsGateway({
           );
         }
       }
+      // A new note's accept made the note: it goes with the accept.
+      return made && row?.status === "accepted" && row.target_note_id === null
+        ? dropAcceptedNote(made, row.resolved_at)
+        : null;
     },
+    cannotUndo: (p: Proposal) =>
+      p.seal_key && p.seal_key < vault.gate.version() ? UNDO_OLDER_KEY : null,
 
     async readBody(proposal: Proposal): Promise<ProposalBodyResult> {
       const ad = adForProposal(proposal.proposal_id, proposal.pairing_id);

@@ -36,7 +36,7 @@ import { pendingProposals } from "@/lib/proposals/store";
 import { ApiErrorResponse, transport } from "@/lib/transport";
 import { FrontmatterChanges } from "./FrontmatterChanges";
 import { KeptBehindNotice } from "./KeptBehindNotice";
-import { carryToQueue, leftNoteMessage } from "./left-note";
+import { carryToQueue, leftNoteMessage, UNDO_TIMEOUT_MS } from "./left-note";
 import { ReviewEditor } from "./ReviewEditor";
 import { ReviewFrontmatterRail } from "./ReviewFrontmatterRail";
 import { SuggestionView } from "./SuggestionView";
@@ -550,6 +550,18 @@ function ReviewEditorMounted(props: {
     return { path: typed };
   }
 
+  /** The queue this leaves for says what happened, with Undo while it can. */
+  function carryResolved(message: string): void {
+    const cannotUndo = transport.proposals.cannotUndo(props.loaded.item.proposal);
+    carryToQueue({
+      kind: "resolved",
+      message,
+      proposalId,
+      undoUntil: Date.now() + UNDO_TIMEOUT_MS,
+      ...(cannotUndo ? { cannotUndo } : {}),
+    });
+  }
+
   function onAccept(): void {
     if (!transport.isUnlocked()) {
       props.onUnauthorized?.();
@@ -576,6 +588,7 @@ function ReviewEditorMounted(props: {
               }
             : { body: body(), ...(mergeBase ? { base: mergeBase } : {}) },
         );
+        carryResolved("Accepted.");
       } finally {
         // The server does not send this tab the events for its own writes, so
         // the explorer learns of the new note (or the edit) only from here.
@@ -604,7 +617,8 @@ function ReviewEditorMounted(props: {
   function onDiscard(): void {
     const action = async () => {
       const left = await transport.proposals.dismiss(proposalId);
-      if (left) carryToQueue(leftNoteMessage(left));
+      carryResolved("Discarded.");
+      if (left) carryToQueue({ kind: "left", message: leftNoteMessage(left) });
     };
     void resolveWith(action).catch((err) => {
       setError(

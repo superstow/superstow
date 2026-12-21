@@ -69,6 +69,8 @@ beforeEach(() => {
   // Fresh in-memory draft backend per test (jsdom has no IndexedDB).
   _resetMockBusForTests();
   _resetNotesStoreForTests();
+  // Notices an earlier test's editor left for a queue it never showed.
+  takeCarried();
   seed();
 });
 
@@ -518,7 +520,10 @@ describe("ReviewEditorPanel — resolve", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Discard$/ }));
 
     await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
-    expect(takeCarried()).toMatch(/still in your notes, at inbox\/left behind/);
+    expect(takeCarried().map((c) => c.message)).toEqual([
+      "Discarded.",
+      expect.stringMatching(/still in your notes, at inbox\/left behind/),
+    ]);
   });
 
   it("discarding right after an edit does not resurrect the draft (save/resolve race)", async () => {
@@ -623,6 +628,10 @@ describe("ReviewEditorPanel — resolve", () => {
 
     await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
     expect((await transport.notes.readBody("note-002")).body).toContain("TYPED-MARKER");
+    // The queue it leaves for offers Undo, as an accept there does.
+    expect(takeCarried()).toEqual([
+      expect.objectContaining({ kind: "resolved", message: "Accepted.", proposalId: "prop-001" }),
+    ]);
   });
 
   /** Writes `body` as note-001's new head, as a save elsewhere would. */

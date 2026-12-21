@@ -61,7 +61,12 @@ import { relinkText } from "@/lib/notes/text-links";
 import { applyFrontmatterChanges } from "@/lib/proposals/frontmatter-changes";
 import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import { publish } from "@/lib/realtime/bus";
-import { ALREADY_SETTLED, planErrorResponse, TransportLockedError } from "@/lib/transport/errors";
+import {
+  ALREADY_SETTLED,
+  planErrorResponse,
+  TransportLockedError,
+  UNDO_OLDER_KEY,
+} from "@/lib/transport/errors";
 import { createLocalSealer } from "@/lib/transport/local-sealer";
 import { createNoteDraftsGateway } from "@/lib/transport/note-drafts";
 import type {
@@ -376,6 +381,7 @@ function acceptProposal(
     };
     store.notes.set(noteId, note);
     proposal.made_note_id = noteId;
+    proposal.made_as = { snapshot_id: note.snapshot_id, path: note.path };
     publish({ type: "note.updated", note_id: noteId, snapshot_id: note.snapshot_id });
   }
   resolveProposal(proposal, "accepted");
@@ -669,12 +675,29 @@ export function createFakeTransport(): Transport {
       async undo(proposalId) {
         // The queue-visible half of an undo: the proposal returns to pending.
         const proposal = getProposal(proposalId);
-        if (proposal.status === "pending") return;
+        if (proposal.status === "pending") return null;
+        // As the web transport words the server's refusal.
+        const older = fake.proposals.cannotUndo(proposalWire(proposal));
+        if (older) throw personRefusal(older);
+        const wasAccepted = proposal.status === "accepted";
         proposal.status = "pending";
         proposal.resolved_at = null;
-        const made = proposal.made_note_id ? store.notes.get(proposal.made_note_id) : undefined;
-        if (made) delete made.origin;
         publish({ type: "proposal.created", proposal: proposalWire(proposal) });
+        const made = proposal.made_note_id ? store.notes.get(proposal.made_note_id) : undefined;
+        if (!made || !wasAccepted) return null;
+        delete made.origin;
+        // The note the accept made goes too, unless it changed since.
+        const as = proposal.made_as;
+        if (as && made.snapshot_id === as.snapshot_id && made.path === as.path) {
+          store.notes.delete(made.note_id);
+          publish({ type: "note.updated", note_id: made.note_id });
+          return null;
+        }
+        return { noteId: made.note_id, path: made.path };
+      },
+      cannotUndo(proposal) {
+        const sealed = store.proposals.get(proposal.proposal_id)?.seal_key;
+        return sealed !== undefined && sealed < store.sharedKeyVersion ? UNDO_OLDER_KEY : null;
       },
       async readBody(proposal): Promise<ProposalBodyResult> {
         requireUnlocked();
