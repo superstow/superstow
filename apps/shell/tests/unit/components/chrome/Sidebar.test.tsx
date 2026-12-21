@@ -322,10 +322,28 @@ describe("Sidebar open folders", () => {
     expect(getExpandedFolders()).toEqual([]);
   });
 
-  it("opens the folders above the open note, and remembers them", async () => {
+  it.each([
+    { where: "in a folder", id: "note-002", name: "mock-layer", folder: "decisions" },
+    // A first note, made with no folder, lands in Unfiled.
+    { where: "with no folder", id: "note-loose", name: "loose idea", folder: "Unfiled" },
+  ])("opens the folders above the open note $where, and remembers them", async ({
+    id,
+    name,
+    folder,
+  }) => {
+    applyExpandedFolders(new Set());
+    const loose = store.notes.get("note-001");
+    if (!loose) throw new Error("seed changed");
+    store.notes.set("note-loose", {
+      ...loose,
+      note_id: "note-loose",
+      path: null,
+      unfiled_name: name,
+    });
     // Routed straight at a note, the way a restored session is.
-    await renderSidebar({ at: "/notes/note-002", showing: "mock-layer" });
-    expect(getExpandedFolders()).toContain("decisions");
+    await renderSidebar({ at: `/notes/${id}`, showing: folder });
+    expect(await screen.findByText(name)).toBeInTheDocument();
+    expect(getExpandedFolders()).toContain(folder);
   });
 });
 
