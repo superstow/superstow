@@ -8,6 +8,7 @@ import type { WsEvent } from "@/lib/api/types";
 import {
   addNotice,
   BURST_MS,
+  lowerProposals,
   type Notice,
   noticeHref,
   noticeOf,
@@ -103,6 +104,38 @@ describe("addNotice", () => {
     for (let i = 0; i < 40; i++) list = addNotice(list, "connected", `pair_${i}`, i, nextId);
     expect(list.length).toBeLessThanOrEqual(20);
     expect(list[0]?.bridgeId).toBe("pair_39");
+  });
+});
+
+describe("lowerProposals", () => {
+  // A proposal this browser declined unseen never waited, so the bell stops
+  // counting it: only that bridge's unread proposal notices go down.
+  it.each([
+    {
+      name: "one of three",
+      by: 1,
+      counts: [
+        ["proposal", "pair_a", 2],
+        ["proposal", "pair_b", 1],
+        ["landed", "pair_a", 1],
+      ],
+    },
+    {
+      name: "all of them",
+      by: 3,
+      counts: [
+        ["proposal", "pair_b", 1],
+        ["landed", "pair_a", 1],
+      ],
+    },
+  ])("lowers a bridge's waiting proposals ($name)", ({ by, counts }) => {
+    let list: ReadonlyArray<Notice> = [];
+    list = addNotice(list, "landed", "pair_a", 0, nextId);
+    list = addNotice(list, "proposal", "pair_b", 0, nextId);
+    for (const at of [0, 1, 2]) list = addNotice(list, "proposal", "pair_a", at, nextId);
+    expect(lowerProposals(list, "pair_a", by).map((n) => [n.kind, n.bridgeId, n.count])).toEqual(
+      counts,
+    );
   });
 });
 

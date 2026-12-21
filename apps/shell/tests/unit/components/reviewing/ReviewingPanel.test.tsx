@@ -625,6 +625,39 @@ describe("ReviewingPanel — action loop", () => {
   // honest place for the timing assertion.
 });
 
+describe("ReviewingPanel: proposals into a private folder", () => {
+  it("names each one it declined, and keeps one that waited from before, marked", async () => {
+    await unlockForTest();
+    await transport.folders.settings.set("travel", "private");
+    const p = store.proposals.get("prop-002");
+    if (!p) throw new Error("seed proposal prop-002 is missing");
+    const later = new Date(Date.now() + 60_000).toISOString();
+    store.proposals.set("prop-002", { ...p, path: "travel/Note ten", created_at: later });
+    store.proposals.set("prop-004", {
+      ...p,
+      proposal_id: "prop-004",
+      path: "travel/Old plan",
+      body: "Proposed before the folder went private",
+      created_at: "2026-01-01T00:00:00.000Z",
+    });
+
+    render(() => <ReviewingPanel />);
+
+    expect(
+      await screen.findByText(
+        "Declined 1 proposal into a private folder: travel/Note ten",
+        undefined,
+        { timeout: 5000 },
+      ),
+    ).toBeInTheDocument();
+    const kept = await screen.findByText(/Proposed before the folder went private/);
+    expect(
+      within(kept.closest("li") as HTMLElement).getByTestId("proposal-private-now"),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Proposed new note: error handling spec/)).toBeNull();
+  });
+});
+
 describe("ReviewingPanel — keyboard + filters + bulk select", () => {
   it("`/` toggles the filter bar; `?` toggles the shortcuts panel", async () => {
     await unlockForTest();

@@ -403,6 +403,9 @@ export function createSealedVault({
   let rules: Doc<ReadonlyArray<FolderSetting>> = { version: 0, value: [] };
   // Read and written with the rules, in the same document, at its version.
   let ruleSettings: RulesSettings = DEFAULT_RULES_SETTINGS;
+  // When the server last stored the rules document, as it says; null when not
+  // known (not read yet, or written here since the last read).
+  let rulesChangedAt: string | null = null;
   let bridgesDoc: Doc<BridgesDoc> = { version: 0, value: EMPTY_BRIDGES };
   let docsLoaded = false;
   // The last complete read of the documents: the vault changes heard when it was
@@ -710,6 +713,7 @@ export function createSealedVault({
       value: { rules: [], settings: DEFAULT_RULES_SETTINGS },
     };
     let nextBridges: Doc<BridgesDoc> = { version: 0, value: EMPTY_BRIDGES };
+    let nextRulesAt: string | null = null;
     const content = getKey();
     for (const doc of docs) {
       nextServed.set(doc.name, doc.version);
@@ -718,6 +722,7 @@ export function createSealedVault({
           decodeFolders(openDoc("folders", doc, content)),
         );
       } else if (doc.name === "access_rules") {
+        nextRulesAt = doc.updated_at;
         nextRules = opened(
           "access_rules",
           doc,
@@ -768,6 +773,7 @@ export function createSealedVault({
     folders = nextFolders;
     rules = { version: nextRules.version, value: nextRules.value.rules };
     ruleSettings = nextRules.value.settings;
+    rulesChangedAt = broken.has("access_rules") ? null : nextRulesAt;
     served.clear();
     for (const [name, version] of nextServed) served.set(name, version);
     unreadable = broken;
@@ -1814,6 +1820,9 @@ export function createSealedVault({
       if (name === "access_rules" && m.rules) {
         rules = { version, value: m.rules };
         ruleSettings = { ...DEFAULT_RULES_SETTINGS, ...m.settings };
+        // The server's time of this write is in the next read of the documents.
+        rulesChangedAt = null;
+        docsRead = null;
       }
       if (name === "bridges") {
         bridgesDoc = { version, value: nextBridges ?? bridgesDoc.value };
@@ -2350,6 +2359,12 @@ export function createSealedVault({
      * a replayed copy could call a folder private that the person has shared
      * since. Never, when it cannot tell.
      */
+    /** When the server last stored the rules, or null when this page does not
+     *  know (a write here since the last read, or none read). */
+    rulesChangedAt(): string | null {
+      return rulesChangedAt;
+    },
+
     privateRuleDecides(): (path: string) => boolean {
       if (!rulesPassMark()) return () => false;
       const read = rulesFrom(rules.value);
@@ -2471,6 +2486,7 @@ export function createSealedVault({
       folders = { version: 0, value: [] };
       rules = { version: 0, value: [] };
       ruleSettings = DEFAULT_RULES_SETTINGS;
+      rulesChangedAt = null;
       docsLoaded = false;
       docsRead = null;
       writeMark++;

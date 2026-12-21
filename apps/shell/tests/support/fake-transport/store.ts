@@ -164,6 +164,9 @@ export type Store = {
   /** The shared key version bridges seal under now: a disconnect or a
    *  Re-secure moves it on. */
   sharedKeyVersion: number;
+  /** When the rules were last written, as the server stamps the document;
+   *  null before any write. */
+  rulesChangedAt: string | null;
   /** Monotonic id source, reset on seed so fixtures are stable within a file. */
   nextId: number;
 };
@@ -199,6 +202,7 @@ function freshStore(): Store {
     },
     historyKept: null,
     sharedKeyVersion: 1,
+    rulesChangedAt: null,
     nextId: 1,
   };
 }

@@ -145,6 +145,13 @@ export function ProposalCard(props: Props) {
         </div>
       </Show>
 
+      <Show when={props.item.proposal.private_now && (props.mode ?? "actionable") === "actionable"}>
+        <p class="font-sans text-caption text-warning" data-testid="proposal-private-now">
+          This folder is now private. The agent proposed this note before that, so it waits for you:
+          accept it to file it there, or discard it.
+        </p>
+      </Show>
+
       <Show when={props.item.proposal.kept_behind && (props.mode ?? "actionable") === "actionable"}>
         <KeptBehindNotice item={props.item} />
       </Show>

@@ -546,6 +546,9 @@ export type Proposal = {
   /** From the transport, not the server: sealed under an older shared key than this
    *  device knows is current, so it is never landed. */
   readonly kept_behind?: true;
+  /** From the transport, not the server: a new note into a folder that is
+   *  private now, which was waiting before that changed. The person decides. */
+  readonly private_now?: true;
 };
 
 export type ProposalAcceptRequest = {

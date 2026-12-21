@@ -44,7 +44,7 @@ import {
   planNotesRestore,
   setRule,
 } from "@/lib/folders/plan";
-import { type AccessRule, resolveAccess, rulesFrom } from "@/lib/folders/sharing";
+import { type AccessRule, nearestRule, resolveAccess, rulesFrom } from "@/lib/folders/sharing";
 import {
   freePath,
   type LinkSource,
@@ -71,6 +71,7 @@ import { createLocalSealer } from "@/lib/transport/local-sealer";
 import { createNoteDraftsGateway } from "@/lib/transport/note-drafts";
 import type {
   CreateNoteInput,
+  DeclinedProposal,
   DecryptedSnapshot,
   Draft,
   PatchBodyInput,
@@ -215,6 +216,9 @@ function proposalWire(proposal: FakeProposal): Proposal {
   } as Proposal;
 }
 
+/** Who hears of the proposals a list declines. */
+const declinedListeners = new Set<(declined: ReadonlyArray<DeclinedProposal>) => void>();
+
 function getProposal(proposalId: string): FakeProposal {
   return store.proposals.get(proposalId) ?? notFound("proposal not found");
 }
@@ -257,6 +261,7 @@ function writeRules(rules: ReadonlyArray<FolderSetting>): void {
  *  never from the event stream. */
 const rulesListeners = new Set<() => void>();
 function rulesWritten(): void {
+  store.rulesChangedAt = nowIso();
   for (const listener of [...rulesListeners]) listener();
 }
 
@@ -664,7 +669,35 @@ export function createFakeTransport(): Transport {
     },
 
     proposals: {
-      list: async (status) => listProposals(status),
+      // As the web transport lists them: a new note into a folder that is
+      // private now is declined unseen, unless it was waiting before the rules
+      // last changed; then it stays, marked, for the person to decide.
+      async list(status) {
+        const rows = listProposals(status);
+        if (status !== "pending") return rows;
+        const rules = rulesFrom(storedRules());
+        const at = store.rulesChangedAt;
+        const shown: Proposal[] = [];
+        const declined: DeclinedProposal[] = [];
+        for (const p of rows) {
+          const path = p.path ?? null;
+          if (p.target_note_id !== null || path === null) shown.push(p);
+          else if (nearestRule(path, rules)?.access !== "private") shown.push(p);
+          else if (at === null || p.created_at <= at) shown.push({ ...p, private_now: true });
+          else {
+            resolveProposal(getProposal(p.proposal_id), "rejected");
+            declined.push({ proposalId: p.proposal_id, path, bridgeId: p.pairing_id });
+          }
+        }
+        if (declined.length > 0) for (const listener of declinedListeners) listener(declined);
+        return shown;
+      },
+      onDeclined(listener) {
+        declinedListeners.add(listener);
+        return () => {
+          declinedListeners.delete(listener);
+        };
+      },
       async reject(proposalId) {
         return resolveProposal(getProposal(proposalId), "rejected");
       },

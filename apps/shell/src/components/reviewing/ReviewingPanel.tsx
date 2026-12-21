@@ -25,6 +25,7 @@ import {
 import { UNKNOWN_BRIDGE } from "@/lib/bridges/label";
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { refetchNotes } from "@/lib/notes/store";
+import { declinedMessage, useDeclined } from "@/lib/proposals/declined";
 import { applyFilters, projectProposals } from "@/lib/proposals/proposal-data";
 import { pendingProposals, useOpenedPending } from "@/lib/proposals/store";
 import { realtime } from "@/lib/realtime";
@@ -182,6 +183,9 @@ export function ReviewingPanel(props: Props) {
       action: { label: "Undo", onAct: () => void undoAction(proposalId) },
     });
   }
+  // A new note an agent proposed into a private folder is declined unseen,
+  // wherever the list was read; the queue names each one.
+  if (!isHistory()) useDeclined((declined) => tellLeftMessage(declinedMessage(declined)));
   // What the review editor left for this queue: a note a discard left, and the
   // accept or discard itself, with Undo for what is left of its window.
   onMount(() => {

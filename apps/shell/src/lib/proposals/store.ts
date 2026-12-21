@@ -4,6 +4,9 @@ import { refreshBridgeDirectory, useBridgeDirectory } from "@/lib/bridges/direct
 import { realtime } from "@/lib/realtime";
 import { transport } from "@/lib/transport";
 import { createSharedQuery } from "@/lib/ui/shared-query";
+// Any list may decline a proposal into a private folder: hold what it declines
+// for the queue to tell the person.
+import "./declined";
 
 /**
  * The proposals waiting for review, as the server lists them (still sealed),

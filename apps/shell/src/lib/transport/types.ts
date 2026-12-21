@@ -290,6 +290,16 @@ export interface LeftNote {
   readonly path: string | null;
 }
 
+/** A new note an agent proposed into a private folder, which this browser
+ *  declined unseen: the agent is never told the folder is there. */
+export interface DeclinedProposal {
+  readonly proposalId: string;
+  /** Where the agent asked to put it. */
+  readonly path: string;
+  /** The bridge that proposed it. */
+  readonly bridgeId: string;
+}
+
 export interface ProposalsGateway {
   list(status: "pending" | "resolved"): Promise<ReadonlyArray<Proposal>>;
   reject(proposalId: string, body: { reason?: string }): Promise<Proposal>;
@@ -305,6 +315,9 @@ export interface ProposalsGateway {
    *  one sealed under a shared key that has moved on since (a bridge was
    *  disconnected or re-secured) is refused by the server. */
   cannotUndo(proposal: Proposal): string | null;
+  /** Hear of the proposals this page declines as it lists them (see
+   *  `DeclinedProposal`), so the person is told. Returns the unsubscribe. */
+  onDeclined(listener: (declined: ReadonlyArray<DeclinedProposal>) => void): () => void;
 
   /** Read one proposal's body, opened in the browser. */
   readBody(proposal: Proposal): Promise<ProposalBodyResult>;
