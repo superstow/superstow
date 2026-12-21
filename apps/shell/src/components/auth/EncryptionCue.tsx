@@ -2,8 +2,10 @@
  * The sign-in / unlock encryption cue. Each clause must be true of the model
  * as built: note text, titles, folder names and frontmatter are sealed
  * on-device before upload, the key is unlocked on-device and stays there,
- * encrypted, until the lock time passes or the person locks (anyone with this
- * browser profile meanwhile could reach it), and there is no passphrase reset. It still does not say the server holds
+ * encrypted, until the person locks or signs out (or, if the lock time passes
+ * while the app is closed, until it next opens; anyone with a copy of the
+ * browser profile until then could reach it), and there is no passphrase
+ * reset. It still does not say the server holds
  * "only ciphertext": it sees sizes, times and which notes are shared.
  *
  * Deliberately does NOT claim the passphrase never leaves the device: login
@@ -16,8 +18,9 @@ export function EncryptionCue() {
     <p class="font-mono text-[10.5px] leading-[1.75] tracking-[0.01em] text-fg-tertiary max-w-[340px]">
       Your notes, their titles, folder names and frontmatter are encrypted on this device before
       upload, so the server can't read them. Your passphrase unlocks the key here. It stays on this
-      device, encrypted, until your lock time passes or you lock; anyone with access to this browser
-      profile meanwhile could reach it. Your passphrase{" "}
+      device, encrypted, until you lock or sign out. If your lock time passes while Superstow is
+      closed, it is removed the next time Superstow opens here. Anyone with a copy of this browser's
+      profile before then could reach it, so lock or sign out on a shared computer. Your passphrase{" "}
       <span class="text-fg-secondary">can't be reset</span>.
     </p>
   );

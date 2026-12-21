@@ -33,8 +33,10 @@ hot-reload; after editing Rust, stop and re-run.
 The web app seals every note body, path, frontmatter block and folder name in
 the browser before it is sent, so the server never sees them. Folder moves and
 search therefore run in the browser too. Between page loads the key is kept
-in IndexedDB, sealed under a non-extractable WebCrypto key, until the idle lock
-time passes or you lock. In development that means:
+in IndexedDB, sealed under a non-extractable WebCrypto key stored beside it,
+until you lock or sign out, or no tab has been used for the idle lock time. If
+that time passes while the app is closed, the record stays until the app next
+loads, which wipes it. In development that means:
 
 - **A page reload within the lock time stays unlocked.** After it, the session
   cookie survives, so you are asked for the passphrase only, not the account

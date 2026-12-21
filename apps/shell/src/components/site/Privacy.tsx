@@ -144,8 +144,10 @@ export function Privacy() {
           bridge sends you here to approve it, your browser keeps the first half of the bridge's
           code and its approval secret (in local storage) until you approve or deny it; after ten
           minutes it is no longer used, and it is removed the next time Superstow opens. Your key
-          itself is kept encrypted (in IndexedDB) until you lock or your lock time passes, so that a
-          reload does not ask for your passphrase.
+          itself is kept encrypted (in IndexedDB), so that a reload does not ask for your
+          passphrase, until you lock or sign out. If your lock time passes while Superstow is
+          closed, it is removed the next time Superstow opens here. Anyone with a copy of this
+          browser's profile before then could reach it.
         </p>
 
         <h2>How long we keep it</h2>
