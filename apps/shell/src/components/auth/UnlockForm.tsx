@@ -132,7 +132,8 @@ export function UnlockForm(props: Props) {
         value={passphrase()}
         onValue={setPassphrase}
         invalid={!!errorCode()}
-        disabled={submitting() || account.loading}
+        disabled={account.loading}
+        busy={submitting()}
         submitLabel="Unlock"
       />
 

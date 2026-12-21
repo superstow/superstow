@@ -97,7 +97,7 @@ export function LoginForm(props: Props) {
           value={state.passphrase}
           onValue={setPassphrase}
           invalid={state.status === "error"}
-          disabled={state.status === "submitting"}
+          busy={state.status === "submitting"}
           submitLabel="Sign in"
         />
       </div>
