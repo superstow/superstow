@@ -1,6 +1,7 @@
 import { createEffect, createSignal, on, onCleanup, Show } from "solid-js";
 import { ContextMenu } from "@/components/primitives/ContextMenu";
 import { type EditorHandle, type EditorStateSnapshot, TABLE_ACTIONS } from "@/lib/editor/view";
+import { isMenuKey } from "@/lib/ui/workspace-layout";
 
 /** Where the control sits, from the top right of the table, in px. */
 type Place = { readonly top: number; readonly right: number };
@@ -17,7 +18,8 @@ export function TableMenu(props: {
 }) {
   let button: HTMLButtonElement | undefined;
   const [place, setPlace] = createSignal<Place | null>(null);
-  const [menu, setMenu] = createSignal<{ x: number; y: number } | null>(null);
+  // Opened from the keyboard: closing it puts focus back in the text.
+  const [menu, setMenu] = createSignal<{ x: number; y: number; fromKey: boolean } | null>(null);
   const inTable = () => props.state()?.table === true;
 
   /** Against the table now: after each change, and as the page resizes. */
@@ -39,9 +41,27 @@ export function TableMenu(props: {
   window.addEventListener("resize", measure);
   onCleanup(() => window.removeEventListener("resize", measure));
 
-  function open() {
+  function open(fromKey = false) {
     const box = button?.getBoundingClientRect();
-    if (box) setMenu({ x: box.left, y: box.bottom + 4 });
+    if (box) setMenu({ x: box.left, y: box.bottom + 4, fromKey });
+  }
+
+  // In a table Tab moves between cells, so Shift+F10 or the menu key in this
+  // editor's text opens the menu, as on an explorer row.
+  function onKeyDown(e: KeyboardEvent) {
+    if (!inTable() || !isMenuKey(e) || menu()) return;
+    const surface = props.editor()?.tableAtSelection()?.closest("[contenteditable]");
+    if (!surface || !(e.target instanceof Node) || !surface.contains(e.target)) return;
+    e.preventDefault();
+    open(true);
+  }
+  document.addEventListener("keydown", onKeyDown);
+  onCleanup(() => document.removeEventListener("keydown", onKeyDown));
+
+  function close() {
+    const fromKey = menu()?.fromKey === true;
+    setMenu(null);
+    if (fromKey) props.editor()?.focus();
   }
 
   return (
@@ -67,7 +87,7 @@ export function TableMenu(props: {
             x={at().x}
             y={at().y}
             trigger={button}
-            onClose={() => setMenu(null)}
+            onClose={close}
             items={TABLE_ACTIONS.map((action) => ({
               label: action.label,
               ...(action.id === "del-table" ? { icon: action.icon, danger: true } : {}),
