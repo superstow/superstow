@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
 import { carryToQueue } from "@/components/reviewing/left-note";
 import { HISTORY_LIMIT, ReviewingPanel } from "@/components/reviewing/ReviewingPanel";
+import { _resetReviewFilterForTests } from "@/components/reviewing/review-filter";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { _resetShortcutRegistryForTests } from "@/lib/keyboard/registry";
 import { _resetNotesStoreForTests, createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
@@ -38,6 +39,7 @@ beforeEach(() => {
   _resetShortcutRegistryForTests();
   _resetMockBusForTests();
   _resetNotesStoreForTests();
+  _resetReviewFilterForTests();
   seed();
 });
 
@@ -659,24 +661,39 @@ describe("ReviewingPanel: proposals into a private folder", () => {
 });
 
 describe("ReviewingPanel — keyboard + filters + bulk select", () => {
-  it("`/` toggles the filter bar; `?` toggles the shortcuts panel", async () => {
+  // Each tool answers its key and a button on the page, which also names the
+  // key, so a person who has not learnt the keys finds them.
+  const press = (key: string) => () =>
+    document.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  const clickButton = (name: string) => () =>
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${name}`) }));
+  it.each([
+    { how: "keyboard", filter: press("/"), shortcuts: press("?") },
+    { how: "button", filter: clickButton("Filter"), shortcuts: clickButton("Shortcuts") },
+  ])("the filter bar and shortcuts panel open by $how", async ({ filter, shortcuts }) => {
     await unlockForTest();
     render(() => <ReviewingPanel />);
     await waitFor(
       () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
       { timeout: 5000 },
     );
+    expect(screen.getByRole("button", { name: /^Filter/ })).toHaveAttribute("title", "Filter (/)");
+    expect(screen.getByRole("link", { name: "History" })).toHaveAttribute(
+      "href",
+      "/reviewing/history",
+    );
 
     expect(screen.queryByTestId("filter-bar")).not.toBeInTheDocument();
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }));
+    filter();
     expect(screen.getByTestId("filter-bar")).toBeInTheDocument();
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }));
+    filter();
     expect(screen.queryByTestId("filter-bar")).not.toBeInTheDocument();
 
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "?", bubbles: true }));
+    shortcuts();
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(screen.getByText("Keyboard shortcuts")).toBeInTheDocument();
+    expect(screen.getByText(/Shift-click cards to select several/)).toBeInTheDocument();
   });
 
   it("`?` from a physical keyboard opens the shortcuts panel and closes it again", async () => {

@@ -7,6 +7,8 @@ type Props = {
   readonly title: JSX.Element;
   /** Sub-title or description rendered below the title. */
   readonly description?: JSX.Element;
+  /** Controls for the page, at the end of the title's row. */
+  readonly actions?: JSX.Element;
 };
 
 /**
@@ -22,6 +24,9 @@ export function PageHeader(props: Props) {
       </Show>
       <div class="flex items-end justify-between gap-4 mt-2">
         <h1 class="font-sans font-medium text-h1 text-fg m-0">{props.title}</h1>
+        <Show when={props.actions}>
+          <div class="flex items-center gap-1 shrink-0">{props.actions}</div>
+        </Show>
       </div>
       <Show when={props.description}>
         <p class="font-sans text-caption text-fg-tertiary max-w-[520px] leading-[1.5] mt-2 mb-0">

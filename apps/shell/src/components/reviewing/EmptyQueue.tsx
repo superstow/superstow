@@ -1,3 +1,4 @@
+import { Show } from "solid-js";
 import { Card } from "@/components/primitives/Card";
 
 type Props = {
@@ -19,6 +20,12 @@ export function EmptyQueue(props: Props) {
             ? "Nothing resolved yet. As you accept or discard proposals, they'll show up here."
             : "No proposals waiting on you. When an agent proposes a write, it'll appear here for review."}
         </p>
+        <Show when={!isHistory}>
+          {/* A plain link: the router takes it over, and the card needs none. */}
+          <a href="/reviewing/history" class="font-sans text-caption text-accent-ink focus-ring">
+            See what you have reviewed
+          </a>
+        </Show>
       </div>
     </Card>
   );

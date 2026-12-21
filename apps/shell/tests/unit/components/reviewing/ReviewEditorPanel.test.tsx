@@ -11,6 +11,7 @@ import { createRoot, type JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { takeCarried } from "@/components/reviewing/left-note";
 import { ReviewEditorPanel } from "@/components/reviewing/ReviewEditorPanel";
+import { _resetReviewFilterForTests, setReviewFilter } from "@/components/reviewing/review-filter";
 import { _resetNotesStoreForTests, createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
 import { _resetMockBusForTests } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
@@ -71,6 +72,7 @@ beforeEach(() => {
   _resetNotesStoreForTests();
   // Notices an earlier test's editor left for a queue it never showed.
   takeCarried();
+  _resetReviewFilterForTests();
   seed();
 });
 
@@ -91,6 +93,25 @@ describe("ReviewEditorPanel — load + ribbon", () => {
     expect(screen.getByRole("button", { name: /Back to queue/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^Accept$/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^Discard$/ })).toBeInTheDocument();
+  });
+
+  // The editor counts its place and steps in the queue as the queue shows it.
+  it.each([
+    { name: "unfiltered", badges: [], shown: "3 of 3", prev: "error handling spec" },
+    { name: "edits only", badges: ["edit" as const], shown: "2 of 2", prev: "latency simulator" },
+  ])("counts its place in the queue as filtered ($name)", async ({ badges, shown, prev }) => {
+    setReviewFilter({ sources: new Set(), badges: new Set(badges), sort: "oldest" });
+    await unlockForTest();
+    renderAt("prop-003");
+    await reviewOpen();
+    const place = (text: string) => (_: string, el: Element | null) =>
+      el?.tagName === "SPAN" && el.classList.contains("font-mono") && el.textContent === text;
+    expect(screen.getByText(place(shown))).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Next proposal" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Previous proposal" }));
+    expect(
+      await screen.findByText(new RegExp(prev), undefined, { timeout: 5000 }),
+    ).toBeInTheDocument();
   });
 
   it("keeps Discard and Accept together on a toolbar that wraps when narrow", async () => {

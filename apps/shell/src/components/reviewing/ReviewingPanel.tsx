@@ -34,10 +34,11 @@ import { heldLatest } from "@/lib/ui/held-latest";
 import { BulkActionBar } from "./BulkActionBar";
 import { ConflictDialog } from "./ConflictDialog";
 import { EmptyQueue } from "./EmptyQueue";
-import { DEFAULT_FILTER_STATE, FilterBar, type FilterState } from "./FilterBar";
+import { DEFAULT_FILTER_STATE, FilterBar } from "./FilterBar";
 import { LandedOutsideCard } from "./LandedOutsideCard";
 import { keptAfterUndoMessage, leftNoteMessage, takeCarried, UNDO_TIMEOUT_MS } from "./left-note";
 import { ProposalCard } from "./ProposalCard";
+import { filterBarOpen, reviewFilter, setFilterBarOpen, setReviewFilter } from "./review-filter";
 import { ShortcutsPanel } from "./ShortcutsPanel";
 
 type Props = {
@@ -147,8 +148,9 @@ export function ReviewingPanel(props: Props) {
   const [hidden, setHidden] = createStore<Record<string, boolean>>({});
   const [busy, setBusy] = createStore<Record<string, boolean>>({});
   const [selected, setSelected] = createStore<Record<string, boolean>>({});
-  const [filter, setFilter] = createSignal<FilterState>(DEFAULT_FILTER_STATE);
-  const [filterBarOpen, setFilterBarOpen] = createSignal(false);
+  // The queue's filter outlives the page: see `review-filter`. History lists
+  // everything resolved, newest first.
+  const filter = () => (isHistory() ? DEFAULT_FILTER_STATE : reviewFilter());
   const [shortcutsOpen, setShortcutsOpen] = createSignal(false);
   const [focusedIndex, setFocusedIndex] = createSignal(0);
   // Single-active conflict dialog. v1 funnels conflicts one-at-a-time
@@ -667,13 +669,39 @@ export function ReviewingPanel(props: Props) {
 
   return (
     <div class="mx-auto w-full max-w-3xl px-8 py-12 flex flex-col gap-8">
-      <PageHeader eyebrow="Reviewing" title={heading()} description={subtitle()} />
+      <PageHeader
+        eyebrow="Reviewing"
+        title={heading()}
+        description={subtitle()}
+        actions={
+          <Show
+            when={!isHistory()}
+            fallback={<HeaderLink href="/reviewing" icon="i-iconoir-arrow-left" label="Queue" />}
+          >
+            <HeaderToggle
+              label="Filter"
+              keys="/"
+              icon="i-iconoir-filter"
+              pressed={filterBarOpen()}
+              onClick={() => setFilterBarOpen((v) => !v)}
+            />
+            <HeaderToggle
+              label="Shortcuts"
+              keys="?"
+              icon="i-iconoir-key-command"
+              pressed={shortcutsOpen()}
+              onClick={() => setShortcutsOpen((v) => !v)}
+            />
+            <HeaderLink href="/reviewing/history" icon="i-iconoir-archive" label="History" />
+          </Show>
+        }
+      />
       <Show when={!isHistory()}>
         <FilterBar
           open={filterBarOpen()}
           sources={filterSources()}
           state={filter()}
-          onChange={setFilter}
+          onChange={setReviewFilter}
         />
       </Show>
 
@@ -778,8 +806,48 @@ export function ReviewingPanel(props: Props) {
           onDiscard={() => void bulkDiscard()}
           onClear={clearSelection}
         />
-        <ShortcutsPanel open={shortcutsOpen()} onClose={() => setShortcutsOpen(false)} />
+        <ShortcutsPanel
+          open={shortcutsOpen()}
+          onClose={() => setShortcutsOpen(false)}
+          tip="Shift-click cards to select several, then discard them together. Accepting is one at a time."
+        />
       </Show>
     </div>
+  );
+}
+
+const HEADER_CONTROL =
+  "inline-flex items-center gap-1.5 font-sans text-[12px] px-2.5 py-1 rounded-md border-none bg-transparent text-fg-secondary hover:text-fg hover:bg-[rgba(234,236,238,0.05)] cursor-pointer no-underline focus-ring aria-pressed:bg-accent-soft aria-pressed:text-accent-ink";
+
+/** A page control that shows or hides a panel, naming its key. */
+function HeaderToggle(props: {
+  label: string;
+  keys: string;
+  icon: string;
+  pressed: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      class={HEADER_CONTROL}
+      aria-pressed={props.pressed}
+      title={`${props.label} (${props.keys})`}
+      onClick={() => props.onClick()}
+    >
+      <span aria-hidden="true" class={`${props.icon} icon-sm`} />
+      {props.label}
+    </button>
+  );
+}
+
+/** A page control that goes to another reviewing page. A plain link: the
+ *  router takes it over. */
+function HeaderLink(props: { href: string; icon: string; label: string }) {
+  return (
+    <a href={props.href} class={HEADER_CONTROL}>
+      <span aria-hidden="true" class={`${props.icon} icon-sm`} />
+      {props.label}
+    </a>
   );
 }

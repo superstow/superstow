@@ -31,6 +31,7 @@ import {
   bridgeName,
   type DecryptedProposal,
   projectProposals,
+  queueOrder,
 } from "@/lib/proposals/proposal-data";
 import { pendingProposals } from "@/lib/proposals/store";
 import { ApiErrorResponse, transport } from "@/lib/transport";
@@ -39,6 +40,7 @@ import { KeptBehindNotice } from "./KeptBehindNotice";
 import { carryToQueue, leftNoteMessage, UNDO_TIMEOUT_MS } from "./left-note";
 import { ReviewEditor } from "./ReviewEditor";
 import { ReviewFrontmatterRail } from "./ReviewFrontmatterRail";
+import { reviewFilter } from "./review-filter";
 import { SuggestionView } from "./SuggestionView";
 
 const SAVE_DEBOUNCE_MS = 1000;
@@ -139,9 +141,19 @@ async function loadForReview(
     }
     return { kind: "network" };
   }
-  const index = listed.findIndex((p) => p.proposal_id === proposalId);
-  const proposal = index === -1 ? undefined : listed[index];
+  const proposal = listed.find((p) => p.proposal_id === proposalId);
   if (!proposal) return { kind: "not_found" };
+  // Its place in the queue as the queue shows it: filtered and sorted. One the
+  // filter hides, opened from elsewhere, counts in the whole queue.
+  const filtered = queueOrder(listed, bridges.bridges(), reviewFilter());
+  const order = filtered.includes(proposalId)
+    ? filtered
+    : queueOrder(listed, bridges.bridges(), {
+        ...reviewFilter(),
+        sources: new Set(),
+        badges: new Set(),
+      });
+  const index = order.indexOf(proposalId);
   const [item] = await projectProposals([proposal], bridges.bridges());
   if (!item) return { kind: "not_found" };
   if (item.body === null) return { kind: "unreadable" };
@@ -179,9 +191,9 @@ async function loadForReview(
   }
   const position = {
     index,
-    total: listed.length,
-    prevId: listed[index - 1]?.proposal_id ?? null,
-    nextId: listed[index + 1]?.proposal_id ?? null,
+    total: order.length,
+    prevId: order[index - 1] ?? null,
+    nextId: order[index + 1] ?? null,
   };
 
   return {
