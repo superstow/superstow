@@ -1066,9 +1066,11 @@ export function createFakeTransport(): Transport {
       keptHere = false;
       store.kept = null;
     },
-    lock(idle) {
+    lock(opts = {}) {
       keptHere = false;
       store.lockedHere = true;
+      store.lockReason = opts.reason ?? null;
+      const idle = opts.ifIdleFor !== undefined ? { ifIdleFor: opts.ifIdleFor } : undefined;
       const kept = store.kept;
       const idleKept =
         idle &&
@@ -1082,6 +1084,7 @@ export function createFakeTransport(): Transport {
       prefsSlot = null;
       if (!idleKept) store.kept = null;
     },
+    lockReason: () => (store.lockedHere ? store.lockReason : null),
     isUnlocked: () => store.unlocked,
   };
   return fake;

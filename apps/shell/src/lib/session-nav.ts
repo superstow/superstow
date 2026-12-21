@@ -56,7 +56,7 @@ export function useSessionNav() {
       const lock = () => {
         // The same account can unlock again, so a running import's result is
         // kept to show then.
-        endSession({ keepImport: true, idle });
+        endSession({ keepImport: true, idle, reason });
         toUnlock(reason ?? undefined);
       };
       const saving = flushOpenEditors();

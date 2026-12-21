@@ -35,6 +35,7 @@ import type {
   RuleKind,
   Session,
 } from "@/lib/api/types";
+import type { LockReason } from "@/lib/auth/lock-reason";
 import type { StampPreview } from "@/lib/folders/default-stamp";
 import type { FolderRestoreScope, SamePathNarrowing } from "@/lib/folders/plan";
 import type { ResumeDecision } from "@/lib/idle-lock";
@@ -677,8 +678,12 @@ export interface Transport {
    * Forget the key, here and as kept on this device. An idle lock passes
    * `ifIdleFor`, its period (null: never): the kept key then goes only if no
    * tab has been in use for that long, since another tab may still be.
+   * `reason` is why, for the lock screen if this page is opened again.
    */
-  lock(idle?: { readonly ifIdleFor: number | null }): void;
+  lock(opts?: { readonly ifIdleFor?: number | null; readonly reason?: LockReason | null }): void;
+  /** Why this page locked, while it stays locked (see `resume`); null when it
+   *  did not lock, or was not told why. */
+  lockReason(): LockReason | null;
   /** Reactive presence check for guards / resource sources. */
   isUnlocked(): boolean;
 }

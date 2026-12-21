@@ -28,6 +28,7 @@
 
 import { createSignal } from "solid-js";
 import type { createApiClient } from "@/lib/api/client";
+import type { LockReason } from "@/lib/auth/lock-reason";
 import { resumeDecision } from "@/lib/idle-lock";
 import { createAccountActions } from "./account";
 import { createBridgesGateway } from "./bridges";
@@ -122,6 +123,8 @@ export function createHttpTransport({
   // tab. An idle lock leaves the key kept while another tab is in use, for a
   // reload; this page, which locked, stays locked until the person unlocks.
   let lockedHere = false;
+  // Why, for the lock screen when this page is opened again while locked.
+  let lockedBecause: LockReason | null = null;
   // Whether this page kept the key, or opened the one kept: if it has gone
   // since, another tab locked the vault, or its lock time passed everywhere.
   let keptHere = false;
@@ -197,13 +200,17 @@ export function createHttpTransport({
 
   /** Forget the key and everything opened with it, and the key kept on this
    *  device too, unless this is an idle lock and another tab is still in use. */
-  function lockNow(idle?: { readonly ifIdleFor: number | null }): void {
+  function lockNow(
+    opts: { readonly ifIdleFor?: number | null; readonly reason?: LockReason | null } = {},
+  ): void {
     locks++;
     lockedHere = true;
+    lockedBecause = opts.reason ?? null;
     keptHere = false;
     const accountId = keyAccountId;
-    if (idle && accountId) {
-      onKept((store) => store.clearIfIdle(accountId, idle.ifIdleFor, now()));
+    if (opts.ifIdleFor !== undefined && accountId) {
+      const period = opts.ifIdleFor;
+      onKept((store) => store.clearIfIdle(accountId, period, now()));
     } else {
       onKept((store) => store.clear());
     }
@@ -318,6 +325,7 @@ export function createHttpTransport({
       if (!(await takeKey(newKey, accountId))) throw new TransportLockedError();
       await vault.openRecord();
       lockedHere = false;
+      lockedBecause = null;
       setUnlocked(true);
       lastTouch = now();
       await keepKey(newKey, accountId);
@@ -355,6 +363,7 @@ export function createHttpTransport({
       }
       if (key !== opened) return "none";
       lockedHere = false;
+      lockedBecause = null;
       setUnlocked(true);
       keptHere = true;
       // Not touched: a reload is not activity, so the lock time runs on from
@@ -396,6 +405,7 @@ export function createHttpTransport({
       return () => forgottenListeners.delete(listener);
     },
     lock: lockNow,
+    lockReason: () => (lockedHere ? lockedBecause : null),
     isUnlocked(): boolean {
       return unlocked();
     },

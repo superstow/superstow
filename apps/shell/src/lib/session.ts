@@ -16,6 +16,7 @@ import { dropSessionToasts } from "@/components/primitives/toast-store";
 import { forgetCarried } from "@/components/reviewing/left-note";
 import { resetReviewFilter } from "@/components/reviewing/review-filter";
 import { ApiErrorResponse } from "./api/errors";
+import type { LockReason } from "./auth/lock-reason";
 import { resetBillingSummary } from "./billing/use-billing-summary";
 import { resetBridgeDirectory } from "./bridges/directory";
 import { clientIdStore } from "./client-id";
@@ -45,10 +46,15 @@ export { sessionStore };
  * `keepImport` is for a lock, which the same account can undo: the import's
  * result is kept to show after unlocking. Anything else (sign-out, a deleted
  * account) keeps none of it. `idle` is for the idle lock, which leaves the key
- * kept for a reload while another tab is still in use.
+ * kept for a reload while another tab is still in use. `reason` is why, for
+ * the lock screen if this page is opened again while locked.
  */
 export function endSession(
-  opts: { readonly keepImport?: boolean; readonly idle?: boolean } = {},
+  opts: {
+    readonly keepImport?: boolean;
+    readonly idle?: boolean;
+    readonly reason?: LockReason | null;
+  } = {},
 ): void {
   // Before the key goes: a running import aborts its request rather than
   // carrying on behind the lock screen.
@@ -56,7 +62,10 @@ export function endSession(
   else discardImport();
   sessionStore.signOut();
   void releaseSignedIn();
-  transport.lock(opts.idle ? { ifIdleFor: getIdleLockMs() } : undefined);
+  transport.lock({
+    ...(opts.idle ? { ifIdleFor: getIdleLockMs() } : {}),
+    reason: opts.reason ?? null,
+  });
   resetNotesStore();
   resetFolderSettingsStore();
   resetBillingSummary();

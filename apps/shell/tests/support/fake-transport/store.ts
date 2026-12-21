@@ -131,6 +131,8 @@ export type Store = {
   /** This page locked, and has not been unlocked or heard of an unlock since:
    *  the kept key does not reopen it. A reload clears it. */
   lockedHere: boolean;
+  /** Why this page locked, while `lockedHere`. */
+  lockReason: import("@/lib/auth/lock-reason").LockReason | null;
   /** The key kept on this device for a reload, as the web transport keeps it:
    *  whose it is and the last activity. Null once wiped. */
   kept: { accountId: string; lastActive: number } | null;
@@ -189,6 +191,7 @@ function freshStore(): Store {
     passphrase: null,
     unlocked: false,
     lockedHere: false,
+    lockReason: null,
     kept: null,
     account: null,
     notes: new Map(),
