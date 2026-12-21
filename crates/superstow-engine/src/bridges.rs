@@ -239,15 +239,6 @@ impl Engine {
         }
         let now = now_iso();
         let mut tx = self.begin().await?;
-        if let Err(refused) = self.check_bridges(&mut tx, account_id).await {
-            // Rolled back, so the request stays pending: the person can make
-            // room and approve the same code. The bridge is told why it waits.
-            drop(tx);
-            if matches!(refused, EngineError::QuotaExceeded(_)) {
-                bridges::block_request(&self.db, request_id, BRIDGE_LIMIT, &now).await?;
-            }
-            return Err(refused);
-        }
         let current = bridges::shared_key_version(&mut *tx, account_id).await?;
         if current != shared_key_version {
             return Err(EngineError::conflict(
@@ -274,6 +265,18 @@ impl Engine {
                 "this bridge is already connected",
                 serde_json::json!({ "already_connected": true }),
             ));
+        }
+        // Last, so only an approval that would otherwise go through records a
+        // reason: an account that could not approve this request cannot mark
+        // it refused. Nothing else was written, so the request stays pending
+        // and the person can make room and approve the same code; the bridge
+        // is told why it waits.
+        if let Err(refused) = self.check_bridges(&mut tx, account_id).await {
+            if matches!(refused, EngineError::QuotaExceeded(_)) {
+                bridges::block_request(&mut *tx, request_id, BRIDGE_LIMIT, &now).await?;
+                tx.commit().await.map_err(DbError::from)?;
+            }
+            return Err(refused);
         }
         bridges::insert_bridge(
             &mut *tx,

@@ -1124,6 +1124,33 @@ async fn the_free_plan_connects_one_bridge_with(payments: bool) {
             Some(json!({ "poll_secret": created["poll_secret"] })),
         )
     };
+    // Another account at its limit cannot mark the request refused with an
+    // approval that fails anyway: a shared key version not its own, or an id
+    // already taken.
+    let Signup {
+        session: other,
+        account: other_account,
+    } = signup_with_door(&app).await;
+    let (_, other_bridge) = approved_bridge(&app, &other, &other_account).await;
+    let other_bridge_id = other_bridge.split('.').next().unwrap();
+    for (bridge_id, version) in [("pair_byother", 99), (other_bridge_id, 1)] {
+        let (status, body) = send(
+            &app,
+            Method::POST,
+            &approve_at,
+            Auth::Session(&other),
+            Some(json!({
+                "bridge_id": bridge_id,
+                "wrapped_shared_key": wrap,
+                "shared_key_version": version,
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        let (_, polled) = poll().await;
+        assert_eq!(polled, json!({ "status": "pending" }));
+    }
+
     let (status, body) = approve().await;
     assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{body}");
     assert_eq!(body["code"], json!("quota_exceeded"));
