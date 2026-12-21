@@ -4,6 +4,7 @@
  */
 
 import { cleanup, fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
 import { NoteRightPane } from "@/components/notes/NoteRightPane";
@@ -32,8 +33,13 @@ afterEach(() => {
 });
 
 describe("NoteRightPane (properties as a list)", () => {
+  /** The note's properties as they are now; a test sets them as another
+   *  device or an agent would. */
+  let setShown: (next: Frontmatter) => void = () => {};
   function renderList(frontmatter: Frontmatter, onChange: (next: Frontmatter) => unknown) {
-    renderRouted(() => <NoteRightPane frontmatter={frontmatter} onChange={onChange} />);
+    const [shown, set] = createSignal(frontmatter);
+    setShown = set;
+    renderRouted(() => <NoteRightPane frontmatter={shown()} onChange={onChange} />);
   }
   /** Types `text` into the box named `name` and leaves it, as a person would. */
   function typeIn(name: string, text: string) {
@@ -113,6 +119,31 @@ describe("NoteRightPane (properties as a list)", () => {
         cleanup();
       },
       saved: { status: "done", ...kept },
+    },
+    {
+      // Saved as the box is left: what changed meanwhile is kept too.
+      name: "a value typed while another device adds a property",
+      act: () => {
+        const box = screen.getByRole("textbox", { name: "Value of status" });
+        fireEvent.focusIn(box);
+        fireEvent.input(box, { target: { value: "done" } });
+        setShown({ status: "draft", ...kept, owner: "Sam" });
+        fireEvent.change(box);
+        fireEvent.focusOut(box);
+      },
+      saved: { status: "done", ...kept, owner: "Sam" },
+    },
+    {
+      // A value on two lines can only be shown as text, so the list goes
+      // with the caret still in the box.
+      name: "a value typed while an agent adds one on two lines",
+      act: () => {
+        const box = screen.getByRole("textbox", { name: "Value of status" });
+        fireEvent.focusIn(box);
+        fireEvent.input(box, { target: { value: "done" } });
+        setShown({ status: "draft", ...kept, notes: "one\ntwo" });
+      },
+      saved: { status: "done", ...kept, notes: "one\ntwo" },
     },
   ])("saves $name, keeping the rest as it was", ({ act, saved }) => {
     const onChange = vi.fn();
@@ -233,6 +264,9 @@ describe("NoteRightPane (a lock waits for a property being typed)", () => {
     land();
     await waiting;
     expect(settled).toBe(true);
+    // The lock then takes the pane away: sent once, not again without the key.
+    cleanup();
+    expect(onChange).toHaveBeenCalledTimes(1);
   });
 });
 
