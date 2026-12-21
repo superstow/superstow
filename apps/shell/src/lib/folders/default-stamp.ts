@@ -79,21 +79,30 @@ export function defaultStamp(
   return place.kind === "file" ? { folder_path: place.path, kind: "file", access: level } : null;
 }
 
-/** What stamping would share of a list of new notes, made in order. */
-export type StampPreview = { readonly notes: number; readonly folders: number };
+/** Notes counted by the level they would get, where it is not private. */
+export type SharedCounts = Readonly<Record<Exclude<Access, "private">, number>>;
+
+/** What a list of new notes would share with agents, made in order, by cause. */
+export type StampPreview = {
+  /** Shared by the default level: notes, and the folders it brings. */
+  readonly notes: number;
+  readonly folders: number;
+  /** Notes going where a rule already there shares them, by that rule's level. */
+  readonly underRules: SharedCounts;
+};
 
 /**
- * How many of these new notes, and of the folders they bring, the default
- * would share: what an import preview says before anything is sent. Made in
- * order, as the import makes them, so a folder stamped for one note covers the
- * next.
+ * How many of these new notes would be shared with agents, and why: the default
+ * stamping them and the folders they bring, or a rule already covering where they
+ * go. What an import preview says before anything is sent. Made in order, as the
+ * import makes them, so a folder stamped for one note covers the next.
  */
 export function previewStamps(
   paths: ReadonlyArray<string>,
   level: Access,
   ctx: StampContext,
 ): StampPreview {
-  if (level === "private") return { notes: 0, folders: 0 };
+  const before = rulesFrom(ctx.rules);
   const rules = [...ctx.rules];
   const occupied = new Set(ctx.occupied);
   const stamped: FolderSetting[] = [];
@@ -101,13 +110,19 @@ export function previewStamps(
   const stampedFolder = (f: string) =>
     stamped.some((s) => s.kind === "folder" && isInSubtree(s.folder_path, f));
   let notes = 0;
+  const underRules = { shared: 0, trusted: 0 };
   for (const path of paths) {
+    const ruled = accessStateOf(path, before, "file");
+    // A rule already there decides it, private included: the default stamps nothing.
+    const covered = ruled.own || ruled.from !== null;
+    if (covered && ruled.level !== "private") underRules[ruled.level]++;
     const stamp = defaultStamp({ path, kind: "file" }, level, { ...ctx, rules, occupied });
     if (stamp) {
       stamped.push(stamp);
       rules.push(stamp);
     }
     for (const f of withAncestors([path])) occupied.add(f);
+    if (covered) continue;
     const folders = foldersOf({ path, kind: "file" }).filter(stampedFolder);
     // Shared by a stamp: its own, or a folder's this run stamped.
     if (stamp?.kind === "file" || folders.length > 0) {
@@ -115,5 +130,5 @@ export function previewStamps(
       for (const f of folders) sharedFolders.add(f);
     }
   }
-  return { notes, folders: sharedFolders.size };
+  return { notes, folders: sharedFolders.size, underRules };
 }

@@ -536,14 +536,26 @@ function PreviewState(props: {
 
       <Show when={shares()}>
         {(s) => (
-          <Show when={s().notes > 0}>
+          <Show when={s().notes > 0 || ruledCount(s()) > 0}>
             <p class="m-0 font-sans text-ui text-fg-secondary" data-testid="import-default-level">
-              Your default level for new notes is{" "}
-              {ACCESS_LEVELS.find((l) => l.access === s().level)?.label ?? s().level}, so{" "}
-              {countOf(s().notes, "note")}
-              <Show when={s().folders > 0}> and {countOf(s().folders, "folder")}</Show> will be
-              shared with agents. Change it under Agent access before you import to keep them
-              private.
+              <Show when={ruledCount(s()) > 0}>
+                {countOf(ruledCount(s()), "note")} {ruledCount(s()) === 1 ? "goes" : "go"} into
+                folders shared with agents
+                <Show when={s().underRules.trusted > 0}>
+                  {" "}
+                  ({formatCount(s().underRules.trusted)}{" "}
+                  {s().underRules.trusted === ruledCount(s()) ? "at" : "of them at"} Trusted)
+                </Show>
+                .{" "}
+              </Show>
+              <Show when={s().notes > 0}>
+                Your default level,{" "}
+                {ACCESS_LEVELS.find((l) => l.access === s().level)?.label ?? s().level}, shares{" "}
+                {countOf(s().notes, "new note")}
+                <Show when={s().folders > 0}> and {countOf(s().folders, "folder")}</Show> with
+                agents.{" "}
+              </Show>
+              Change this under Agent access before you import to keep them private.
             </p>
           </Show>
         )}
@@ -859,6 +871,11 @@ function FailureList(props: { failures: ReadonlyArray<ImportFailure> }) {
       </Show>
     </div>
   );
+}
+
+/** Notes going where a rule already shares them, at any level. */
+function ruledCount(preview: DefaultLevelPreview): number {
+  return preview.underRules.shared + preview.underRules.trusted;
 }
 
 /** "1 note", "3 notes". */

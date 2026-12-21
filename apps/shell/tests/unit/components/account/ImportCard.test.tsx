@@ -102,13 +102,22 @@ const manifestOf = (...paths: string[]) =>
   });
 
 describe("ImportCard and the default level for new notes", () => {
-  it("says how many notes and folders the default shares, before anything is sent", async () => {
-    await transport.folders.settings.setDefaultAccess("shared");
+  it.each([
+    {
+      cause: "the default level",
+      share: () => transport.folders.settings.setDefaultAccess("shared"),
+      says: /default level.*shares 3 new notes/i,
+    },
+    {
+      cause: "a folder rule",
+      share: () => transport.folders.settings.set("vault", "shared"),
+      says: /3 notes go into folders shared with agents/i,
+    },
+  ])("says how many notes $cause shares, before anything is sent", async ({ share, says }) => {
+    await share();
     const { container } = render(() => <ImportCard />);
     await toPreview(container, 3);
-    const line = await screen.findByTestId("import-default-level");
-    expect(line).toHaveTextContent(/3 notes/);
-    expect(line).toHaveTextContent(/shared with agents/i);
+    expect(await screen.findByTestId("import-default-level")).toHaveTextContent(says);
   });
 
   it("keeps the last answer when reading it again fails", async () => {
@@ -131,11 +140,11 @@ describe("ImportCard and the default level for new notes", () => {
     expect(screen.queryByTestId("import-default-level")).toBeNull();
     expect(screen.getByRole("button", { name: /^Import 3 notes$/ })).toBeEnabled();
     await readAgain();
-    expect(screen.getByTestId("import-default-level")).toHaveTextContent(/3 notes/);
+    expect(screen.getByTestId("import-default-level")).toHaveTextContent(/3 new notes/);
 
     read.mockRejectedValueOnce(new Error("down"));
     await readAgain();
-    expect(screen.getByTestId("import-default-level")).toHaveTextContent(/3 notes/);
+    expect(screen.getByTestId("import-default-level")).toHaveTextContent(/3 new notes/);
   });
 
   it("still says it during the run: read late, and on coming back to the page", async () => {
@@ -169,11 +178,11 @@ describe("ImportCard and the default level for new notes", () => {
     await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
     expect(screen.queryByTestId("import-default-level")).toBeNull();
     land();
-    expect(await screen.findByTestId("import-default-level")).toHaveTextContent(/3 notes/);
+    expect(await screen.findByTestId("import-default-level")).toHaveTextContent(/3 new notes/);
 
     first.unmount();
     render(() => <ImportCard />);
-    expect(await screen.findByTestId("import-default-level")).toHaveTextContent(/3 notes/);
+    expect(await screen.findByTestId("import-default-level")).toHaveTextContent(/3 new notes/);
     carryOn();
     await waitFor(() => expect(importRunning()).toBe(false));
   });
@@ -186,7 +195,7 @@ describe("ImportCard and the default level for new notes", () => {
 
     // Agent access is on the same page, so the default can change under the preview.
     await transport.folders.settings.setDefaultAccess("shared");
-    expect(await screen.findByTestId("import-default-level")).toHaveTextContent(/3 notes/);
+    expect(await screen.findByTestId("import-default-level")).toHaveTextContent(/3 new notes/);
     await transport.folders.settings.setDefaultAccess("private");
     await waitFor(() => expect(screen.queryByTestId("import-default-level")).toBeNull());
   });
