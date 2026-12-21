@@ -165,6 +165,8 @@ type VaultPrefs = {
    * folders by path, because a folder has no id.
    */
   bookmarks?: Bookmark[];
+  /** The note last open on this device, by id: where a sign-in goes back to. */
+  lastNote?: string;
 };
 
 /** What older builds stored, read once to move or remove it. */
@@ -487,6 +489,18 @@ export function applyOpenTabs(tabs: ReadonlyArray<string>): void {
   const prefs = readPrefs();
   prefs.openTabsBySlot = { ...prefs.openTabsBySlot, [slot]: [...tabs] };
   writePrefs(prefs);
+}
+
+/** The note last open on this device, or null. Null while locked. */
+export function getLastNote(): string | null {
+  const stored = readVaultPrefs().lastNote;
+  return typeof stored === "string" && TAB_ID.test(stored) ? stored : null;
+}
+
+/** Remember the note open now. While locked it writes nothing. */
+export function applyLastNote(noteId: string): void {
+  if (readVaultPrefs().lastNote === noteId) return;
+  updateVaultPrefs({ lastNote: noteId });
 }
 
 /** Stable identity for a bookmark, for comparison and keying. */

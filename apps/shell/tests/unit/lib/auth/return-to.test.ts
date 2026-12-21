@@ -7,6 +7,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_RETURN_TO,
+  landingAfterSignIn,
   safeReturnTo,
   signinUrlReturningTo,
   unlockUrlReturningTo,
@@ -75,5 +76,54 @@ describe("signinUrlReturningTo", () => {
     expect(signinUrlReturningTo("//evil.example")).toBe("/signin");
     expect(signinUrlReturningTo(undefined)).toBe("/signin");
     expect(signinUrlReturningTo("/unlock")).toBe("/signin");
+  });
+});
+
+describe("landingAfterSignIn", () => {
+  const notes = [
+    { note_id: "n_old", updated_at: "2026-12-01T00:00:00Z" },
+    { note_id: "n_new", updated_at: "2026-12-20T00:00:00Z" },
+  ];
+
+  /** Only a vault with nothing in it is new: anyone else goes back to work. */
+  it.each([
+    { name: "a safe return", raw: "/reviewing", last: "n_old", notes, lands: "/reviewing" },
+    {
+      name: "the note last open here",
+      raw: undefined,
+      last: "n_old",
+      notes,
+      lands: "/notes/n_old",
+    },
+    {
+      name: "the latest note, when the last one is gone",
+      raw: undefined,
+      last: "n_gone",
+      notes,
+      lands: "/notes/n_new",
+    },
+    {
+      name: "the latest note, on a device with none open",
+      raw: undefined,
+      last: null,
+      notes,
+      lands: "/notes/n_new",
+    },
+    {
+      name: "an unsafe return, as if none",
+      raw: "//evil.example",
+      last: null,
+      notes,
+      lands: "/notes/n_new",
+    },
+    {
+      name: "the welcome page, for a vault with no notes",
+      raw: undefined,
+      last: null,
+      notes: [],
+      lands: DEFAULT_RETURN_TO,
+    },
+  ])("lands on $name", async ({ raw, last, notes, lands }) => {
+    expect(await landingAfterSignIn(raw, last, async () => notes)).toBe(lands);
   });
 });

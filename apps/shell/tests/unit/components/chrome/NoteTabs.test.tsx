@@ -9,7 +9,7 @@ import { NoteTabs } from "@/components/chrome/NoteTabs";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { WORKSPACE_HOME } from "@/lib/routes";
 import { sessionStore } from "@/lib/session";
-import { applyOpenTabs, getOpenTabs } from "@/lib/theme";
+import { applyOpenTabs, getLastNote, getOpenTabs } from "@/lib/theme";
 import { seed } from "../../../support/fake-transport";
 import { renderRouted } from "../../../support/router";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
@@ -33,7 +33,7 @@ afterEach(() => {
 });
 
 describe("NoteTabs", () => {
-  it("opens a tab for the note on screen and marks it current", async () => {
+  it("opens a tab for the note on screen, marks it current, and keeps it as the note to return to", async () => {
     renderAt("/notes/note-001");
     const nav = await screen.findByRole("navigation", { name: "Open notes" });
     const link = await waitFor(() => {
@@ -43,6 +43,8 @@ describe("NoteTabs", () => {
     });
     expect(link.getAttribute("href")).toBe("/notes/note-001");
     expect(getOpenTabs()).toEqual(["note-001"]);
+    // Where the next sign-in on this device lands.
+    expect(getLastNote()).toBe("note-001");
   });
 
   it("closing the open tab moves to its neighbour", async () => {

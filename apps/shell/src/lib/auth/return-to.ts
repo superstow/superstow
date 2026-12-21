@@ -1,5 +1,5 @@
 import { withoutApprovalSecret } from "@/lib/bridge-approval";
-import { WORKSPACE_HOME } from "@/lib/routes";
+import { noteHref, WORKSPACE_HOME } from "@/lib/routes";
 import type { LockReason } from "./lock-reason";
 
 /**
@@ -32,6 +32,28 @@ export function safeReturnTo(raw: unknown): string {
   if (/[\\\u0000-\u001f\u007f]/.test(raw)) return DEFAULT_RETURN_TO;
   if (AUTH_PREFIXES.some((prefix) => raw.startsWith(prefix))) return DEFAULT_RETURN_TO;
   return raw;
+}
+
+/**
+ * Where a sign-in or an unlock lands. A safe `?return=` wins. Without one, a
+ * returning person goes back to the note they last had open on this device,
+ * or else to the note they changed last; only a vault with no notes yet lands
+ * on the welcome page, which is for a new vault. `liveNotes` is asked only
+ * when there is no return, and a failure counts as none.
+ */
+export async function landingAfterSignIn(
+  raw: unknown,
+  lastNote: string | null,
+  liveNotes: () => Promise<
+    ReadonlyArray<{ readonly note_id: string; readonly updated_at: string }>
+  >,
+): Promise<string> {
+  if (typeof raw === "string" && safeReturnTo(raw) === raw) return raw;
+  const notes = await liveNotes().catch(() => []);
+  if (lastNote && notes.some((n) => n.note_id === lastNote)) return noteHref(lastNote);
+  let latest: (typeof notes)[number] | undefined;
+  for (const n of notes) if (!latest || n.updated_at > latest.updated_at) latest = n;
+  return latest ? noteHref(latest.note_id) : DEFAULT_RETURN_TO;
 }
 
 /**
