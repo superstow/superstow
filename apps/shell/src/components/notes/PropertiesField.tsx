@@ -4,6 +4,7 @@ import type { LinkSuggestSource } from "@/components/notes/LinkSuggest";
 import { errorText } from "@/lib/api/errors";
 import type { Frontmatter, FrontmatterValue } from "@/lib/api/types";
 import { IMPORT_RAW_KEY, keyError, parseValueText, valueText } from "@/lib/notes/frontmatter-yaml";
+import { registerEditorFlush } from "@/lib/notes/unsaved-edits";
 
 type Row = { readonly id: number; readonly key: string; readonly text: string };
 
@@ -167,28 +168,33 @@ function PropertyList(props: {
     ),
   );
 
-  function save(next: Row[]) {
+  /** Save `next`, returning the save while it is on its way. */
+  function save(next: Row[]): Promise<void> | undefined {
     const built = fromRows(next, props.frontmatter);
     if ("error" in built) {
       setError(built.error);
-      return;
+      return undefined;
     }
     setError(null);
-    if (sameFrontmatter(built.frontmatter, props.frontmatter)) return;
+    if (sameFrontmatter(built.frontmatter, props.frontmatter)) return undefined;
     const saving = props.onChange(built.frontmatter);
-    if (saving instanceof Promise) {
-      saving.catch((e: unknown) => {
+    if (!(saving instanceof Promise)) return undefined;
+    return saving.then(
+      () => {},
+      (e: unknown) => {
         // The store has reverted by now; put the person's rows back with why.
         setRows(next);
         setError(`Couldn't save: ${errorText(e, "the server refused it.")}`);
-      });
-    }
+      },
+    );
   }
 
   // Gone with the caret still in a box (a shortcut, the palette, a lock):
-  // the box was never left, so save what it holds now.
+  // the box was never left, so save what it holds now. A lock waits for that
+  // save before the key goes, as it does for the note's text.
+  onCleanup(registerEditorFlush(() => (editing() ? save(rows()) : undefined)));
   onCleanup(() => {
-    if (editing()) save(rows());
+    if (editing()) void save(rows());
   });
 
   const update = (id: number, change: Partial<Pick<Row, "key" | "text">>) =>
