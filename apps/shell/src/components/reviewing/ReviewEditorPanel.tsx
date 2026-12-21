@@ -35,6 +35,7 @@ import {
 } from "@/lib/proposals/proposal-data";
 import { pendingProposals } from "@/lib/proposals/store";
 import { ApiErrorResponse, transport } from "@/lib/transport";
+import { NO_UNDO_AHEAD } from "@/lib/transport/errors";
 import { FrontmatterChanges } from "./FrontmatterChanges";
 import { KeptBehindNotice } from "./KeptBehindNotice";
 import { carryToQueue, leftNoteMessage, UNDO_TIMEOUT_MS } from "./left-note";
@@ -760,6 +761,15 @@ function ReviewEditorMounted(props: {
         <div class="px-4 py-2 border-b border-hairline-2">
           <KeptBehindNotice item={props.loaded.item} />
         </div>
+      </Show>
+
+      <Show when={transport.proposals.cannotUndo(props.loaded.item.proposal) !== null}>
+        <p
+          class="font-sans text-caption text-warning px-4 py-2 border-b border-hairline-2"
+          data-testid="review-no-undo"
+        >
+          {NO_UNDO_AHEAD}
+        </p>
       </Show>
 
       {/* An edit's frontmatter changes are part of what it proposes, shown in

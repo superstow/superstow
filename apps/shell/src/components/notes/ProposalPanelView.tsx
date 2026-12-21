@@ -32,6 +32,8 @@ export function ProposalPanelView(props: {
   readonly canAccept: boolean;
   /** Why this one can never be accepted, if so. */
   readonly refused?: string;
+  /** Why accepting or discarding this cannot be undone, if so: said before. */
+  readonly noUndo?: string | null;
   readonly busy?: boolean;
   readonly error?: string | null;
   readonly onAccept: () => void;
@@ -106,6 +108,9 @@ export function ProposalPanelView(props: {
               )}
             </Show>
           </p>
+        </Show>
+        <Show when={props.noUndo}>
+          {(why) => <p class="note-proposal__summary text-warning">{why()}</p>}
         </Show>
         <Show when={changes() > 0 && mixed()}>
           <DirectionNote

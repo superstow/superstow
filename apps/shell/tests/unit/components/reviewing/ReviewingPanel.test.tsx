@@ -410,9 +410,7 @@ describe("ReviewingPanel — history", () => {
       { timeout: 5000 },
     );
     // prop-002 is still pending so it should not appear in history
-    expect(
-      screen.queryByRole("heading", { name: /Proposed new note: error handling spec/ }),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/Proposed new note: error handling spec/)).not.toBeInTheDocument();
   });
 
   it("renders the history empty state when nothing is resolved", async () => {
@@ -520,9 +518,7 @@ describe("ReviewingPanel — action loop", () => {
 
     // Card vanishes optimistically.
     await waitFor(() =>
-      expect(
-        screen.queryByRole("heading", { name: /Proposed addition: latency simulator/ }),
-      ).not.toBeInTheDocument(),
+      expect(screen.queryByText(/Proposed addition: latency simulator/)).not.toBeInTheDocument(),
     );
 
     // Undo toast appears.
@@ -641,9 +637,7 @@ describe("ReviewingPanel — action loop", () => {
     fireEvent.click(within(card).getByRole("button", { name: /^Discard$/ }));
 
     await waitFor(() =>
-      expect(
-        screen.queryByRole("heading", { name: /Proposed new note: error handling spec/ }),
-      ).not.toBeInTheDocument(),
+      expect(screen.queryByText(/Proposed new note: error handling spec/)).not.toBeInTheDocument(),
     );
     expect(await screen.findByTestId("toast")).toHaveTextContent("Discarded.");
   });
@@ -741,9 +735,7 @@ describe("ReviewingPanel: proposals into a private folder", () => {
     expect(
       within(kept.closest("li") as HTMLElement).getByTestId("proposal-private-now"),
     ).toBeTruthy();
-    expect(
-      screen.queryByRole("heading", { name: /Proposed new note: error handling spec/ }),
-    ).toBeNull();
+    expect(screen.queryByText(/Proposed new note: error handling spec/)).toBeNull();
   });
 });
 
@@ -939,9 +931,7 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     // Default focused index is 0 → latency-simulator card.
     fireEvent.keyDown(document, { key: "a" });
     await waitFor(() =>
-      expect(
-        screen.queryByRole("heading", { name: /Proposed addition: latency simulator/ }),
-      ).not.toBeInTheDocument(),
+      expect(screen.queryByText(/Proposed addition: latency simulator/)).not.toBeInTheDocument(),
     );
     expect(await screen.findByTestId("toast")).toHaveTextContent("Accepted.");
   });
@@ -1001,13 +991,9 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     fireEvent.click(within(bar).getByRole("button", { name: /^Discard$/ }));
 
     await waitFor(() =>
-      expect(
-        screen.queryByRole("heading", { name: /Proposed addition: latency simulator/ }),
-      ).not.toBeInTheDocument(),
+      expect(screen.queryByText(/Proposed addition: latency simulator/)).not.toBeInTheDocument(),
     );
-    expect(
-      screen.queryByRole("heading", { name: /Proposed new note: error handling spec/ }),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/Proposed new note: error handling spec/)).not.toBeInTheDocument();
     expect(await screen.findByTestId("toast")).toHaveTextContent("Discarded 2.");
   });
 
@@ -1081,7 +1067,7 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
 
   // A discard is named by its note, never by an id, and Undo is offered only
   // where the server will take it: not for one sealed under a shared key a
-  // disconnect or Re-secure has moved on from.
+  // disconnect or Re-secure has moved on from, which its card says first.
   it.each([
     { via: "single", olderKey: true, undoFails: false },
     { via: "bulk", olderKey: true, undoFails: false },
@@ -1111,6 +1097,8 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
       () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
       { timeout: 5000 },
     );
+    // Said on the card before the press, not only after it.
+    expect(within(card).queryByTestId("proposal-no-undo") !== null).toBe(olderKey);
     if (via === "bulk") {
       fireEvent.click(within(card).getByTestId("proposal-card"), { shiftKey: true });
       fireEvent.click(
@@ -1118,9 +1106,7 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
       );
     } else fireEvent.click(within(card).getByRole("button", { name: /^Discard$/ }));
     await waitFor(() =>
-      expect(
-        screen.queryByRole("heading", { name: /Proposed addition: latency simulator/ }),
-      ).not.toBeInTheDocument(),
+      expect(screen.queryByText(/Proposed addition: latency simulator/)).not.toBeInTheDocument(),
     );
 
     const toast = await screen.findByTestId("toast");
@@ -1327,9 +1313,7 @@ describe("ReviewingPanel — conflict dialog", () => {
 
     await waitFor(() =>
       expect(
-        screen.queryByRole("heading", {
-          name: /Proposed paragraph rewrite \(will conflict on accept\)/,
-        }),
+        screen.queryByText(/Proposed paragraph rewrite \(will conflict on accept\)/),
       ).not.toBeInTheDocument(),
     );
     expect(await screen.findByTestId("toast")).toHaveTextContent("Discarded.");
@@ -1414,9 +1398,7 @@ describe("ReviewingPanel — live updates", () => {
     });
 
     await waitFor(() =>
-      expect(
-        screen.queryByRole("heading", { name: /Proposed new note: error handling spec/ }),
-      ).not.toBeInTheDocument(),
+      expect(screen.queryByText(/Proposed new note: error handling spec/)).not.toBeInTheDocument(),
     );
   });
 

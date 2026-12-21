@@ -115,6 +115,18 @@ describe("NoteProposals", () => {
     expect(accept.getAttribute("title")).toBe("Wait for your changes to save");
   });
 
+  // After a disconnect or Re-secure, one sealed under the old shared key has
+  // no Undo once settled: said before the press, not only after it.
+  it("says before an accept that one on an older shared key cannot be undone", async () => {
+    const row = store.proposals.get("prop-001");
+    if (row) row.seal_key = 1;
+    store.sharedKeyVersion = 2;
+    renderFor("note-002");
+    expect(await screen.findByTestId("note-proposal")).toHaveTextContent(
+      /Accepting or discarding this can't be undone/,
+    );
+  });
+
   it("discards in place", async () => {
     renderFor("note-002");
     fireEvent.click(await screen.findByRole("button", { name: "Discard" }));

@@ -5,6 +5,8 @@ import { Card } from "@/components/primitives/Card";
 import { mixesDirections } from "@/lib/diff/hidden";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
 import { bridgeName, type DecryptedProposal } from "@/lib/proposals/proposal-data";
+import { transport } from "@/lib/transport";
+import { NO_UNDO_AHEAD } from "@/lib/transport/errors";
 import { EditChanges } from "./EditChanges";
 import { FrontmatterChanges } from "./FrontmatterChanges";
 import { DirectionMark, showText } from "./hidden-marks";
@@ -228,6 +230,18 @@ export function ProposalCard(props: Props) {
 
       <Show when={props.item.proposal.kept_behind && (props.mode ?? "actionable") === "actionable"}>
         <KeptBehindNotice item={props.item} />
+      </Show>
+
+      {/* Said before the press, not only in the toast after it. */}
+      <Show
+        when={
+          (props.mode ?? "actionable") === "actionable" &&
+          transport.proposals.cannotUndo(props.item.proposal) !== null
+        }
+      >
+        <p class="m-0 font-sans text-caption text-warning" data-testid="proposal-no-undo">
+          {NO_UNDO_AHEAD}
+        </p>
       </Show>
 
       <Show when={(props.mode ?? "actionable") === "actionable"}>
