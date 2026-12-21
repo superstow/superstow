@@ -639,11 +639,12 @@ export interface Transport {
    *  this locks at once. */
   onForgottenElsewhere(listener: () => void): () => void;
   /**
-   * A page that has just loaded, signed in to `accountId`: open the key this
-   * device kept, if `resumeDecision` allows it under the lock time
-   * `timeoutMs` (null: never). Whatever is kept and not opened is wiped.
-   * Refused once this page has locked: a lock is never undone without the
-   * passphrase.
+   * A locked page, signed in to `accountId`: open the key this device kept, if
+   * `resumeDecision` allows it under the lock time `timeoutMs` (null: never).
+   * Whatever is kept and not opened is wiped. A page that has just loaded asks,
+   * and so does a lock screen once another tab has unlocked. Every lock wipes
+   * what is kept first, so a lock is never undone this way without a passphrase
+   * typed in some tab; a lock that lands while this runs wins.
    */
   resume(here: {
     readonly accountId: string;
@@ -654,6 +655,15 @@ export interface Transport {
   /** When the last activity this page knows of was (for a page that resumed,
    *  the one stored with the kept key), or `null` while locked. */
   lastActiveAt(): number | null;
+  /**
+   * What the key kept on this device says, for a page that holds the key: the
+   * last activity in any tab while it is kept for this account; `"gone"` once
+   * it has been wiped since this page kept or opened it (a lock, sign-out or
+   * Forget in another tab, or the lock time passing with no tab in use), which
+   * means the vault is locked in this browser; null when nothing is known (no
+   * store, locked, or this page wiped it itself).
+   */
+  keptActivity(): Promise<{ readonly lastActive: number } | "gone" | null>;
   /** Wipe the key kept on this device for a reload, now, and keep it in memory.
    *  An explicit lock or sign-out does this first, before anything it waits on. */
   forgetKept(): void;

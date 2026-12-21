@@ -116,8 +116,16 @@ export function createHttpTransport({
   // A key whose lock time has passed goes as soon as a page is made, before
   // anything else reads it.
   if (lockTimeMs) onKept((store) => sweepKept(store, lockTimeMs(), now()));
-  // Once this page has locked, only the passphrase opens it again.
-  let lockedHere = false;
+  // Moved on by every lock, so a resume a lock overtook does not open.
+  let locks = 0;
+  // Whether this page kept the key, or opened the one kept: if it has gone
+  // since, another tab locked the vault, or its lock time passed everywhere.
+  let keptHere = false;
+  /** Wipe the kept key. This page did, so it is no sign of a lock elsewhere. */
+  const dropKept = () => {
+    keptHere = false;
+    onKept((store) => store.clear());
+  };
   // The last activity this page knows of: its own, or for a page that resumed,
   // the one stored with the kept key. A page load is not activity.
   let lastTouch = 0;
@@ -186,7 +194,8 @@ export function createHttpTransport({
   /** Forget the key and everything opened with it, and the key kept on this
    *  device too, unless this is an idle lock and another tab is still in use. */
   function lockNow(idle?: { readonly ifIdleFor: number | null }): void {
-    lockedHere = true;
+    locks++;
+    keptHere = false;
     const accountId = keyAccountId;
     if (idle && accountId) {
       onKept((store) => store.clearIfIdle(accountId, idle.ifIdleFor, now()));
@@ -239,7 +248,7 @@ export function createHttpTransport({
     vault,
     session,
     lockNow,
-    forgetKept: () => onKept((store) => store.clear()),
+    forgetKept: dropKept,
   });
 
   /** Keep the key just opened, for a reload within the lock time. Sealed
@@ -251,7 +260,9 @@ export function createHttpTransport({
     const record = await sealKept(opened, accountId, now()).catch(() => null);
     if (!record) return;
     onKept(async (store) => {
-      if (key === opened) await store.write(record);
+      if (key !== opened) return;
+      await store.write(record);
+      keptHere = true;
     });
     let deadline: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
@@ -306,7 +317,8 @@ export function createHttpTransport({
       await keepKey(newKey, accountId);
     },
     async resume({ accountId, timeoutMs }) {
-      if (!kept || lockedHere || key) return "none";
+      if (!kept || key) return "none";
+      const locksBefore = locks;
       // A page waits on this before it shows anything: storage that does not
       // answer leaves it locked rather than blank.
       const record = await Promise.race([
@@ -324,7 +336,7 @@ export function createHttpTransport({
         return "none";
       }
       // A lock or a passphrase unlock got here first.
-      if (lockedHere || key) {
+      if (locks !== locksBefore || key) {
         opened.fill(0);
         return "none";
       }
@@ -337,13 +349,28 @@ export function createHttpTransport({
       }
       if (key !== opened) return "none";
       setUnlocked(true);
+      keptHere = true;
       // Not touched: a reload is not activity, so the lock time runs on from
       // the last activity stored with the key.
       lastTouch = record.lastActive;
       return "resume";
     },
     lastActiveAt: () => (keyAccountId ? lastTouch : null),
-    forgetKept: () => onKept((store) => store.clear()),
+    async keptActivity() {
+      const accountId = keyAccountId;
+      if (!kept || !accountId) return null;
+      let record: Awaited<ReturnType<KeptKeyStore["read"]>>;
+      try {
+        record = await keptOps.then(() => kept.read());
+      } catch {
+        // Storage that fails says nothing either way.
+        return null;
+      }
+      if (keyAccountId !== accountId) return null;
+      if (record?.accountId === accountId) return { lastActive: record.lastActive };
+      return keptHere ? "gone" : null;
+    },
+    forgetKept: dropKept,
     markActive() {
       const accountId = keyAccountId;
       const at = now();

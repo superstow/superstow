@@ -160,14 +160,73 @@ describe("the key kept for a reload", () => {
     expect(await kept.read()).toBeUndefined();
   });
 
-  it("is not opened again in a page that has locked", async () => {
+  /** Locked and open mean the same in every tab: a page that locked opens from
+   *  the key another tab kept since by unlocking, and only then. */
+  it.each([
+    { name: "before another tab unlocks", otherUnlocks: false, resumes: false },
+    { name: "once another tab has unlocked", otherUnlocks: true, resumes: true },
+  ])("a page that locked opens without the passphrase $name: $resumes", async ({
+    otherUnlocks,
+    resumes,
+  }) => {
     const t = page();
     await t.unlock(TEST_SECRET);
     t.lock();
-    // Even with a key kept by another tab since.
+    if (otherUnlocks) await page().unlock(TEST_SECRET);
+    expect(await t.resume({ accountId: ACCOUNT, timeoutMs: PERIOD })).toBe(
+      resumes ? "resume" : "none",
+    );
+    expect(t.isUnlocked()).toBe(resumes);
+  });
+
+  it("is not opened by a resume a lock overtook", async () => {
     await page().unlock(TEST_SECRET);
-    expect(await t.resume({ accountId: ACCOUNT, timeoutMs: PERIOD })).toBe("none");
-    expect(t.isUnlocked()).toBe(false);
+    const reload = page();
+    const resuming = reload.resume({ accountId: ACCOUNT, timeoutMs: PERIOD });
+    reload.lock();
+    expect(await resuming).toBe("none");
+    expect(reload.isUnlocked()).toBe(false);
+  });
+
+  /** What an open page learns from the kept key: the last activity in any tab,
+   *  and whether another tab has locked the vault since. */
+  it.each<{
+    readonly name: string;
+    readonly after: (t: Transport, other: Transport) => Promise<void> | void;
+    readonly says: "active" | "gone" | null;
+  }>([
+    { name: "nothing happened", after: () => undefined, says: "active" },
+    { name: "another tab locked", after: (_t, other) => other.lock(), says: "gone" },
+    {
+      name: "another tab wiped it for a sign-out",
+      after: (_t, other) => other.forgetKept(),
+      says: "gone",
+    },
+    {
+      name: "the lock time passed with no tab in use",
+      after: () => {
+        clock += PERIOD;
+        page();
+      },
+      says: "gone",
+    },
+    {
+      name: "this page wiped it itself, for a new passphrase",
+      after: (t) => t.forgetKept(),
+      says: null,
+    },
+  ])("after $name, an open page reads $says", async ({ after, says }) => {
+    const t = page();
+    await t.unlock(TEST_SECRET);
+    const other = page();
+    await other.resume({ accountId: ACCOUNT, timeoutMs: PERIOD });
+    clock += MINUTE;
+    other.markActive();
+    await after(t, other);
+    await settle();
+    const read = await t.keptActivity();
+    expect(read === null || read === "gone" ? read : "active").toBe(says);
+    if (says === "active") expect(read).toEqual({ lastActive: clock });
   });
 
   it("does not hold up an unlock on storage that does not answer", async () => {

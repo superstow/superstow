@@ -32,6 +32,7 @@ beforeEach(() => {
   } as Transport["auth"];
   signup.mockResolvedValue({
     account: { account_id: ACCOUNT },
+    session: { session_id: "sess_1" },
     bearer_token: "sess_1",
   } as unknown as AuthSignupResponse);
 });

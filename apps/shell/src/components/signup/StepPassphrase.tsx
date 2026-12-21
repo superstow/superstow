@@ -96,7 +96,11 @@ export function StepPassphrase(props: Props) {
           kdf_params: params,
           ...(inviteCode ? { invite_code: inviteCode } : {}),
         });
-        beginSession(response.bearer_token, response.account.account_id);
+        beginSession(
+          response.bearer_token,
+          response.account.account_id,
+          response.session.session_id,
+        );
         account = { accountId: response.account.account_id, kdfParams: params };
         setPending(account);
       }

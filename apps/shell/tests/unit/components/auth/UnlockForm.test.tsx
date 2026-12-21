@@ -1,15 +1,17 @@
 /**
  * The unlock screen signs in again to check the passphrase, which mints a new
  * server session. The one the cookie carried before is revoked, unless another
- * tab of this browser is signed in to the account and may be using it: ending
- * it there would fail that tab's next request.
+ * tab of this browser sends it as its bearer: ending it there would fail that
+ * tab's next request. A tab that follows the cookie moves with it, so it does
+ * not count; counting it left the old session running with no tab to end it.
  */
 
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { UnlockForm } from "@/components/auth/UnlockForm";
 import type { AuthLoginResponse } from "@/lib/api/types";
 import { beginSession, endSession } from "@/lib/session";
+import { createTabChannel, type TabSignal } from "@/lib/session/other-tabs";
 import { transport } from "@/lib/transport";
 import type { Transport } from "@/lib/transport/types";
 import {
@@ -32,7 +34,8 @@ beforeEach(() => {
     loginParams: vi.fn().mockResolvedValue({ kdf_params: SEED_KDF_PARAMS }),
     login: vi.fn().mockResolvedValue({
       account: { account_id: SEED_ACCOUNT_ID },
-      bearer_token: "sess-002",
+      session: { session_id: "sess-002" },
+      bearer_token: "sess-002-bearer",
     } as unknown as AuthLoginResponse),
   } as Transport["auth"];
 });
@@ -44,14 +47,14 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-/** Another tab of this browser signed in to the account; call the result to sign it out. */
-function otherTabSignedIn(): () => Promise<void> {
+/** Another tab of this browser sending `sessionId`'s bearer; call the result to sign it out. */
+function otherTabSignedIn(sessionId = "sess-001"): () => Promise<void> {
   let signOut!: () => void;
   const held = new Promise<void>((resolve) => {
     signOut = resolve;
   });
   const released = navigator.locks.request(
-    `superstow-signed-in-${SEED_ACCOUNT_ID}`,
+    `superstow-signed-in-${sessionId}`,
     { mode: "shared" },
     () => held,
   );
@@ -87,13 +90,19 @@ describe("UnlockForm", () => {
     expect(store.sessions.has("sess-001")).toBe(false);
   });
 
-  it("leaves the session alone while another tab is signed in to the account", async () => {
-    // Another tab of this browser, signed in on the session the cookie carries.
-    otherTabSignedIn();
+  it("leaves the session alone while another tab sends it as its bearer", async () => {
+    otherTabSignedIn("sess-001");
     const revoke = vi.spyOn(transport.sessions, "revoke");
     await unlock();
     expect(revoke).not.toHaveBeenCalled();
     expect(store.sessions.has("sess-001")).toBe(true);
+  });
+
+  it("revokes it while another tab is signed in on a session of its own", async () => {
+    otherTabSignedIn("sess-009");
+    const revoke = vi.spyOn(transport.sessions, "revoke");
+    await unlock();
+    await waitFor(() => expect(revoke).toHaveBeenCalledWith("sess-001"));
   });
 
   it("revokes again once the other tab has signed out", async () => {
@@ -106,7 +115,7 @@ describe("UnlockForm", () => {
   it("does not count this tab's own sign-in as another tab's", async () => {
     // This tab was signed in, then its server session ended and it was sent
     // to the unlock screen without signing out.
-    beginSession("sess-001-bearer", SEED_ACCOUNT_ID);
+    beginSession("sess-001-bearer", SEED_ACCOUNT_ID, "sess-001");
     const revoke = vi.spyOn(transport.sessions, "revoke");
     await unlock();
     await waitFor(() => expect(revoke).toHaveBeenCalledWith("sess-001"));
@@ -138,6 +147,48 @@ describe("UnlockForm", () => {
     expect(field).toHaveFocus();
     expect(field.selectionStart).toBe(0);
     expect(field.selectionEnd).toBe(SEED_PASSPHRASE.length);
+  });
+
+  /** Open or locked means the same in every tab: an unlock here opens a tab
+   *  locked on this account, and one there opens this, without the passphrase. */
+  it("tells the other tabs once unlocked", async () => {
+    const otherTab = createTabChannel();
+    onTestFinished(() => otherTab.close());
+    const heard: TabSignal[] = [];
+    otherTab.hear((signal) => heard.push(signal));
+    await unlock();
+    await waitFor(() => expect(heard).toEqual([{ kind: "unlocked", accountId: SEED_ACCOUNT_ID }]));
+  });
+
+  it.each([
+    { name: "this account", accountId: SEED_ACCOUNT_ID, opens: true },
+    { name: "another account", accountId: "ACRN-OTHER-0002", opens: false },
+  ])("opens without the passphrase once another tab unlocks $name: $opens", async ({
+    accountId,
+    opens,
+  }) => {
+    const onUnlocked = vi.fn();
+    render(() => <UnlockForm onUnlocked={onUnlocked} onNoSession={vi.fn()} onSignOut={vi.fn()} />);
+    await waitFor(() => expect(screen.getByLabelText("Passphrase")).toBeEnabled());
+    // What the other tab's unlock left: the key kept on this device.
+    store.kept = { accountId: SEED_ACCOUNT_ID, lastActive: Date.now() };
+    const otherTab = createTabChannel();
+    onTestFinished(() => otherTab.close());
+    otherTab.tell({ kind: "unlocked", accountId });
+    if (opens) await waitFor(() => expect(onUnlocked).toHaveBeenCalledOnce());
+    else await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(transport.isUnlocked()).toBe(opens);
+    expect(onUnlocked).toHaveBeenCalledTimes(opens ? 1 : 0);
+  });
+
+  it("goes to sign in once another tab signs out", async () => {
+    const onNoSession = vi.fn();
+    render(() => <UnlockForm onUnlocked={vi.fn()} onNoSession={onNoSession} onSignOut={vi.fn()} />);
+    await waitFor(() => expect(screen.getByLabelText("Passphrase")).toBeEnabled());
+    const otherTab = createTabChannel();
+    onTestFinished(() => otherTab.close());
+    otherTab.tell({ kind: "signed-out" });
+    await waitFor(() => expect(onNoSession).toHaveBeenCalled());
   });
 
   it("says why the vault locked", async () => {

@@ -26,6 +26,11 @@ export interface IdleLockOptions {
    *  that opened a key kept for a reload counts on from the activity stored
    *  with it, since a page load is not activity. Default: now. */
   readonly since?: number | null;
+  /** The last activity seen in any tab of this browser, or null when that is
+   *  not known. Asked once the period has passed here, before locking: the
+   *  period counts from the latest activity anywhere, so a tab left alone
+   *  stays open while the person works in another. */
+  readonly elsewhere?: () => Promise<number | null>;
 }
 
 export interface IdleLock {
@@ -85,22 +90,42 @@ export function startIdleLock(options: IdleLockOptions): IdleLock {
   let lastActive = Math.min(options.since ?? Number.POSITIVE_INFINITY, now());
   let fired = false;
 
+  // Set while another tab's activity is being asked for.
+  let asking = false;
+
+  const elapsed = (): boolean => {
+    const period = effectivePeriod(options.timeoutMs());
+    return period !== null && now() - lastActive >= period;
+  };
+
+  const fire = () => {
+    // Fire once: the caller navigates away, and a second call would fight
+    // whatever it navigated to.
+    fired = true;
+    clearInterval(timer);
+    options.onIdle();
+  };
+
   const check = () => {
-    if (fired) return;
+    if (fired || asking) return;
     if (options.held?.()) {
       // Counted from the last look, so letting go starts a whole period.
       lastActive = now();
       return;
     }
-    const period = effectivePeriod(options.timeoutMs());
-    if (period === null) return;
-    if (now() - lastActive >= period) {
-      // Fire once: the caller navigates away, and a second call would fight
-      // whatever it navigated to.
-      fired = true;
-      clearInterval(timer);
-      options.onIdle();
-    }
+    if (!elapsed()) return;
+    if (!options.elsewhere) return fire();
+    asking = true;
+    options
+      .elsewhere()
+      .catch(() => null)
+      .then((at) => {
+        asking = false;
+        if (fired) return;
+        // A time ahead of this clock counts as now, never later.
+        if (at !== null && at > lastActive) lastActive = Math.min(at, now());
+        if (elapsed()) fire();
+      });
   };
 
   const timer = setInterval(check, options.checkEveryMs ?? DEFAULT_CHECK_MS);

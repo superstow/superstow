@@ -5,7 +5,7 @@
  */
 
 import { fireEvent } from "@solidjs/testing-library";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { WebLockWatcher } from "@/components/chrome/WebLockWatcher";
 import { NetworkError } from "@/lib/api/client";
 import {
@@ -16,6 +16,7 @@ import {
 } from "@/lib/notes/import-run";
 import { buildImportPlan } from "@/lib/notes/markdown-import";
 import { sessionStore } from "@/lib/session";
+import { createTabChannel } from "@/lib/session/other-tabs";
 import { useSessionNav } from "@/lib/session-nav";
 import { applyIdleLockMinutes } from "@/lib/theme";
 import { transport } from "@/lib/transport";
@@ -24,6 +25,13 @@ import { renderRouted } from "../../../support/router";
 import { lockForTest, reloadForTest, unlockForTest } from "../../../support/unlock";
 
 const MINUTE = 60_000;
+
+/** Another tab of this browser. */
+function otherTab() {
+  const channel = createTabChannel();
+  onTestFinished(() => channel.close());
+  return channel;
+}
 
 function mountAt(path: string) {
   return renderRouted(() => <WebLockWatcher />, path).history;
@@ -60,14 +68,15 @@ describe("WebLockWatcher", () => {
     await vi.waitFor(() => expect(history.get()).toBe("/unlock?return=%2Fnotes%2Fn1&reason=idle"));
   });
 
-  /** One tab going idle must not wipe the key kept for a reload while the
-   *  person works in another; with no tab in use, the idle lock wipes it. */
+  /** The lock time counts from the last activity in any tab: a tab left alone
+   *  stays open while the person works in another, and with no tab in use it
+   *  locks and wipes the key kept for a reload. */
   it.each([
-    { name: "another tab is in use", otherTabActive: true, kept: true },
-    { name: "no tab is in use", otherTabActive: false, kept: false },
-  ])("when $name, the key kept for a reload outlives an idle lock: $kept", async ({
+    { name: "another tab is in use", otherTabActive: true, open: true },
+    { name: "no tab is in use", otherTabActive: false, open: false },
+  ])("when $name, this tab stays open and the kept key stays: $open", async ({
     otherTabActive,
-    kept,
+    open,
   }) => {
     applyIdleLockMinutes(5);
     mountAt("/notes/n1");
@@ -75,8 +84,36 @@ describe("WebLockWatcher", () => {
     // What another tab's activity does to the shared record.
     if (otherTabActive && store.kept) store.kept.lastActive = Date.now();
     await vi.advanceTimersByTimeAsync(MINUTE + 15_000);
-    expect(transport.isUnlocked()).toBe(false);
-    expect(store.kept !== null).toBe(kept);
+    expect(transport.isUnlocked()).toBe(open);
+    expect(store.kept !== null).toBe(open);
+  });
+
+  /** Lock, Forget this device and Sign out close the vault in every tab, a note
+   *  on screen included, within moments and with no click there. */
+  it.each([
+    { name: "Lock vault", signal: { kind: "locked", reason: "locked" }, lands: /reason=locked$/ },
+    {
+      name: "Forget this device",
+      signal: { kind: "locked", reason: "forgot" },
+      lands: /reason=forgot$/,
+    },
+    { name: "Sign out", signal: { kind: "signed-out" }, lands: /^\/$/ },
+  ] as const)("$name in another tab closes this one", async ({ signal, lands }) => {
+    const history = mountAt("/notes/n1");
+    otherTab().tell(signal);
+    await vi.waitFor(() => expect(transport.isUnlocked()).toBe(false));
+    expect(sessionStore.getStatus()).toBe("anonymous");
+    await vi.waitFor(() => expect(history.get()).toMatch(lands));
+  });
+
+  /** A tab that heard nothing (frozen in the background, or a browser with no
+   *  channel between tabs) locks once it sees the kept key gone. */
+  it("locks when it finds the key kept for a reload wiped by another tab", async () => {
+    const history = mountAt("/notes/n1");
+    store.kept = null;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.waitFor(() => expect(transport.isUnlocked()).toBe(false));
+    await vi.waitFor(() => expect(history.get()).toBe("/unlock?return=%2Fnotes%2Fn1"));
   });
 
   /** A reload is not activity: the lock time runs on from the last activity

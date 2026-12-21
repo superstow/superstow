@@ -2,6 +2,7 @@ import { createSignal, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { flushOpenEditors } from "@/lib/notes/unsaved-edits";
 import { turnOffPush } from "@/lib/push/push";
+import { tellOtherTabs } from "@/lib/session/other-tabs";
 import { useSessionNav } from "@/lib/session-nav";
 import { transport } from "@/lib/transport";
 import { SettingMessage, SettingsCard } from "./SettingsCard";
@@ -20,8 +21,10 @@ export function ForgetDeviceCard() {
     setBusy(true);
     setError(null);
     // The key kept for a reload goes at once, before the save below is waited
-    // on, so a tab closed meanwhile does not leave it on this device.
+    // on, so a tab closed meanwhile does not leave it on this device. The other
+    // tabs lock now too, saving what they have open first.
     transport.forgetKept();
+    tellOtherTabs({ kind: "locked", reason: "forgot" });
     try {
       // Typing not yet saved needs the key to be sealed, and the record to be sealed
       // against: after this the page has neither. Capped, as Lock vault's wait is.
@@ -31,7 +34,7 @@ export function ForgetDeviceCard() {
       await transport.forgetDevice();
       // Forgetting the device stops its notifications too.
       await turnOffPush();
-      lockVault("forgot");
+      lockVault("forgot", { othersTold: true });
     } catch {
       setError(
         "This browser's storage did not hear back, so the record may or may not be gone. Try again.",

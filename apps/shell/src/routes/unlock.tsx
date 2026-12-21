@@ -5,7 +5,7 @@ import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
 import { lockReasonOf } from "@/lib/auth/lock-reason";
 import { safeReturnTo, signinUrlReturningTo } from "@/lib/auth/return-to";
 import { SITE_HOME } from "@/lib/routes";
-import { signOutOfServer } from "@/lib/session";
+import { useSessionNav } from "@/lib/session-nav";
 
 /**
  * Unlock surface. Reached when an authed surface is opened without a content
@@ -17,6 +17,8 @@ import { signOutOfServer } from "@/lib/session";
 export default function UnlockRoute() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
+  // As Sign out does anywhere: the other tabs are told, and sign out too.
+  const { signOut } = useSessionNav();
   return (
     <RouteErrorBoundary home={SITE_HOME}>
       <AuthFrame>
@@ -24,10 +26,7 @@ export default function UnlockRoute() {
           reason={lockReasonOf(params.reason)}
           onUnlocked={() => navigate(safeReturnTo(params.return), { replace: true })}
           onNoSession={() => navigate(signinUrlReturningTo(params.return), { replace: true })}
-          onSignOut={async () => {
-            await signOutOfServer();
-            navigate(SITE_HOME, { replace: true });
-          }}
+          onSignOut={() => void signOut()}
         />
       </AuthFrame>
     </RouteErrorBoundary>

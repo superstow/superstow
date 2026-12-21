@@ -16,8 +16,8 @@ export function SignOutCard() {
       title="Sign out"
       description={
         <>
-          Ends this browser's session and locks. To open your vault here again you need your account
-          number and your passphrase. Your notes stay on the server, encrypted.
+          Ends this browser's session and locks, in every tab. To open your vault here again you
+          need your account number and your passphrase. Your notes stay on the server, encrypted.
         </>
       }
     >

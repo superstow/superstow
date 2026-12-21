@@ -1,6 +1,8 @@
 /**
  * Connects real user interaction to the web idle lock, and locks when it fires.
- * Also locks when another tab forgets this device, or the device record is found gone.
+ * Also closes the vault here when another tab of this browser closes it: a Lock,
+ * Sign out or Forget this device there, heard at once, or the key kept on this
+ * device found wiped, for a tab that heard nothing.
  *
  * Mounted in the app layout, so it only exists while the vault is open.
  * Locking goes through the same path
@@ -12,20 +14,45 @@
 import { onCleanup, onMount } from "solid-js";
 import { startIdleLock } from "@/lib/idle-lock";
 import { importHoldsIdleLock } from "@/lib/notes/import-run";
+import { hearOtherTabs } from "@/lib/session/other-tabs";
 import { useSessionNav } from "@/lib/session-nav";
 import { getIdleLockMs } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 
+/** How often an open tab looks at the kept key: as often as the idle lock. */
+const LOOK_EVERY_MS = 15_000;
+
 export function WebLockWatcher() {
-  const { lockVault } = useSessionNav();
+  const { lockVault, signOut } = useSessionNav();
 
   onMount(() => {
+    // One close at a time: a lock heard from another tab and this tab's own
+    // idle lock must not both save, lock and navigate. A sign-out still goes
+    // ahead of a lock under way, since it ends more.
+    let closing: "lock" | "sign-out" | null = null;
+    const lockOnce: typeof lockVault = (...args) => {
+      if (closing) return;
+      closing = "lock";
+      lockVault(...args);
+    };
+    const signOutOnce = () => {
+      if (closing === "sign-out") return;
+      closing = "sign-out";
+      void signOut({ othersTold: true });
+    };
+
     const lock = startIdleLock({
       timeoutMs: getIdleLockMs,
       // A reload is not activity: the period runs on from the last activity
       // stored with the kept key.
       since: transport.lastActiveAt(),
-      onIdle: () => lockVault("idle"),
+      // Nor is this tab the only one: the kept key carries the last activity
+      // in any tab.
+      elsewhere: async () => {
+        const kept = await transport.keptActivity();
+        return kept && kept !== "gone" ? kept.lastActive : null;
+      },
+      onIdle: () => lockOnce("idle"),
       // An import is work the person is waiting on, however long it goes
       // without a click; not while it only waits for the network, though.
       // Lock vault still locks at once. The key kept for a reload counts the
@@ -50,20 +77,47 @@ export function WebLockWatcher() {
     for (const type of events) {
       document.addEventListener(type, markActive, { capture: true, passive: true });
     }
-    // A hidden tab's timers are throttled; look again the moment it returns.
+    // The kept key wiped since this tab kept or opened it: another tab locked,
+    // signed out or forgot this device, or no tab was used for the lock time.
+    // A backstop for a tab that heard nothing of it. No reason is given: this
+    // tab cannot tell which.
+    const look = () =>
+      void transport.keptActivity().then((kept) => {
+        if (kept === "gone") lockOnce(null, { othersTold: true });
+      });
+    const looking = setInterval(look, LOOK_EVERY_MS);
+
+    // A hidden tab's timers are throttled, and a frozen one's do not run; look
+    // again the moment it returns.
     const onVisible = () => {
-      if (document.visibilityState === "visible") lock.check();
+      if (document.visibilityState !== "visible") return;
+      lock.check();
+      look();
     };
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("pageshow", onVisible);
+
+    // Another tab closed the vault: this one follows, saving what is open
+    // first. Its idle lock only asks this one to look: it may be in use here.
+    const stopHearing = hearOtherTabs((signal) => {
+      if (signal.kind === "signed-out") signOutOnce();
+      else if (signal.kind === "locked" && signal.reason === "idle") lock.check();
+      else if (signal.kind === "locked") lockOnce(signal.reason, { othersTold: true });
+    });
 
     // The person forgot this device in another tab, or its record has gone: what is
     // open saves, then locks.
-    const stopForgotten = transport.onForgottenElsewhere(() => lockVault("forgot"));
+    const stopForgotten = transport.onForgottenElsewhere(() =>
+      lockOnce("forgot", { othersTold: true }),
+    );
 
     onCleanup(() => {
+      stopHearing();
       stopForgotten();
+      clearInterval(looking);
       for (const type of events) document.removeEventListener(type, markActive, { capture: true });
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("pageshow", onVisible);
       lock.stop();
     });
   });
