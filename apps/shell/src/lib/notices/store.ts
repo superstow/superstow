@@ -9,6 +9,7 @@ import {
 } from "@/lib/bridges/directory";
 import { forgetDeclined, listenDeclined } from "@/lib/proposals/declined";
 import { type Delivery, realtime } from "@/lib/realtime";
+import { accountId } from "@/lib/session/store";
 import {
   applyNoticesEnabled,
   getNoticesEnabled,
@@ -30,9 +31,12 @@ import {
 } from "./notices";
 
 /**
- * The notices, shared by everything that shows them. Held in memory only:
- * they are about what happened while this tab was open, and they go when the
- * last reader does (a lock or sign-out leaves the workspace).
+ * The notices, shared by everything that shows them. They are about what
+ * happened while this tab was open, and they go when the last reader does (a
+ * lock or sign-out leaves the workspace). What agents did is also kept in the
+ * tab's session storage, so a reload keeps the bell's count: it names bridges
+ * by id and counts events, never a note. A declined proposal's notice names
+ * notes, so it is held in memory only.
  *
  * Events the connection replays when it starts afresh are history, not news,
  * and make no notice. Bridges are named from the shared bridge directory,
@@ -52,6 +56,68 @@ let sequence = 0;
  *  what was counted, never another proposal's notice. */
 const counted = new Set<string>();
 
+/** Where this tab keeps the bridges' notices across a reload. */
+const KEPT_KEY = "superstow.notices";
+
+const KINDS: ReadonlySet<string> = new Set(["proposal", "landed", "connected", "disconnected"]);
+
+function isNotice(v: unknown): v is Notice {
+  if (typeof v !== "object" || v === null) return false;
+  const n = v as Record<string, unknown>;
+  return (
+    typeof n.kind === "string" &&
+    KINDS.has(n.kind) &&
+    typeof n.bridgeId === "string" &&
+    typeof n.count === "number" &&
+    typeof n.at === "number" &&
+    typeof n.unread === "boolean"
+  );
+}
+
+/** The session storage, where there is one this page may use. */
+function tabStorage(): Storage | null {
+  try {
+    return typeof sessionStorage === "undefined" ? null : sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+/** Keep the bridges' notices for a reload of this tab, for this account. */
+function keep(list: ReadonlyArray<Notice>): void {
+  const storage = tabStorage();
+  const account = accountId();
+  try {
+    if (!storage) return;
+    if (list.length === 0 || account === null) storage.removeItem(KEPT_KEY);
+    else storage.setItem(KEPT_KEY, JSON.stringify({ account, notices: list }));
+  } catch {
+    // Full or refused: the notices are still shown, just not kept.
+  }
+}
+
+/** The notices this tab kept before a reload, for the account signed in now. */
+function kept(): ReadonlyArray<Notice> {
+  const account = accountId();
+  try {
+    const raw = tabStorage()?.getItem(KEPT_KEY);
+    if (!raw || account === null) return [];
+    const parsed = JSON.parse(raw) as { account?: unknown; notices?: unknown };
+    if (parsed.account !== account || !Array.isArray(parsed.notices)) return [];
+    return parsed.notices
+      .filter(isNotice)
+      .slice(0, MAX_NOTICES)
+      .map((n) => ({ ...n, id: `notice-${++sequence}` }));
+  } catch {
+    return [];
+  }
+}
+
+/** Change the bridges' notices, and keep them for a reload. */
+function updateNotices(next: (list: ReadonlyArray<Notice>) => ReadonlyArray<Notice>): void {
+  keep(setNotices(next));
+}
+
 function hear(event: WsEvent, delivery: Delivery): void {
   if (!enabled() || delivery.history) return;
   const news = noticeOf(event);
@@ -59,7 +125,7 @@ function hear(event: WsEvent, delivery: Delivery): void {
   if (news.kind === "proposal" && event.type === "proposal.created") {
     counted.add(event.proposal.proposal_id);
   }
-  setNotices((list) =>
+  updateNotices((list) =>
     addNotice(list, news.kind, news.bridgeId, Date.now(), () => `notice-${++sequence}`),
   );
 }
@@ -73,7 +139,7 @@ function heardDeclined(declined: ReadonlyArray<DeclinedProposal>, seen: boolean)
     if (!counted.delete(d.proposalId)) continue;
     byBridge.set(d.bridgeId, (byBridge.get(d.bridgeId) ?? 0) + 1);
   }
-  setNotices((list) => {
+  updateNotices((list) => {
     let next = list;
     for (const [bridgeId, by] of byBridge) next = lowerProposals(next, bridgeId, by);
     return next;
@@ -109,13 +175,15 @@ function lapseSeen(): void {
 
 function dropAll(): void {
   counted.clear();
-  setNotices([]);
+  updateNotices(() => []);
   setLapse(null);
   setDeclines([]);
 }
 
 /** Hear events while anything shows the notices; drop them when nothing does. */
 const holdHearing = createHold(() => {
+  // What this tab heard before a reload, unless something was heard since.
+  if (notices().length === 0) setNotices(kept());
   const unsubscribe = realtime.subscribeToEvents(hear);
   const unsubscribeDeclined = listenDeclined(heardDeclined);
   return () => {
@@ -154,7 +222,7 @@ export function useNotices(): NoticesView {
     nameOf: bridges.nameOf,
     markRead: () => {
       if (notices().some((n) => n.unread)) {
-        setNotices((list) => list.map((n) => (n.unread ? { ...n, unread: false } : n)));
+        updateNotices((list) => list.map((n) => (n.unread ? { ...n, unread: false } : n)));
       }
       if (declines().some((n) => n.unread)) {
         setDeclines((list) => list.map((n) => (n.unread ? { ...n, unread: false } : n)));

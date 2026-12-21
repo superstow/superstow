@@ -29,6 +29,11 @@ vi.mock("@/lib/folders/settings-store", () => ({
   createFolderSettingsStore: () => ({ resource: { state: "pending", latest: undefined } }),
   enableFolderSettingsOnClient: () => undefined,
 }));
+// How many waiting proposals a disconnect would leave without Undo.
+let undoLost = 0;
+vi.mock("@/lib/proposals/pending-count", () => ({
+  useUndoLostOnKeyChange: () => () => undoLost,
+}));
 vi.mock("@/components/account/ConnectAgentGuide", () => ({ ConnectAgentGuide: () => null }));
 vi.mock("@/components/account/ResecureSharing", () => ({ ResecureSharing: () => null }));
 
@@ -36,6 +41,7 @@ import { BridgesCard } from "@/components/account/BridgesCard";
 
 describe("BridgesCard", () => {
   beforeEach(() => {
+    undoLost = 0;
     list.mockReset();
     revoke.mockReset();
     rename.mockReset();
@@ -53,6 +59,25 @@ describe("BridgesCard", () => {
     await screen.findByText(/Disconnect not confirmed/);
     await screen.findByRole("button", { name: "Retry" });
     await waitFor(() => expect(screen.getByText("Disconnect it again")).toBeTruthy());
+  });
+
+  // Disconnecting changes the shared key, after which an accept or discard of
+  // a proposal waiting now cannot be undone. Confirm says so before the press.
+  it.each([
+    { waiting: 0, says: null },
+    { waiting: 1, says: /the proposal waiting for review can't be undone/ },
+    { waiting: 2, says: /the 2 proposals waiting for review can't be undone/ },
+  ])("Confirm says what a disconnect does to $waiting waiting proposals", async ({
+    waiting,
+    says,
+  }) => {
+    undoLost = waiting;
+    list.mockResolvedValue([bridge()]);
+    render(() => <BridgesCard />);
+    fireEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
+    await screen.findByRole("button", { name: "Confirm" });
+    if (says) expect(screen.getByRole("status")).toHaveTextContent(says);
+    else expect(screen.queryByText(/can't be undone/)).toBeNull();
   });
 
   it("is the place /settings#bridges lands, which the approve page links to", async () => {

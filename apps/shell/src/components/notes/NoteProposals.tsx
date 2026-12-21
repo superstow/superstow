@@ -10,6 +10,7 @@ import { relativeTime } from "@/lib/format/datetime";
 import { type DecryptedProposal, projectProposals } from "@/lib/proposals/proposal-data";
 import { pendingProposals, useOpenedPending } from "@/lib/proposals/store";
 import { transport } from "@/lib/transport";
+import { NO_UNDO_AHEAD } from "@/lib/transport/errors";
 
 type Props = {
   readonly noteId: string;
@@ -271,6 +272,7 @@ function ProposalBlock(props: {
         reviewHref={reviewHref()}
         canAccept={props.canAccept}
         refused={p().kept_behind ? "This proposal cannot be accepted." : undefined}
+        noUndo={transport.proposals.cannotUndo(p()) === null ? null : NO_UNDO_AHEAD}
         busy={props.busy}
         error={props.error}
         onAccept={props.onAccept}

@@ -22,10 +22,13 @@ export function PageHeader(props: Props) {
       <Show when={props.eyebrow}>
         <span class="eyebrow-label">{props.eyebrow}</span>
       </Show>
-      <div class="flex items-end justify-between gap-4 mt-2">
+      {/* Where the title and the controls do not fit side by side (a phone),
+          the controls go to a line of their own, and wrap there too, rather
+          than run off the screen's edge. */}
+      <div class="flex flex-wrap items-end justify-between gap-x-4 gap-y-2 mt-2">
         <h1 class="font-sans font-medium text-h1 text-fg m-0">{props.title}</h1>
         <Show when={props.actions}>
-          <div class="flex items-center gap-1 shrink-0">{props.actions}</div>
+          <div class="flex flex-wrap items-center gap-1 min-w-0">{props.actions}</div>
         </Show>
       </div>
       <Show when={props.description}>

@@ -4,7 +4,7 @@
  * to do instead of failing silently.
  */
 
-import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
+import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoteProposals } from "@/components/notes/NoteProposals";
@@ -55,11 +55,14 @@ describe("NoteProposals", () => {
     renderFor("note-002");
     const blocks = await screen.findAllByTestId("note-proposal");
     expect(blocks).toHaveLength(1);
+    // Each side apart, so neither reads with the other's words in it.
     const diff = screen.getByTestId("note-proposal-diff");
-    const added = [...diff.querySelectorAll("ins")].map((e) => e.textContent).join("");
-    const removed = [...diff.querySelectorAll("del")].map((e) => e.textContent).join("");
-    expect(added).toContain("latency simulator");
-    expect(removed).toContain("original");
+    const yours = within(diff).getByRole("group", { name: "Yours" });
+    const agents = within(diff).getByRole("group", { name: "Agent's" });
+    expect(yours).toHaveTextContent("The original text.");
+    expect(yours).not.toHaveTextContent("latency simulator");
+    expect(agents).toHaveTextContent("Proposed addition: latency simulator");
+    expect(agents).not.toHaveTextContent("original");
   });
 
   it("shows nothing for a note without proposals", async () => {
@@ -110,6 +113,18 @@ describe("NoteProposals", () => {
     const accept = await screen.findByRole("button", { name: "Accept" });
     expect(accept).toBeDisabled();
     expect(accept.getAttribute("title")).toBe("Wait for your changes to save");
+  });
+
+  // After a disconnect or Re-secure, one sealed under the old shared key has
+  // no Undo once settled: said before the press, not only after it.
+  it("says before an accept that one on an older shared key cannot be undone", async () => {
+    const row = store.proposals.get("prop-001");
+    if (row) row.seal_key = 1;
+    store.sharedKeyVersion = 2;
+    renderFor("note-002");
+    expect(await screen.findByTestId("note-proposal")).toHaveTextContent(
+      /Accepting or discarding this can't be undone/,
+    );
   });
 
   it("discards in place", async () => {

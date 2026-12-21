@@ -11,7 +11,7 @@ type Props = {
 
 /**
  * Floating action bar that surfaces when the user has multi-selected
- * proposals via shift+click. Bulk-accept is deliberately out of
+ * proposals, by shift+click or with the queue's Select checkboxes. Bulk-accept is deliberately out of
  * scope per the reviewing spec — accepting requires per-proposal
  * judgement. Discard is the only safe bulk operation.
  */

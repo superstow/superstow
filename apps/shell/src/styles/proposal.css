@@ -77,6 +77,44 @@
   text-decoration: line-through;
   text-decoration-color: var(--ink-32);
 }
+/* What a proposal changes, each side apart: "Yours", then "Agent's", each
+ * line under its label. The panel above a note and the queue's cards. */
+.changed-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.changed-lines__block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.changed-lines__side {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.changed-lines__label {
+  flex: 0 0 4.5rem;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
+}
+.changed-lines__lines {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.changed-lines__more {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: var(--type-caption);
+  color: var(--color-text-tertiary);
+}
 .note-proposal__foot {
   display: flex;
   align-items: center;

@@ -234,7 +234,10 @@ describe("writes that change usage refresh the meter", () => {
     ));
     await meterReads(0);
     const card = await waitFor(
-      () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
+      () =>
+        screen
+          .getByRole("heading", { name: /Proposed addition: latency simulator/ })
+          .closest("li") as HTMLElement,
       { timeout: 5000 },
     );
     used = 1 * MB;

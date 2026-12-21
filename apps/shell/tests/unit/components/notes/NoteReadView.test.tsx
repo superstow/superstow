@@ -243,7 +243,10 @@ describe("NoteReadView", () => {
         <NoteReadView noteId="note-001" />
       </RouteErrorBoundary>
     ));
-    await waitFor(() => expect(screen.getByText(/First capture body/)).toBeInTheDocument());
+    // The note's text, and its proposal's "Yours" side, both show it.
+    await waitFor(() =>
+      expect(screen.getAllByText(/First capture body/).length).toBeGreaterThan(0),
+    );
 
     const list = vi
       .spyOn(transport.notes, "list")
@@ -254,7 +257,7 @@ describe("NoteReadView", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
 
     expect(screen.queryByText("This page stopped working.")).toBeNull();
-    expect(screen.getByText(/First capture body/)).toBeInTheDocument();
+    expect(screen.getAllByText(/First capture body/).length).toBeGreaterThan(0);
   });
 
   it("does not rename a note while the list that says where it lives has failed", async () => {

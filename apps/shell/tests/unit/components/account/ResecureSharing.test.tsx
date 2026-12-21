@@ -12,6 +12,12 @@ vi.mock("@/lib/transport", () => ({
   transport: { bridges: { sharingBlocked, resecureChoices, resecure } },
 }));
 
+// How many waiting proposals a re-secure would leave without Undo.
+let undoLost = 0;
+vi.mock("@/lib/proposals/pending-count", () => ({
+  useUndoLostOnKeyChange: () => () => undoLost,
+}));
+
 import { ResecureSharing } from "@/components/account/ResecureSharing";
 
 const choice = (over: Partial<ResecureChoice>): ResecureChoice => ({
@@ -24,6 +30,7 @@ const choice = (over: Partial<ResecureChoice>): ResecureChoice => ({
 
 describe("Re-secure sharing", () => {
   beforeEach(() => {
+    undoLost = 0;
     vi.clearAllMocks();
     sharingBlocked.mockResolvedValue(null);
     resecure.mockResolvedValue(undefined);
@@ -33,6 +40,22 @@ describe("Re-secure sharing", () => {
     render(() => <ResecureSharing onDone={() => undefined} />);
     expect(await screen.findByRole("button", { name: "Re-secure sharing" })).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  // A re-secure changes the shared key, after which an accept or discard of a
+  // proposal waiting now cannot be undone: said before Re-secure now.
+  it.each([
+    { waiting: 0, says: false },
+    { waiting: 3, says: true },
+  ])("says what it does to $waiting waiting proposals' Undo", async ({ waiting, says }) => {
+    undoLost = waiting;
+    resecureChoices.mockResolvedValue([choice({})]);
+    render(() => <ResecureSharing onDone={() => undefined} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Re-secure sharing" }));
+    await screen.findByRole("button", { name: "Re-secure now" });
+    expect(screen.queryByText(/the 3 proposals waiting for review can't be undone/) !== null).toBe(
+      says,
+    );
   });
 
   it("says when the server is behind this device, and when there is no record", async () => {

@@ -1,6 +1,8 @@
 import { createResource, createSignal, For, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { errorText } from "@/lib/api/errors";
+import { keyChangeWarning } from "@/lib/proposals/key-change";
+import { useUndoLostOnKeyChange } from "@/lib/proposals/pending-count";
 import { transport } from "@/lib/transport";
 import { RECORD_WAITING_MESSAGE } from "@/lib/transport/sealed-vault";
 import type { ResecureChoice } from "@/lib/transport/types";
@@ -20,6 +22,7 @@ export function ResecureSharing(props: { readonly onDone: () => unknown }) {
   const [error, setError] = createSignal<string | null>(null);
   const [done, setDone] = createSignal(false);
   const state = () => (blocked.state === "ready" ? blocked() : null);
+  const undoLost = useUndoLostOnKeyChange();
 
   async function open() {
     setError(null);
@@ -92,6 +95,9 @@ export function ResecureSharing(props: { readonly onDone: () => unknown }) {
               Folder sharing goes back to what this device last saw, so check it afterwards. A
               private note stays private.
             </p>
+            <Show when={keyChangeWarning("Re-securing", undoLost())}>
+              {(warning) => <p class="m-0 font-sans text-ui text-warning">{warning()}</p>}
+            </Show>
             <ul class="flex flex-col gap-1 list-none pl-0 m-0">
               <For each={list()}>
                 {(choice) => (
