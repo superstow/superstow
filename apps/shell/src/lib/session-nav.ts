@@ -2,7 +2,8 @@ import { useLocation, useNavigate } from "@solidjs/router";
 import type { LockReason } from "./auth/lock-reason";
 import { unlockUrlReturningTo } from "./auth/return-to";
 import { flushOpenEditors } from "./notes/unsaved-edits";
-import { endSession } from "./session";
+import { SITE_HOME } from "./routes";
+import { endSession, signOutOfServer } from "./session";
 
 /**
  * Where a user goes when the vault closes.
@@ -46,6 +47,16 @@ export function useSessionNav() {
       const saving = flushOpenEditors();
       if (saving) void saving.then(lock);
       else lock();
+    },
+    /**
+     * Sign out of this browser: open editors save first, as for a lock, then
+     * the server session ends (the cookie with it), the key and the session's
+     * state go, and the person leaves for the site home.
+     */
+    async signOut() {
+      await flushOpenEditors();
+      await signOutOfServer();
+      navigate(SITE_HOME, { replace: true });
     },
     /** A surface discovered the key was already gone. Same destination. */
     onUnauthorized() {

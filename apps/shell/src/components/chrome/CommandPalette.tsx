@@ -17,6 +17,7 @@ import { noteDisplayName } from "@/lib/notes/display-name";
 import { isUnderPath, parentFolder } from "@/lib/notes/paths";
 import { createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
 import { noteHistoryHref, noteHref, useActiveNoteId } from "@/lib/routes";
+import { useSessionNav } from "@/lib/session-nav";
 import { applyTheme, getOpenTabs } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 import { createListNav } from "@/lib/ui/list-nav";
@@ -87,6 +88,7 @@ export function CommandPalette(props: {
 }) {
   const ui = useWorkspaceUi();
   const navigate = useNavigate();
+  const { signOut } = useSessionNav();
   const activeNoteId = useActiveNoteId();
   const store = createNotesStore();
   onMount(() => enableNotesOnClient());
@@ -217,6 +219,13 @@ export function CommandPalette(props: {
     const lock = props.onLockVault;
     if (lock) {
       list.push({ id: "lock", label: "Lock vault", icon: "i-iconoir-lock", run: lock });
+      // Wherever the vault can be locked, it can be signed out of.
+      list.push({
+        id: "sign-out",
+        label: "Sign out",
+        icon: "i-iconoir-log-out",
+        run: () => void signOut(),
+      });
     }
     return list;
   });
