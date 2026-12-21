@@ -800,10 +800,10 @@ export function createFakeTransport(): Transport {
           writeFolders(plan.folders);
           writeRules(plan.rules);
         },
-        async restore(folderPath) {
+        async restore(folderPath, only) {
           requireUnlocked();
           const plan = planned(() =>
-            planFolderRestore(planNotes(), storedFolders(), storedRules(), folderPath),
+            planFolderRestore(planNotes(), storedFolders(), storedRules(), folderPath, only),
           );
           const coming = plan.restoreNotes.flatMap((noteId) => {
             const note = store.notes.get(noteId);

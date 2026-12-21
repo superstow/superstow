@@ -259,18 +259,28 @@ export function planFolderTrash(
   };
 }
 
+/** What one folder trash took: the notes and the markers under it that were
+ *  live just before. */
+export interface FolderRestoreScope {
+  readonly notes: ReadonlyArray<string>;
+  readonly folders: ReadonlyArray<string>;
+}
+
 /**
  * Restore a trashed folder: its marker, the trashed markers beneath it, every
  * trashed note at or under it, and the folder levels kept on those markers. A
  * folder that is not in the trash is not found. Where a folder coming back and
  * a note of its name are at different levels, both end up at the stricter one
- * (`narrowed` says which of them gave way).
+ * (`narrowed` says which of them gave way). `only` limits what comes back to
+ * these notes and the markers at these paths, with the folder's own marker:
+ * what one trash took, for its Undo, and not what was trashed under it before.
  */
 export function planFolderRestore(
   notes: ReadonlyArray<PlanNote>,
   folders: ReadonlyArray<Folder>,
   rules: ReadonlyArray<FolderSetting>,
   path: string,
+  only?: FolderRestoreScope,
 ): {
   readonly restoreNotes: ReadonlyArray<string>;
   readonly folders: ReadonlyArray<Folder>;
@@ -281,11 +291,19 @@ export function planFolderRestore(
   if (!folders.some((f) => f.folder_path === path && f.deleted_at !== null)) {
     throw new PlanError("not_found", "folder not found");
   }
+  const noteIds = only && new Set(only.notes);
+  const markerPaths = only && new Set(only.folders);
   const restoreNotes = notes
-    .filter((n) => n.deleted_at !== null && isUnderPath(n.path, path))
+    .filter(
+      (n) =>
+        n.deleted_at !== null && isUnderPath(n.path, path) && (noteIds?.has(n.note_id) ?? true),
+    )
     .map((n) => n.note_id);
   const restoring = folders.filter(
-    (f) => f.deleted_at !== null && isUnderPath(f.folder_path, path),
+    (f) =>
+      f.deleted_at !== null &&
+      isUnderPath(f.folder_path, path) &&
+      (f.folder_path === path || (markerPaths?.has(f.folder_path) ?? true)),
   );
   const back = restoreFolderRules(
     rules,
