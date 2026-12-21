@@ -11,7 +11,7 @@ import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
 import { DEFAULT_FILTER_STATE } from "@/components/reviewing/FilterBar";
 import { carryToQueue } from "@/components/reviewing/left-note";
 import { HISTORY_LIMIT, ReviewingPanel } from "@/components/reviewing/ReviewingPanel";
-import { _resetReviewFilterForTests, setReviewFilter } from "@/components/reviewing/review-filter";
+import { resetReviewFilter, setReviewFilter } from "@/components/reviewing/review-filter";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { _resetShortcutRegistryForTests } from "@/lib/keyboard/registry";
 import { _resetNotesStoreForTests, createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
@@ -40,7 +40,7 @@ beforeEach(() => {
   _resetShortcutRegistryForTests();
   _resetMockBusForTests();
   _resetNotesStoreForTests();
-  _resetReviewFilterForTests();
+  resetReviewFilter();
   seed();
 });
 

@@ -35,7 +35,7 @@ export function useDeclined(show: (declined: ReadonlyArray<DeclinedProposal>) =>
   onCleanup(() => shows.delete(show));
 }
 
-/** Test seam: forget declines nobody was shown. */
-export function _resetDeclinedForTests(): void {
+/** Forget declines nobody was shown: the session ended. */
+export function forgetDeclined(): void {
   held = [];
 }

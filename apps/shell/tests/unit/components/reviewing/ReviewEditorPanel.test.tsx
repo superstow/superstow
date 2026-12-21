@@ -11,7 +11,7 @@ import { createRoot, type JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { takeCarried } from "@/components/reviewing/left-note";
 import { ReviewEditorPanel } from "@/components/reviewing/ReviewEditorPanel";
-import { _resetReviewFilterForTests, setReviewFilter } from "@/components/reviewing/review-filter";
+import { resetReviewFilter, setReviewFilter } from "@/components/reviewing/review-filter";
 import { _resetNotesStoreForTests, createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
 import { _resetMockBusForTests } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
@@ -72,7 +72,7 @@ beforeEach(() => {
   _resetNotesStoreForTests();
   // Notices an earlier test's editor left for a queue it never showed.
   takeCarried();
-  _resetReviewFilterForTests();
+  resetReviewFilter();
   seed();
 });
 
