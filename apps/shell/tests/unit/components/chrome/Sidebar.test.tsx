@@ -873,6 +873,8 @@ describe("Sidebar trash", () => {
     await chooseRowMenu(row, "Move to trash");
 
     const dialog = await screen.findByRole("dialog");
+    // Its title says what its button does.
+    expect(dialog).toHaveAccessibleName(/^Move .+ to Trash\?$/);
     const listed = within(dialog).queryAllByRole("listitem");
     expect(listed.map((li) => li.textContent?.trim())).toEqual(names);
     expect(within(dialog).queryByText(/links in it were not checked/) !== null).toBe(unread);
