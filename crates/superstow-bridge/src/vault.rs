@@ -213,8 +213,6 @@ pub struct Vault {
     version: u32,
     key: Zeroizing<[u8; 32]>,
     notes: Vec<Note>,
-    /// The highest key any listed row is sealed under, opened or not.
-    newest_listed: u32,
     listed_at: Option<Instant>,
     /// Each listed note's head as the listing named it, by note id: `None`
     /// for a note listed with no body yet. A note the listing said nothing
@@ -292,7 +290,6 @@ impl Vault {
             version: session.shared_key_version,
             key,
             notes: Vec::new(),
-            newest_listed: 0,
             listed_at: None,
             heads: HashMap::new(),
             rules: Vec::new(),
@@ -345,13 +342,17 @@ impl Vault {
     }
 
     /// The shared notes, refreshed when the last listing is older than a few
-    /// seconds. A note sealed under a key this bridge does not hold (mid
-    /// rotation) is left out rather than shown half-read.
+    /// seconds. A note still sealed under an older key (mid rotation) is left
+    /// out rather than shown half-read. A note under a newer key means the key
+    /// moved on since this session opened: that is an error, so the caller
+    /// opens again with the new wrap, rather than an empty listing.
     pub fn notes(&mut self) -> Result<&[Note], VaultError> {
         let stale = self.listed_at.is_none_or(|t| t.elapsed() > LIST_TTL);
         if stale {
             let rows = self.client.notes()?;
-            self.newest_listed = rows.iter().map(|r| r.seal_key).max().unwrap_or(0);
+            if rows.iter().any(|r| r.seal_key > self.version) {
+                return Err(VaultError::OlderKey);
+            }
             let mut notes = Vec::with_capacity(rows.len());
             let mut heads = HashMap::with_capacity(rows.len());
             for row in rows {
@@ -398,13 +399,9 @@ impl Vault {
 
     /// Refuse to seal anything while a listed note names a newer key than
     /// this session's: the key moved on, and the server is still handing
-    /// this bridge the old one.
+    /// this bridge the old one. The listing itself refuses that.
     fn check_key_current(&mut self) -> Result<(), VaultError> {
-        self.notes()?;
-        if self.newest_listed > self.version {
-            return Err(VaultError::OlderKey);
-        }
-        Ok(())
+        self.notes().map(|_| ())
     }
 
     /// Find a note by id or by exact path.
