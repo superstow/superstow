@@ -29,8 +29,15 @@ export function Security() {
           Your notes are sealed with a <strong>content key</strong>: 32 random bytes made in your
           browser when you sign up. The server stores it only wrapped (encrypted) under a key
           derived from your passphrase with Argon2id (19 MiB of memory, 2 passes), so a copy of the
-          database does not open it. Your browser unwraps it when you unlock, keeps it in the tab's
-          memory, and forgets it when you lock, close the tab or stay idle for the time you chose.
+          database does not open it. Your browser unwraps it when you unlock.
+        </p>
+        <p>
+          The key then stays on this device, encrypted, until the lock time you chose passes with no
+          activity or you lock, so a reload or a new tab does not ask for your passphrase. It is
+          kept in IndexedDB, sealed with AES-GCM under a key your browser will not let any script
+          export. Locking, signing out, forgetting this device, changing your passphrase, or opening
+          Superstow after the lock time has passed wipes it. Someone with access to this device's
+          browser profile during that time could reach it.
         </p>
         <p>
           Signing in sends a hash of your passphrase, made with a separate derivation, and the

@@ -2,9 +2,10 @@
  * The tab's session: the bearer and the account it is for. Sign-in goes
  * through `beginSession` and sign-out through `endSession` in `../session`.
  *
- * Kept in memory only, like the content key: neither the bearer nor the
- * account is written to storage, so a reload starts signed out and the reload
- * re-lock flow finds no session state lingering.
+ * Kept in memory only: neither the bearer nor the account is written to
+ * storage, so a reload starts signed out. A page that resumes a kept key (see
+ * `resumeSession`) has no bearer of its own: its requests carry the session
+ * cookie alone, which the server reads the same way.
  */
 
 import { createSignal } from "solid-js";
@@ -23,11 +24,12 @@ export function getBearer(): string | null {
 }
 
 export function getStatus(): SessionStatus {
-  return bearer() && account() ? "authenticated" : "anonymous";
+  return account() ? "authenticated" : "anonymous";
 }
 
-/** A session is the bearer and the account together, never one of them. */
-export function signIn(nextBearer: string, nextAccountId: string): void {
+/** A session is for an account. The bearer is null where the session cookie
+ *  carries it instead. */
+export function signIn(nextBearer: string | null, nextAccountId: string): void {
   setBearer(nextBearer);
   setAccount(nextAccountId);
 }

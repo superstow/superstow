@@ -38,8 +38,8 @@ function errorCopy(code: string | null): string {
 export function LoginForm(props: Props) {
   const controller = createLoginState();
   const { state, setAccount, setPassphrase, beginSubmit, failWith, canSubmit } = controller;
-  // "stay signed in on this device" — maps to session-cookie duration, not the
-  // key. Default on. Even when on, a reload re-locks (the key is memory-only).
+  // "stay signed in on this device" maps to session-cookie duration, not the
+  // key. Default on. The key follows the lock time either way.
   const [remember, setRemember] = createSignal(true);
 
   async function onSubmit(e: Event) {

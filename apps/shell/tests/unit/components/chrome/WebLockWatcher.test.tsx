@@ -57,8 +57,7 @@ describe("WebLockWatcher", () => {
     // The router navigates in a transition, so let its microtasks run too.
     await vi.advanceTimersByTimeAsync(MINUTE + 15_000);
     expect(transport.isUnlocked()).toBe(false);
-    await vi.waitFor(() => expect(history.get()).toBe("/unlock?return=%2Fnotes%2Fn1"));
-    expect(history.get()).toBe("/unlock?return=%2Fnotes%2Fn1");
+    await vi.waitFor(() => expect(history.get()).toBe("/unlock?return=%2Fnotes%2Fn1&reason=idle"));
   });
 
   /// Forget this device in another tab locks this one at once, through the rail's
@@ -78,7 +77,9 @@ describe("WebLockWatcher", () => {
     heard?.();
     await vi.advanceTimersByTimeAsync(0);
     expect(transport.isUnlocked()).toBe(false);
-    await vi.waitFor(() => expect(history.get()).toBe("/unlock?return=%2Fnotes%2Fn1"));
+    await vi.waitFor(() =>
+      expect(history.get()).toBe("/unlock?return=%2Fnotes%2Fn1&reason=forgot"),
+    );
     subscribe.mockRestore();
   });
 

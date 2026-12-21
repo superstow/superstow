@@ -5,7 +5,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { startIdleLock } from "@/lib/idle-lock";
+import { resumeDecision, startIdleLock } from "@/lib/idle-lock";
 
 const MINUTE = 60_000;
 const CHECK = 1000;
@@ -121,5 +121,28 @@ describe("startIdleLock", () => {
     vi.advanceTimersByTime(MINUTE + CHECK);
     expect(onIdle).toHaveBeenCalledTimes(1);
     lock.stop();
+  });
+});
+
+describe("resumeDecision", () => {
+  const NOW = 10 * 60 * MINUTE;
+  const kept = (accountId: string, idleFor: number) => ({ accountId, lastActive: NOW - idleFor });
+
+  it.each([
+    { name: "within the period", kept: kept("A", 4 * MINUTE), timeoutMs: 5 * MINUTE, is: "resume" },
+    { name: "past the period", kept: kept("A", 5 * MINUTE), timeoutMs: 5 * MINUTE, is: "expired" },
+    { name: "never locks", kept: kept("A", 600 * MINUTE), timeoutMs: null, is: "resume" },
+    {
+      name: "a garbled period",
+      kept: kept("A", 20 * MINUTE),
+      timeoutMs: Number.NaN,
+      is: "expired",
+    },
+    { name: "activity in the future", kept: kept("A", -MINUTE), timeoutMs: null, is: "expired" },
+    { name: "another account's", kept: kept("B", 0), timeoutMs: 5 * MINUTE, is: "other-account" },
+    // Lock, Forget this device and the rest wipe it (kept-key.test.ts).
+    { name: "nothing kept", kept: undefined, timeoutMs: 5 * MINUTE, is: "none" },
+  ] as const)("$name: $is", ({ kept, timeoutMs, is }) => {
+    expect(resumeDecision(kept, { accountId: "A", timeoutMs, now: NOW })).toBe(is);
   });
 });

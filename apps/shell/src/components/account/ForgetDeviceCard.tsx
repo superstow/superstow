@@ -26,7 +26,7 @@ export function ForgetDeviceCard() {
       await transport.forgetDevice();
       // Forgetting the device stops its notifications too.
       await turnOffPush();
-      lockVault();
+      lockVault("forgot");
     } catch {
       setError(
         "This browser's storage did not hear back, so the record may or may not be gone. Try again.",

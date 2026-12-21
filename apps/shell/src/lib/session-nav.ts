@@ -1,4 +1,5 @@
 import { useLocation, useNavigate } from "@solidjs/router";
+import type { LockReason } from "./auth/lock-reason";
 import { unlockUrlReturningTo } from "./auth/return-to";
 import { flushOpenEditors } from "./notes/unsaved-edits";
 import { endSession } from "./session";
@@ -18,13 +19,16 @@ export function useSessionNav() {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const toUnlock = () =>
-    navigate(unlockUrlReturningTo(`${location.pathname}${location.search}`), { replace: true });
+  const toUnlock = (reason?: LockReason) =>
+    navigate(unlockUrlReturningTo(`${location.pathname}${location.search}`, reason), {
+      replace: true,
+    });
 
   return {
     /**
-     * Lock the vault now. Drops the in-memory key; the server session is left
-     * alone, so re-opening asks for the passphrase only. `endSession` only
+     * Lock the vault now. Drops the key, from memory and as kept on this device
+     * for a reload; the server session is left alone, so re-opening asks for
+     * the passphrase only. `reason` is what the lock screen says happened. `endSession` only
      * touches memory — the route owns navigation, which is why this lives
      * behind a hook rather than in session.ts.
      *
@@ -32,12 +36,12 @@ export function useSessionNav() {
      * first, for at most `LOCK_SAVE_WAIT_MS`. With nothing pending the lock is
      * immediate.
      */
-    lockVault() {
+    lockVault(reason: LockReason = "locked") {
       const lock = () => {
         // The same account can unlock again, so a running import's result is
         // kept to show then.
         endSession({ keepImport: true });
-        toUnlock();
+        toUnlock(reason);
       };
       const saving = flushOpenEditors();
       if (saving) void saving.then(lock);

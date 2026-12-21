@@ -25,8 +25,10 @@ import { useSessionNav } from "@/lib/session-nav";
  */
 export default function AppLayout(props: RouteSectionProps) {
   const { lockVault } = useSessionNav();
+  // Not handed on as it is: a control's click event would arrive as the reason.
+  const lock = () => lockVault();
   return (
-    <WorkspaceShell sidebar={<Sidebar onLockVault={lockVault} />} onLockVault={lockVault}>
+    <WorkspaceShell sidebar={<Sidebar onLockVault={lock} />} onLockVault={lock}>
       <WebLockWatcher />
       <RouteErrorBoundary>
         <Suspense>{props.children}</Suspense>

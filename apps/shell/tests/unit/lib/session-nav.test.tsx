@@ -67,7 +67,7 @@ describe("useSessionNav", () => {
     nav.lockVault();
     // Router navigation settles a tick later, so this has to be awaited.
     await waitFor(() =>
-      expect(history.get()).toBe("/unlock?return=%2Freviewing%3Ffilter%3Dpending"),
+      expect(history.get()).toBe("/unlock?return=%2Freviewing%3Ffilter%3Dpending&reason=locked"),
     );
   });
 

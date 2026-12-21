@@ -28,6 +28,7 @@
 
 import { createSignal } from "solid-js";
 import type { createApiClient } from "@/lib/api/client";
+import { resumeDecision } from "@/lib/idle-lock";
 import { createAccountActions } from "./account";
 import { createBridgesGateway } from "./bridges";
 import { createSessionState, type KeySession, resetSessionState } from "./context";
@@ -36,6 +37,7 @@ import { createDraftsGateway } from "./drafts";
 import type { DraftBackend } from "./drafts-store";
 import { TransportLockedError } from "./errors";
 import { createFoldersGateway } from "./folders";
+import { defaultKeptKeyStore, type KeptKeyStore, openKept, sealKept } from "./kept-key";
 import { createLocalSealer } from "./local-sealer";
 import { createNoteBodies } from "./note-bodies";
 import { createNoteDraftsGateway } from "./note-drafts";
@@ -59,13 +61,25 @@ interface HttpTransportConfig {
   /** Vault changes heard on the event stream (`Realtime.vaultChangesHeard`), so a
    *  plain read can reuse the documents until one is. Absent: it never does. */
   readonly vaultChanges?: () => number | null;
+  /** Where the unlocked key is kept between page loads. Null: nowhere, and
+   *  every reload asks for the passphrase. Absent: IndexedDB where there is one. */
+  readonly keptKeys?: KeptKeyStore | null;
+  readonly now?: () => number;
 }
+
+/** How often activity moves the kept key's last-activity time on. The stored
+ *  time is at most this far behind, which only makes a reload lock sooner. */
+const TOUCH_EVERY_MS = 10_000;
+/** How long a page load waits for the kept key before showing the lock screen. */
+const RESUME_READ_DEADLINE_MS = 3000;
 
 export function createHttpTransport({
   api,
   draftBackend,
   deviceBackend,
   vaultChanges,
+  keptKeys,
+  now = Date.now,
 }: HttpTransportConfig): Transport {
   // The unlocked content key. Private to this closure — never exported, never
   // handed to a caller, and the only copy in the app. Zeroed on lock/replace.
@@ -80,6 +94,19 @@ export function createHttpTransport({
   // Reactive "is unlocked" flag, kept in lock-step with `key` so guards reading
   // `isUnlocked()` react to this transport's own custody state.
   const [unlocked, setUnlocked] = createSignal(false);
+
+  // The key kept on this device between page loads (see kept-key.ts). Every
+  // write, touch and wipe from this page runs in order on `keptOps`, so a lock
+  // always lands after the keep it follows, and a resume reads after both.
+  const kept = keptKeys === undefined ? defaultKeptKeyStore() : keptKeys;
+  let keptOps: Promise<void> = Promise.resolve();
+  const onKept = (op: (store: KeptKeyStore) => Promise<void>) => {
+    if (!kept) return;
+    keptOps = keptOps.then(() => op(kept)).catch(() => undefined);
+  };
+  // Once this page has locked, only the passphrase opens it again.
+  let lockedHere = false;
+  let lastTouch = 0;
 
   function requireKey(): Uint8Array {
     if (!key) throw new TransportLockedError();
@@ -144,6 +171,8 @@ export function createHttpTransport({
 
   /** Forget the key and everything opened with it. */
   function lockNow(): void {
+    lockedHere = true;
+    onKept((store) => store.clear());
     if (key) key.fill(0);
     key = null;
     vault.clear();
@@ -159,7 +188,25 @@ export function createHttpTransport({
     forgetDrafts: noteDrafts.forget,
     rulesListeners,
   });
-  const accountActions = createAccountActions({ api, vault, session, lockNow });
+  const accountActions = createAccountActions({
+    api,
+    vault,
+    session,
+    lockNow,
+    forgetKept: () => onKept((store) => store.clear()),
+  });
+
+  /** Keep the key just opened, for a reload within the lock time. Sealed
+   *  first, then written in turn, unless a lock came in between. */
+  async function keepKey(opened: Uint8Array, accountId: string): Promise<void> {
+    if (!kept) return;
+    const record = await sealKept(opened, accountId, now()).catch(() => null);
+    if (!record) return;
+    onKept(async (store) => {
+      if (key === opened) await store.write(record);
+    });
+    await keptOps;
+  }
 
   return {
     notes,
@@ -201,6 +248,58 @@ export function createHttpTransport({
       resetSessionState(state);
       await vault.openRecord();
       setUnlocked(true);
+      lastTouch = now();
+      await keepKey(newKey, accountId);
+    },
+    async resume({ accountId, timeoutMs }) {
+      if (!kept || lockedHere || key) return "none";
+      // A page waits on this before it shows anything: storage that does not
+      // answer leaves it locked rather than blank.
+      const record = await Promise.race([
+        keptOps.then(() => kept.read()),
+        new Promise<undefined>((resolve) => setTimeout(resolve, RESUME_READ_DEADLINE_MS)),
+      ]).catch(() => undefined);
+      const decision = resumeDecision(record, { accountId, timeoutMs, now: now() });
+      if (decision !== "resume" || !record) {
+        if (record) onKept((store) => store.clear());
+        return decision;
+      }
+      const opened = await openKept(record).catch(() => null);
+      if (!opened) {
+        onKept((store) => store.clear());
+        return "none";
+      }
+      // A lock or a passphrase unlock got here first.
+      if (lockedHere || key) {
+        opened.fill(0);
+        return "none";
+      }
+      key = opened;
+      keyAccountId = accountId;
+      vault.clear();
+      resetSessionState(state);
+      try {
+        await vault.openRecord();
+      } catch {
+        if (key === opened) {
+          opened.fill(0);
+          key = null;
+          keyAccountId = null;
+        }
+        return "none";
+      }
+      if (key !== opened) return "none";
+      setUnlocked(true);
+      lastTouch = now();
+      onKept((store) => store.touch(accountId, lastTouch));
+      return "resume";
+    },
+    markActive() {
+      const accountId = keyAccountId;
+      const at = now();
+      if (!accountId || at - lastTouch < TOUCH_EVERY_MS) return;
+      lastTouch = at;
+      onKept((store) => store.touch(accountId, at));
     },
     changePassphrase: accountActions.changePassphrase,
     deleteAccount: accountActions.deleteAccount,

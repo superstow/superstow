@@ -129,4 +129,11 @@ describe("UnlockForm", () => {
     await waitFor(() => expect(revoke).toHaveBeenCalledWith("sess-002"));
     expect(store.sessions.has("sess-002")).toBe(false);
   });
+
+  it("says why the vault locked", async () => {
+    render(() => (
+      <UnlockForm reason="idle" onUnlocked={vi.fn()} onNoSession={vi.fn()} onSignOut={vi.fn()} />
+    ));
+    expect(await screen.findByText(/locked after your lock time passed/)).toBeInTheDocument();
+  });
 });

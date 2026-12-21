@@ -5,16 +5,18 @@
  * content key, notes store, and client id.
  *
  * Sign-in goes through `beginSession` and sign-out through `endSession`
- * (or `signOutOfServer` on the web). Nothing here is persisted in JavaScript — a page reload loses the
- * bearer and the key. On the web the server's HttpOnly session cookie does
- * survive a reload, which is what lets the unlock screen ask for the
- * passphrase alone; `signOutOfServer` is how that cookie stops working.
+ * (or `signOutOfServer` on the web). The bearer is never persisted: a reload
+ * loses it. The server's HttpOnly session cookie survives a reload, which is
+ * what lets the unlock screen ask for the passphrase alone, and lets
+ * `resumeSession` open the key kept on this device without it;
+ * `signOutOfServer` is how that cookie stops working.
  */
 
 import { resetBillingSummary } from "./billing/use-billing-summary";
 import { resetBridgeDirectory } from "./bridges/directory";
 import { clientIdStore } from "./client-id";
 import { resetFolderSettingsStore } from "./folders/settings-store";
+import type { ResumeDecision } from "./idle-lock";
 import { discardImport, stopImportForLock } from "./notes/import-run";
 import { resetNotesStore } from "./notes/store";
 import { claimUnsavedEdits, forgetUnsavedEdits } from "./notes/unsaved-edits";
@@ -22,7 +24,7 @@ import { pendingProposals } from "./proposals/store";
 import { turnOffPush } from "./push/push";
 import { holdSignedIn, releaseSignedIn } from "./session/signed-in-tabs";
 import * as sessionStore from "./session/store";
-import { forgetVaultPrefs } from "./theme";
+import { forgetVaultPrefs, getIdleLockMinutes } from "./theme";
 import { transport } from "./transport";
 
 export { sessionStore };
@@ -62,10 +64,32 @@ export function endSession(opts: { readonly keepImport?: boolean } = {}): void {
  * `sessionStore.signIn`, so edits kept for a different account are dropped
  * before this one can see them.
  */
-export function beginSession(bearer: string, accountId: string): void {
+export function beginSession(bearer: string | null, accountId: string): void {
   claimUnsavedEdits(accountId);
   sessionStore.signIn(bearer, accountId);
   holdSignedIn(accountId);
+}
+
+/**
+ * A page that has just loaded with no key: open the one this device kept, if
+ * the server session is still there, it is for the same account, and the lock
+ * time has not passed since the last activity. The session then runs on the
+ * cookie alone. Anything else leaves the vault locked, for the unlock screen.
+ */
+export async function resumeSession(): Promise<ResumeDecision> {
+  let accountId: string;
+  try {
+    accountId = (await transport.account.get()).account_id;
+  } catch {
+    // No session, or no answer: the unlock screen sorts out which.
+    return "none";
+  }
+  const minutes = getIdleLockMinutes();
+  const decision = await transport
+    .resume({ accountId, timeoutMs: minutes === null ? null : minutes * 60_000 })
+    .catch((): ResumeDecision => "none");
+  if (decision === "resume") beginSession(null, accountId);
+  return decision;
 }
 
 /**

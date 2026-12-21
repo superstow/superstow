@@ -1,11 +1,11 @@
-import { Navigate, useLocation } from "@solidjs/router";
+import { useLocation } from "@solidjs/router";
 import { createEffect, createSignal, type JSX, on, onCleanup, onMount, Show } from "solid-js";
 import { isServer } from "solid-js/web";
 import { CommandPalette } from "@/components/chrome/CommandPalette";
+import { ResumeGate } from "@/components/chrome/ResumeGate";
 import { TopBar } from "@/components/chrome/TopBar";
 import { useCreateNote } from "@/components/chrome/use-create-note";
 import { type ExplorerActions, WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
-import { unlockUrlReturningTo } from "@/lib/auth/return-to";
 import { isDialogOpen, matchesCombo } from "@/lib/keyboard/registry";
 import { applyInfoPanelOpen, applySidebarCollapsed, getUiPrefs } from "@/lib/theme";
 import { transport } from "@/lib/transport";
@@ -36,16 +36,16 @@ type Props = {
 export function WorkspaceShell(props: Props) {
   const location = useLocation();
 
-  // Lock guard. The content key is memory-only and wiped on page reload,
-  // while the session cookie survives — so an authed surface can be reached
-  // with a valid session but no key (the "locked" state). Route to unlock,
+  // Lock guard. A page load starts with no key in memory, while the session
+  // cookie survives. The key kept on this device opens again if the lock time
+  // has not passed; otherwise the lock screen asks for the passphrase,
   // preserving the destination. Skipped on the server (no key there).
   if (!isServer && !transport.isUnlocked()) {
     // The hash too, so a link to a section (/settings#plan) still lands there.
     return (
-      <Navigate
-        href={unlockUrlReturningTo(`${location.pathname}${location.search}${location.hash}`)}
-      />
+      <ResumeGate here={`${location.pathname}${location.search}${location.hash}`}>
+        {() => <WorkspaceShell {...props} />}
+      </ResumeGate>
     );
   }
 

@@ -141,8 +141,9 @@ export function Privacy() {
           can hold the paths of your notes and is encrypted under your key. When a bridge sends you
           here to approve it, your browser keeps the first half of the bridge's code and its
           approval secret (in local storage) until you approve or deny it; after ten minutes it is
-          no longer used, and it is removed the next time Superstow opens. Your key itself lives
-          only in the tab's memory.
+          no longer used, and it is removed the next time Superstow opens. Your key itself is kept
+          encrypted (in IndexedDB) until you lock or your lock time passes, so that a reload does
+          not ask for your passphrase.
         </p>
 
         <h2>How long we keep it</h2>

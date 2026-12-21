@@ -2,8 +2,8 @@
  * A tap on a notification, routed inside an open app.
  *
  * The service worker asks an open Superstow window to show the page a
- * notification leads to, rather than load it: a page load would drop the
- * content key, which lives only in memory, and lock the app. The window
+ * notification leads to, rather than load it: a page load drops the content
+ * key from memory, and has to open it again or lock. The window
  * answers on the message's port; one that does not answer (an older version)
  * is loaded there by the worker instead.
  */

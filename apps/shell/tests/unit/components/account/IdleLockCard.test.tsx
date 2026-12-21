@@ -25,10 +25,10 @@ describe("IdleLockCard", () => {
     await waitFor(() => expect(getIdleLockMinutes()).toBe(5));
   });
 
-  it("describes never in terms of the tab", async () => {
+  it("says never keeps the vault open until you lock it", async () => {
     render(() => <IdleLockCard />);
     await waitFor(() => expect(screen.getByTestId("idle-lock-period")).toBeInTheDocument());
     await chooseOption("idle-lock-period", "Never");
-    await waitFor(() => expect(screen.getByText(/close or reload the tab/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/until you lock it\s+yourself/)).toBeInTheDocument());
   });
 });

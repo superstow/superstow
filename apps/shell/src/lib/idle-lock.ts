@@ -38,6 +38,44 @@ const DEFAULT_CHECK_MS = 15_000;
  *  app's default period. */
 const FALLBACK_MS = 15 * 60_000;
 
+/** The period to apply: `null` for never. A garbled stored value must not
+ *  quietly disable the lock (`x >= NaN` is always false), so it falls back to
+ *  the default period instead of never. */
+function effectivePeriod(timeout: number | null): number | null {
+  if (timeout === null) return null;
+  return Number.isFinite(timeout) && timeout > 0 ? timeout : FALLBACK_MS;
+}
+
+/** What a new page does with a key kept on this device. */
+export type ResumeDecision =
+  /** Open it: the same account, and the lock time has not passed. */
+  | "resume"
+  /** Nothing is kept: ask for the passphrase. */
+  | "none"
+  /** The lock time passed while the page was gone: wipe it and lock. */
+  | "expired"
+  /** It is another account's: wipe it, it is never given to this one. */
+  | "other-account";
+
+/**
+ * Whether a page that has just loaded may open the key kept on this device,
+ * by the same rule the idle lock keeps while a page is open: the period counts
+ * from the last activity seen in any tab. A last activity in the future (a
+ * clock moved back, or a record edited) counts as expired.
+ */
+export function resumeDecision(
+  kept: { readonly accountId: string; readonly lastActive: number } | undefined,
+  here: { readonly accountId: string; readonly timeoutMs: number | null; readonly now: number },
+): ResumeDecision {
+  if (!kept) return "none";
+  if (kept.accountId !== here.accountId) return "other-account";
+  const period = effectivePeriod(here.timeoutMs);
+  const elapsed = here.now - kept.lastActive;
+  if (elapsed < 0) return "expired";
+  if (period === null) return "resume";
+  return elapsed < period ? "resume" : "expired";
+}
+
 export function startIdleLock(options: IdleLockOptions): IdleLock {
   const now = options.now ?? Date.now;
   let lastActive = now();
@@ -50,11 +88,8 @@ export function startIdleLock(options: IdleLockOptions): IdleLock {
       lastActive = now();
       return;
     }
-    const timeout = options.timeoutMs();
-    if (timeout === null) return;
-    // A garbled stored value must not quietly disable the lock: `x >= NaN` is
-    // always false. Fall back to the default period instead of never.
-    const period = Number.isFinite(timeout) && timeout > 0 ? timeout : FALLBACK_MS;
+    const period = effectivePeriod(options.timeoutMs());
+    if (period === null) return;
     if (now() - lastActive >= period) {
       // Fire once: the caller navigates away, and a second call would fight
       // whatever it navigated to.
