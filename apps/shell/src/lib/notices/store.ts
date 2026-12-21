@@ -7,7 +7,7 @@ import {
   resetBridgeDirectory,
   useBridgeDirectory,
 } from "@/lib/bridges/directory";
-import { listenDeclined } from "@/lib/proposals/declined";
+import { forgetDeclined, listenDeclined } from "@/lib/proposals/declined";
 import { type Delivery, realtime } from "@/lib/realtime";
 import {
   applyNoticesEnabled,
@@ -48,22 +48,31 @@ const [lapse, setLapse] = createSignal<LapseNotice | null>(null);
 const [declines, setDeclines] = createSignal<ReadonlyArray<DeclinedNotice>>([]);
 
 let sequence = 0;
+/** The bridges' proposals the notices count, by id: a decline lowers only
+ *  what was counted, never another proposal's notice. */
+const counted = new Set<string>();
 
 function hear(event: WsEvent, delivery: Delivery): void {
   if (!enabled() || delivery.history) return;
   const news = noticeOf(event);
   if (!news) return;
+  if (news.kind === "proposal" && event.type === "proposal.created") {
+    counted.add(event.proposal.proposal_id);
+  }
   setNotices((list) =>
     addNotice(list, news.kind, news.bridgeId, Date.now(), () => `notice-${++sequence}`),
   );
 }
 
 /** Proposals declined unseen never waited: the bell counts the decline, named
- *  by the notes' paths, in place of them. One the open queue already showed
- *  is listed as read, so it is not told twice. */
+ *  by the notes' paths, in place of the ones it counted. One the open queue
+ *  already showed is listed as read, so it is not told twice. */
 function heardDeclined(declined: ReadonlyArray<DeclinedProposal>, seen: boolean): void {
   const byBridge = new Map<string, number>();
-  for (const d of declined) byBridge.set(d.bridgeId, (byBridge.get(d.bridgeId) ?? 0) + 1);
+  for (const d of declined) {
+    if (!counted.delete(d.proposalId)) continue;
+    byBridge.set(d.bridgeId, (byBridge.get(d.bridgeId) ?? 0) + 1);
+  }
   setNotices((list) => {
     let next = list;
     for (const [bridgeId, by] of byBridge) next = lowerProposals(next, bridgeId, by);
@@ -99,6 +108,7 @@ function lapseSeen(): void {
 }
 
 function dropAll(): void {
+  counted.clear();
   setNotices([]);
   setLapse(null);
   setDeclines([]);
@@ -178,6 +188,7 @@ export function dropNotices(): void {
 export function _resetNoticesForTests(): void {
   sequence = 0;
   dropAll();
+  forgetDeclined();
   setEnabled(getNoticesEnabled());
   resetBridgeDirectory();
 }

@@ -4,7 +4,7 @@ import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { mixesDirections } from "@/lib/diff/hidden";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
-import { bridgeName, type DecryptedProposal } from "@/lib/proposals/proposal-data";
+import { bridgeName, type DecryptedProposal, outcomeOf } from "@/lib/proposals/proposal-data";
 import { FrontmatterChanges } from "./FrontmatterChanges";
 import { DirectionMark, showText } from "./hidden-marks";
 import { KeptBehindNotice } from "./KeptBehindNotice";
@@ -93,12 +93,32 @@ export function ProposalCard(props: Props) {
       <div class="flex items-center justify-between gap-3">
         {/* Kind badges are mono — the label carries the meaning, not colour. */}
         <Badge data-badge={props.item.badge}>{BADGE_LABEL[props.item.badge]}</Badge>
-        <span
-          class="font-sans text-caption text-fg-tertiary tabular-nums"
-          title={shortDate(props.item.proposal.created_at)}
+        {/* History says how it ended and when that was decided; the queue,
+            when it was proposed. */}
+        <Show
+          when={(props.mode ?? "actionable") === "readonly" && outcomeOf(props.item.proposal)}
+          fallback={
+            <span
+              class="font-sans text-caption text-fg-tertiary tabular-nums"
+              title={shortDate(props.item.proposal.created_at)}
+            >
+              {relativeTime(props.item.proposal.created_at)}
+            </span>
+          }
         >
-          {relativeTime(props.item.proposal.created_at)}
-        </span>
+          {(outcome) => {
+            const at = () => props.item.proposal.resolved_at ?? props.item.proposal.created_at;
+            return (
+              <span
+                class="font-sans text-caption text-fg-tertiary tabular-nums"
+                title={shortDate(at())}
+                data-testid="proposal-outcome"
+              >
+                {outcome()} {relativeTime(at())}
+              </span>
+            );
+          }}
+        </Show>
       </div>
 
       <Show

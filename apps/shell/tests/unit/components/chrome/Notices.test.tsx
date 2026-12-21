@@ -147,10 +147,14 @@ describe("Notices", () => {
   // Declined on whatever page read the list: the bell says so, counting the
   // decline in place of the proposal, which never waited. On the queue, which
   // says so itself, the bell lists it as read rather than telling it twice.
+  // Declined by another tab or device, this one hears only that it was
+  // declined, and says the same.
   it.each([
-    { where: "off the queue", queue: false, bell: "Notices, 1 new" },
-    { where: "on the queue", queue: true, bell: "Notices" },
+    { where: "off the queue", by: "this tab", queue: false, bell: "Notices, 1 new" },
+    { where: "on the queue", by: "this tab", queue: true, bell: "Notices" },
+    { where: "by another tab", by: "another tab", queue: false, bell: "Notices, 1 new" },
   ])("names a proposal declined into a private folder in place of the proposal, $where", async ({
+    by,
     queue,
     bell,
   }) => {
@@ -168,7 +172,9 @@ describe("Notices", () => {
           timeout: 5000,
         }),
       ).toBeInTheDocument();
-    } else await transport.proposals.list("pending");
+    } else if (by === "this tab") await transport.proposals.list("pending");
+    // Another tab declined it: this one's list never sees it waiting.
+    else await transport.proposals.reject("prop-002", {});
     await waitFor(() => expect(button()).toHaveAccessibleName(bell));
 
     fireEvent.click(button());
