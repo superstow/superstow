@@ -59,8 +59,9 @@ function hear(event: WsEvent, delivery: Delivery): void {
 }
 
 /** Proposals declined unseen never waited: the bell counts the decline, named
- *  by the notes' paths, in place of them. */
-function heardDeclined(declined: ReadonlyArray<DeclinedProposal>): void {
+ *  by the notes' paths, in place of them. One the open queue already showed
+ *  is listed as read, so it is not told twice. */
+function heardDeclined(declined: ReadonlyArray<DeclinedProposal>, seen: boolean): void {
   const byBridge = new Map<string, number>();
   for (const d of declined) byBridge.set(d.bridgeId, (byBridge.get(d.bridgeId) ?? 0) + 1);
   setNotices((list) => {
@@ -73,7 +74,7 @@ function heardDeclined(declined: ReadonlyArray<DeclinedProposal>): void {
     kind: "declined",
     paths: declined.map((d) => d.path),
     at: Date.now(),
-    unread: true,
+    unread: !seen,
   };
   setDeclines((list) => [notice, ...list].slice(0, MAX_NOTICES));
 }

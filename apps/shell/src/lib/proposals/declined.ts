@@ -11,12 +11,21 @@ import { type DeclinedProposal, transport } from "@/lib/transport";
  * until something does.
  */
 
+/** Shows declines. `seen`: something else on the page put them in front of
+ *  the person as they came, so they are not news to hold as unread. */
+type Show = (declined: ReadonlyArray<DeclinedProposal>, seen: boolean) => void;
+
 let held: DeclinedProposal[] = [];
-const shows = new Set<(declined: ReadonlyArray<DeclinedProposal>) => void>();
+/** Each listener, and whether it puts each decline in front of the person. */
+const shows = new Map<Show, boolean>();
 
 transport.proposals.onDeclined((declined) => {
-  if (shows.size === 0) held = [...held, ...declined];
-  else for (const show of shows) show(declined);
+  if (shows.size === 0) {
+    held = [...held, ...declined];
+    return;
+  }
+  const seen = [...shows.values()].some(Boolean);
+  for (const show of [...shows.keys()]) show(declined, seen);
 });
 
 /** What the person is told, naming each note. */
@@ -25,20 +34,24 @@ export function declinedMessage(declined: ReadonlyArray<DeclinedProposal>): stri
 }
 
 /** Show declines as they happen until the returned stop is called, starting
- *  with any held since the last one was shown. */
+ *  with any held since the last one was shown. `inView`: this listener puts
+ *  each one in front of the person (the queue's message), so the others are
+ *  told they were seen. */
 export function listenDeclined(
-  show: (declined: ReadonlyArray<DeclinedProposal>) => void,
+  show: Show,
+  options: { readonly inView?: boolean } = {},
 ): () => void {
+  const inView = options.inView ?? false;
   const waiting = held;
   held = [];
-  if (waiting.length > 0) show(waiting);
-  shows.add(show);
+  if (waiting.length > 0) show(waiting, inView);
+  shows.set(show, inView);
   return () => shows.delete(show);
 }
 
 /** `listenDeclined` while the calling component is mounted. */
-export function useDeclined(show: (declined: ReadonlyArray<DeclinedProposal>) => void): void {
-  onCleanup(listenDeclined(show));
+export function useDeclined(show: Show, options: { readonly inView?: boolean } = {}): void {
+  onCleanup(listenDeclined(show, options));
 }
 
 /** Forget declines nobody was shown: the session ended. */

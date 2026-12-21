@@ -5,7 +5,7 @@
  * subscribes to; the summary is each test's own.
  */
 
-import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BillingSummary, WsEvent } from "@/lib/api/types";
 import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
@@ -43,6 +43,7 @@ vi.mock("@/lib/transport", async (importOriginal) => {
 
 const { TopBar } = await import("@/components/chrome/TopBar");
 const { WorkspaceUiProvider } = await import("@/components/chrome/workspace-ui");
+const { ReviewingPanel } = await import("@/components/reviewing/ReviewingPanel");
 
 beforeEach(async () => {
   // Following a notice link scrolls to its hash, which jsdom cannot do.
@@ -144,8 +145,15 @@ describe("Notices", () => {
   });
 
   // Declined on whatever page read the list: the bell says so, counting the
-  // decline in place of the proposal, which never waited.
-  it("names a proposal declined into a private folder in place of the proposal", async () => {
+  // decline in place of the proposal, which never waited. On the queue, which
+  // says so itself, the bell lists it as read rather than telling it twice.
+  it.each([
+    { where: "off the queue", queue: false, bell: "Notices, 1 new" },
+    { where: "on the queue", queue: true, bell: "Notices" },
+  ])("names a proposal declined into a private folder in place of the proposal, $where", async ({
+    queue,
+    bell,
+  }) => {
     const { history } = renderBar();
     await transport.folders.settings.set("travel", "private");
     const p = store.proposals.get("prop-002");
@@ -153,8 +161,15 @@ describe("Notices", () => {
     const later = new Date(Date.now() + 60_000).toISOString();
     store.proposals.set("prop-002", { ...p, path: "travel/Note ten", created_at: later });
     publish(proposed("prop-002"));
-    await transport.proposals.list("pending");
-    await waitFor(() => expect(button()).toHaveAccessibleName("Notices, 1 new"));
+    if (queue) {
+      render(() => <ReviewingPanel />);
+      expect(
+        await screen.findByText(/^Declined 1 proposal into a private folder/, undefined, {
+          timeout: 5000,
+        }),
+      ).toBeInTheDocument();
+    } else await transport.proposals.list("pending");
+    await waitFor(() => expect(button()).toHaveAccessibleName(bell));
 
     fireEvent.click(button());
     const link = await screen.findByRole("link", {

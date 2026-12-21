@@ -186,8 +186,11 @@ export function ReviewingPanel(props: Props) {
     });
   }
   // A new note an agent proposed into a private folder is declined unseen,
-  // wherever the list was read; the queue names each one.
-  if (!isHistory()) useDeclined((declined) => tellLeftMessage(declinedMessage(declined)));
+  // wherever the list was read; the queue names each one, and the bell lists
+  // it as read.
+  if (!isHistory()) {
+    useDeclined((declined) => tellLeftMessage(declinedMessage(declined)), { inView: true });
+  }
   // What the review editor left for this queue: a note a discard left, and the
   // accept or discard itself, with Undo for what is left of its window.
   onMount(() => {
