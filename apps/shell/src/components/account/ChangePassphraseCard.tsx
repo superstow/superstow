@@ -10,6 +10,7 @@ import {
   shownStrength,
 } from "@/lib/auth/passphrase-strength";
 import { unlockErrorCode } from "@/lib/auth/unlock-error";
+import { sessionStore } from "@/lib/session";
 import { tellOtherTabs } from "@/lib/session/other-tabs";
 import { transport } from "@/lib/transport";
 import { SettingField, SettingMessage, SettingsCard } from "./SettingsCard";
@@ -96,7 +97,9 @@ export function ChangePassphraseCard(props: Props) {
       setDone(signedOutCopy(revokedSessions));
       // The other tabs' sessions were signed out and the key kept for a reload
       // has gone: they lock, and say why, rather than finding it gone later.
-      tellOtherTabs({ kind: "locked", reason: "passphrase" });
+      // Only the tabs on this account: a tab on another is not affected.
+      const accountId = sessionStore.accountId();
+      tellOtherTabs({ kind: "locked", reason: "passphrase", ...(accountId ? { accountId } : {}) });
       props.onChanged?.();
     } catch (err) {
       setError(errorCopy(unlockErrorCode(err)));
