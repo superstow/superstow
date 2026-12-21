@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { closeTab, MAX_TABS, openTab, pruneTabs, stepTab } from "@/lib/notes/open-tabs";
-import { SEED_ACCOUNT_ID } from "../../../support/fake-transport";
+import { transport } from "@/lib/transport";
 import { unlockForTest } from "../../../support/unlock";
 
 describe("openTab", () => {
@@ -82,7 +82,9 @@ describe("stored tabs", () => {
     localStorage.setItem(
       "mv-ui",
       JSON.stringify({
-        openTabsByAccount: { [SEED_ACCOUNT_ID]: ["a/../settings", 7, "note_0", ...many, ""] },
+        openTabsBySlot: {
+          [transport.localPrefs.slot() as string]: ["a/../settings", 7, "note_0", ...many, ""],
+        },
       }),
     );
     const tabs = getOpenTabs();

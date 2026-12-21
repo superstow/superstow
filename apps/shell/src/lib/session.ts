@@ -25,7 +25,7 @@ import { pendingProposals } from "./proposals/store";
 import { turnOffPush } from "./push/push";
 import { holdSignedIn, releaseSignedIn } from "./session/signed-in-tabs";
 import * as sessionStore from "./session/store";
-import { forgetSignedInPrefs, getIdleLockMinutes } from "./theme";
+import { forgetSignedInPrefs, getIdleLockMs } from "./theme";
 import { transport } from "./transport";
 
 export { sessionStore };
@@ -39,16 +39,19 @@ export { sessionStore };
  *
  * `keepImport` is for a lock, which the same account can undo: the import's
  * result is kept to show after unlocking. Anything else (sign-out, a deleted
- * account) keeps none of it.
+ * account) keeps none of it. `idle` is for the idle lock, which leaves the key
+ * kept for a reload while another tab is still in use.
  */
-export function endSession(opts: { readonly keepImport?: boolean } = {}): void {
+export function endSession(
+  opts: { readonly keepImport?: boolean; readonly idle?: boolean } = {},
+): void {
   // Before the key goes: a running import aborts its request rather than
   // carrying on behind the lock screen.
   if (opts.keepImport) stopImportForLock();
   else discardImport();
   sessionStore.signOut();
   void releaseSignedIn();
-  transport.lock();
+  transport.lock(opts.idle ? { ifIdleFor: getIdleLockMs() } : undefined);
   resetNotesStore();
   resetFolderSettingsStore();
   resetBillingSummary();
@@ -88,9 +91,8 @@ export async function resumeSession(): Promise<ResumeDecision> {
     if (err instanceof ApiErrorResponse && err.status < 500) transport.lock();
     return "none";
   }
-  const minutes = getIdleLockMinutes();
   const decision = await transport
-    .resume({ accountId, timeoutMs: minutes === null ? null : minutes * 60_000 })
+    .resume({ accountId, timeoutMs: getIdleLockMs() })
     .catch((): ResumeDecision => "none");
   if (decision === "resume") beginSession(null, accountId);
   return decision;
@@ -109,6 +111,9 @@ export async function resumeSession(): Promise<ResumeDecision> {
  * expires on its own schedule.
  */
 export async function signOutOfServer(): Promise<void> {
+  // At once, before anything is waited on: a tab closed meanwhile must not
+  // leave the key kept on this device.
+  transport.forgetKept();
   // First, while the session can still remove its subscription: the next
   // person to sign in on this browser starts with notifications off.
   await turnOffPush();

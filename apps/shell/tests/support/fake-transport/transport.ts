@@ -68,7 +68,7 @@ import {
   TransportLockedError,
   UNDO_OLDER_KEY,
 } from "@/lib/transport/errors";
-import { createLocalSealer } from "@/lib/transport/local-sealer";
+import { createLocalSealer, prefsSlotFor } from "@/lib/transport/local-sealer";
 import { createNoteDraftsGateway } from "@/lib/transport/note-drafts";
 import type {
   CreateNoteInput,
@@ -472,6 +472,8 @@ export function createFakeTransport(): Transport {
       keys: (prefix) => store.noteDrafts.keys(prefix),
     },
   });
+  // Where the open account's prefs sit in storage, as the web transport works it out.
+  let prefsSlot: string | null = null;
 
   const fake: Transport = {
     notes: {
@@ -744,7 +746,7 @@ export function createFakeTransport(): Transport {
 
     localPrefs: createLocalSealer(
       () => (store.unlocked ? LOCAL_PREFS_KEY : null),
-      () => store.account_id,
+      () => prefsSlot,
     ),
 
     drafts: {
@@ -1025,6 +1027,8 @@ export function createFakeTransport(): Transport {
       if (store.passphrase === null || secret.passphrase !== store.passphrase) {
         throw new WrongPassphraseError();
       }
+      // By the store's account, which a test may switch between unlocks.
+      prefsSlot = await prefsSlotFor(LOCAL_PREFS_KEY, store.account_id ?? secret.accountId);
       store.unlocked = true;
       store.kept = { accountId: secret.accountId, lastActive: Date.now() };
       // The web's unlock signs in afresh, as a new session.
@@ -1037,16 +1041,32 @@ export function createFakeTransport(): Transport {
         timeoutMs,
         now: Date.now(),
       });
-      if (decision === "resume") store.unlocked = true;
-      else store.kept = null;
+      if (decision === "resume") {
+        prefsSlot = await prefsSlotFor(LOCAL_PREFS_KEY, accountId);
+        store.unlocked = true;
+      } else store.kept = null;
       return decision;
     },
     markActive() {
       if (store.unlocked && store.kept) store.kept.lastActive = Date.now();
     },
-    lock() {
-      store.unlocked = false;
+    lastActiveAt: () => (store.unlocked ? (store.kept?.lastActive ?? null) : null),
+    forgetKept() {
       store.kept = null;
+    },
+    lock(idle) {
+      const kept = store.kept;
+      const idleKept =
+        idle &&
+        kept &&
+        resumeDecision(kept, {
+          accountId: kept.accountId,
+          timeoutMs: idle.ifIdleFor,
+          now: Date.now(),
+        }) === "resume";
+      store.unlocked = false;
+      prefsSlot = null;
+      if (!idleKept) store.kept = null;
     },
     isUnlocked: () => store.unlocked,
   };

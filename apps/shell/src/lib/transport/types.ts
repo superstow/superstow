@@ -496,8 +496,9 @@ export interface LocalSealer {
   seal(plaintext: string): string | null;
   /** The plain text, or `null` while locked or when this key cannot open it. */
   open(sealed: string): string | null;
-  /** The account whose key seals, or `null` while locked. */
-  accountId(): string | null;
+  /** Where the open account's entries sit in this browser's storage, a value
+   *  that does not name the account; `null` while locked. */
+  slot(): string | null;
 }
 
 /** Folder markers: the tree, plus the trash lifecycle. */
@@ -648,8 +649,18 @@ export interface Transport {
   }): Promise<ResumeDecision>;
   /** The person did something: the kept key's lock time counts from now. */
   markActive(): void;
-  /** Forget the key, here and as kept on this device. */
-  lock(): void;
+  /** When the last activity this page knows of was (for a page that resumed,
+   *  the one stored with the kept key), or `null` while locked. */
+  lastActiveAt(): number | null;
+  /** Wipe the key kept on this device for a reload, now, and keep it in memory.
+   *  An explicit lock or sign-out does this first, before anything it waits on. */
+  forgetKept(): void;
+  /**
+   * Forget the key, here and as kept on this device. An idle lock passes
+   * `ifIdleFor`, its period (null: never): the kept key then goes only if no
+   * tab has been in use for that long, since another tab may still be.
+   */
+  lock(idle?: { readonly ifIdleFor: number | null }): void;
   /** Reactive presence check for guards / resource sources. */
   isUnlocked(): boolean;
 }

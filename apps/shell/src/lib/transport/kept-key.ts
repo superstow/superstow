@@ -9,10 +9,14 @@
  * That keeps the raw key out of storage and out of reach of anything that only
  * copies what storage holds; it is not a secret from this browser profile.
  *
- * Lock, the idle lock, sign-out, Forget this device, a passphrase change and
- * deleting the account all wipe it (through the transport's lock). Whether a
- * new page may open it is `resumeDecision`'s rule.
+ * Lock, sign-out, Forget this device, a passphrase change and deleting the
+ * account all wipe it (through the transport). The idle lock wipes it only when
+ * no tab has been in use for the lock time: one tab going idle must not end the
+ * reload of another the person is working in. Whether a new page may open it is
+ * `resumeDecision`'s rule; a record past it is wiped the next time a page opens.
  */
+
+import { resumeDecision } from "@/lib/idle-lock";
 
 /** What is stored: one record, for one account. */
 export type KeptKey = {
@@ -34,6 +38,20 @@ export interface KeptKeyStore {
    *  activity in a tab never brings back a key another tab wiped. */
   touch(accountId: string, at: number): Promise<void>;
   clear(): Promise<void>;
+  /** Wipe the record for `accountId` only if its last activity is `periodMs`
+   *  (null: never) or more before `now`, read and wiped in one step, so a
+   *  touch from another tab cannot land in between. */
+  clearIfIdle(accountId: string, periodMs: number | null, now: number): Promise<void>;
+}
+
+/** Whether `kept` is `accountId`'s and its lock time has passed by `now`. */
+function idleBy(
+  kept: KeptKey | undefined,
+  accountId: string,
+  periodMs: number | null,
+  now: number,
+): boolean {
+  return resumeDecision(kept, { accountId, timeoutMs: periodMs, now }) === "expired";
 }
 
 const enc = new TextEncoder();
@@ -121,6 +139,13 @@ export function createIdbKeptKeyStore(): KeptKeyStore {
         };
       }),
     clear: () => tx<void>("readwrite", (s) => void s.delete(RECORD)),
+    clearIfIdle: (accountId, periodMs, now) =>
+      tx<void>("readwrite", (s) => {
+        const req = s.get(RECORD);
+        req.onsuccess = () => {
+          if (idleBy(req.result as KeptKey | undefined, accountId, periodMs, now)) s.delete(RECORD);
+        };
+      }),
   };
 }
 
@@ -143,6 +168,10 @@ export function createMemoryKeptKeyStore(): KeptKeyStore & { peek(): KeptKey | u
     },
     clear: () => {
       kept = undefined;
+      return Promise.resolve();
+    },
+    clearIfIdle: (accountId, periodMs, now) => {
+      if (idleBy(kept, accountId, periodMs, now)) kept = undefined;
       return Promise.resolve();
     },
   };

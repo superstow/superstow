@@ -4,6 +4,7 @@ import { unlockUrlReturningTo } from "./auth/return-to";
 import { flushOpenEditors } from "./notes/unsaved-edits";
 import { SITE_HOME } from "./routes";
 import { endSession, signOutOfServer } from "./session";
+import { transport } from "./transport";
 
 /**
  * Where a user goes when the vault closes.
@@ -38,10 +39,16 @@ export function useSessionNav() {
      * immediate.
      */
     lockVault(reason: LockReason = "locked") {
+      // The key kept for a reload goes at once, before the editors' save is
+      // waited on, so a tab closed meanwhile does not leave it on this device.
+      // Not for the idle lock: the person may be working in another tab, and
+      // the transport wipes it only if no tab is in use.
+      const idle = reason === "idle";
+      if (!idle) transport.forgetKept();
       const lock = () => {
         // The same account can unlock again, so a running import's result is
         // kept to show then.
-        endSession({ keepImport: true });
+        endSession({ keepImport: true, idle });
         toUnlock(reason);
       };
       const saving = flushOpenEditors();
@@ -54,6 +61,7 @@ export function useSessionNav() {
      * state go, and the person leaves for the site home.
      */
     async signOut() {
+      transport.forgetKept();
       await flushOpenEditors();
       await signOutOfServer();
       navigate(SITE_HOME, { replace: true });

@@ -12,10 +12,11 @@ import { waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { finishedImport, resetImportRunForTest, startImport } from "@/lib/notes/import-run";
 import { buildImportPlan } from "@/lib/notes/markdown-import";
+import { registerEditorFlush } from "@/lib/notes/unsaved-edits";
 import { sessionStore } from "@/lib/session";
 import { useSessionNav } from "@/lib/session-nav";
 import { transport } from "@/lib/transport";
-import { seed } from "../../support/fake-transport";
+import { seed, store } from "../../support/fake-transport";
 import { renderRouted } from "../../support/router";
 import { lockForTest, unlockForTest } from "../../support/unlock";
 
@@ -47,6 +48,24 @@ describe("useSessionNav", () => {
     nav.lockVault();
     expect(transport.isUnlocked()).toBe(false);
     expect(sessionStore.getStatus()).not.toBe("authenticated");
+  });
+
+  /** Open editors may take seconds to save. The key kept for a reload goes at
+   *  the click, so a tab closed while they save does not leave it on disk. */
+  it.each<{ readonly name: string; readonly act: (nav: ReturnType<typeof useSessionNav>) => void }>(
+    [
+      { name: "lockVault", act: (nav) => nav.lockVault() },
+      { name: "signOut", act: (nav) => void nav.signOut() },
+    ],
+  )("$name wipes the kept key before open editors finish saving", async ({ act }) => {
+    let saved!: () => void;
+    const stop = registerEditorFlush(() => new Promise<void>((resolve) => (saved = resolve)));
+    expect(store.kept).not.toBeNull();
+    act(navAt("/notes/note-001").nav);
+    expect(store.kept).toBeNull();
+    saved();
+    stop();
+    await waitFor(() => expect(transport.isUnlocked()).toBe(false));
   });
 
   it("lockVault keeps a finished import to show once unlocked", async () => {

@@ -5,7 +5,7 @@ import { Input } from "@/components/primitives/Input";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { SITE_HOME } from "@/lib/routes";
 import { endSession } from "@/lib/session";
-import { forgetAccountPrefs, openPrefsAccount } from "@/lib/theme";
+import { forgetAccountPrefs, openPrefsSlot } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 import { SettingField, SettingMessage, SettingsCard } from "./SettingsCard";
 
@@ -32,10 +32,10 @@ export function DeleteAccountCard() {
     setError(null);
     try {
       // Read before the delete locks it away.
-      const accountId = openPrefsAccount();
+      const prefsSlot = openPrefsSlot();
       await transport.deleteAccount(passphrase());
       endSession();
-      if (accountId) forgetAccountPrefs(accountId);
+      if (prefsSlot) forgetAccountPrefs(prefsSlot);
       navigate(SITE_HOME, { replace: true });
     } catch (err) {
       setError(
