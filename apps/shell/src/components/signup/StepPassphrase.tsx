@@ -191,9 +191,24 @@ export function StepPassphrase(props: Props) {
         </p>
       </Show>
 
-      <AuthSubmit disabled={!passphraseValid() || submitting()}>
-        {submitting() ? "Creating account…" : "Continue"}
-      </AuthSubmit>
+      <div class="flex flex-col gap-3">
+        <AuthSubmit disabled={!passphraseValid() || submitting()}>
+          {submitting() ? "Creating account…" : "Continue"}
+        </AuthSubmit>
+        {/* Continue creates the account, so this is where it is agreed to. New
+            tabs, so reading them does not lose the step. */}
+        <p class="m-0 px-0.5 font-sans text-caption text-fg-tertiary leading-relaxed">
+          By continuing you agree to the{" "}
+          <a href="/terms" target="_blank" rel="noopener" class="text-fg-secondary underline">
+            Terms
+          </a>{" "}
+          and the{" "}
+          <a href="/privacy" target="_blank" rel="noopener" class="text-fg-secondary underline">
+            Privacy policy
+          </a>
+          , and confirm you are 16 or older.
+        </p>
+      </div>
     </form>
   );
 }
