@@ -503,12 +503,18 @@ fn describe(res: &Value, path: &str) -> String {
     if res["status"] == "applied" {
         return format!("Saved to {path}. It is in a trusted place, so it landed at once; the user can undo it.");
     }
-    let mut queued = format!("Proposed for {path}. It waits in the user's review queue.");
-    if res["outside_shared"] == true {
-        queued.push_str(
-            " Once accepted it takes the user's default level for new notes, so it may be private to you.",
-        );
-    }
+    // Outside the shared folders the browser may decline it (a private folder
+    // this bridge cannot see), so the queue is not promised; every such place
+    // is told the same, so the answer names no private folder.
+    let queued = if res["outside_shared"] == true {
+        format!(
+            "Proposed for {path}. It is outside the folders shared with you, so it waits in \
+             the user's review queue unless their settings decline it there. Once accepted it \
+             takes the user's default level for new notes, so it may be private to you."
+        )
+    } else {
+        format!("Proposed for {path}. It waits in the user's review queue.")
+    };
     match res["frontmatter_moved"].as_array() {
         Some(keys) if !keys.is_empty() => {
             let keys: Vec<&str> = keys.iter().filter_map(Value::as_str).collect();
@@ -581,6 +587,9 @@ mod tests {
     /// A new note queued where no rule shares it: the agent is told it may
     /// not be able to read it back once accepted, since that turns on the
     /// user's default level for new notes and their plan, which it cannot see.
+    /// Nor is it promised a place in the queue: the browser declines one in a
+    /// private folder this bridge cannot see, and every such place is told
+    /// the same, so the answer names no private folder.
     #[test]
     fn a_proposal_outside_shared_folders_says_it_may_be_private() {
         let told = describe(
@@ -589,8 +598,9 @@ mod tests {
         );
         assert_eq!(
             told,
-            "Proposed for idea. It waits in the user's review queue. Once accepted it takes \
-             the user's default level for new notes, so it may be private to you."
+            "Proposed for idea. It is outside the folders shared with you, so it waits in \
+             the user's review queue unless their settings decline it there. Once accepted it \
+             takes the user's default level for new notes, so it may be private to you."
         );
         let told = describe(&json!({ "status": "pending" }), "work/idea");
         assert_eq!(
