@@ -126,9 +126,12 @@ describe("applyImport", () => {
     ]);
   });
 
-  it("counts a link to a note already in the vault as resolved", async () => {
+  it("counts a link to a note already in the vault as resolved, in frontmatter or text", async () => {
     const plan = buildImportPlan([
-      { path: "decide.md", text: `---\nproject: ${wl("Launch plan")}\n---\n` },
+      {
+        path: "decide.md",
+        text: `---\nproject: ${wl("Launch plan")}\n---\nSee [\u005bLaunch plan]].`,
+      },
     ]);
     const { deps: d } = fakeStore();
     const result = await applyImport(plan, {
@@ -138,7 +141,7 @@ describe("applyImport", () => {
         { note_id: "store-1", path: "decide", deleted_at: null },
       ],
     });
-    expect(result.refsResolved).toBe(1);
+    expect(result.refsResolved).toBe(2);
     expect(result.unresolvedRefs).toEqual([]);
   });
 

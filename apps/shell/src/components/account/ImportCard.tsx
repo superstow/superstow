@@ -186,7 +186,7 @@ export function ImportCard() {
     return s.kind === "result" ? 3 : 1;
   });
 
-  function toPreview(
+  async function toPreview(
     { files, hidden }: ImportSelection,
     sourceName: string,
     manifest: ExportManifest | null,
@@ -201,7 +201,16 @@ export function ImportCard() {
       });
       return;
     }
-    setStage({ kind: "preview", plan: buildImportPlan(files), sourceName, manifest, hidden });
+    // Links to notes already here count as resolved, as the result counts them.
+    // Unread, they count as they would in an empty vault.
+    const vault = await transport.notes.list().catch(() => []);
+    setStage({
+      kind: "preview",
+      plan: buildImportPlan(files, vault),
+      sourceName,
+      manifest,
+      hidden,
+    });
   }
 
   async function onFolderChange(e: Event) {
@@ -213,7 +222,7 @@ export function ImportCard() {
       list.map((f) => ({ relativePath: f.webkitRelativePath || f.name, read: () => f.text() })),
     );
     const root = list[0]?.webkitRelativePath.split("/")[0] ?? "folder";
-    toPreview(selection, root, null);
+    await toPreview(selection, root, null);
   }
 
   async function onZipChange(e: Event) {
@@ -225,7 +234,7 @@ export function ImportCard() {
       const { manifest, ...selection } = readImportArchive(
         new Uint8Array(await file.arrayBuffer()),
       );
-      toPreview(selection, file.name, manifest);
+      await toPreview(selection, file.name, manifest);
     } catch {
       setStage({ kind: "error", message: "That .zip could not be read." });
     }
@@ -489,7 +498,10 @@ function PreviewState(props: {
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
         <Metric label="Notes" value={props.plan.stats.total} />
         <Metric label="Folders to paths" value={folders()} />
-        <Metric label="Refs resolved" value={props.plan.stats.refsResolvable} />
+        <Metric
+          label="Refs resolved"
+          value={props.plan.stats.refsResolvable + props.plan.stats.textRefsResolvable}
+        />
         <Metric label="Needs a look" value={needsLook()} warn={needsLook() > 0} />
       </div>
 
