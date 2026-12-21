@@ -137,7 +137,7 @@ export function Privacy() {
           choice (in local storage), a few preferences such as the theme, which notices about paid
           time ending you have seen and the day it ends (until you sign out), for each account that
           signs in here its open folders and bookmarks (encrypted under its key) and its open tabs
-          (note ids), kept through sign-out until you forget this device or delete the account,
+          (note ids), kept through sign-out and Forget this device until you delete the account,
           encrypted drafts (in IndexedDB) of agents' proposals you are reviewing and of text in your
           notes that is not saved yet, and a record of what this device has seen of your sharing (in
           IndexedDB), which can hold the paths of your notes and is encrypted under your key. When a

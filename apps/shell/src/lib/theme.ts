@@ -94,8 +94,8 @@ export type UiPrefs = {
    * this browser, sealed under that account's content key, by its slot (see
    * `prefsSlotFor`): never by account id, which is the sign-in number. They
    * name folders, which are encrypted everywhere else, so this is the one form
-   * they may take in storage. Unreadable while locked; kept through sign-out,
-   * gone with Forget this device or the account.
+   * they may take in storage. Unreadable while locked; kept through sign-out
+   * and Forget this device, gone with the account.
    */
   vaultPrefsBySlot?: Record<string, string>;
   /**
@@ -306,8 +306,8 @@ export function forgetSignedInPrefs(): void {
   writePrefs(prefs);
 }
 
-/** Forget this device, or a deleted account: remove the folders, bookmarks
- *  and tabs at `slot` (from `openPrefsSlot`) too. Other accounts' stay. */
+/** A deleted account: remove the folders, bookmarks and tabs at `slot` (from
+ *  `openPrefsSlot`) too. Other accounts' stay. */
 export function forgetAccountPrefs(slot: string): void {
   const prefs = readPrefs() as UiPrefs & LegacyPrefs;
   delete prefs.lapseNoticesSeen;

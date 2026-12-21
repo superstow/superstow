@@ -3,7 +3,6 @@ import { Button } from "@/components/primitives/Button";
 import { flushOpenEditors } from "@/lib/notes/unsaved-edits";
 import { turnOffPush } from "@/lib/push/push";
 import { useSessionNav } from "@/lib/session-nav";
-import { forgetAccountPrefs, openPrefsSlot } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 import { SettingMessage, SettingsCard } from "./SettingsCard";
 
@@ -27,10 +26,9 @@ export function ForgetDeviceCard() {
       // Typing not yet saved needs the key to be sealed, and the record to be sealed
       // against: after this the page has neither. Capped, as Lock vault's wait is.
       await flushOpenEditors();
-      const prefsSlot = openPrefsSlot();
+      // Only the sharing record goes. Open folders, bookmarks and tabs are kept,
+      // as a sign-out keeps them: they say nothing about sharing.
       await transport.forgetDevice();
-      // What this browser remembers of how you work goes with it.
-      if (prefsSlot) forgetAccountPrefs(prefsSlot);
       // Forgetting the device stops its notifications too.
       await turnOffPush();
       lockVault("forgot");

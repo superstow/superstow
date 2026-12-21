@@ -199,7 +199,8 @@ describe("sign-out", () => {
 });
 
 describe("forgetting this device", () => {
-  it("removes the account's folders, bookmarks and tabs, and keeps the theme", async () => {
+  /** Forget is about the sharing record only: what a sign-out keeps, it keeps. */
+  it("keeps the account's folders, bookmarks and tabs, and the theme", async () => {
     const forget = vi.spyOn(transport, "forgetDevice").mockResolvedValue();
     onTestFinished(() => forget.mockRestore());
     renderRouted(ForgetDeviceCard);
@@ -208,9 +209,9 @@ describe("forgetting this device", () => {
     await waitFor(() => expect(transport.isUnlocked()).toBe(false));
 
     await unlockForTest();
-    expect(getExpandedFolders()).toEqual([]);
-    expect(getBookmarks()).toEqual([]);
-    expect(getOpenTabs()).toEqual([]);
+    expect(getExpandedFolders()).toEqual(OPEN);
+    expect(getBookmarks()).toEqual(BOOKMARKS);
+    expect(getOpenTabs()).toEqual(["n_abc"]);
     expect(getThemePreference()).toBe("superstow-light");
   });
 });
