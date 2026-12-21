@@ -94,8 +94,8 @@ export type UiPrefs = {
    * this browser, sealed under that account's content key, by its slot (see
    * `prefsSlotFor`): never by account id, which is the sign-in number. They
    * name folders, which are encrypted everywhere else, so this is the one form
-   * they may take in storage. Unreadable while locked; kept through sign-out,
-   * gone with Forget this device or the account.
+   * they may take in storage. Unreadable while locked; kept through sign-out
+   * and Forget this device, gone with the account.
    */
   vaultPrefsBySlot?: Record<string, string>;
   /**
@@ -165,6 +165,8 @@ type VaultPrefs = {
    * folders by path, because a folder has no id.
    */
   bookmarks?: Bookmark[];
+  /** The note last open on this device, by id: where a sign-in goes back to. */
+  lastNote?: string;
 };
 
 /** What older builds stored, read once to move or remove it. */
@@ -306,8 +308,8 @@ export function forgetSignedInPrefs(): void {
   writePrefs(prefs);
 }
 
-/** Forget this device, or a deleted account: remove the folders, bookmarks
- *  and tabs at `slot` (from `openPrefsSlot`) too. Other accounts' stay. */
+/** A deleted account: remove the folders, bookmarks and tabs at `slot` (from
+ *  `openPrefsSlot`) too. Other accounts' stay. */
 export function forgetAccountPrefs(slot: string): void {
   const prefs = readPrefs() as UiPrefs & LegacyPrefs;
   delete prefs.lapseNoticesSeen;
@@ -487,6 +489,18 @@ export function applyOpenTabs(tabs: ReadonlyArray<string>): void {
   const prefs = readPrefs();
   prefs.openTabsBySlot = { ...prefs.openTabsBySlot, [slot]: [...tabs] };
   writePrefs(prefs);
+}
+
+/** The note last open on this device, or null. Null while locked. */
+export function getLastNote(): string | null {
+  const stored = readVaultPrefs().lastNote;
+  return typeof stored === "string" && TAB_ID.test(stored) ? stored : null;
+}
+
+/** Remember the note open now. While locked it writes nothing. */
+export function applyLastNote(noteId: string): void {
+  if (readVaultPrefs().lastNote === noteId) return;
+  updateVaultPrefs({ lastNote: noteId });
 }
 
 /** Stable identity for a bookmark, for comparison and keying. */

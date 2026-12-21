@@ -474,6 +474,8 @@ export function createFakeTransport(): Transport {
   });
   // Where the open account's prefs sit in storage, as the web transport works it out.
   let prefsSlot: string | null = null;
+  // Whether this page kept the key or opened the one kept, as the web transport tracks it.
+  let keptHere = false;
 
   const fake: Transport = {
     notes: {
@@ -1031,6 +1033,7 @@ export function createFakeTransport(): Transport {
       prefsSlot = await prefsSlotFor(LOCAL_PREFS_KEY, store.account_id ?? secret.accountId);
       store.unlocked = true;
       store.kept = { accountId: secret.accountId, lastActive: Date.now() };
+      keptHere = true;
       // The web's unlock signs in afresh, as a new session.
       store.push.session += 1;
     },
@@ -1044,17 +1047,25 @@ export function createFakeTransport(): Transport {
       if (decision === "resume") {
         prefsSlot = await prefsSlotFor(LOCAL_PREFS_KEY, accountId);
         store.unlocked = true;
+        keptHere = true;
       } else store.kept = null;
       return decision;
+    },
+    async keptActivity() {
+      if (!store.unlocked) return null;
+      if (store.kept) return { lastActive: store.kept.lastActive };
+      return keptHere ? "gone" : null;
     },
     markActive() {
       if (store.unlocked && store.kept) store.kept.lastActive = Date.now();
     },
     lastActiveAt: () => (store.unlocked ? (store.kept?.lastActive ?? null) : null),
     forgetKept() {
+      keptHere = false;
       store.kept = null;
     },
     lock(idle) {
+      keptHere = false;
       const kept = store.kept;
       const idleKept =
         idle &&

@@ -136,25 +136,45 @@ describe("Select", () => {
     expect(screen.getByTestId("orphan")).toHaveTextContent("p-deleted");
   });
 
-  it("stays inside the window when the options are long", async () => {
-    // A ref field lists note paths, which are as long as the user's folders
-    // are deep. With only a min-width the list grew to its longest entry and
-    // ran off the right of the screen, taking the entries with it.
-    const long = [
-      { value: "1", label: "containerised-agentic-dev-environment-with-a-very-long-name" },
-      { value: "2", label: "restic-backup-midday-schedule-warm-generation-and-more-words" },
-    ];
+  /** On both axes. A ref field lists note paths, which are as long as the
+   *  user's folders are deep: with only a min-width the list ran off the right
+   *  of the screen. A trigger low in the window (the lock time, at the foot of
+   *  Settings) opened its list off the bottom. */
+  it.each([
+    {
+      name: "the options are long",
+      options: [
+        { value: "1", label: "containerised-agentic-dev-environment-with-a-very-long-name" },
+        { value: "2", label: "restic-backup-midday-schedule-warm-generation-and-more-words" },
+      ],
+      trigger: { top: 100, height: 36 },
+    },
+    { name: "the trigger is near the bottom", options: FRUIT, trigger: { top: 700, height: 36 } },
+  ])("stays inside the window when $name", async ({ options, trigger }) => {
     render(() => (
-      <Select value="1" options={long} onChange={vi.fn()} aria-label="Long" data-testid="long" />
+      <Select value="1" options={options} onChange={vi.fn()} aria-label="Pick" data-testid="pick" />
     ));
-    fireEvent.click(screen.getByTestId("long"));
-    const list = await waitFor(() => screen.getByTestId("long-list"));
+    const button = screen.getByTestId("pick");
+    vi.spyOn(button, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(40, trigger.top, 200, trigger.height),
+    );
+    fireEvent.click(button);
+    const list = await waitFor(() => screen.getByTestId("pick-list"));
 
     const left = Number.parseFloat(list.style.left);
     const maxWidth = Number.parseFloat(list.style.maxWidth);
     expect(left).toBeGreaterThanOrEqual(0);
     // The right edge is the window's, not wherever the longest label ends.
     expect(left + maxWidth).toBeLessThanOrEqual(window.innerWidth);
+    // Top to bottom, whichever way it opens, it ends inside the window.
+    const maxHeight = Number.parseFloat(list.style.maxHeight);
+    const top = list.style.top
+      ? Number.parseFloat(list.style.top)
+      : window.innerHeight - Number.parseFloat(list.style.bottom) - maxHeight;
+    expect(top).toBeGreaterThanOrEqual(0);
+    expect(top + maxHeight).toBeLessThanOrEqual(window.innerHeight);
+    // And tall enough to show every option without scrolling, here.
+    expect(maxHeight).toBeGreaterThanOrEqual(options.length * 32);
   });
 
   it("scrolls rather than truncating, because the tail of a path identifies it", async () => {

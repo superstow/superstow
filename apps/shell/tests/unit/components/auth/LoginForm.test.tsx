@@ -46,6 +46,7 @@ beforeEach(() => {
     steps.push("login");
     return {
       account: { account_id: ACCOUNT },
+      session: { session_id: "sess-001" },
       bearer_token: "bearer-001",
     } as unknown as AuthLoginResponse;
   });

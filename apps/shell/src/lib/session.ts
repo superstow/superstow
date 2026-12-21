@@ -76,12 +76,16 @@ export function endSession(
 /**
  * Sign `accountId` in. Every sign-in goes through here rather than
  * `sessionStore.signIn`, so edits kept for a different account are dropped
- * before this one can see them.
+ * before this one can see them. A sign-in with a bearer names its server
+ * session, `sessionId`, which this tab then marks as in use (see
+ * `signed-in-tabs`); a page that opened the kept key has neither, and follows
+ * the session cookie.
  */
-export function beginSession(bearer: string | null, accountId: string): void {
+export function beginSession(bearer: string | null, accountId: string, sessionId?: string): void {
   claimUnsavedEdits(accountId);
   sessionStore.signIn(bearer, accountId);
-  holdSignedIn(accountId);
+  if (bearer && sessionId) holdSignedIn(sessionId);
+  else void releaseSignedIn();
 }
 
 /**
