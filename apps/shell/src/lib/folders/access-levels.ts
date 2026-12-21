@@ -1,6 +1,7 @@
 import type { Access } from "@/lib/api/types";
 import { onceTimeOnSale } from "@/lib/billing/plans";
 import { type AccessState, mayRead } from "@/lib/folders/sharing";
+import type { DefaultLevelPreview } from "@/lib/transport/types";
 import type { MoveEffect, NarrowerLevel } from "./plan";
 
 /**
@@ -134,4 +135,22 @@ export function accessMarkFor(
     where: from ?? "inherited",
     label: from ? `${label}, inherited, ${from}` : `${label}, inherited`,
   };
+}
+
+/**
+ * The level one new note gets, from the default's preview of its path: a rule
+ * covering it decides, a readable one included; otherwise the default stamps
+ * it, or it stays private (no rule, a private default, no paid time for a
+ * Trusted one, or no path at all).
+ */
+export function levelOfNewNote(preview: DefaultLevelPreview): Access {
+  if (preview.underRules.trusted > 0) return "trusted";
+  if (preview.underRules.shared > 0) return "shared";
+  return preview.notes > 0 ? preview.level : "private";
+}
+
+/** Where a new note will be once accepted, said before the accept. */
+export function arrivalText(level: Access): string {
+  const { label, description } = levelInfo(level);
+  return `Accepted, it will be ${label}. ${description}`;
 }

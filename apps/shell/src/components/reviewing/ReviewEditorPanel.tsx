@@ -1,9 +1,11 @@
 import { useNavigate } from "@solidjs/router";
 import {
+  createEffect,
   createMemo,
   createResource,
   createSignal,
   Match,
+  on,
   onCleanup,
   onMount,
   Show,
@@ -15,7 +17,7 @@ import { createNoteLinks } from "@/components/notes/note-links";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { errorText, isConflict } from "@/lib/api/errors";
-import type { Frontmatter } from "@/lib/api/types";
+import type { Access, Frontmatter } from "@/lib/api/types";
 import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
 import {
   type BridgeDirectory,
@@ -24,6 +26,8 @@ import {
 } from "@/lib/bridges/directory";
 import { diffLines } from "@/lib/diff/lines";
 import { hasUnsettledMarks, merge3 } from "@/lib/diff/merge3";
+import { arrivalText, levelOfNewNote } from "@/lib/folders/access-levels";
+import { enableFolderSettingsOnClient, rulesRevision } from "@/lib/folders/settings-store";
 import { relativeTime } from "@/lib/format/datetime";
 import { displayCombo } from "@/lib/keyboard/registry";
 import { createNotesStore, refetchNotes } from "@/lib/notes/store";
@@ -387,6 +391,28 @@ function ReviewEditorMounted(props: {
   // frontmatter toggle and enables the Mod+Shift+\ shortcut, exactly like the
   // note surface.
   const isNewNote = props.loaded.item.proposal.target_note_id === null;
+
+  // The level a new note will be at once accepted, worked out as the accept
+  // would: by the rule over where it lands, or the default level. Read again
+  // as the destination or the rules change; the latest read wins.
+  const [arrives, setArrives] = createSignal<Access | null>(null);
+  onMount(enableFolderSettingsOnClient);
+  createEffect(
+    on([destination, rulesRevision], ([path]) => {
+      if (!isNewNote) return;
+      let live = true;
+      const level = path
+        ? transport.folders.settings.previewDefaultLevel([path]).then(levelOfNewNote)
+        : Promise.resolve<Access>("private");
+      level.then(
+        (next) => live && setArrives(next),
+        () => live && setArrives(null),
+      );
+      onCleanup(() => {
+        live = false;
+      });
+    }),
+  );
 
   // Links in the text open their note, resolved from where this note would
   // land; leaving keeps the working copy (see the cleanup below). One naming
@@ -761,6 +787,17 @@ function ReviewEditorMounted(props: {
         <div class="px-4 py-2 border-b border-hairline-2">
           <KeptBehindNotice item={props.loaded.item} />
         </div>
+      </Show>
+
+      <Show when={arrives()}>
+        {(level) => (
+          <p
+            class="font-sans text-caption text-fg-secondary px-4 py-2 border-b border-hairline-2"
+            data-testid="review-arrives"
+          >
+            {arrivalText(level())}
+          </p>
+        )}
       </Show>
 
       <Show when={transport.proposals.cannotUndo(props.loaded.item.proposal) !== null}>

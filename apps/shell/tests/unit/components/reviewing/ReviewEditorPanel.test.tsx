@@ -790,6 +790,28 @@ describe("ReviewEditorPanel — frontmatter rail and destination", () => {
     expect(dest.readOnly).toBe(false);
   });
 
+  // A new note's page did not say what agents could do with the note once
+  // accepted. It names the level, as the accept would give it: the rule over
+  // where it lands, or the default level, and follows the destination.
+  it.each([
+    { path: "decisions/new-note", level: "Shared" },
+    { path: "captures/new-note", level: "Private" },
+  ])("names the level a new note at $path arrives at", async ({ path, level }) => {
+    await unlockForTest();
+    await transport.folders.settings.set("decisions", "shared", "folder");
+    const p = store.proposals.get("prop-002");
+    if (!p) throw new Error("seed proposal prop-002 is missing");
+    store.proposals.set("prop-002", { ...p, path });
+
+    renderAt("prop-002");
+    await reviewOpen();
+    await waitFor(() =>
+      expect(screen.getByTestId("review-arrives")).toHaveTextContent(
+        `Accepted, it will be ${level}.`,
+      ),
+    );
+  });
+
   it("accept files the note where the reviewer retargeted it", async () => {
     await unlockForTest();
     const p = store.proposals.get("prop-002");
