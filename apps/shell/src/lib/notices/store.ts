@@ -7,6 +7,7 @@ import {
   resetBridgeDirectory,
   useBridgeDirectory,
 } from "@/lib/bridges/directory";
+import { listenDeclined } from "@/lib/proposals/declined";
 import { type Delivery, realtime } from "@/lib/realtime";
 import {
   applyNoticesEnabled,
@@ -14,14 +15,16 @@ import {
   isLapseNoticeSeen,
   markLapseNoticeSeen,
 } from "@/lib/theme";
-import { type DeclinedProposal, transport } from "@/lib/transport";
+import type { DeclinedProposal } from "@/lib/transport";
 import { createHold } from "@/lib/ui/shared-query";
 import {
   addNotice,
+  type DeclinedNotice,
   type LapseNotice,
   type ListedNotice,
   listedNotices,
   lowerProposals,
+  MAX_NOTICES,
   type Notice,
   noticeOf,
 } from "./notices";
@@ -42,6 +45,7 @@ import {
 const [enabled, setEnabled] = createSignal(getNoticesEnabled());
 const [notices, setNotices] = createSignal<ReadonlyArray<Notice>>([]);
 const [lapse, setLapse] = createSignal<LapseNotice | null>(null);
+const [declines, setDeclines] = createSignal<ReadonlyArray<DeclinedNotice>>([]);
 
 let sequence = 0;
 
@@ -54,8 +58,9 @@ function hear(event: WsEvent, delivery: Delivery): void {
   );
 }
 
-/** Proposals declined unseen never waited: the bell stops counting them. */
-function unhear(declined: ReadonlyArray<DeclinedProposal>): void {
+/** Proposals declined unseen never waited: the bell counts the decline, named
+ *  by the notes' paths, in place of them. */
+function heardDeclined(declined: ReadonlyArray<DeclinedProposal>): void {
   const byBridge = new Map<string, number>();
   for (const d of declined) byBridge.set(d.bridgeId, (byBridge.get(d.bridgeId) ?? 0) + 1);
   setNotices((list) => {
@@ -63,6 +68,14 @@ function unhear(declined: ReadonlyArray<DeclinedProposal>): void {
     for (const [bridgeId, by] of byBridge) next = lowerProposals(next, bridgeId, by);
     return next;
   });
+  const notice: DeclinedNotice = {
+    id: `notice-${++sequence}`,
+    kind: "declined",
+    paths: declined.map((d) => d.path),
+    at: Date.now(),
+    unread: true,
+  };
+  setDeclines((list) => [notice, ...list].slice(0, MAX_NOTICES));
 }
 
 /** Hold the notice of the lapse as it now stands, unless it was seen before. */
@@ -87,12 +100,13 @@ function lapseSeen(): void {
 function dropAll(): void {
   setNotices([]);
   setLapse(null);
+  setDeclines([]);
 }
 
 /** Hear events while anything shows the notices; drop them when nothing does. */
 const holdHearing = createHold(() => {
   const unsubscribe = realtime.subscribeToEvents(hear);
-  const unsubscribeDeclined = transport.proposals.onDeclined(unhear);
+  const unsubscribeDeclined = listenDeclined(heardDeclined);
   return () => {
     unsubscribe();
     unsubscribeDeclined();
@@ -122,7 +136,7 @@ export function useNotices(): NoticesView {
     // Undefined is a plan not known: say nothing new, drop nothing.
     if (now !== undefined) noteLapse(now);
   });
-  const listed = createMemo(() => listedNotices(notices(), lapse()));
+  const listed = createMemo(() => listedNotices(notices(), lapse(), declines()));
   return {
     notices: listed,
     unread: () => listed().reduce((n, notice) => n + (notice.unread ? 1 : 0), 0),
@@ -130,6 +144,9 @@ export function useNotices(): NoticesView {
     markRead: () => {
       if (notices().some((n) => n.unread)) {
         setNotices((list) => list.map((n) => (n.unread ? { ...n, unread: false } : n)));
+      }
+      if (declines().some((n) => n.unread)) {
+        setDeclines((list) => list.map((n) => (n.unread ? { ...n, unread: false } : n)));
       }
       lapseSeen();
       void refreshBridgeDirectory();
@@ -149,6 +166,11 @@ export function setNoticesEnabled(on: boolean): void {
   applyNoticesEnabled(on);
   setEnabled(on);
   if (!on) dropAll();
+}
+
+/** Drop the notices held: the session ended, and a decline names a note. */
+export function dropNotices(): void {
+  dropAll();
 }
 
 /** Test seam: forget the shared state between suites. */

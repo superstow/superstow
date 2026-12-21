@@ -23,6 +23,7 @@ import type { ResumeDecision } from "./idle-lock";
 import { discardImport, stopImportForLock } from "./notes/import-run";
 import { resetNotesStore } from "./notes/store";
 import { claimUnsavedEdits, forgetUnsavedEdits } from "./notes/unsaved-edits";
+import { dropNotices } from "./notices/store";
 import { forgetDeclined } from "./proposals/declined";
 import { pendingProposals } from "./proposals/store";
 import { turnOffPush } from "./push/push";
@@ -64,6 +65,7 @@ export function endSession(opts: { readonly keepImport?: boolean } = {}): void {
   resetReviewFilter();
   forgetCarried();
   forgetDeclined();
+  dropNotices();
   forgetUnsavedEdits();
   clientIdStore.reset();
 }
