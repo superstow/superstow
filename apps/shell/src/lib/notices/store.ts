@@ -35,7 +35,7 @@ import {
  * happened while this tab was open, and they go when the last reader does (a
  * lock or sign-out leaves the workspace). What agents did is also kept in the
  * tab's session storage, so a reload keeps the bell's count: it names bridges
- * by id and counts events, never a note. A declined proposal's notice names
+ * and the proposals it counted by id and counts events, never a note. A declined proposal's notice names
  * notes, so it is held in memory only.
  *
  * Events the connection replays when it starts afresh are history, not news,
@@ -83,27 +83,35 @@ function tabStorage(): Storage | null {
   }
 }
 
-/** Keep the bridges' notices for a reload of this tab, for this account. */
+/** Keep the bridges' notices, and the proposals they counted, for a reload
+ *  of this tab, for this account: a decline after the reload still lowers
+ *  what was counted before it. */
 function keep(list: ReadonlyArray<Notice>): void {
   const storage = tabStorage();
   const account = accountId();
   try {
     if (!storage) return;
     if (list.length === 0 || account === null) storage.removeItem(KEPT_KEY);
-    else storage.setItem(KEPT_KEY, JSON.stringify({ account, notices: list }));
+    else {
+      storage.setItem(KEPT_KEY, JSON.stringify({ account, notices: list, counted: [...counted] }));
+    }
   } catch {
     // Full or refused: the notices are still shown, just not kept.
   }
 }
 
-/** The notices this tab kept before a reload, for the account signed in now. */
+/** The notices this tab kept before a reload, for the account signed in now,
+ *  with the proposals they counted put back. */
 function kept(): ReadonlyArray<Notice> {
   const account = accountId();
   try {
     const raw = tabStorage()?.getItem(KEPT_KEY);
     if (!raw || account === null) return [];
-    const parsed = JSON.parse(raw) as { account?: unknown; notices?: unknown };
+    const parsed = JSON.parse(raw) as { account?: unknown; notices?: unknown; counted?: unknown };
     if (parsed.account !== account || !Array.isArray(parsed.notices)) return [];
+    if (Array.isArray(parsed.counted)) {
+      for (const id of parsed.counted) if (typeof id === "string") counted.add(id);
+    }
     return parsed.notices
       .filter(isNotice)
       .slice(0, MAX_NOTICES)
