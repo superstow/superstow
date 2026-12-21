@@ -195,6 +195,28 @@ describe("ProposalCard", () => {
     expect(screen.queryByRole("button", { name: /undo/i })).toBeNull();
   });
 
+  // History says how each one ended, in the buttons' words, and when it was
+  // decided rather than when it was proposed.
+  it.each([
+    { status: "accepted", outcome: "Accepted" },
+    { status: "dismissed", outcome: "Discarded" },
+    { status: "rejected", outcome: "Declined: its folder is private" },
+  ] as const)("says a $status proposal's outcome and when it was decided", ({
+    status,
+    outcome,
+  }) => {
+    const item = makeItem({
+      proposal: makeProposal({
+        status,
+        created_at: new Date(Date.now() - 3 * 86_400_000).toISOString(),
+        resolved_at: new Date(Date.now() - 2 * 3_600_000).toISOString(),
+      }),
+    });
+    render(() => <ProposalCard item={item} mode="readonly" />);
+    expect(screen.getByTestId("proposal-outcome")).toHaveTextContent(`${outcome} 2 hours ago`);
+    expect(screen.queryByText(/3 days ago/)).toBeNull();
+  });
+
   it("shows a new note's destination, so the queue can be triaged", () => {
     // Two proposals with the same title are the same card until you can see
     // which folder each is aimed at.

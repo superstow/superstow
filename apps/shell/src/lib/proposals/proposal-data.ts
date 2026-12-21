@@ -97,6 +97,24 @@ export async function projectProposals(
   );
 }
 
+/**
+ * How a settled proposal ended, in the words of the buttons that settle it.
+ * Rejected is only ever this browser declining a new note proposed into a
+ * private folder: the person's own Discard dismisses. Null while it waits.
+ */
+export function outcomeOf(proposal: Pick<Proposal, "status">): string | null {
+  switch (proposal.status) {
+    case "accepted":
+      return "Accepted";
+    case "dismissed":
+      return "Discarded";
+    case "rejected":
+      return "Declined: its folder is private";
+    case "pending":
+      return null;
+  }
+}
+
 /** Who proposed it: the bridge's name, and its short code when known. */
 export const bridgeName = (item: Pick<DecryptedProposal, "pairingLabel" | "pairingCode">) =>
   item.pairingCode ? `${item.pairingLabel} (${item.pairingCode})` : item.pairingLabel;

@@ -102,7 +102,7 @@ export function ReviewingPanel(props: Props) {
   const heading = createMemo(() => (isHistory() ? "History" : "Pending review"));
   const subtitle = createMemo(() =>
     isHistory()
-      ? "Proposals you've accepted, rejected, or dismissed."
+      ? "Proposals you've accepted or discarded, and new notes declined because their folder is private."
       : "Changes your agents proposed, waiting for you.",
   );
 
