@@ -259,8 +259,20 @@ describe("the default level in the web transport", () => {
       expect(all.some(([path]) => path === "moved-here")).toBe(false);
     });
 
-    it("stamps a new note an accepted proposal makes", async () => {
+    // Only the note: a folder rule would let the agent land later writes in a
+    // folder it named. With no place, nothing is stamped and it stays private,
+    // as the review page says before the accept.
+    it.each([
+      { path: "from-agent", stamped: ["from-agent", "file", "shared"], level: "shared" },
+      { path: "agent-dir/idea", stamped: ["agent-dir/idea", "file", "shared"], level: "shared" },
+      { path: null, stamped: null, level: "private" },
+    ])("gives the note an accepted proposal makes at $path the level it says", async ({
+      path,
+      stamped,
+      level,
+    }) => {
       const key = await contentKey(server);
+      const before = await rules();
       const p = {
         proposal_id: "prop_1",
         target_note_id: null,
@@ -271,7 +283,7 @@ describe("the default level in the web transport", () => {
         created_at: "2026-11-29T00:00:00Z",
         resolved_at: null,
         resolution_reason_ciphertext: null,
-        path: "from-agent",
+        path,
         body_ciphertext: encryptEnvelope(
           new TextEncoder().encode("agent text"),
           key,
@@ -282,37 +294,8 @@ describe("the default level in the web transport", () => {
         proposal: p,
         body: "agent text",
       } as unknown as DecryptedProposal);
-      expect(await rules()).toContainEqual(["from-agent", "file", "shared"]);
-      expect(held(noteId)).toEqual({ access: "shared", shared: true });
-    });
-
-    it("stamps only the note an accepted proposal makes, never the folder it brings", async () => {
-      const key = await contentKey(server);
-      const p = {
-        proposal_id: "prop_2",
-        target_note_id: null,
-        pairing_id: "pair_1",
-        nonce: "",
-        associated_data: "",
-        status: "pending",
-        created_at: "2026-11-29T00:00:00Z",
-        resolved_at: null,
-        resolution_reason_ciphertext: null,
-        path: "agent-dir/idea",
-        body_ciphertext: encryptEnvelope(
-          new TextEncoder().encode("agent text"),
-          key,
-          adForProposal("prop_2", "pair_1"),
-        ),
-      } as unknown as Proposal;
-      const noteId = await transport.proposals.accept({
-        proposal: p,
-        body: "agent text",
-      } as unknown as DecryptedProposal);
-      const all = await rules();
-      expect(all).toContainEqual(["agent-dir/idea", "file", "shared"]);
-      expect(all.some(([path]) => path === "agent-dir")).toBe(false);
-      expect(held(noteId)).toEqual({ access: "shared", shared: true });
+      expect(await rules()).toEqual(stamped ? [...before, stamped] : before);
+      expect(held(noteId)).toEqual({ access: level, shared: level !== "private" });
     });
 
     it("a stamped note's rule follows it when it is renamed", async () => {
