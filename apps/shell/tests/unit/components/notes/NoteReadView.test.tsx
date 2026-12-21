@@ -127,7 +127,20 @@ describe("NoteReadView", () => {
     expect(compare.querySelector("del")?.textContent).toContain("Typed here");
   });
 
-  it("never puts back an older version read before this page saved", async () => {
+  // A read of the head that was out while this page saved: what it read is
+  // shown only if it is newer than the save.
+  it.each([
+    {
+      name: "never puts back an older version read before this page saved",
+      writtenAfter: null,
+      shows: "Typed here.",
+    },
+    {
+      name: "shows a version written elsewhere after this page saved",
+      writtenAfter: "Written after the save.",
+      shows: "Written after the save.",
+    },
+  ])("$name", async ({ writtenAfter, shows }) => {
     await unlockForTest();
     let release: () => void = () => {};
     const held = new Promise<void>((r) => {
@@ -138,11 +151,13 @@ describe("NoteReadView", () => {
     const surface = await screen.findByTestId("note-editor-surface");
     const saved = vi.spyOn(transport.notes, "patchBody");
     onTestFinished(() => saved.mockRestore());
-    // The head as it is now, read slowly: it lands after the save below.
+    // A slow read: it lands after the save below, with the head as it was
+    // when asked for, or as another writer left it after the save.
     const read = vi.spyOn(transport.notes, "readBody").mockImplementation(async (id, opts) => {
-      const head = real(id, opts);
-      if (!opts?.fresh) await held;
-      return head;
+      if (opts?.fresh) return real(id, opts);
+      const asked = writtenAfter ? null : real(id, opts);
+      await held;
+      return asked ?? real(id, opts);
     });
     onTestFinished(() => read.mockRestore());
     // The row moves without its text (a rename elsewhere), so the page reads the head.
@@ -155,10 +170,11 @@ describe("NoteReadView", () => {
     typeInto(surface, " Typed here.");
     await waitFor(() => expect(saved).toHaveBeenCalled());
     await saved.mock.results[0]?.value;
+    if (writtenAfter) await writeElsewhere("note-002", writtenAfter);
     release();
     await new Promise((resolve) => setTimeout(resolve, 50));
 
-    expect(surface.textContent).toContain("Typed here.");
+    expect(surface.textContent).toContain(shows);
   });
 
   it("shows the note's text as markdown, read-only, from a toggle", async () => {
