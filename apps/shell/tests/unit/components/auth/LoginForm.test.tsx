@@ -134,6 +134,8 @@ describe("LoginForm", () => {
       "Account numbers look like ACRN-XXXX-XXXX-XXXX-XXXX.",
     );
     expect(loginParams).not.toHaveBeenCalled();
+    // The account number is what to fix, so the cursor goes there.
+    expect(screen.getByLabelText("Account number")).toHaveFocus();
   });
 
   it("still hashes once when the settings cannot be fetched, then says why", async () => {

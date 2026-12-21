@@ -1,4 +1,4 @@
-import { createSignal, Show } from "solid-js";
+import { createEffect, createSignal, on, Show } from "solid-js";
 import { AuthPassphraseRow } from "@/components/auth/AuthPassphraseRow";
 import { EncryptionCue } from "@/components/auth/EncryptionCue";
 import { Input } from "@/components/primitives/Input";
@@ -41,6 +41,21 @@ export function LoginForm(props: Props) {
   // "stay signed in on this device" maps to session-cookie duration, not the
   // key. Default on. The key follows the lock time either way.
   const [remember, setRemember] = createSignal(true);
+  // A malformed account number is the account field's fault, not the
+  // passphrase's: the cursor goes there, and the passphrase row is not marked.
+  const badAccount = () => state.status === "error" && state.errorCode === "invalid_input";
+  let accountField: HTMLInputElement | undefined;
+  createEffect(
+    on(
+      badAccount,
+      (bad) => {
+        if (!bad || !accountField) return;
+        accountField.focus();
+        accountField.select();
+      },
+      { defer: true },
+    ),
+  );
 
   async function onSubmit(e: Event) {
     e.preventDefault();
@@ -87,8 +102,11 @@ export function LoginForm(props: Props) {
           autocapitalize="off"
           autocomplete="username"
           spellcheck={false}
-          invalid={state.errorCode === "invalid_input"}
+          invalid={badAccount()}
           placeholder="Account number"
+          ref={(el: HTMLInputElement) => {
+            accountField = el;
+          }}
           disabled={state.status === "submitting"}
         />
 
@@ -96,7 +114,7 @@ export function LoginForm(props: Props) {
           id="login-passphrase"
           value={state.passphrase}
           onValue={setPassphrase}
-          invalid={state.status === "error"}
+          invalid={state.status === "error" && !badAccount()}
           busy={state.status === "submitting"}
           submitLabel="Sign in"
         />
