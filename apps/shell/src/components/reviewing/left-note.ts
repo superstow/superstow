@@ -47,3 +47,8 @@ export function takeCarried(): ReadonlyArray<Carried> {
   carried = [];
   return taken;
 }
+
+/** Drop what the editor left, unshown: the session ended. */
+export function forgetCarried(): void {
+  carried = [];
+}

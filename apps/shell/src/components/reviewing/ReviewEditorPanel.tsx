@@ -23,7 +23,7 @@ import {
   useBridgeDirectory,
 } from "@/lib/bridges/directory";
 import { diffLines } from "@/lib/diff/lines";
-import { merge3 } from "@/lib/diff/merge3";
+import { hasUnsettledMarks, merge3 } from "@/lib/diff/merge3";
 import { relativeTime } from "@/lib/format/datetime";
 import { displayCombo } from "@/lib/keyboard/registry";
 import { createNotesStore, refetchNotes } from "@/lib/notes/store";
@@ -367,6 +367,9 @@ function ReviewEditorMounted(props: {
   // updated on every editor change. Accept materialises this; the Changes view
   // diffs it against the target body, so it's a signal (reactive).
   const [body, setBody] = createSignal(props.loaded.initialBody);
+  // A part a merge marked is not settled until its markers are gone: an accept
+  // would put both versions and the marker lines into the note.
+  const unsettled = createMemo(() => hasUnsettledMarks(body()));
   // Frontmatter under review — seeded from the working copy / proposal, persisted
   // alongside the body, and materialised on accept. Changed in the frontmatter rail.
   const [frontmatter, setFrontmatter] = createSignal<Frontmatter>(props.loaded.initialFrontmatter);
@@ -575,6 +578,7 @@ function ReviewEditorMounted(props: {
   }
 
   function onAccept(): void {
+    if (unsettled()) return;
     if (!transport.isUnlocked()) {
       props.onUnauthorized?.();
       return;
@@ -741,8 +745,9 @@ function ReviewEditorMounted(props: {
           <Button
             variant="primary"
             size="sm"
-            disabled={busy() || !!props.loaded.item.proposal.kept_behind}
+            disabled={busy() || unsettled() || !!props.loaded.item.proposal.kept_behind}
             onClick={() => void onAccept()}
+            aria-describedby={unsettled() ? "review-unsettled" : undefined}
             data-testid="review-accept"
           >
             <span aria-hidden="true" class="icon-sm mr-1.5 i-iconoir-check" />
@@ -777,6 +782,16 @@ function ReviewEditorMounted(props: {
             {mergedMessage(m())}
           </p>
         )}
+      </Show>
+
+      <Show when={unsettled()}>
+        <p
+          id="review-unsettled"
+          class="font-sans text-caption text-fg px-4 py-2 border-b border-hairline-2"
+        >
+          Resolve the marked parts before you accept: keep the text you want and delete the marker
+          lines.
+        </p>
       </Show>
 
       <Show when={draftKept()}>

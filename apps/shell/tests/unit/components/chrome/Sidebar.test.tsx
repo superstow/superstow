@@ -808,6 +808,9 @@ describe("Sidebar trash", () => {
       /Moved "decisions" and 1 note/,
     ],
   ])("moves %s to the trash in one click, and Undo brings it back", async (_, row, at, after, said) => {
+    // Trashed on its own before: Undo brings back what this trash took, not it.
+    const earlier = await transport.notes.createNote({ body: "x", path: "decisions/earlier" });
+    await transport.notes.delete(earlier.note_id);
     const { history } = await renderSidebar({ at, showing: "mock-layer" });
 
     await chooseRowMenu(row, "Move to trash");
@@ -821,6 +824,7 @@ describe("Sidebar trash", () => {
     fireEvent.click(within(toast).getByRole("button", { name: "Undo" }));
     await screen.findByText("mock-layer");
     expect(store.notes.get("note-002")?.deleted_at ?? null).toBeNull();
+    expect(store.notes.get(earlier.note_id)?.deleted_at).toEqual(expect.any(String));
   });
 
   // The notes listed are the ones Referenced by lists: frontmatter and text

@@ -16,8 +16,8 @@ export const setReviewFilter = setFilter;
 export const filterBarOpen = barOpen;
 export const setFilterBarOpen = setBarOpen;
 
-/** Test seam: start each suite unfiltered. */
-export function _resetReviewFilterForTests(): void {
+/** Back to unfiltered: the session ended, or a test starts. */
+export function resetReviewFilter(): void {
   setFilter(DEFAULT_FILTER_STATE);
   setBarOpen(false);
 }

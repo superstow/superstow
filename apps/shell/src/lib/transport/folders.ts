@@ -7,6 +7,7 @@ import type { Access, Folder, FolderSetting, RootProposals, RulesSettings } from
 import { previewStamps } from "@/lib/folders/default-stamp";
 import {
   declareFolder,
+  type FolderRestoreScope,
   mergeNarrowings,
   planFileUnfiled,
   planFolderMove,
@@ -108,12 +109,12 @@ export function createFoldersGateway({
           { fresh: true },
         );
       },
-      async restore(folderPath: string): Promise<Restored<Folder>> {
+      async restore(folderPath: string, only?: FolderRestoreScope): Promise<Restored<Folder>> {
         // Set by the planning that was written: a mutate can plan more than once.
         let narrowed: ReadonlyArray<SamePathNarrowing> = [];
         await mutateMoving(
           (s) => {
-            const plan = planFolderRestore(planNotes(s), s.folders, s.rules, folderPath);
+            const plan = planFolderRestore(planNotes(s), s.folders, s.rules, folderPath, only);
             const edits = restoreNoteEdits(s, plan.restoreNotes, plan.rules);
             const { notes, rules } = edits;
             // One message per path: the folder's rules and the notes coming

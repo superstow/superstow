@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { ALONGSIDE_START, CLASH_AGENT, CLASH_END, CLASH_START, merge3 } from "@/lib/diff/merge3";
+import {
+  ALONGSIDE_START,
+  CLASH_AGENT,
+  CLASH_END,
+  CLASH_START,
+  hasUnsettledMarks,
+  merge3,
+} from "@/lib/diff/merge3";
 
 const lines = (...l: string[]) => l.join("\n");
 
@@ -63,5 +70,7 @@ describe("merge3", () => {
     },
   ])("$name", ({ base, ours, theirs, text, clashes }) => {
     expect(merge3(base, ours, theirs)).toEqual({ text, clashes });
+    // What it marked holds back an accept until the person settles it.
+    expect(hasUnsettledMarks(text)).toBe(clashes > 0);
   });
 });

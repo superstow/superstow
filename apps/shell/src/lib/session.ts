@@ -12,6 +12,8 @@
  * `signOutOfServer` is how that cookie stops working.
  */
 
+import { forgetCarried } from "@/components/reviewing/left-note";
+import { resetReviewFilter } from "@/components/reviewing/review-filter";
 import { ApiErrorResponse } from "./api/errors";
 import { resetBillingSummary } from "./billing/use-billing-summary";
 import { resetBridgeDirectory } from "./bridges/directory";
@@ -21,6 +23,8 @@ import type { ResumeDecision } from "./idle-lock";
 import { discardImport, stopImportForLock } from "./notes/import-run";
 import { resetNotesStore } from "./notes/store";
 import { claimUnsavedEdits, forgetUnsavedEdits } from "./notes/unsaved-edits";
+import { dropNotices } from "./notices/store";
+import { forgetDeclined } from "./proposals/declined";
 import { pendingProposals } from "./proposals/store";
 import { turnOffPush } from "./push/push";
 import { holdSignedIn, releaseSignedIn } from "./session/signed-in-tabs";
@@ -59,6 +63,12 @@ export function endSession(
   // bridges' names outlive the session, even before the workspace unmounts.
   pendingProposals.reset();
   resetBridgeDirectory();
+  // The queue's kept filter names bridges, and what waits to be shown on it
+  // names notes by path.
+  resetReviewFilter();
+  forgetCarried();
+  forgetDeclined();
+  dropNotices();
   forgetUnsavedEdits();
   clientIdStore.reset();
 }

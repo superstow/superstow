@@ -36,7 +36,7 @@ import type {
   Session,
 } from "@/lib/api/types";
 import type { StampPreview } from "@/lib/folders/default-stamp";
-import type { SamePathNarrowing } from "@/lib/folders/plan";
+import type { FolderRestoreScope, SamePathNarrowing } from "@/lib/folders/plan";
 import type { ResumeDecision } from "@/lib/idle-lock";
 import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import type { EnvelopeErrorCode } from "./errors";
@@ -506,7 +506,9 @@ export interface FolderDirsGateway {
   list(opts?: { include_deleted?: boolean }): Promise<ReadonlyArray<Folder>>;
   create(folderPath: string, opts?: StampDefault): Promise<Folder>;
   delete(folderPath: string): Promise<void>;
-  restore(folderPath: string): Promise<Restored<Folder>>;
+  /** Bring a trashed folder back with everything trashed under it, or with
+   *  `only` what one trash took (its Undo). */
+  restore(folderPath: string, only?: FolderRestoreScope): Promise<Restored<Folder>>;
   /** The atomic cascading move; an occupied destination is a conflict. */
   move(from: string, to: string): Promise<Folder>;
   /** File every live note with no folder into this folder, in one change. */

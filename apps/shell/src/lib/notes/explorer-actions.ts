@@ -11,6 +11,7 @@ import { mayMarkTrusted } from "@/lib/billing/plans";
 import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
 import { moveNotice } from "@/lib/folders/access-levels";
 import {
+  type FolderRestoreScope,
   fileUnfiledPaths,
   folderMovePaths,
   type MoveEffect,
@@ -487,7 +488,17 @@ export function createExplorerActions(deps: ExplorerDeps) {
 
   function commitDeleteFolder(folderPath: string) {
     return mutate("Delete folder failed.", async () => {
-      const notesIn = liveNotes().filter((n) => isUnderPath(n.path, folderPath)).length;
+      // What this trash takes, so its Undo brings back exactly that and not
+      // what was trashed under the folder before.
+      const took: FolderRestoreScope = {
+        notes: liveNotes()
+          .filter((n) => isUnderPath(n.path, folderPath))
+          .map((n) => n.note_id),
+        folders: folderMarkers()
+          .filter((f) => f.deleted_at === null && isUnderPath(f.folder_path, folderPath))
+          .map((f) => f.folder_path),
+      };
+      const notesIn = took.notes.length;
       await transport.folders.dirs.delete(folderPath);
       // Read the open note's path BEFORE the refetch drops it from the store,
       // or there is nothing left to compare against the deleted folder.
@@ -501,7 +512,7 @@ export function createExplorerActions(deps: ExplorerDeps) {
       leaveIfViewing(() => isUnderPath(activePath, folderPath));
       const name = `"${folderLabel(folderPath)}"`;
       announceTrashed(notesIn > 0 ? `${name} and ${counted(notesIn, "note")}` : name, () =>
-        restoreTrashFolder(folderPath),
+        restoreTrashFolder(folderPath, took),
       );
     });
   }
@@ -583,10 +594,11 @@ export function createExplorerActions(deps: ExplorerDeps) {
     });
   }
 
-  function restoreTrashFolder(folderPath: string) {
+  /** Bring a folder back from the trash; `only` is for a trash's Undo. */
+  function restoreTrashFolder(folderPath: string, only?: FolderRestoreScope) {
     return mutate("Restore failed.", async () => {
       const rulesBefore = await transport.folders.settings.list();
-      const restored = await transport.folders.dirs.restore(folderPath);
+      const restored = await transport.folders.dirs.restore(folderPath, only);
       refetchNotes();
       void refetchFolders();
       await announceRestore(rulesBefore, folderPath);

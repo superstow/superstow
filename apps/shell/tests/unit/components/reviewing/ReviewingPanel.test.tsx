@@ -8,9 +8,10 @@ import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-lib
 import { createRoot } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
+import { DEFAULT_FILTER_STATE } from "@/components/reviewing/FilterBar";
 import { carryToQueue } from "@/components/reviewing/left-note";
 import { HISTORY_LIMIT, ReviewingPanel } from "@/components/reviewing/ReviewingPanel";
-import { _resetReviewFilterForTests } from "@/components/reviewing/review-filter";
+import { resetReviewFilter, setReviewFilter } from "@/components/reviewing/review-filter";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { _resetShortcutRegistryForTests } from "@/lib/keyboard/registry";
 import { _resetNotesStoreForTests, createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
@@ -39,7 +40,7 @@ beforeEach(() => {
   _resetShortcutRegistryForTests();
   _resetMockBusForTests();
   _resetNotesStoreForTests();
-  _resetReviewFilterForTests();
+  resetReviewFilter();
   seed();
 });
 
@@ -77,6 +78,28 @@ describe("ReviewingPanel — pending", () => {
       timeout: 5000,
     });
     expect(screen.getByText(/No proposals waiting on you/)).toBeInTheDocument();
+  });
+
+  // The filter is kept from an earlier visit with its bar closed, so a queue
+  // it empties must say so and offer the way out, never "all clear".
+  it("a kept filter that hides every waiting proposal says so, and Clear filter shows them", async () => {
+    await unlockForTest();
+    resolveInStore("prop-002", "dismissed");
+    setReviewFilter({ ...DEFAULT_FILTER_STATE, badges: new Set(["new"]) });
+    render(() => <ReviewingPanel />);
+    await screen.findByText("2 proposals hidden by your filter", undefined, { timeout: 5000 });
+    expect(screen.queryByTestId("empty-queue")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filter" }));
+    expect(await screen.findAllByTestId("proposal-card")).toHaveLength(2);
+  });
+
+  it("drops a kept source filter for a bridge no longer listed", async () => {
+    await unlockForTest();
+    setReviewFilter({ ...DEFAULT_FILTER_STATE, sources: new Set(["bridge-that-is-gone"]) });
+    render(() => <ReviewingPanel />);
+    await waitFor(() => expect(screen.getAllByTestId("proposal-card")).toHaveLength(3), {
+      timeout: 5000,
+    });
   });
 
   it("calls onUnauthorized when no content key is loaded", () => {

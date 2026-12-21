@@ -11,7 +11,8 @@ import { createRoot, type JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { takeCarried } from "@/components/reviewing/left-note";
 import { ReviewEditorPanel } from "@/components/reviewing/ReviewEditorPanel";
-import { _resetReviewFilterForTests, setReviewFilter } from "@/components/reviewing/review-filter";
+import { resetReviewFilter, setReviewFilter } from "@/components/reviewing/review-filter";
+import { ALONGSIDE_START, CLASH_AGENT, CLASH_END, CLASH_START } from "@/lib/diff/merge3";
 import { _resetNotesStoreForTests, createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
 import { _resetMockBusForTests } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
@@ -72,7 +73,7 @@ beforeEach(() => {
   _resetNotesStoreForTests();
   // Notices an earlier test's editor left for a queue it never showed.
   takeCarried();
-  _resetReviewFilterForTests();
+  resetReviewFilter();
   seed();
 });
 
@@ -639,6 +640,20 @@ describe("ReviewEditorPanel — resolve", () => {
     await waitFor(() => expect(editable.textContent).toContain(marker));
   }
 
+  /** Keeps both versions a merge marked and deletes the marker lines. */
+  async function settleMarks(): Promise<void> {
+    const editable = screen
+      .getByTestId("review-editor-surface")
+      .querySelector<HTMLElement>("[contenteditable]");
+    if (!editable) throw new Error("editor contenteditable not found");
+    editable.textContent = [ALONGSIDE_START, CLASH_START, CLASH_AGENT, CLASH_END].reduce(
+      (text, marker) => text.replaceAll(marker.replaceAll("*", ""), ""),
+      editable.textContent ?? "",
+    );
+    fireEvent.input(editable, { bubbles: true });
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Accept$/ })).toBeEnabled());
+  }
+
   it("accept commits text typed into the editor, not the proposal's", async () => {
     await unlockForTest();
     renderAt("prop-001");
@@ -670,7 +685,8 @@ describe("ReviewEditorPanel — resolve", () => {
   // replaces what the note gained after the agent read it.
   it.each([
     { name: "untouched", agentReadKept: true, typed: null },
-    { name: "untouched, the agent's read gone", agentReadKept: false, typed: null },
+    // Marked: not accepted until the markers are gone.
+    { name: "untouched, the agent's read gone", agentReadKept: false, typed: null, marked: true },
     { name: "typed in", agentReadKept: true, typed: "MERGED-MARKER" },
     {
       name: "typed in, left and reopened",
@@ -689,6 +705,7 @@ describe("ReviewEditorPanel — resolve", () => {
     typed,
     reopened = false,
     changedWhileOpen = false,
+    marked = false,
   }) => {
     await unlockForTest();
     const agentRead = (await transport.notes.readBody("note-001")).snapshotId;
@@ -720,6 +737,12 @@ describe("ReviewEditorPanel — resolve", () => {
     // text here is merged onto the newer note, to check again.
     const newer = `${(await transport.notes.readBody("note-001")).body}\n\ntyped in another tab`;
     if (changedWhileOpen) await saveNote001(newer);
+    if (marked) {
+      expect(screen.getByRole("button", { name: /^Accept$/ })).toBeDisabled();
+      expect(screen.getByText(/Resolve the marked parts before you accept/)).toBeInTheDocument();
+      await openResult();
+      await settleMarks();
+    }
     fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
     if (changedWhileOpen) {
       expect(await screen.findByText(/changed again while you were reviewing/)).toBeTruthy();

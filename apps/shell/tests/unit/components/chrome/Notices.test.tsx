@@ -14,6 +14,7 @@ import { _resetNoticesForTests, setNoticesEnabled } from "@/lib/notices/store";
 import { _resetPendingCountForTests } from "@/lib/proposals/pending-count";
 import { publish } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
+import { transport } from "@/lib/transport";
 import { type FakePairing, seed, store } from "../../../support/fake-transport";
 import { renderRouted } from "../../../support/router";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
@@ -140,6 +141,28 @@ describe("Notices", () => {
     await waitFor(() =>
       expect(screen.getByTestId("notices-announce")).toHaveTextContent("1 proposal from dev-vps"),
     );
+  });
+
+  // Declined on whatever page read the list: the bell says so, counting the
+  // decline in place of the proposal, which never waited.
+  it("names a proposal declined into a private folder in place of the proposal", async () => {
+    const { history } = renderBar();
+    await transport.folders.settings.set("travel", "private");
+    const p = store.proposals.get("prop-002");
+    if (!p) throw new Error("seed proposal prop-002 is missing");
+    const later = new Date(Date.now() + 60_000).toISOString();
+    store.proposals.set("prop-002", { ...p, path: "travel/Note ten", created_at: later });
+    publish(proposed("prop-002"));
+    await transport.proposals.list("pending");
+    await waitFor(() => expect(button()).toHaveAccessibleName("Notices, 1 new"));
+
+    fireEvent.click(button());
+    const link = await screen.findByRole("link", {
+      name: /^Declined 1 proposal into a private folder: travel\/Note ten/,
+    });
+    expect(screen.queryByText(/proposal from/)).toBeNull();
+    fireEvent.click(link);
+    await waitFor(() => expect(history.get()).toBe("/reviewing/history"));
   });
 
   it("points the bell at its list only while the list is open", async () => {

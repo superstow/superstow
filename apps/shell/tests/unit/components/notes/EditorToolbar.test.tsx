@@ -200,6 +200,28 @@ describe("EditorToolbar", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
+  // In a table Tab moves between cells, so the menu key is the way in from
+  // the keyboard, as on an explorer row.
+  it.each([
+    { key: "F10", shiftKey: true },
+    { key: "ContextMenu", shiftKey: false },
+  ])("opens the table's actions from the keyboard ($key), and gives focus back on close", async (press) => {
+    mount("Intro\n\n| a | b |\n| --- | --- |\n| 1 | 2 |");
+    const surface = document.querySelector("[contenteditable]") as HTMLElement;
+    select(3);
+    fireEvent.keyDown(surface, press);
+    expect(screen.queryByRole("menu")).toBeNull();
+    select(7 + 3);
+    surface.focus();
+    fireEvent.keyDown(surface, press);
+    const [first] = await screen.findAllByRole("menuitem");
+    await Promise.resolve();
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(surface);
+  });
+
   it("undoes from the toolbar", () => {
     mount("Ship on Tuesday.");
     select(9, 16);
