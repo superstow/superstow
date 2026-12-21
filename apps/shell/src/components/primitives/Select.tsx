@@ -24,6 +24,22 @@ export function optionLabel(opt: SelectOption): string {
   return label === "" ? "—" : label;
 }
 
+/** Kept clear of the window's edges, in pixels. */
+const EDGE = 8;
+/** Between the trigger and the list. */
+const GAP = 4;
+/** No list is taller than this share of the window. */
+const MAX_HEIGHT_SHARE = 0.4;
+/** About one option's height, and the list's own padding and border. */
+const ROW_PX = 32;
+const LIST_PAD_PX = 10;
+
+type Placement = {
+  readonly left: number;
+  readonly maxWidth: number;
+  readonly maxHeight: number;
+} & ({ readonly top: number } | { readonly bottom: number });
+
 /**
  * A dropdown that is actually ours.
  *
@@ -51,21 +67,30 @@ export function Select(props: Props) {
   };
 
   /** Where the list sits, kept inside the window on both axes. */
-  function position(r: DOMRect): { left: number; top: number; maxWidth: number } {
-    const margin = 8;
+  function position(r: DOMRect): Placement {
     const vw = typeof window === "undefined" ? 1024 : window.innerWidth;
     const vh = typeof window === "undefined" ? 768 : window.innerHeight;
     // Never narrower than the trigger, never wider than the room left of the
     // window edge. Anchored right instead when that room is too small to be
     // usable -- a list pinned to the left edge of a right-hand drawer would be
     // mostly off-screen.
-    const room = vw - r.left - margin;
+    const room = vw - r.left - EDGE;
     const wanted = Math.max(r.width, 220);
-    const left = room >= wanted ? r.left : Math.max(margin, vw - margin - wanted);
+    const left = room >= wanted ? r.left : Math.max(EDGE, vw - EDGE - wanted);
+    // Below the trigger, unless the list would not fit there and there is
+    // more room above, as near the foot of a page. Either way no taller than
+    // the room it has, and it scrolls past that.
+    const cap = vh * MAX_HEIGHT_SHARE;
+    const below = vh - r.bottom - GAP - EDGE;
+    const above = r.top - GAP - EDGE;
+    const tall = Math.min(cap, props.options.length * ROW_PX + LIST_PAD_PX);
+    const up = below < tall && above > below;
     return {
       left,
-      top: Math.min(r.bottom + 4, vh - margin),
-      maxWidth: vw - left - margin,
+      maxWidth: vw - left - EDGE,
+      ...(up
+        ? { bottom: vh - r.top + GAP, maxHeight: Math.max(0, Math.min(cap, above)) }
+        : { top: r.bottom + GAP, maxHeight: Math.max(0, Math.min(cap, below)) }),
     };
   }
 
@@ -191,13 +216,17 @@ export function Select(props: Props) {
                  longest entry and ran off the screen, taking the entries with
                  it. Capping the width and scrolling is better than truncating,
                  because the tail of a path is the part that identifies it. */
-              class="fixed z-context-menu p-1 rounded-md border border-hairline-1 bg-surface-raised shadow-popover max-h-[40vh] overflow-auto outline-none"
-              style={{
-                left: `${position(r()).left}px`,
-                top: `${position(r()).top}px`,
-                "min-width": `${r().width}px`,
-                "max-width": `${position(r()).maxWidth}px`,
-              }}
+              class="fixed z-context-menu p-1 rounded-md border border-hairline-1 bg-surface-raised shadow-popover overflow-auto outline-none"
+              style={(() => {
+                const at = position(r());
+                return {
+                  left: `${at.left}px`,
+                  ...("top" in at ? { top: `${at.top}px` } : { bottom: `${at.bottom}px` }),
+                  "min-width": `${r().width}px`,
+                  "max-width": `${at.maxWidth}px`,
+                  "max-height": `${at.maxHeight}px`,
+                };
+              })()}
             >
               {/* `w-max` lets the rows exceed the box so it can scroll;
                   `min-w-full` keeps every row's highlight spanning the full
