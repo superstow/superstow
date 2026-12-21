@@ -1,4 +1,4 @@
-import { createEffect, type JSX, on } from "solid-js";
+import { createEffect, type JSX, on, Show } from "solid-js";
 import type { createEditor, EditorHandle } from "@/lib/editor/view";
 import { DocumentScroll } from "./DocumentScroll";
 import { DocumentSurface } from "./DocumentSurface";
@@ -69,6 +69,11 @@ type EditorPaperProps = {
   readonly toolbar: JSX.Element;
   /** Controls placed over the text, such as a table's menu. */
   readonly overText?: JSX.Element;
+  /** At the far end of the toolbar's band. */
+  readonly headerEnd?: JSX.Element;
+  /** The text as markdown, shown read-only in the editor's place while set.
+   *  The editor stays mounted underneath, so nothing typed is lost. */
+  readonly markdown?: string | null;
   readonly linked: LinkedEditor;
   /** Between the toolbar and the page, outside its scroll. */
   readonly status?: JSX.Element;
@@ -87,14 +92,21 @@ export function EditorPaper(props: EditorPaperProps) {
   const suggest = props.linked.suggest;
   return (
     <div class="flex flex-col h-full min-h-0">
-      <EditorHeader toolbar={props.toolbar} />
+      <EditorHeader toolbar={props.toolbar} end={props.headerEnd} />
       {suggest && <suggest.List />}
       {props.status}
       <DocumentScroll onClick={props.onClick}>
         <PaperSheet>
           {props.children}
           <DocumentSurface>
-            <div class="relative">
+            <Show when={props.markdown != null}>
+              <section aria-label="Markdown">
+                <pre class="m-0 font-mono text-[13px] leading-[1.7] text-fg whitespace-pre-wrap break-words">
+                  {props.markdown}
+                </pre>
+              </section>
+            </Show>
+            <div class="relative" classList={{ hidden: props.markdown != null }}>
               <div
                 ref={props.surfaceRef}
                 class="superstow-editor min-h-[16rem]"

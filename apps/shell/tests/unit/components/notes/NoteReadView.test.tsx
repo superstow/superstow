@@ -127,6 +127,24 @@ describe("NoteReadView", () => {
     expect(compare.querySelector("del")?.textContent).toContain("Typed here");
   });
 
+  it("shows the note's text as markdown, read-only, from a toggle", async () => {
+    await unlockForTest();
+    const made = await transport.notes.createNote({
+      body: "# Plan\n\nShip **today**.",
+      path: "Plan",
+    });
+    renderRouted(() => <NoteReadView noteId={made.note_id} />);
+    const toggle = await screen.findByRole("button", { name: "Markdown" });
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(toggle);
+    const source = screen.getByRole("region", { name: "Markdown" });
+    expect(source.textContent).toBe("# Plan\n\nShip **today**.");
+    expect(source.querySelector("[contenteditable]")).toBeNull();
+    fireEvent.click(toggle);
+    expect(screen.queryByRole("region", { name: "Markdown" })).toBeNull();
+    expect(screen.getByText("today")).toBeInTheDocument();
+  });
+
   it("calls onUnauthorized when the vault is locked", async () => {
     // Lock AFTER the render's setup: a locked vault has no content key in
     // memory, so reads are refused. The body read is under test; the notes

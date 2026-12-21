@@ -530,6 +530,11 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     return read;
   }
 
+  /// `doc` as the markdown its next save would write.
+  function markdownOf(doc: Node): string {
+    return spliceMarkdown(doc, sourceMap).markdown;
+  }
+
   /// The two versions the conflict card chooses between, as text: what is on
   /// this page, and the note's head the card was raised for (read now when
   /// none is held). Rejects when theirs cannot be read.
@@ -795,6 +800,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     discardMine,
     /** The texts the conflict card chooses between, for comparing them. */
     versions,
+    markdownOf,
     putBack,
     restore,
     close,

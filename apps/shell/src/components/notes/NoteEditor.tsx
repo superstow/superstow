@@ -190,6 +190,17 @@ export function NoteEditor(props: Props) {
   });
 
   createEffect(on(saver.state, () => props.onSavedStateChange?.(allSaved())));
+  // The text as markdown, read-only, in the editor's place: read from the
+  // editor as the toggle turns it on.
+  const [markdown, setMarkdown] = createSignal<string | null>(null);
+  function toggleMarkdown() {
+    if (markdown() !== null) {
+      setMarkdown(null);
+      return;
+    }
+    setMarkdown(editor?.read((state) => saver.markdownOf(state.doc)) ?? props.initialSnapshot.body);
+  }
+
   // The conflict card's compare view, closed whenever a card goes up anew.
   const [comparing, setComparing] = createSignal(false);
   createEffect(on(saver.state, (state) => state !== "conflict" && setComparing(false)));
@@ -198,6 +209,18 @@ export function NoteEditor(props: Props) {
     <EditorPaper
       toolbar={toolbar.toolbar()}
       overText={toolbar.tableMenu()}
+      markdown={markdown()}
+      headerEnd={
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-pressed={markdown() !== null}
+          title="Show the text as markdown, read-only"
+          onClick={toggleMarkdown}
+        >
+          Markdown
+        </Button>
+      }
       linked={linked}
       status={
         // The save status sits in the shell's top bar; outside a shell (tests,
