@@ -7,7 +7,7 @@ const { revoke } = vi.hoisted(() => ({ revoke: vi.fn<(id: string) => Promise<voi
 vi.mock("@/lib/transport", () => ({
   transport: {
     bridges: { revoke },
-    proposals: { readBody: async () => ({ body: "from the agent" }) },
+    proposals: { readBody: async () => ({ body: "from the agent" }), cannotUndo: () => null },
   },
 }));
 
