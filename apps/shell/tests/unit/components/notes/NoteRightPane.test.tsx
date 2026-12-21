@@ -3,7 +3,7 @@
  * one, and the agent origin line.
  */
 
-import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
+import { cleanup, fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
 import { NoteRightPane } from "@/components/notes/NoteRightPane";
@@ -101,6 +101,18 @@ describe("NoteRightPane (properties as a list)", () => {
       },
       saved: { status: "draft", ...kept, owner: "Sam: lead" },
     },
+    {
+      // A shortcut, the palette or a lock takes the pane away with the caret
+      // still in the box, so the box is never left and says no change.
+      name: "a value still being typed when the pane goes",
+      act: () => {
+        const box = screen.getByRole("textbox", { name: "Value of status" });
+        fireEvent.focusIn(box);
+        fireEvent.input(box, { target: { value: "done" } });
+        cleanup();
+      },
+      saved: { status: "done", ...kept },
+    },
   ])("saves $name, keeping the rest as it was", ({ act, saved }) => {
     const onChange = vi.fn();
     renderList({ status: "draft", ...kept }, onChange);
@@ -139,6 +151,16 @@ describe("NoteRightPane (properties as a list)", () => {
         fireEvent.click(screen.getByRole("button", { name: "Edit as a list" }));
       },
       text: "status: [open",
+      says: /isn't saved/,
+    },
+    {
+      // To the text would drop the list's rows, and the value in them.
+      name: "a value that doesn't save, when switching to text",
+      act: () => {
+        typeIn("Value of status", "[open");
+        fireEvent.click(screen.getByRole("button", { name: "Edit as text" }));
+      },
+      text: "[open",
       says: /isn't saved/,
     },
   ])("keeps $name on screen, says why, and saves nothing", ({ act, text, says }) => {

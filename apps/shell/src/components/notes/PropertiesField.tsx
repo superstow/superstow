@@ -1,4 +1,4 @@
-import { createEffect, createSignal, Index, on, Show } from "solid-js";
+import { createEffect, createSignal, Index, on, onCleanup, Show } from "solid-js";
 import { FrontmatterYamlField } from "@/components/notes/FrontmatterYamlField";
 import type { LinkSuggestSource } from "@/components/notes/LinkSuggest";
 import { errorText } from "@/lib/api/errors";
@@ -65,8 +65,9 @@ const INPUT =
 
 /**
  * A note's properties as a list of name and value boxes: add one, change one,
- * remove one. Each change is saved as the box is left; one that cannot be
- * saved stays on screen with the reason beneath it. "Edit as text" shows the
+ * remove one. Each change is saved as the box is left, or as the list goes
+ * with a box still being typed in; one that cannot be saved stays on screen
+ * with the reason beneath it, and keeps the list until it is fixed. "Edit as text" shows the
  * same properties as YAML, which can say anything a note holds; a value the
  * list has no text for opens there.
  */
@@ -80,21 +81,20 @@ export function PropertiesField(props: {
 }) {
   const listable = () => rowsOf(props.frontmatter) !== null;
   const [asText, setAsText] = createSignal(!listable());
-  // Text in the YAML box that is not saved goes with the box: no switch
-  // back to the list until it is fixed or saved.
-  const [textUnsaved, setTextUnsaved] = createSignal(false);
+  // What is not saved in the shown view, the YAML text or the list's rows,
+  // goes with it: no switch to the other until it is fixed or saved.
+  const [unsaved, setUnsaved] = createSignal(false);
   const [kept, setKept] = createSignal(false);
   function toggle() {
-    if (asText() && textUnsaved()) {
+    if (unsaved()) {
       setKept(true);
       return;
     }
     setKept(false);
-    setTextUnsaved(false);
     setAsText((text) => !text);
   }
   createEffect(() => {
-    if (!textUnsaved()) setKept(false);
+    if (!unsaved()) setKept(false);
   });
   // A value from elsewhere that the list cannot show: the YAML can.
   createEffect(() => {
@@ -110,12 +110,16 @@ export function PropertiesField(props: {
             frontmatter={props.frontmatter}
             onChange={props.onChange}
             links={props.links}
-            onUnsaved={setTextUnsaved}
+            onUnsaved={setUnsaved}
             data-testid={props["data-testid"]}
           />
         }
       >
-        <PropertyList frontmatter={props.frontmatter} onChange={props.onChange} />
+        <PropertyList
+          frontmatter={props.frontmatter}
+          onChange={props.onChange}
+          onUnsaved={setUnsaved}
+        />
       </Show>
       <button
         type="button"
@@ -128,7 +132,9 @@ export function PropertiesField(props: {
       </button>
       <Show when={kept()}>
         <p class="m-0 mt-1 font-sans text-caption text-warning" role="alert">
-          The text isn't saved yet: fix it before going back to the list.
+          {asText()
+            ? "The text isn't saved yet: fix it before going back to the list."
+            : "A property isn't saved yet: fix it before editing as text."}
         </p>
       </Show>
     </div>
@@ -138,6 +144,9 @@ export function PropertiesField(props: {
 function PropertyList(props: {
   frontmatter: Frontmatter;
   onChange: (next: Frontmatter) => unknown;
+  /** Told whether a row here is unsaved (it cannot be saved, or its save
+   *  failed), so whatever would remove the list can keep it instead. */
+  onUnsaved: (unsaved: boolean) => void;
 }) {
   const [rows, setRows] = createSignal<Row[]>(rowsOf(props.frontmatter) ?? []);
   const [error, setError] = createSignal<string | null>(null);
@@ -145,6 +154,7 @@ function PropertyList(props: {
   // does not redraw them under the caret.
   const [editing, setEditing] = createSignal(false);
   let list: HTMLDivElement | undefined;
+  createEffect(() => props.onUnsaved(error() !== null));
 
   createEffect(
     on(
@@ -174,6 +184,12 @@ function PropertyList(props: {
       });
     }
   }
+
+  // Gone with the caret still in a box (a shortcut, the palette, a lock):
+  // the box was never left, so save what it holds now.
+  onCleanup(() => {
+    if (editing()) save(rows());
+  });
 
   const update = (id: number, change: Partial<Pick<Row, "key" | "text">>) =>
     setRows((all) => all.map((row) => (row.id === id ? { ...row, ...change } : row)));
