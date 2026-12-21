@@ -375,6 +375,9 @@ export function createHttpTransport({
       }
       if (keyAccountId !== accountId) return null;
       if (record?.accountId === accountId) return { lastActive: record.lastActive };
+      // Another account's, kept by a sign-in in another tab: it says nothing
+      // of this account's lock.
+      if (record) return null;
       return keptHere ? "gone" : null;
     },
     forgetKept: dropKept,

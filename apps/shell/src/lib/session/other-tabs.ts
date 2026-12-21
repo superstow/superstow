@@ -4,7 +4,8 @@
  *
  * | A tab                        | Every other tab                                   |
  * |------------------------------|---------------------------------------------------|
- * | locks (Lock vault, Forget)   | saves what is open and locks, with the same reason |
+ * | locks (Lock vault, Forget,   | saves what is open and locks, with the same reason |
+ * | a new passphrase)            |                                                   |
  * | locks on idle                | looks again, and locks if no tab is in use        |
  * | signs out                    | saves what is open and signs out                  |
  * | unlocks                      | on the lock screen for that account, opens from   |
@@ -26,7 +27,14 @@ export type TabSignal =
 
 const CHANNEL = "superstow-tabs";
 
-const REASONS: ReadonlySet<string> = new Set<LockReason>(["locked", "idle", "forgot", "reload"]);
+const REASONS: ReadonlySet<string> = new Set<LockReason>([
+  "locked",
+  "idle",
+  "forgot",
+  "reload",
+  "passphrase",
+  "elsewhere",
+]);
 
 /** A message read back, or null for one this app did not send. */
 export function tabSignalOf(data: unknown): TabSignal | null {

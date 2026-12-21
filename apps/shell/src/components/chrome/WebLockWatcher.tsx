@@ -82,11 +82,11 @@ export function WebLockWatcher() {
     }
     // The kept key wiped since this tab kept or opened it: another tab locked,
     // signed out or forgot this device, or no tab was used for the lock time.
-    // A backstop for a tab that heard nothing of it. No reason is given: this
-    // tab cannot tell which.
+    // A backstop for a tab that heard nothing of it. This tab cannot tell
+    // which, so the lock screen names them all.
     const look = () =>
       void transport.keptActivity().then((kept) => {
-        if (kept === "gone") lockOnce(null, { othersTold: true });
+        if (kept === "gone") lockOnce("elsewhere", { othersTold: true });
       });
     const looking = setInterval(look, LOOK_EVERY_MS);
 

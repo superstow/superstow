@@ -6,9 +6,10 @@
  */
 
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ChangePassphraseCard } from "@/components/account/ChangePassphraseCard";
 import { ApiErrorResponse } from "@/lib/api/errors";
+import { createTabChannel, type TabSignal } from "@/lib/session/other-tabs";
 import { transport } from "@/lib/transport";
 
 const STRONG = "tangerine orbit wallpaper kettle";
@@ -47,7 +48,13 @@ describe("ChangePassphraseCard", () => {
     expect(submit()).toBeDisabled();
   });
 
-  it("changes it and says how many other sessions were signed out", async () => {
+  /** The other tabs lock, saying why: their sessions were signed out, and the
+   *  key kept for a reload has gone. */
+  it("changes it, says how many other sessions were signed out, and locks the other tabs", async () => {
+    const otherTab = createTabChannel();
+    onTestFinished(() => otherTab.close());
+    const heard: TabSignal[] = [];
+    otherTab.hear((signal) => heard.push(signal));
     const change = vi
       .spyOn(transport, "changePassphrase")
       .mockResolvedValue({ revokedSessions: 2 });
@@ -66,6 +73,7 @@ describe("ChangePassphraseCard", () => {
     expect(change).toHaveBeenCalledWith({ current: "the old one here", next: STRONG });
     // The fields are cleared, so the passphrase does not linger on screen.
     expect(screen.getByLabelText(/^New passphrase/)).toHaveValue("");
+    await waitFor(() => expect(heard).toEqual([{ kind: "locked", reason: "passphrase" }]));
   });
 
   it("names a wrong current passphrase", async () => {

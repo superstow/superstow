@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import {
   createMemoryKeptKeyStore,
   type KeptKeyStore,
+  sealKept,
   watchKeptExpiry,
 } from "@/lib/transport/kept-key";
 import type { Transport } from "@/lib/transport/types";
@@ -239,6 +240,13 @@ describe("the key kept for a reload", () => {
         page();
       },
       says: "gone",
+    },
+    {
+      name: "another tab signed in to another account",
+      after: async () => {
+        await kept.write(await sealKept(new Uint8Array(32), "ACRN-OTHER-0002", clock));
+      },
+      says: null,
     },
     {
       name: "this page wiped it itself, for a new passphrase",

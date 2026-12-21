@@ -99,6 +99,11 @@ describe("WebLockWatcher", () => {
       signal: { kind: "locked", reason: "forgot" },
       lands: /reason=forgot$/,
     },
+    {
+      name: "A new passphrase",
+      signal: { kind: "locked", reason: "passphrase" },
+      lands: /reason=passphrase$/,
+    },
     { name: "Sign out", signal: { kind: "signed-out" }, lands: /^\/$/ },
     {
       name: "Sign out, with the server not answering,",
@@ -124,13 +129,16 @@ describe("WebLockWatcher", () => {
   });
 
   /** A tab that heard nothing (frozen in the background, or a browser with no
-   *  channel between tabs) locks once it sees the kept key gone. */
+   *  channel between tabs) locks once it sees the kept key gone, and says
+   *  what that can mean. */
   it("locks when it finds the key kept for a reload wiped by another tab", async () => {
     const history = mountAt("/notes/n1");
     store.kept = null;
     document.dispatchEvent(new Event("visibilitychange"));
     await vi.waitFor(() => expect(transport.isUnlocked()).toBe(false));
-    await vi.waitFor(() => expect(history.get()).toBe("/unlock?return=%2Fnotes%2Fn1"));
+    await vi.waitFor(() =>
+      expect(history.get()).toBe("/unlock?return=%2Fnotes%2Fn1&reason=elsewhere"),
+    );
   });
 
   /** A reload is not activity: the lock time runs on from the last activity
