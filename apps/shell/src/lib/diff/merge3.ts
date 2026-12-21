@@ -20,6 +20,20 @@ export const CLASH_END = "**End of both versions.**";
 export const ALONGSIDE_START =
   "**The agent's version, written against an earlier version of this note:**";
 
+/** The marker text alone, as it reads once the editor has written it out:
+ *  without the bold and any escaping around it. */
+const bare = (line: string) => line.replace(/[*\\]/g, "").trim();
+const OPENERS = new Set([bare(CLASH_START), bare(ALONGSIDE_START)]);
+
+/** Whether `text` still holds a marked part the person has not settled. */
+export function hasUnsettledMarks(text: string): boolean {
+  // Checked on every keystroke: most text holds neither, so skip the split.
+  for (const opener of OPENERS) {
+    if (text.includes(opener)) return splitLines(text).some((line) => OPENERS.has(bare(line)));
+  }
+  return false;
+}
+
 export type Merged = {
   readonly text: string;
   /** How many parts are marked for the person to settle. */
