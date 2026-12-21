@@ -24,7 +24,7 @@ import { pendingProposals } from "./proposals/store";
 import { turnOffPush } from "./push/push";
 import { holdSignedIn, releaseSignedIn } from "./session/signed-in-tabs";
 import * as sessionStore from "./session/store";
-import { forgetVaultPrefs, getIdleLockMinutes } from "./theme";
+import { forgetSignedInPrefs, getIdleLockMinutes } from "./theme";
 import { transport } from "./transport";
 
 export { sessionStore };
@@ -114,6 +114,6 @@ export async function signOutOfServer(): Promise<void> {
     // Unreachable server: nothing more this tab can do.
   } finally {
     endSession();
-    forgetVaultPrefs();
+    forgetSignedInPrefs();
   }
 }

@@ -213,7 +213,10 @@ export function createHttpTransport({
     proposals,
     drafts,
     noteDrafts,
-    localPrefs: createLocalSealer(() => key),
+    localPrefs: createLocalSealer(
+      () => key,
+      () => keyAccountId,
+    ),
     bridges,
     billing: {
       summary: () => api.billing.summary(),

@@ -686,7 +686,10 @@ export function createFakeTransport(): Transport {
       accept: async (item, opts) => acceptProposal(item, opts),
     },
 
-    localPrefs: createLocalSealer(() => (store.unlocked ? LOCAL_PREFS_KEY : null)),
+    localPrefs: createLocalSealer(
+      () => (store.unlocked ? LOCAL_PREFS_KEY : null),
+      () => store.account_id,
+    ),
 
     drafts: {
       async save(draft: Draft) {

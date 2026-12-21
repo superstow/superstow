@@ -471,6 +471,8 @@ export interface LocalSealer {
   seal(plaintext: string): string | null;
   /** The plain text, or `null` while locked or when this key cannot open it. */
   open(sealed: string): string | null;
+  /** The account whose key seals, or `null` while locked. */
+  accountId(): string | null;
 }
 
 /** Folder markers: the tree, plus the trash lifecycle. */
