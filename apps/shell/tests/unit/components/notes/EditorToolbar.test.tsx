@@ -185,7 +185,16 @@ describe("EditorToolbar", () => {
     select(7 + 3);
     // Not in the bar, where they pushed undo and redo out of reach.
     expect(screen.getByRole("toolbar").contains(button("Table options"))).toBe(false);
-    fireEvent.click(button("Table options"));
+    // A second press on the button closes its menu, as a press does anywhere.
+    const press = () => {
+      fireEvent.pointerDown(button("Table options"));
+      fireEvent.click(button("Table options"));
+    };
+    press();
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    press();
+    expect(screen.queryByRole("menu")).toBeNull();
+    press();
     fireEvent.click(screen.getByRole("menuitem", { name: "Add row below" }));
     expect(markdown.split("\n")).toHaveLength(6);
     expect(screen.queryByRole("menu")).toBeNull();

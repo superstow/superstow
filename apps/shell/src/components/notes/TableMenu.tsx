@@ -66,6 +66,7 @@ export function TableMenu(props: {
           <ContextMenu
             x={at().x}
             y={at().y}
+            trigger={button}
             onClose={() => setMenu(null)}
             items={TABLE_ACTIONS.map((action) => ({
               label: action.label,
