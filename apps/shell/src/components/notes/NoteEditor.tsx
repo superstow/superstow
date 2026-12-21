@@ -1,5 +1,15 @@
 import { A } from "@solidjs/router";
-import { createEffect, type JSX, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  type JSX,
+  Match,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+  Switch,
+} from "solid-js";
 import { Portal } from "solid-js/web";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { Button } from "@/components/primitives/Button";
@@ -13,6 +23,7 @@ import { registerOpenEditor } from "@/lib/notes/open-editors";
 import { clearUnsavedEdit, unsavedEdit } from "@/lib/notes/unsaved-edits";
 import type { DecryptedSnapshot, NoteDraft } from "@/lib/transport";
 import type { EnvelopeErrorCode } from "@/lib/transport/errors";
+import { ConflictCompare } from "./ConflictCompare";
 import { EditorNotice } from "./EditorNotice";
 import { createLinkedEditorOptions, EditorPaper } from "./EditorPaper";
 import { createToolbarBinding } from "./EditorToolbar";
@@ -179,6 +190,9 @@ export function NoteEditor(props: Props) {
   });
 
   createEffect(on(saver.state, () => props.onSavedStateChange?.(allSaved())));
+  // The conflict card's compare view, closed whenever a card goes up anew.
+  const [comparing, setComparing] = createSignal(false);
+  createEffect(on(saver.state, (state) => state !== "conflict" && setComparing(false)));
 
   return (
     <EditorPaper
@@ -226,6 +240,16 @@ export function NoteEditor(props: Props) {
                     : "Keep mine, overwrite theirs"}
                 </Button>
               </Show>
+              <Show when={saver.askShare() === null}>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-expanded={comparing()}
+                  onClick={() => setComparing((open) => !open)}
+                >
+                  Compare
+                </Button>
+              </Show>
             </>
           }
         >
@@ -247,6 +271,9 @@ export function NoteEditor(props: Props) {
             </Match>
           </Switch>
         </EditorNotice>
+        <Show when={comparing() && saver.askShare() === null}>
+          <ConflictCompare versions={saver.versions} />
+        </Show>
       </Show>
 
       <Show when={saver.stalled()}>
