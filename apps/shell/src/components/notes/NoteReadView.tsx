@@ -7,10 +7,12 @@ import {
   For,
   type JSX,
   Match,
+  on,
   onCleanup,
   onMount,
   Show,
   Switch,
+  untrack,
 } from "solid-js";
 import { RightDrawerPortal } from "@/components/chrome/RightDrawerPortal";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
@@ -223,6 +225,33 @@ export function NoteReadView(props: Props) {
   const [resource, { refetch }] = createResource(
     () => (transport.isUnlocked() ? props.noteId : null),
     fetchAndDecrypt,
+  );
+
+  // A write from another tab or device moves the note's row when the list is
+  // fetched again, but the text came from one read. Read the head again then,
+  // and give it to the editor, which replaces a clean page with it or asks
+  // over unsaved typing. A row that moved without its head (a rename, this
+  // editor's own save) reads back the same snapshot, which changes nothing.
+  let headRead = 0;
+  createEffect(
+    on(
+      () => metadata()?.updated_at,
+      async () => {
+        if (resource.state !== "ready" || trashed()) return;
+        const read = ++headRead;
+        let head: DecryptedSnapshot;
+        try {
+          head = await transport.notes.readBody(props.noteId, { opened: true });
+        } catch {
+          // A failed read leaves the page as it is: the next change reads again.
+          return;
+        }
+        const shown = untrack(() => liveSnapshot() ?? resource());
+        if (read !== headRead || head.noteId !== props.noteId) return;
+        if (shown && head.snapshotId !== shown.snapshotId) setLiveSnapshot(head);
+      },
+      { defer: true },
+    ),
   );
 
   // Solid wraps non-Error throws as Error("Unknown error", { cause }).

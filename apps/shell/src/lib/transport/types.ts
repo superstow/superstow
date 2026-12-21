@@ -35,6 +35,7 @@ import type {
   RuleKind,
   Session,
 } from "@/lib/api/types";
+import type { StampPreview } from "@/lib/folders/default-stamp";
 import type { SamePathNarrowing } from "@/lib/folders/plan";
 import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import type { EnvelopeErrorCode } from "./errors";
@@ -516,11 +517,10 @@ export interface FolderSettingsGateway {
   previewDefaultLevel(paths: ReadonlyArray<string>): Promise<DefaultLevelPreview>;
 }
 
-/** What the default level would share of an import. */
-export type DefaultLevelPreview = {
+/** What an import would share with agents: by the default level (`notes`,
+ *  `folders`), and by rules already on where its notes go (`underRules`). */
+export type DefaultLevelPreview = StampPreview & {
   readonly level: Access;
-  readonly notes: number;
-  readonly folders: number;
 };
 
 /**

@@ -186,7 +186,7 @@ export function ImportCard() {
     return s.kind === "result" ? 3 : 1;
   });
 
-  function toPreview(
+  async function toPreview(
     { files, hidden }: ImportSelection,
     sourceName: string,
     manifest: ExportManifest | null,
@@ -201,7 +201,16 @@ export function ImportCard() {
       });
       return;
     }
-    setStage({ kind: "preview", plan: buildImportPlan(files), sourceName, manifest, hidden });
+    // Links to notes already here count as resolved, as the result counts them.
+    // Unread, they count as they would in an empty vault.
+    const vault = await transport.notes.list().catch(() => []);
+    setStage({
+      kind: "preview",
+      plan: buildImportPlan(files, vault),
+      sourceName,
+      manifest,
+      hidden,
+    });
   }
 
   async function onFolderChange(e: Event) {
@@ -213,7 +222,7 @@ export function ImportCard() {
       list.map((f) => ({ relativePath: f.webkitRelativePath || f.name, read: () => f.text() })),
     );
     const root = list[0]?.webkitRelativePath.split("/")[0] ?? "folder";
-    toPreview(selection, root, null);
+    await toPreview(selection, root, null);
   }
 
   async function onZipChange(e: Event) {
@@ -225,7 +234,7 @@ export function ImportCard() {
       const { manifest, ...selection } = readImportArchive(
         new Uint8Array(await file.arrayBuffer()),
       );
-      toPreview(selection, file.name, manifest);
+      await toPreview(selection, file.name, manifest);
     } catch {
       setStage({ kind: "error", message: "That .zip could not be read." });
     }
@@ -489,7 +498,10 @@ function PreviewState(props: {
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
         <Metric label="Notes" value={props.plan.stats.total} />
         <Metric label="Folders to paths" value={folders()} />
-        <Metric label="Refs resolved" value={props.plan.stats.refsResolvable} />
+        <Metric
+          label="Refs resolved"
+          value={props.plan.stats.refsResolvable + props.plan.stats.textRefsResolvable}
+        />
         <Metric label="Needs a look" value={needsLook()} warn={needsLook() > 0} />
       </div>
 
@@ -536,14 +548,26 @@ function PreviewState(props: {
 
       <Show when={shares()}>
         {(s) => (
-          <Show when={s().notes > 0}>
+          <Show when={s().notes > 0 || ruledCount(s()) > 0}>
             <p class="m-0 font-sans text-ui text-fg-secondary" data-testid="import-default-level">
-              Your default level for new notes is{" "}
-              {ACCESS_LEVELS.find((l) => l.access === s().level)?.label ?? s().level}, so{" "}
-              {countOf(s().notes, "note")}
-              <Show when={s().folders > 0}> and {countOf(s().folders, "folder")}</Show> will be
-              shared with agents. Change it under Agent access before you import to keep them
-              private.
+              <Show when={ruledCount(s()) > 0}>
+                {countOf(ruledCount(s()), "note")} {ruledCount(s()) === 1 ? "goes" : "go"} into
+                folders shared with agents
+                <Show when={s().underRules.trusted > 0}>
+                  {" "}
+                  ({formatCount(s().underRules.trusted)}{" "}
+                  {s().underRules.trusted === ruledCount(s()) ? "at" : "of them at"} Trusted)
+                </Show>
+                .{" "}
+              </Show>
+              <Show when={s().notes > 0}>
+                Your default level,{" "}
+                {ACCESS_LEVELS.find((l) => l.access === s().level)?.label ?? s().level}, shares{" "}
+                {countOf(s().notes, "new note")}
+                <Show when={s().folders > 0}> and {countOf(s().folders, "folder")}</Show> with
+                agents.{" "}
+              </Show>
+              Change this under Agent access before you import to keep them private.
             </p>
           </Show>
         )}
@@ -859,6 +883,11 @@ function FailureList(props: { failures: ReadonlyArray<ImportFailure> }) {
       </Show>
     </div>
   );
+}
+
+/** Notes going where a rule already shares them, at any level. */
+function ruledCount(preview: DefaultLevelPreview): number {
+  return preview.underRules.shared + preview.underRules.trusted;
 }
 
 /** "1 note", "3 notes". */

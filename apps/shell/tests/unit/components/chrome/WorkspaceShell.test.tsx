@@ -51,6 +51,57 @@ describe("WorkspaceShell lock guard", () => {
 describe("WorkspaceShell on a narrow screen", () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  /** A window whose width the test sets, telling the shell as it changes. */
+  function resizableWindow() {
+    let narrow = false;
+    const listeners = new Set<() => void>();
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      get matches() {
+        return query.includes("max-width") && narrow;
+      },
+      addEventListener: (_: string, fn: () => void) => listeners.add(fn),
+      removeEventListener: (_: string, fn: () => void) => listeners.delete(fn),
+    }));
+    return (to: "narrow" | "wide") => {
+      narrow = to === "narrow";
+      for (const fn of listeners) fn();
+    };
+  }
+
+  it.each([
+    { stored: undefined, resized: false, open: true },
+    { stored: true, resized: false, open: false },
+    { stored: false, resized: true, open: true },
+    { stored: undefined, resized: true, open: true },
+    { stored: true, resized: true, open: false },
+  ])("on a wide screen the explorer is open unless the person closed it (closed: $stored, narrow and back: $resized)", async ({
+    stored,
+    resized,
+    open,
+  }) => {
+    const resize = resizableWindow();
+    localStorage.setItem(
+      "mv-ui",
+      JSON.stringify(stored === undefined ? {} : { sidebarCollapsed: stored }),
+    );
+    await unlockForTest();
+    const { container } = renderRouted(
+      () => (
+        <WorkspaceShell sidebar={<button type="button">EXPLORER</button>}>
+          <div>WORKSPACE CONTENT</div>
+        </WorkspaceShell>
+      ),
+      "/welcome",
+    );
+    const frame = container.querySelector(".app-frame") as HTMLElement;
+    if (resized) {
+      resize("narrow");
+      await waitFor(() => expect(frame.dataset.explorer).toBe("closed"));
+      resize("wide");
+    }
+    await waitFor(() => expect(frame.dataset.explorer).toBe(open ? "open" : "closed"));
+  });
+
   it("opens the explorer over the page, closes it on Escape, and remembers nothing", async () => {
     vi.stubGlobal("matchMedia", (query: string) => ({
       matches: query.includes("max-width"),
@@ -136,11 +187,13 @@ describe("WorkspaceShell keys behind an open dialog", () => {
 
   it("leaves the columns alone on Mod+\\ and Mod+Shift+\\", async () => {
     const frame = await renderShell();
+    await settle();
+    const explorer = frame.dataset.explorer;
     openDialog();
     press({ key: "\\", ctrlKey: true });
     press({ key: "\\", ctrlKey: true, shiftKey: true });
     await settle();
-    expect(frame.dataset.explorer).toBe("closed");
+    expect(frame.dataset.explorer).toBe(explorer);
     expect(frame.dataset.frontmatter).toBe("closed");
   });
 

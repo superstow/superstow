@@ -88,10 +88,38 @@ describe("buildImportPlan", () => {
     expect(decide?.frontmatter.related).toEqual([`[\u005bAlpha]]`, `[\u005bGhost]]`]);
     // Alpha resolves (in set), Ghost does not.
     expect(plan.warnings.filter((w) => w.kind === "unresolved_ref").map((w) => w.message)).toEqual([
-      `related -> "Ghost" matches no imported note; kept as written.`,
+      `related -> "Ghost" matches no note here or in the import; kept as written.`,
     ]);
     expect(plan.stats.refsDetected).toBe(4);
     expect(plan.stats.refsResolvable).toBe(3);
+  });
+
+  // Links in the text count as links do in frontmatter, and a note already in
+  // the vault is a target as an imported one is.
+  const bl = (name: string) => `[\u005b${name}]]`;
+  it.each([
+    {
+      what: "a link in the text to an imported note",
+      files: [
+        { path: "Alpha.md", text: "" },
+        { path: "b.md", text: `See ${bl("Alpha")} and ${bl("Ghost")}, and ${bl("#Here")}.` },
+      ],
+      vault: [],
+      fields: 0,
+      text: 1,
+    },
+    {
+      what: "links to a note already in the vault",
+      files: [{ path: "b.md", text: `---\nproject: "${bl("Kept")}"\n---\nOn ${bl("Kept")}.` }],
+      vault: [{ note_id: "note-kept", path: "work/Kept", deleted_at: null }],
+      fields: 1,
+      text: 1,
+    },
+  ])("counts $what as resolved", ({ files, vault, fields, text }) => {
+    const plan = buildImportPlan(files, vault);
+    expect(plan.stats.refsResolvable).toBe(fields);
+    expect(plan.stats.textRefsResolvable).toBe(text);
+    expect(plan.warnings.filter((w) => w.kind === "unresolved_ref")).toEqual([]);
   });
 
   it("counts notes with unmodeled frontmatter, not nested values", () => {

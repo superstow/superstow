@@ -363,8 +363,8 @@ export function applyReduceMotion(r: "system" | "always"): void {
 /**
  * Persist the sidebar collapse state. Mirrors `applyReduceMotion`: writes the
  * pref and reflects it on `document.documentElement` so CSS could react.
- * The shell seeds its signal from `getUiPrefs()` in `onMount` (server renders
- * expanded) to avoid a hydration flash.
+ * The shell renders the explorer hidden, then on a wide screen opens it as it
+ * mounts unless this says the person closed it (no pref yet means open).
  */
 export function applySidebarCollapsed(collapsed: boolean): void {
   setRootData("sidebar", collapsed ? "collapsed" : undefined);

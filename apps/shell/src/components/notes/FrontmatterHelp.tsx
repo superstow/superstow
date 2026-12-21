@@ -10,9 +10,9 @@ export function FrontmatterHelp() {
   return (
     <>
       <p class="m-0">
-        Frontmatter is the fields at the top of a note, one <code class={key}>key: value</code> per
-        line in YAML. It is the block a markdown file starts with, so an export gives you plain
-        markdown files.
+        Properties are the fields at the top of a note, one <code class={key}>key: value</code> per
+        line in YAML. In a markdown file they are its frontmatter, the block it starts with, so an
+        export gives you plain markdown files.
       </p>
       <p class="m-0">
         A value written as <code class={key}>"[[Note name]]"</code> links to that note, under any
@@ -27,7 +27,7 @@ export function FrontmatterHelp() {
         title, and lists the notes that link to it under <span class={label}>referenced by</span>.
       </p>
       <p class="m-0">
-        Tip: reuse the same short keys across your notes. Agents search frontmatter along with the
+        Tip: reuse the same short keys across your notes. Agents search properties along with the
         text, so consistent keys make notes easier to find.
       </p>
     </>

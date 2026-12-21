@@ -84,7 +84,13 @@ export type ExplorerDeps = {
   readonly navigate: (to: string) => void;
   /** Says what went wrong under the tree; null clears it. */
   readonly setMutationError: (message: string | null) => void;
-  readonly moveToasts: { push(toast: { message: string; durationMs: number }): unknown };
+  readonly moveToasts: {
+    push(toast: {
+      message: string;
+      durationMs: number;
+      action?: { label: string; onAct: () => void };
+    }): unknown;
+  };
   readonly openFolder: (path: string) => void;
   readonly revealFolder: (path: string | null) => void;
   readonly moveOpenFolders: (from: string, to: string) => void;
@@ -457,16 +463,31 @@ export function createExplorerActions(deps: ExplorerDeps) {
     if (active && gone(active)) navigate(WORKSPACE_HOME);
   }
 
+  /** Say what went to the trash, with an Undo that brings it back. A trash
+   *  can be one click, so the way back is right there. */
+  function announceTrashed(what: string, undo: () => Promise<void>) {
+    moveToasts.push({
+      message: `Moved ${what} to the trash.`,
+      action: { label: "Undo", onAct: () => void undo() },
+      durationMs: 8000,
+    });
+  }
+
   function commitDelete(noteId: string) {
     return mutate("Delete failed.", async () => {
+      const note = notesById().get(noteId);
       await transport.notes.delete(noteId);
       refetchNotes();
       leaveIfViewing((active) => active === noteId);
+      announceTrashed(note ? `"${noteDisplayName(note)}"` : "the note", () =>
+        restoreTrashNote(noteId),
+      );
     });
   }
 
   function commitDeleteFolder(folderPath: string) {
     return mutate("Delete folder failed.", async () => {
+      const notesIn = liveNotes().filter((n) => isUnderPath(n.path, folderPath)).length;
       await transport.folders.dirs.delete(folderPath);
       // Read the open note's path BEFORE the refetch drops it from the store,
       // or there is nothing left to compare against the deleted folder.
@@ -478,6 +499,10 @@ export function createExplorerActions(deps: ExplorerDeps) {
       // Deleting a folder trashes the notes under it, so the open note can
       // disappear without ever being the delete's target.
       leaveIfViewing(() => isUnderPath(activePath, folderPath));
+      const name = `"${folderLabel(folderPath)}"`;
+      announceTrashed(notesIn > 0 ? `${name} and ${counted(notesIn, "note")}` : name, () =>
+        restoreTrashFolder(folderPath),
+      );
     });
   }
 

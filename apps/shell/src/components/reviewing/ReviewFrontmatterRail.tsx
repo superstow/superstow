@@ -27,7 +27,7 @@ export function ReviewFrontmatterRail(props: {
 }) {
   const pathId = `review-path-${createUniqueId()}`;
   return (
-    <RightPane label="Frontmatter" info={<FrontmatterHelp />}>
+    <RightPane label="Properties" info={<FrontmatterHelp />}>
       {/* Where it lands, shown first because it is the first thing a reviewer
           has to judge: a correct note in the wrong folder is still wrong.
           Editable, because the alternative was accept-where-it-landed or

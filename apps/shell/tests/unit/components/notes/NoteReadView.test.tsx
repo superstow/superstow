@@ -30,6 +30,23 @@ afterEach(() => {
   lockForTest();
 });
 
+/** Another tab or device saves `body` over the note's head. */
+async function writeElsewhere(noteId: string, body: string) {
+  const head = await transport.notes.readBody(noteId, { fresh: true });
+  await transport.notes.patchBody(noteId, {
+    body,
+    previousSnapshotId: head.snapshotId,
+    opCount: head.opCount + 1,
+  });
+}
+
+function typeInto(surface: HTMLElement, text: string) {
+  const editable = surface.querySelector<HTMLElement>("[contenteditable]");
+  if (!editable) throw new Error("editor contenteditable not found");
+  editable.textContent = (editable.textContent ?? "") + text;
+  fireEvent.input(editable, { bubbles: true });
+}
+
 // NoteReadView embeds NoteRightPane, which uses useNavigate, so every render
 // goes through a router.
 describe("NoteReadView", () => {
@@ -88,6 +105,56 @@ describe("NoteReadView", () => {
     await new Promise((r) => setTimeout(r, 300));
     expect(screen.getByTestId("note-editor-surface")).toBeInTheDocument();
     expect(screen.queryByText("This note is in the trash.")).toBeNull();
+  });
+
+  it("shows a version written elsewhere, or asks when typing here is unsaved", async () => {
+    await unlockForTest();
+    renderRouted(() => <NoteReadView noteId="note-002" />);
+    const surface = await screen.findByTestId("note-editor-surface");
+    await writeElsewhere("note-002", "Written elsewhere.");
+    refetchNotes();
+    await waitFor(() => expect(surface.textContent).toContain("Written elsewhere."));
+
+    // Typing here not saved yet: the page keeps it, and the card shows both.
+    typeInto(surface, " Typed here.");
+    await writeElsewhere("note-002", "Written again.");
+    refetchNotes();
+    expect(await screen.findByText(/changed somewhere else/i)).toBeInTheDocument();
+    expect(surface.textContent).toContain("Typed here.");
+    fireEvent.click(screen.getByRole("button", { name: "Compare" }));
+    const compare = await screen.findByRole("region", { name: "Your version and theirs" });
+    await waitFor(() => expect(compare.querySelector("ins")?.textContent).toContain("again"));
+    expect(compare.querySelector("del")?.textContent).toContain("Typed here");
+  });
+
+  it("shows the note's text as markdown, read-only, from a toggle", async () => {
+    await unlockForTest();
+    const made = await transport.notes.createNote({
+      body: "# Plan\n\nShip **today**.",
+      path: "Plan",
+    });
+    renderRouted(() => <NoteReadView noteId={made.note_id} />);
+    const toggle = await screen.findByRole("button", { name: "Markdown" });
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(toggle);
+    const source = screen.getByRole("region", { name: "Markdown" });
+    expect(source.textContent).toBe("# Plan\n\nShip **today**.");
+    expect(source.querySelector("[contenteditable]")).toBeNull();
+    // Nothing edits the text out of sight while it shows.
+    expect(screen.getByRole("button", { name: "Bold" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Undo" })).toBeDisabled();
+    // A newer version from elsewhere shows here too.
+    await writeElsewhere(made.note_id, "# Plan\n\nShip *tomorrow*.");
+    refetchNotes();
+    await waitFor(() =>
+      expect(screen.getByRole("region", { name: "Markdown" }).textContent).toBe(
+        "# Plan\n\nShip *tomorrow*.",
+      ),
+    );
+    fireEvent.click(toggle);
+    expect(screen.getByRole("button", { name: "Bold" })).toBeEnabled();
+    expect(screen.queryByRole("region", { name: "Markdown" })).toBeNull();
+    expect(screen.getByText("tomorrow")).toBeInTheDocument();
   });
 
   it("calls onUnauthorized when the vault is locked", async () => {

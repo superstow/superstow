@@ -1,10 +1,13 @@
 import { Router, useNavigate } from "@solidjs/router";
 import { FileRoutes } from "@solidjs/start/router";
 import { onCleanup, onMount, Suspense } from "solid-js";
+import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
 import { createToastStack, ToastHost } from "@/components/primitives/Toast";
 import { listenForNotificationTaps } from "@/lib/push/notification-taps";
 import { registerServiceWorker } from "@/lib/pwa";
+import { SITE_HOME } from "@/lib/routes";
 import { getThemePreference, resolveTheme, watchSystemTheme } from "@/lib/theme";
+import { listenForLoadFailures } from "@/lib/ui/load-failures";
 import "virtual:uno.css";
 import "./styles/reset.css";
 import "./styles/tokens-primitive.css";
@@ -39,6 +42,20 @@ export default function App() {
     // Only matters while the preference is "system", where the OS flipping
     // mid-session should flip the app with it.
     onCleanup(watchSystemTheme());
+    // A page whose code could not be fetched would otherwise leave its link
+    // doing nothing. One notice at a time, however many chunks failed.
+    onCleanup(
+      listenForLoadFailures(() => {
+        notices.dismiss("load-failed");
+        notices.push({
+          id: "load-failed",
+          message: "Couldn't load that page.",
+          action: { label: "Reload", onAct: () => window.location.reload() },
+          tone: "warning",
+          durationMs: Number.POSITIVE_INFINITY,
+        });
+      }),
+    );
   });
 
   return (
@@ -47,7 +64,11 @@ export default function App() {
         root={(props) => (
           <>
             <NotificationTaps />
-            <Suspense>{props.children}</Suspense>
+            {/* A page that fails, its code included, shows why rather than
+                leaving the last page up and its links doing nothing. */}
+            <RouteErrorBoundary home={SITE_HOME}>
+              <Suspense>{props.children}</Suspense>
+            </RouteErrorBoundary>
           </>
         )}
       >

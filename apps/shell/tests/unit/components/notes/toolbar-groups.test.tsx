@@ -12,8 +12,12 @@ import { AppDemo } from "@/components/site/demo/AppDemo";
 
 /** The bar's buttons by name, with "|" for each separator. */
 function readBar(bar: HTMLElement): string[] {
-  return Array.from(bar.children).map((el) =>
-    el.tagName === "BUTTON" ? (el.getAttribute("aria-label") ?? "") : "|",
+  return Array.from(bar.children).flatMap((el) =>
+    el.querySelector("button")
+      ? Array.from(el.querySelectorAll("button"), (b) => b.getAttribute("aria-label") ?? "")
+      : el.tagName === "BUTTON"
+        ? [el.getAttribute("aria-label") ?? ""]
+        : ["|"],
   );
 }
 

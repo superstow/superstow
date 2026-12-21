@@ -49,8 +49,9 @@ export function WorkspaceShell(props: Props) {
     );
   }
 
-  // Column state. Both start hidden; the user's last choice is restored on
-  // mount. `collapsed` = explorer hidden; `infoOpen` = frontmatter shown.
+  // Column state. Both start hidden; on a wide screen the person's last
+  // choice is applied as the shell mounts and each time the window widens
+  // again. `collapsed` = explorer hidden; `infoOpen` = frontmatter shown.
   const [collapsed, setCollapsed] = createSignal(true);
   const [infoOpen, setInfoOpen] = createSignal(false);
   const [hasFrontmatter, setHasFrontmatter] = createSignal(false);
@@ -83,16 +84,19 @@ export function WorkspaceShell(props: Props) {
   // when you go somewhere, and its state is not remembered, so it never
   // overwrites the wide-screen preference.
   // Becoming narrow with drawers open would leave them covering the page:
-  // close them, as a phone starts.
-  const narrow = createNarrowLayout(() => closeDrawers());
+  // close them, as a phone starts. Wide, at the start or again after being
+  // narrow, the columns are as the person left them.
+  const narrow = createNarrowLayout({ onNarrow: () => closeDrawers(), onWide: applyColumnPrefs });
+
+  /** The columns as last chosen on a wide screen. The explorer is open unless
+   *  the person closed it, so someone new finds their notes beside the page. */
+  function applyColumnPrefs() {
+    const prefs = getUiPrefs();
+    setCollapsed(prefs.sidebarCollapsed === true);
+    setInfoOpen(prefs.infoPanelOpen === true);
+  }
 
   onMount(() => {
-    if (!narrow()) {
-      const prefs = getUiPrefs();
-      // Remember-last-state: only un-tuck if the pref was explicitly opened.
-      if (prefs.sidebarCollapsed === false) setCollapsed(false);
-      if (prefs.infoPanelOpen === true) setInfoOpen(true);
-    }
     requestAnimationFrame(() => setMotionReady(true));
   });
 

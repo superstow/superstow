@@ -324,13 +324,19 @@ describe("the default level in the web transport", () => {
         "diary/y",
         "old/z",
       ]);
-      expect(preview).toEqual({ level: "shared", notes: 4, folders: 2 });
+      expect(preview).toEqual({
+        level: "shared",
+        notes: 4,
+        folders: 2,
+        underRules: { shared: 1, trusted: 0 },
+      });
       server.setPlan("free");
       const other = await tab();
       expect(await other.folders.settings.previewDefaultLevel(["idea"])).toEqual({
         level: "private",
         notes: 0,
         folders: 0,
+        underRules: { shared: 0, trusted: 0 },
       });
     });
   });

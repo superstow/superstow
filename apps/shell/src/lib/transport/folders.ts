@@ -211,7 +211,6 @@ export function createFoldersGateway({
         const settings = await vault.readRuleSettings();
         await vault.listNotes();
         const level = await defaultLevelOf(settings);
-        if (level === "private") return { level, notes: 0, folders: 0 };
         return { level, ...previewStamps(paths, level, stampContext(vault.peekState())) };
       },
     },

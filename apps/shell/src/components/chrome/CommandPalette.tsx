@@ -177,7 +177,7 @@ export function CommandPalette(props: {
     if (ui?.hasFrontmatter()) {
       list.push({
         id: "frontmatter",
-        label: ui.infoOpen() ? "Hide frontmatter" : "Show frontmatter",
+        label: ui.infoOpen() ? "Hide properties" : "Show properties",
         icon: "i-iconoir-layout-right",
         keys: "Mod+Shift+\\",
         run: () => ui.toggleInfo(),

@@ -46,17 +46,21 @@ function vaultAt(scene: DemoScene): DemoVault {
   });
 }
 
-/** Make the window report a phone-width screen. */
+/** Make the demo's frame measure narrow: a phone, or the frame's slot on a
+ *  wide page. The window is left wide: the frame's own width decides. */
 function asPhone() {
   vi.stubGlobal(
-    "matchMedia",
-    (query: string) =>
-      ({
-        matches: true,
-        media: query,
-        addEventListener: () => {},
-        removeEventListener: () => {},
-      }) as unknown as MediaQueryList,
+    "ResizeObserver",
+    class {
+      constructor(private readonly report: ResizeObserverCallback) {}
+      observe() {
+        this.report(
+          [{ contentRect: { width: 700 } } as ResizeObserverEntry],
+          this as unknown as ResizeObserver,
+        );
+      }
+      disconnect() {}
+    },
   );
 }
 
@@ -321,7 +325,7 @@ describe("AppDemo", () => {
   });
 });
 
-describe("AppDemo on a phone", () => {
+describe("AppDemo in a narrow frame", () => {
   it("starts with the drawers closed and the page usable", () => {
     asPhone();
     const vault = vaultAt("trusted");

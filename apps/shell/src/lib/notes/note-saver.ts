@@ -530,6 +530,21 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     return read;
   }
 
+  /// `doc` as the markdown its next save would write.
+  function markdownOf(doc: Node): string {
+    return spliceMarkdown(doc, sourceMap).markdown;
+  }
+
+  /// The two versions the conflict card chooses between, as text: what is on
+  /// this page, and the note's head the card was raised for (read now when
+  /// none is held). Rejects when theirs cannot be read.
+  async function versions(): Promise<{ mine: string; theirs: string }> {
+    const doc = pendingDoc ?? lastDoc;
+    const mine = doc ? spliceMarkdown(doc, sourceMap).markdown : props.initialSnapshot.body;
+    const theirs = await (conflictHead ?? transport.notes.readBody(props.initialSnapshot.noteId));
+    return { mine, theirs: theirs.body };
+  }
+
   /// Drop the typing and load the other version. Nothing still queued may go
   /// out, now or when the reload closes this editor.
   function discardMine() {
@@ -783,6 +798,9 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     retryStalledSave,
     keepMine,
     discardMine,
+    /** The texts the conflict card chooses between, for comparing them. */
+    versions,
+    markdownOf,
     putBack,
     restore,
     close,
