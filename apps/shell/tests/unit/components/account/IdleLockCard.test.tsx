@@ -29,6 +29,8 @@ describe("IdleLockCard", () => {
     render(() => <IdleLockCard />);
     await waitFor(() => expect(screen.getByTestId("idle-lock-period")).toBeInTheDocument());
     await chooseOption("idle-lock-period", "Never");
-    await waitFor(() => expect(screen.getByText(/until you lock it\s+yourself/)).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByText(/until you lock it\s+yourself/)).toBeInTheDocument(),
+    );
   });
 });
