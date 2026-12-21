@@ -25,7 +25,7 @@ import "./styles/site.css";
 export default function App() {
   // App-wide notices that belong to no one screen: a new version waiting.
   // Shown, with every screen's toasts, by the one stack below.
-  const notices = createToastStack();
+  const notices = createToastStack({ app: true });
 
   onMount(() => {
     registerServiceWorker((apply) =>

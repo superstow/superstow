@@ -12,6 +12,7 @@
  * `signOutOfServer` is how that cookie stops working.
  */
 
+import { dropSessionToasts } from "@/components/primitives/toast-store";
 import { forgetCarried } from "@/components/reviewing/left-note";
 import { resetReviewFilter } from "@/components/reviewing/review-filter";
 import { ApiErrorResponse } from "./api/errors";
@@ -67,6 +68,8 @@ export function endSession(
   // names notes by path.
   resetReviewFilter();
   forgetCarried();
+  // Toasts name notes, and an Undo cannot run on a locked vault.
+  dropSessionToasts();
   forgetDeclined();
   dropNotices();
   forgetUnsavedEdits();

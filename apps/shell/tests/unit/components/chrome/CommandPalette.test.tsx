@@ -10,7 +10,7 @@ import { Sidebar } from "@/components/chrome/Sidebar";
 import { WorkspaceShell } from "@/components/chrome/WorkspaceShell";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { _resetPendingCountForTests } from "@/lib/proposals/pending-count";
-import { sessionStore } from "@/lib/session";
+import { endSession, sessionStore } from "@/lib/session";
 import { applyExpandedFolders } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 import { seed, store } from "../../../support/fake-transport";
@@ -159,7 +159,10 @@ describe("CommandPalette", () => {
     fireEvent.click(screen.getByRole("option", { name: /New note/ }));
     // The palette has closed; the note is still being made.
     expect(screen.queryByRole("dialog", { name: "Command palette" })).toBeNull();
-    if (leave) cleanup();
+    if (leave) {
+      endSession();
+      cleanup();
+    }
 
     fail(new Error("offline"));
     await new Promise((settled) => setTimeout(settled, 0));

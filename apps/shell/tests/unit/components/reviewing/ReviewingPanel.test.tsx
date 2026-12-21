@@ -518,7 +518,8 @@ describe("ReviewingPanel — action loop", () => {
   });
 
   // With no reload: the list the drawer reads carries the agent that proposed
-  // the note, and an undo takes the untouched note back out of it.
+  // the note, and an undo takes the untouched note back out of it, even once
+  // the person has left the queue.
   it("a new note accepted from the queue lists its agent as its origin, until an undo removes it", async () => {
     await unlockForTest();
     const p = store.proposals.get("prop-002");
@@ -532,7 +533,7 @@ describe("ReviewingPanel — action loop", () => {
       return notes;
     });
     const accepted = () => explorer.liveNotes().find((n) => n.path === "specs/error-handling");
-    render(() => <ReviewingPanel />);
+    const { unmount } = render(() => <ReviewingPanel />);
     const card = await waitFor(
       () => screen.getByText(/Proposed new note: error handling spec/).closest("li") as HTMLElement,
       { timeout: 5000 },
@@ -547,6 +548,8 @@ describe("ReviewingPanel — action loop", () => {
     const undo = await within(await screen.findByTestId("toast")).findByRole("button", {
       name: "Undo",
     });
+    // The person opens the note: the queue goes, its Undo stays and still works.
+    unmount();
     fireEvent.click(undo);
     await vi.waitFor(() => expect(accepted()).toBeUndefined(), { timeout: 3000 });
   });
