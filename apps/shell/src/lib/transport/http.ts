@@ -125,6 +125,8 @@ export function createHttpTransport({
   let lockedHere = false;
   // Why, for the lock screen when this page is opened again while locked.
   let lockedBecause: LockReason | null = null;
+  // Where, for the unlock to go back to.
+  let lockedOn: string | null = null;
   // Whether this page kept the key, or opened the one kept: if it has gone
   // since, another tab locked the vault, or its lock time passed everywhere.
   let keptHere = false;
@@ -200,12 +202,11 @@ export function createHttpTransport({
 
   /** Forget the key and everything opened with it, and the key kept on this
    *  device too, unless this is an idle lock and another tab is still in use. */
-  function lockNow(
-    opts: { readonly ifIdleFor?: number | null; readonly reason?: LockReason | null } = {},
-  ): void {
+  function lockNow(opts: Parameters<Transport["lock"]>[0] = {}): void {
     locks++;
     lockedHere = true;
     lockedBecause = opts.reason ?? null;
+    lockedOn = opts.page ?? null;
     keptHere = false;
     const accountId = keyAccountId;
     if (opts.ifIdleFor !== undefined && accountId) {
@@ -406,6 +407,7 @@ export function createHttpTransport({
     },
     lock: lockNow,
     lockReason: () => (lockedHere ? lockedBecause : null),
+    lockedPage: () => (lockedHere ? lockedOn : null),
     isUnlocked(): boolean {
       return unlocked();
     },

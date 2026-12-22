@@ -26,10 +26,9 @@ export function useSessionNav() {
   const navigate = useNavigate();
   const location = useLocation();
 
+  const here = () => `${location.pathname}${location.search}`;
   const toUnlock = (reason?: LockReason) =>
-    navigate(unlockUrlReturningTo(`${location.pathname}${location.search}`, reason), {
-      replace: true,
-    });
+    navigate(unlockUrlReturningTo(here(), reason), { replace: true });
 
   return {
     /**
@@ -56,7 +55,7 @@ export function useSessionNav() {
       const lock = () => {
         // The same account can unlock again, so a running import's result is
         // kept to show then.
-        endSession({ keepImport: true, idle, reason });
+        endSession({ keepImport: true, idle, reason, page: here() });
         toUnlock(reason ?? undefined);
       };
       const saving = flushOpenEditors();

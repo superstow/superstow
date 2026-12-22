@@ -278,13 +278,17 @@ export function NoteReadView(props: Props) {
 
   // Persist a frontmatter change from the info drawer. Optimistic: the store
   // overlay reflects it instantly (no list refetch, no tree re-render), the
-  // write-through runs in the background, and a failure reconciles.
+  // write-through runs in the background, and a failure reconciles. Once it
+  // lands, the note's time moves with it, as the Saved time shows.
   function saveMetadata(frontmatter: Frontmatter): Promise<unknown> {
     applyNoteMetadata(props.noteId, { frontmatter });
-    return transport.notes.updateMetadata(props.noteId, { frontmatter }).catch((e: unknown) => {
-      clearNoteOverlay(props.noteId);
-      throw e;
-    });
+    return transport.notes.updateMetadata(props.noteId, { frontmatter }).then(
+      (saved) => applyNoteMetadata(props.noteId, { updated_at: saved.updated_at }),
+      (e: unknown) => {
+        clearNoteOverlay(props.noteId);
+        throw e;
+      },
+    );
   }
 
   // Rename from the in-paper title. The title edits the leaf name; reattach the

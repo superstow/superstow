@@ -1,3 +1,4 @@
+import { EditorState } from "prosemirror-state";
 import { describe, expect, it } from "vitest";
 import {
   ALONGSIDE_START,
@@ -7,6 +8,7 @@ import {
   hasUnsettledMarks,
   merge3,
 } from "@/lib/diff/merge3";
+import { loadMarkdown, spliceMarkdown } from "@/lib/editor/splice";
 
 const lines = (...l: string[]) => l.join("\n");
 
@@ -105,5 +107,26 @@ describe("merge3", () => {
     },
   ])("with $name, unsettled: $unsettled", ({ text, unsettled }) => {
     expect(hasUnsettledMarks(text)).toBe(unsettled);
+  });
+
+  // The markers carry no formatting of their own: text typed over one, as the
+  // person settles it, is their own plain text, not marker-styled.
+  it("text typed over a marker line comes out plain", () => {
+    const { text } = merge3(
+      lines("a", "b"),
+      lines("a", "b by the person"),
+      lines("a", "b by the agent"),
+    );
+    const { doc, map } = loadMarkdown(text);
+    let range: [number, number] | null = null;
+    doc.descendants((node, pos) => {
+      if (!range && node.isTextblock && node.textContent === CLASH_START) {
+        range = [pos + 1, pos + 1 + node.content.size];
+      }
+    });
+    if (!range) throw new Error("no marker line in the editor");
+    const state = EditorState.create({ doc });
+    const typed = state.apply(state.tr.insertText("kept", ...(range as [number, number])));
+    expect(spliceMarkdown(typed.doc, map).markdown.split("\n")).toContain("kept");
   });
 });

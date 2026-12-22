@@ -746,6 +746,8 @@ describe("ReviewEditorPanel — resolve", () => {
       expect(screen.getByRole("button", { name: /^Accept$/ })).toBeDisabled();
       expect(screen.getByText(/Resolve the marked parts before you accept/)).toBeInTheDocument();
       await settleMarks();
+      // Settled: the notice no longer says a part is marked.
+      expect(screen.getByTestId("review-merged")).not.toHaveTextContent(/marked/);
     }
     fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
     if (changedWhileOpen) {

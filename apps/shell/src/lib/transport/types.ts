@@ -680,12 +680,21 @@ export interface Transport {
    * Forget the key, here and as kept on this device. An idle lock passes
    * `ifIdleFor`, its period (null: never): the kept key then goes only if no
    * tab has been in use for that long, since another tab may still be.
-   * `reason` is why, for the lock screen if this page is opened again.
+   * `reason` is why, for the lock screen if this page is opened again, and
+   * `page` the app page it locked on, for the unlock to go back to.
    */
-  lock(opts?: { readonly ifIdleFor?: number | null; readonly reason?: LockReason | null }): void;
+  lock(opts?: {
+    readonly ifIdleFor?: number | null;
+    readonly reason?: LockReason | null;
+    readonly page?: string | null;
+  }): void;
   /** Why this page locked, while it stays locked (see `resume`); null when it
    *  did not lock, or was not told why. */
   lockReason(): LockReason | null;
+  /** The app page this page locked on, while it stays locked; null when it did
+   *  not lock, or was not told where. Back on the lock screen reaches older
+   *  pages, and an unlock goes back to this one, not to those. */
+  lockedPage(): string | null;
   /** Reactive presence check for guards / resource sources. */
   isUnlocked(): boolean;
 }

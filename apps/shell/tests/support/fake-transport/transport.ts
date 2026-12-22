@@ -1075,6 +1075,7 @@ export function createFakeTransport(): Transport {
       keptHere = false;
       store.lockedHere = true;
       store.lockReason = opts.reason ?? null;
+      store.lockedPage = opts.page ?? null;
       const idle = opts.ifIdleFor !== undefined ? { ifIdleFor: opts.ifIdleFor } : undefined;
       const kept = store.kept;
       const idleKept =
@@ -1090,6 +1091,7 @@ export function createFakeTransport(): Transport {
       if (!idleKept) store.kept = null;
     },
     lockReason: () => (store.lockedHere ? store.lockReason : null),
+    lockedPage: () => (store.lockedHere ? store.lockedPage : null),
     isUnlocked: () => store.unlocked,
   };
   return fake;

@@ -25,7 +25,7 @@ import {
   useBridgeDirectory,
 } from "@/lib/bridges/directory";
 import { diffLines } from "@/lib/diff/lines";
-import { hasUnsettledMarks, merge3 } from "@/lib/diff/merge3";
+import { hasUnsettledMarks, markedParts, merge3 } from "@/lib/diff/merge3";
 import { arrivalText, levelOfNewNote } from "@/lib/folders/access-levels";
 import { enableFolderSettingsOnClient, rulesRevision } from "@/lib/folders/settings-store";
 import { relativeTime } from "@/lib/format/datetime";
@@ -100,8 +100,6 @@ type LoadState = Loaded | LoadFail;
 
 /** How the text was merged with the note as it is now. */
 type Merged = {
-  /** Parts both sides changed, kept twice and marked. */
-  readonly clashes: number;
   /** The version the agent read could not be opened: the agent's text follows
    *  the note's, for the person to merge by hand. */
   readonly baseMissing: boolean;
@@ -180,7 +178,7 @@ async function loadForReview(
     if (rebase) {
       const m = merge3(rebase.ontoBody, target.body, rebase.body);
       initialBody = m.text;
-      merged = { clashes: m.clashes, baseMissing: false, again: true };
+      merged = { baseMissing: false, again: true };
     } else {
       const writtenOn = wc?.base ?? item.proposal.base_snapshot_id ?? null;
       if (writtenOn !== null && writtenOn !== target.snapshotId) {
@@ -189,7 +187,7 @@ async function loadForReview(
         if (read !== target.body) {
           const m = merge3(read, target.body, initialBody);
           initialBody = m.text;
-          merged = { clashes: m.clashes, baseMissing: read === null, again: false };
+          merged = { baseMissing: read === null, again: false };
         }
       }
     }
@@ -339,18 +337,21 @@ function ReviewLoadFailure(props: { kind: LoadFail["kind"] }) {
   );
 }
 
-/** What the person is told about text merged with the note as it is now. */
-function mergedMessage(m: Merged): string {
+/** What the person is told about text merged with the note as it is now,
+ *  with `marked` parts still marked in it: it follows them as they are settled. */
+function mergedMessage(m: Merged, marked: number): string {
   const changed = m.again
     ? "This note changed again while you were reviewing it."
     : "This note changed after the agent read it.";
   if (m.baseMissing) {
-    return `${changed} The version the agent read could not be opened, so the note as it is now comes first and the agent's text follows it, marked. Merge them by hand before you accept.`;
+    return marked > 0
+      ? `${changed} The version the agent read could not be opened, so the note as it is now comes first and the agent's text follows it, marked. Merge them by hand before you accept.`
+      : `${changed} The version the agent read could not be opened, so both versions were put one after the other. Check the result before you accept.`;
   }
   const check =
-    m.clashes === 0
+    marked === 0
       ? "Check the changes before you accept."
-      : `${m.clashes === 1 ? "One part" : `${m.clashes} parts`} changed on both sides ${m.clashes === 1 ? "is" : "are"} marked. Check ${m.clashes === 1 ? "it" : "them"} before you accept.`;
+      : `${marked === 1 ? "One part" : `${marked} parts`} changed on both sides ${marked === 1 ? "is" : "are"} marked. Check ${marked === 1 ? "it" : "them"} before you accept.`;
   return `${changed} Both versions are merged here. ${check}`;
 }
 
@@ -829,7 +830,7 @@ function ReviewEditorMounted(props: {
             role="status"
             data-testid="review-merged"
           >
-            {mergedMessage(m())}
+            {mergedMessage(m(), markedParts(body()))}
           </p>
         )}
       </Show>
