@@ -308,7 +308,8 @@ export function ApproveBridge() {
             <Match when={stage().kind === "missing"}>
               <p class="font-sans text-caption text-fg-secondary m-0">
                 No bridge is waiting with that code. Check it against the one your AI app or
-                terminal shows, or ask your agent again for a new one: a code lasts ten minutes.
+                terminal shows. A request lasts ten minutes: if it has been longer, ask your AI app
+                again. It makes a new request with the same code, so then press Find again here.
               </p>
             </Match>
             <Match when={pending()}>

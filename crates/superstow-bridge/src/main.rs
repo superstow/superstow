@@ -370,6 +370,14 @@ const REPLACED: &str = "the state file now holds another key pair (the bridge wa
 again since this run started), so this run keeps what it learnt in memory and saves nothing. \
 Restart the agent to use the new connection.";
 
+/// Said ahead of the new request's text when the last one ran out. The address
+/// and the five characters belong to this bridge's key pair, not to one request,
+/// so they come out the same, and without this the agent and the person read them
+/// as the request that ran out.
+const RENEWED: &str = "The last approval request ran out after ten minutes, so the bridge \
+made a new one. The address and the five characters stay the same and work again now: if the \
+page says no bridge is waiting, press Find there again.";
+
 /// The bridge as an MCP backend: approved and opened, or on its way there.
 struct Live {
     dir: PathBuf,
@@ -735,7 +743,12 @@ impl Live {
                 // until a new request waits, the local address leads nowhere.
                 self.close_way_back();
                 self.save()?;
-                Err(self.ask()?)
+                let asked = self.ask()?;
+                // No new request while disconnected: nothing to say works again.
+                Err(match self.state.pending {
+                    Some(_) => format!("{RENEWED} {asked}"),
+                    None => asked,
+                })
             }
             Err(e) => Err(e.to_string()),
         }
@@ -1638,6 +1651,8 @@ mod tests {
     /// A page left open holds the secret of the link that opened it, and the code
     /// it finds by stays the same while the key pair does. A request made again
     /// keeps the secret, or that page approves a bridge that refuses every wrap.
+    /// The agent is told a new request waits, though the address and the five
+    /// characters it shows are the same, or it reads them as the one that ran out.
     #[test]
     fn a_request_made_again_keeps_the_secret() {
         let dir = tempfile::tempdir().unwrap();
@@ -1660,8 +1675,11 @@ mod tests {
             ),
         ]);
         let mut live = live_opening(dir.path(), state, remember);
-        live.advance().unwrap_err();
-        live.advance().unwrap_err();
+        let first = live.advance().unwrap_err();
+        assert!(!first.contains("made a new one"), "{first}");
+        let again = live.advance().unwrap_err();
+        assert!(again.contains("ran out"), "{again}");
+        assert!(again.contains("made a new one"), "{again}");
         let opened = opened();
         assert_eq!(opened.len(), 2, "{opened:?}");
         assert_eq!(opened[0], opened[1]);
