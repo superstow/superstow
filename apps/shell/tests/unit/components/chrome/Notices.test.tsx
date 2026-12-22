@@ -85,12 +85,39 @@ const proposed = (id: string, bridge = "pair-001"): WsEvent =>
 
 const button = () => screen.getByRole("button", { name: /^Notifications/ });
 
-/** Reload the page: it unloads without its cleanup, so what this tab kept in
- *  session storage is still there for the bar that renders next. */
+/** Reload the page, or open another tab: what the tabs keep is still there
+ *  for the bar that renders next. */
 function reload(): void {
-  const left = { ...sessionStorage };
   cleanup();
-  for (const [key, value] of Object.entries(left)) sessionStorage.setItem(key, value);
+}
+
+/** Where the tabs of this browser keep the bridges' notices. */
+const KEPT_KEY = "superstow.notices";
+
+/** Another tab of this browser kept `notices` for acct-one, having heard the
+ *  events `heard`, or cleared them (null). This tab hears of it as a browser
+ *  tells it, by a storage event. */
+function anotherTabKept(
+  notices: ReadonlyArray<{ kind: string; count: number; unread: boolean }> | null,
+  heard: ReadonlyArray<number> = [],
+): void {
+  const value =
+    notices === null
+      ? null
+      : JSON.stringify({
+          account: "acct-one",
+          notices: notices.map((n, i) => ({
+            id: `other-${i}`,
+            bridgeId: "pair-001",
+            at: Date.now(),
+            ...n,
+          })),
+          counted: [],
+          heard,
+        });
+  if (value === null) localStorage.removeItem(KEPT_KEY);
+  else localStorage.setItem(KEPT_KEY, value);
+  window.dispatchEvent(new StorageEvent("storage", { key: KEPT_KEY, newValue: value }));
 }
 
 describe("Notices", () => {
@@ -129,7 +156,7 @@ describe("Notices", () => {
     publish(proposed("prop_old"), undefined, { history: true });
     publish({ type: "proposal.created", proposal: { proposal_id: "p" } } as unknown as WsEvent);
     fireEvent.click(button());
-    expect(await screen.findByText("Nothing new from your agents.")).toBeInTheDocument();
+    expect(await screen.findByText(/^Nothing new from your agents\./)).toBeInTheDocument();
     expect(button()).toHaveAccessibleName("Notifications");
   });
 
@@ -237,7 +264,7 @@ describe("Notices", () => {
     setNoticesEnabled(true);
     // What arrived while off is not kept.
     fireEvent.click(await screen.findByRole("button", { name: "Notifications" }));
-    expect(await screen.findByText("Nothing new from your agents.")).toBeInTheDocument();
+    expect(await screen.findByText(/^Nothing new from your agents\./)).toBeInTheDocument();
   });
 
   // A reload unloads the page without its cleanup, so what this tab kept is
@@ -258,15 +285,88 @@ describe("Notices", () => {
     await waitFor(() => expect(button()).toHaveAccessibleName(bell));
   });
 
+  // Every tab of the browser shows the same bell. Tabs hear the same events,
+  // each with the server's id, so one both heard counts once; what one tab
+  // heard, read or cleared, the others show at once.
+  it.each([
+    {
+      what: "a notice another tab heard",
+      hereFirst: false,
+      other: [{ kind: "connected", count: 1, unread: true }],
+      bell: "Notifications, 1 new",
+      says: "Claude Code (dev) connected",
+    },
+    {
+      what: "a notice another tab read",
+      hereFirst: true,
+      other: [{ kind: "proposal", count: 1, unread: false }],
+      bell: "Notifications",
+      says: "1 proposal from Claude Code (dev)",
+    },
+    {
+      what: "an event both tabs heard",
+      hereFirst: false,
+      other: [{ kind: "proposal", count: 1, unread: true }],
+      bell: "Notifications, 1 new",
+      says: "1 proposal from Claude Code (dev)",
+    },
+    {
+      what: "a list another tab cleared",
+      hereFirst: true,
+      other: null,
+      bell: "Notifications",
+      says: null,
+    },
+  ])("shows the same as the other tabs: $what", async ({ hereFirst, other, bell, says }) => {
+    sessionStore.signIn(null, "acct-one");
+    renderBar();
+    await waitFor(() => expect(button()).toBeInTheDocument());
+    // This tab hears event 5, a proposal, before or after the other tab says
+    // what it kept; the other tab heard it too when it kept a proposal.
+    const hearHere = () => publish(proposed("prop_1"), undefined, { history: false, eventId: 5 });
+    const heardThere = other?.some((n) => n.kind === "proposal") ? [5] : [];
+    if (hereFirst) {
+      hearHere();
+      await waitFor(() => expect(button()).toHaveAccessibleName("Notifications, 1 new"));
+      anotherTabKept(other, heardThere);
+    } else {
+      anotherTabKept(other, heardThere);
+      if (heardThere.length > 0) hearHere();
+    }
+    await waitFor(() => expect(button()).toHaveAccessibleName(bell));
+    fireEvent.click(button());
+    if (says === null) {
+      expect(await screen.findByText(/^Nothing new from your agents\./)).toBeInTheDocument();
+      return;
+    }
+    const list = await screen.findByRole("list", { name: "Notifications" });
+    expect(
+      within(list)
+        .getAllByRole("link")
+        .map((a) => a.textContent),
+    ).toEqual([expect.stringContaining(says)]);
+  });
+
   it("clears the list", async () => {
     renderBar();
     publish(proposed("prop_1"));
     fireEvent.click(button());
     await screen.findByText(/1 proposal from/);
     fireEvent.click(screen.getByRole("button", { name: "Clear" }));
-    expect(await screen.findByText("Nothing new from your agents.")).toBeInTheDocument();
+    expect(await screen.findByText(/^Nothing new from your agents\./)).toBeInTheDocument();
     // The Clear button is gone with the list, so focus goes back to the bell.
     expect(document.activeElement).toBe(button());
+  });
+
+  // The list holds what is new in this session; a decline names a note, so
+  // it is not kept over a reload. What agents did before is in History, and
+  // the empty list says so.
+  it("points an empty list at History", async () => {
+    const { history } = renderBar();
+    fireEvent.click(button());
+    fireEvent.click(await screen.findByRole("link", { name: "History" }));
+    await waitFor(() => expect(history.get()).toBe("/reviewing/history"));
+    expect(screen.queryByTestId("notices-panel")).toBeNull();
   });
 });
 

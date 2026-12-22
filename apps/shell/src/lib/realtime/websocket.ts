@@ -206,7 +206,8 @@ function connect(): void {
       ) {
         const type = (raw as { type: string }).type;
         if (type === "vault.changed" || type === "resync") changes++;
-        const delivery = freshStart && frame?.replayed === true ? HISTORY : LIVE;
+        const base = freshStart && frame?.replayed === true ? HISTORY : LIVE;
+        const delivery: Delivery = hasId ? { ...base, eventId: id as number } : base;
         for (const handler of handlers) handler(raw as WsEvent, delivery);
       }
     } catch {

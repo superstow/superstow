@@ -32,15 +32,20 @@ import {
 
 /**
  * The notices, shared by everything that shows them. They are about what
- * happened while this tab was open, and they go when the last reader does (a
- * lock or sign-out leaves the workspace). What agents did is also kept in the
- * tab's session storage, so a reload keeps the bell's count: it names bridges
- * and the proposals it counted by id and counts events, never a note. A declined proposal's notice names
- * notes, so it is held in memory only.
+ * happened while the app was open, and they go when the session does (a lock
+ * or sign-out). What agents did is kept in this browser's local storage and
+ * shared by its tabs, so every tab's bell counts the same, a reload keeps the
+ * count, and a notice read or cleared in one tab is read or cleared in all.
+ * What is kept names bridges and the proposals it counted by id and counts
+ * events, never a note. A declined proposal's notice names notes, so it is
+ * held in this tab's memory only.
  *
- * Events the connection replays when it starts afresh are history, not news,
- * and make no notice. Bridges are named from the shared bridge directory,
- * which reads the list again when an event names a bridge it does not hold.
+ * Every tab hears the same events, so each is counted once by the server's id
+ * for it: a tab that hears one another tab already counted takes the list as
+ * that tab left it. Events the connection replays when it starts afresh are
+ * history, not news, and make no notice. Bridges are named from the shared
+ * bridge directory, which reads the list again when an event names a bridge it
+ * does not hold.
  *
  * The notice of paid time ending is not an event but a state, so it is held
  * apart: it comes back until it has been read in this browser, and goes when
@@ -54,10 +59,15 @@ const [declines, setDeclines] = createSignal<ReadonlyArray<DeclinedNotice>>([]);
 let sequence = 0;
 /** The bridges' proposals the notices count, by id: a decline lowers only
  *  what was counted, never another proposal's notice. */
-const counted = new Set<string>();
+let counted = new Set<string>();
+/** The ids of the events counted, newest last, so a tab counts none twice. */
+let heardIds: ReadonlyArray<number> = [];
 
-/** Where this tab keeps the bridges' notices across a reload. */
+/** Where this browser's tabs keep the bridges' notices. */
 const KEPT_KEY = "superstow.notices";
+/** The most event ids kept: enough to cover the tabs hearing the same events
+ *  moments apart. */
+const MAX_HEARD = 200;
 
 const KINDS: ReadonlySet<string> = new Set(["proposal", "landed", "connected", "disconnected"]);
 
@@ -65,6 +75,7 @@ function isNotice(v: unknown): v is Notice {
   if (typeof v !== "object" || v === null) return false;
   const n = v as Record<string, unknown>;
   return (
+    typeof n.id === "string" &&
     typeof n.kind === "string" &&
     KINDS.has(n.kind) &&
     typeof n.bridgeId === "string" &&
@@ -74,80 +85,131 @@ function isNotice(v: unknown): v is Notice {
   );
 }
 
-/** The session storage, where there is one this page may use. */
-function tabStorage(): Storage | null {
+/** The local storage, where there is one this page may use. */
+function browserStorage(): Storage | null {
   try {
-    return typeof sessionStorage === "undefined" ? null : sessionStorage;
+    return typeof localStorage === "undefined" ? null : localStorage;
   } catch {
     return null;
   }
 }
 
-/** Keep the bridges' notices, and the proposals they counted, for a reload
- *  of this tab, for this account: a decline after the reload still lowers
- *  what was counted before it. */
+/** What the tabs keep: the notices, the proposals they counted, and the
+ *  events they heard, for one account. */
+interface Kept {
+  readonly notices: ReadonlyArray<Notice>;
+  readonly counted: ReadonlyArray<string>;
+  readonly heard: ReadonlyArray<number>;
+}
+
+/** What is kept for the account signed in now, from `raw`; null for nothing,
+ *  or for another account's. */
+function keptFrom(raw: string | null | undefined): Kept | null {
+  const account = accountId();
+  try {
+    if (!raw || account === null) return null;
+    const parsed = JSON.parse(raw) as {
+      account?: unknown;
+      notices?: unknown;
+      counted?: unknown;
+      heard?: unknown;
+    };
+    if (parsed.account !== account || !Array.isArray(parsed.notices)) return null;
+    const strings = (v: unknown) =>
+      Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+    return {
+      notices: parsed.notices.filter(isNotice).slice(0, MAX_NOTICES),
+      counted: strings(parsed.counted),
+      heard: Array.isArray(parsed.heard)
+        ? parsed.heard.filter((x): x is number => Number.isSafeInteger(x)).slice(-MAX_HEARD)
+        : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** What the tabs keep now. */
+function readKept(): Kept | null {
+  try {
+    return keptFrom(browserStorage()?.getItem(KEPT_KEY));
+  } catch {
+    return null;
+  }
+}
+
+/** Take what the tabs keep as this tab's own. */
+function adopt(kept: Kept | null): void {
+  counted = new Set(kept?.counted ?? []);
+  heardIds = kept?.heard ?? [];
+  setNotices(kept?.notices ?? []);
+}
+
+/** Keep the bridges' notices, the proposals they counted and the events
+ *  heard, for every tab of this browser on this account. */
 function keep(list: ReadonlyArray<Notice>): void {
-  const storage = tabStorage();
+  const storage = browserStorage();
   const account = accountId();
   try {
     if (!storage) return;
     if (list.length === 0 || account === null) storage.removeItem(KEPT_KEY);
     else {
-      storage.setItem(KEPT_KEY, JSON.stringify({ account, notices: list, counted: [...counted] }));
+      storage.setItem(
+        KEPT_KEY,
+        JSON.stringify({ account, notices: list, counted: [...counted], heard: heardIds }),
+      );
     }
   } catch {
-    // Full or refused: the notices are still shown, just not kept.
+    // Full or refused: the notices are still shown here, just not shared.
   }
 }
 
-/** The notices this tab kept before a reload, for the account signed in now,
- *  with the proposals they counted put back. */
-function kept(): ReadonlyArray<Notice> {
-  const account = accountId();
-  try {
-    const raw = tabStorage()?.getItem(KEPT_KEY);
-    if (!raw || account === null) return [];
-    const parsed = JSON.parse(raw) as { account?: unknown; notices?: unknown; counted?: unknown };
-    if (parsed.account !== account || !Array.isArray(parsed.notices)) return [];
-    if (Array.isArray(parsed.counted)) {
-      for (const id of parsed.counted) if (typeof id === "string") counted.add(id);
-    }
-    return parsed.notices
-      .filter(isNotice)
-      .slice(0, MAX_NOTICES)
-      .map((n) => ({ ...n, id: `notice-${++sequence}` }));
-  } catch {
-    return [];
-  }
-}
-
-/** Change the bridges' notices, and keep them for a reload. */
+/** Change the bridges' notices, starting from what the tabs keep now, so a
+ *  change another tab made a moment ago is not lost; and keep the result. */
 function updateNotices(next: (list: ReadonlyArray<Notice>) => ReadonlyArray<Notice>): void {
-  keep(setNotices(next));
+  const kept = readKept();
+  if (kept) adopt(kept);
+  const list = next(notices());
+  setNotices(list);
+  keep(list);
 }
+
+/** A notice's id, unique across the tabs that share it. */
+const noticeId = () => `notice-${crypto.randomUUID()}`;
 
 function hear(event: WsEvent, delivery: Delivery): void {
   if (!enabled() || delivery.history) return;
   const news = noticeOf(event);
   if (!news) return;
-  if (news.kind === "proposal" && event.type === "proposal.created") {
-    counted.add(event.proposal.proposal_id);
-  }
-  updateNotices((list) =>
-    addNotice(list, news.kind, news.bridgeId, Date.now(), () => `notice-${++sequence}`),
-  );
+  updateNotices((list) => {
+    // Another tab counted this one already: the list as it left it.
+    const id = delivery.eventId;
+    if (id !== undefined && heardIds.includes(id)) return list;
+    if (id !== undefined) heardIds = [...heardIds, id].slice(-MAX_HEARD);
+    if (news.kind === "proposal" && event.type === "proposal.created") {
+      counted.add(event.proposal.proposal_id);
+    }
+    return addNotice(list, news.kind, news.bridgeId, Date.now(), noticeId);
+  });
+}
+
+/** Another tab changed what is kept (or cleared the storage): this one shows
+ *  the same. */
+function onStorage(e: StorageEvent): void {
+  if (e.key === null) adopt(null);
+  else if (e.key === KEPT_KEY) adopt(keptFrom(e.newValue));
 }
 
 /** Proposals declined unseen never waited: the bell counts the decline, named
  *  by the notes' paths, in place of the ones it counted. One the open queue
  *  already showed is listed as read, so it is not told twice. */
 function heardDeclined(declined: ReadonlyArray<DeclinedProposal>, seen: boolean): void {
-  const byBridge = new Map<string, number>();
-  for (const d of declined) {
-    if (!counted.delete(d.proposalId)) continue;
-    byBridge.set(d.bridgeId, (byBridge.get(d.bridgeId) ?? 0) + 1);
-  }
   updateNotices((list) => {
+    const byBridge = new Map<string, number>();
+    for (const d of declined) {
+      if (!counted.delete(d.proposalId)) continue;
+      byBridge.set(d.bridgeId, (byBridge.get(d.bridgeId) ?? 0) + 1);
+    }
     let next = list;
     for (const [bridgeId, by] of byBridge) next = lowerProposals(next, bridgeId, by);
     return next;
@@ -181,23 +243,32 @@ function lapseSeen(): void {
   if (held.unread) setLapse({ ...held, unread: false });
 }
 
-function dropAll(): void {
-  counted.clear();
-  updateNotices(() => []);
+/** Forget every notice this tab holds. What the tabs keep stays theirs. */
+function forgetHere(): void {
+  adopt(null);
   setLapse(null);
   setDeclines([]);
 }
 
-/** Hear events while anything shows the notices; drop them when nothing does. */
+/** Drop every notice, here and in every tab of this browser. */
+function dropAll(): void {
+  forgetHere();
+  keep([]);
+}
+
+/** Hear events while anything shows the notices, and follow the other tabs;
+ *  forget them here when nothing does. */
 const holdHearing = createHold(() => {
-  // What this tab heard before a reload, unless something was heard since.
-  if (notices().length === 0) setNotices(kept());
+  // What the tabs kept, from before a reload or from tabs open since.
+  adopt(readKept());
   const unsubscribe = realtime.subscribeToEvents(hear);
   const unsubscribeDeclined = listenDeclined(heardDeclined);
+  if (typeof window !== "undefined") window.addEventListener("storage", onStorage);
   return () => {
     unsubscribe();
     unsubscribeDeclined();
-    dropAll();
+    if (typeof window !== "undefined") window.removeEventListener("storage", onStorage);
+    forgetHere();
   };
 });
 

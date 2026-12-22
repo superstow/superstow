@@ -302,6 +302,8 @@ interface SealedVaultDeps {
   readonly vaultChanges?: () => number | null;
   /** A write that sent the rules document ended, landed or not. */
   readonly onRulesWritten?: () => void;
+  /** A rotation from this page landed: the shared key is now `version`. */
+  readonly onKeyMoved?: (version: number) => void;
 }
 
 /**
@@ -395,6 +397,7 @@ export function createSealedVault({
   onForgottenElsewhere = () => false,
   vaultChanges = () => null,
   onRulesWritten = () => undefined,
+  onKeyMoved = () => undefined,
 }: SealedVaultDeps) {
   let notes = new Map<string, OpenNote>();
   let notesLoaded = false;
@@ -1618,6 +1621,7 @@ export function createSealedVault({
         }
         for (const [id, path] of placed) if (!reseal.has(id)) gate.wrote(id, 0, path);
         for (const id of released) gate.release(id);
+        if (rotating) onKeyMoved(nextVersion);
       }
     }
     applyLanded();

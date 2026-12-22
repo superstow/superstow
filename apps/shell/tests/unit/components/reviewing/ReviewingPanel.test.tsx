@@ -15,11 +15,19 @@ import { resetReviewFilter, setReviewFilter } from "@/components/reviewing/revie
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { _resetShortcutRegistryForTests } from "@/lib/keyboard/registry";
 import { _resetNotesStoreForTests, createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
+import { _resetKeyMovesForTests } from "@/lib/proposals/key-moved";
 import { projectProposals } from "@/lib/proposals/proposal-data";
 import { _resetMockBusForTests, publish } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
+import { createTabChannel } from "@/lib/session/other-tabs";
 import { transport } from "@/lib/transport";
-import { nowIso, seed, store } from "../../../support/fake-transport";
+import {
+  moveSharedKey,
+  nowIso,
+  SEED_ACCOUNT_ID,
+  seed,
+  store,
+} from "../../../support/fake-transport";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 /**
@@ -37,6 +45,7 @@ function resolveInStore(proposalId: string, status: "accepted" | "rejected" | "d
 beforeEach(() => {
   sessionStore.signOut();
   lockForTest();
+  _resetKeyMovesForTests();
   _resetShortcutRegistryForTests();
   _resetMockBusForTests();
   _resetNotesStoreForTests();
@@ -73,25 +82,55 @@ describe("ReviewingPanel — pending", () => {
 
   // An edit's card showed the top of the note it would make, so what the
   // agent wanted changed could only be seen by opening it. It shows the
-  // changed lines, the note's and the agent's apart.
-  it("an edit's card shows the lines it changes in the note as it is now", async () => {
+  // changed lines, the note's and the agent's apart: in the queue against the
+  // note as it is now, as accepting would land; in History against the
+  // version the agent read, since the note it changed holds its words now.
+  it.each([
+    { view: "queue", now: "Season from tab two.", read: undefined, yours: "Season from tab two." },
+    {
+      view: "history",
+      now: "Season with salt.",
+      read: "Season to taste.",
+      yours: "Season to taste.",
+    },
+  ])("an edit's card shows the lines it changes in the $view", async ({
+    view,
+    now,
+    read,
+    yours,
+  }) => {
     await unlockForTest();
     const note = store.notes.get("note-002");
     if (!note) throw new Error("seed note note-002 is missing");
-    store.notes.set("note-002", { ...note, body: "# Mock\n\nKeep this.\nSeason from tab two." });
+    store.notes.set("note-002", {
+      ...note,
+      body: `# Mock\n\nKeep this.\n${now}`,
+      ...(read
+        ? {
+            versions: [
+              {
+                snapshot_id: "snap-read",
+                body: `# Mock\n\nKeep this.\n${read}`,
+                created_at: nowIso(),
+              },
+            ],
+          }
+        : {}),
+    });
     const p = store.proposals.get("prop-001");
     if (!p) throw new Error("seed proposal prop-001 is missing");
     store.proposals.set("prop-001", {
       ...p,
       path: "decisions/mock-layer",
       body: "# Mock\n\nKeep this.\nSeason with salt.",
+      ...(read ? { base_snapshot_id: "snap-read" } : {}),
     });
-    render(() => <ReviewingPanel />);
-    const card = (await screen.findByRole("heading", { name: "mock-layer" })).closest(
-      "li",
-    ) as HTMLElement;
-    const yours = await within(card).findByRole("group", { name: "Yours" });
-    expect(yours).toHaveTextContent("Season from tab two.");
+    if (view === "history") resolveInStore("prop-001", "accepted");
+    render(() => <ReviewingPanel view={view === "history" ? "history" : "pending"} />);
+    const card = (
+      await screen.findByRole("heading", { name: "mock-layer" }, { timeout: 5000 })
+    ).closest("li") as HTMLElement;
+    expect(await within(card).findByRole("group", { name: "Yours" })).toHaveTextContent(yours);
     expect(within(card).getByRole("group", { name: "Agent's" })).toHaveTextContent(
       "Season with salt.",
     );
@@ -938,9 +977,11 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
 
   // Shift+click needs a Shift key: Select gives each card a checkbox, for a
   // phone or a keyboard. A shift+press that selects a card selects no text.
+  // The bar says how to select more the way the person is selecting.
   it.each([
     {
       way: "shift+click",
+      more: /Shift-click/,
       select: (inner: HTMLElement) => {
         expect(fireEvent.mouseDown(inner, { shiftKey: true })).toBe(false);
         fireEvent.click(inner, { shiftKey: true });
@@ -948,12 +989,13 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     },
     {
       way: "Select, then its checkbox",
+      more: /^Tick more cards/,
       select: (inner: HTMLElement) => {
         fireEvent.click(screen.getByRole("button", { name: "Select" }));
         fireEvent.click(within(inner).getByRole("checkbox", { name: /^Select / }));
       },
     },
-  ])("$way selects a card and reveals the action bar", async ({ select }) => {
+  ])("$way selects a card and reveals the action bar", async ({ more, select }) => {
     await unlockForTest();
     render(() => <ReviewingPanel />);
     const card = await waitFor(
@@ -967,7 +1009,7 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     expect(screen.queryByTestId("bulk-action-bar")).not.toBeInTheDocument();
     select(inner);
     expect(inner).toHaveAttribute("data-selected", "true");
-    expect(screen.getByTestId("bulk-action-bar")).toBeInTheDocument();
+    expect(within(screen.getByTestId("bulk-action-bar")).getByText(more)).toBeInTheDocument();
   });
 
   it("bulk discard from the action bar hides all selected cards and toasts once", async () => {
@@ -1067,25 +1109,31 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
 
   // A discard is named by its note, never by an id, and Undo is offered only
   // where the server will take it: not for one sealed under a shared key a
-  // disconnect or Re-secure has moved on from, which its card says first.
+  // disconnect or Re-secure has moved on from, which its card says first. A
+  // move while the Undo shows, in this tab or another, takes it away at once.
   it.each([
-    { via: "single", olderKey: true, undoFails: false },
-    { via: "bulk", olderKey: true, undoFails: false },
-    { via: "bulk", olderKey: false, undoFails: true },
-  ])("a discard says plainly what Undo can do ($via, older key: $olderKey, undo fails: $undoFails)", async ({
+    { via: "single", olderKey: true, undoFails: false, keyMoves: null },
+    { via: "bulk", olderKey: true, undoFails: false, keyMoves: null },
+    { via: "bulk", olderKey: false, undoFails: true, keyMoves: null },
+    { via: "single", olderKey: false, undoFails: false, keyMoves: "this tab" },
+    { via: "single", olderKey: false, undoFails: false, keyMoves: "another tab" },
+    { via: "bulk", olderKey: false, undoFails: false, keyMoves: "another tab" },
+  ])("a discard says plainly what Undo can do ($via, older key: $olderKey, undo fails: $undoFails, key moves in: $keyMoves)", async ({
     via,
     olderKey,
     undoFails,
+    keyMoves,
   }) => {
+    sessionStore.signIn(null, SEED_ACCOUNT_ID);
     await unlockForTest();
     const p = store.proposals.get("prop-001");
     if (!p) throw new Error("seed proposal prop-001 is missing");
     store.proposals.set("prop-001", {
       ...p,
       path: "decisions/mock-layer",
-      ...(olderKey ? { seal_key: 1 } : {}),
+      ...(olderKey || keyMoves ? { seal_key: store.sharedKeyVersion } : {}),
     });
-    if (olderKey) store.sharedKeyVersion = 2;
+    if (olderKey) store.sharedKeyVersion += 1;
     if (undoFails) {
       vi.spyOn(transport.proposals, "undo").mockRejectedValue(
         new ApiErrorResponse(500, { code: "server_error", message: "Synthetic undo failure" }),
@@ -1110,7 +1158,21 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     );
 
     const toast = await screen.findByTestId("toast");
-    if (olderKey) {
+    if (keyMoves) {
+      expect(within(toast).getByRole("button", { name: "Undo" })).toBeInTheDocument();
+      if (keyMoves === "this tab") moveSharedKey();
+      else {
+        const otherTab = createTabChannel();
+        onTestFinished(() => otherTab.close());
+        otherTab.tell({
+          kind: "key-moved",
+          accountId: SEED_ACCOUNT_ID,
+          version: store.sharedKeyVersion + 1,
+        });
+      }
+      await waitFor(() => expect(within(toast).queryByRole("button", { name: "Undo" })).toBeNull());
+      expect(toast).toHaveTextContent(/can't be undone/);
+    } else if (olderKey) {
       expect(toast).toHaveTextContent(/can't be undone/);
       expect(within(toast).queryByRole("button", { name: "Undo" })).toBeNull();
     } else {

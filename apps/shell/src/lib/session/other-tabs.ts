@@ -10,12 +10,15 @@
  * | signs out                    | saves what is open and signs out                  |
  * | unlocks                      | on the lock screen for that account, opens from   |
  * |                              | the key kept on this device, without asking       |
+ * | moves the shared key (a      | stops offering an Undo that the new key would     |
+ * | disconnect, a Re-secure)     | refuse                                            |
  *
  * Same origin only, which is the browser's rule for a BroadcastChannel. Nothing
- * secret is sent: an account id, which the lock screen shows in part anyway. A
- * tab that misses a message (a browser with no BroadcastChannel, a page frozen
- * in the background) still finds the kept key gone the next time it looks
- * (`WebLockWatcher`).
+ * secret is sent: an account id, which the lock screen shows in part anyway, and
+ * the shared key's version number, never the key. A tab that misses a message
+ * (a browser with no BroadcastChannel, a page frozen in the background) still
+ * finds the kept key gone the next time it looks (`WebLockWatcher`), and is
+ * told an Undo will not work when it is pressed.
  */
 
 import type { LockReason } from "@/lib/auth/lock-reason";
@@ -28,7 +31,8 @@ export type TabSignal =
       readonly accountId?: string;
     }
   | { readonly kind: "signed-out" }
-  | { readonly kind: "unlocked"; readonly accountId: string };
+  | { readonly kind: "unlocked"; readonly accountId: string }
+  | { readonly kind: "key-moved"; readonly accountId: string; readonly version: number };
 
 const CHANNEL = "superstow-tabs";
 
@@ -58,6 +62,13 @@ export function tabSignalOf(data: unknown): TabSignal | null {
       return { kind: "signed-out" };
     case "unlocked":
       return typeof d.accountId === "string" ? { kind: "unlocked", accountId: d.accountId } : null;
+    case "key-moved":
+      return typeof d.accountId === "string" &&
+        typeof d.version === "number" &&
+        Number.isSafeInteger(d.version) &&
+        d.version > 0
+        ? { kind: "key-moved", accountId: d.accountId, version: d.version }
+        : null;
     default:
       return null;
   }

@@ -46,6 +46,19 @@ function Notices() {
           if (next) view.markRead();
         }}
         onClear={view.clear}
+        empty={(close) => (
+          <>
+            Earlier proposals are in{" "}
+            <A
+              href="/reviewing/history"
+              class="text-fg-secondary underline focus-ring rounded-sm"
+              onClick={() => close(false)}
+            >
+              History
+            </A>
+            .
+          </>
+        )}
       />
 
       {/* Says each new notice to a screen reader without moving focus. */}

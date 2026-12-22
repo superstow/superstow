@@ -72,6 +72,14 @@ const BADGE_LABEL: Record<DecryptedProposal["badge"], string> = {
 
 export function ProposalCard(props: Props) {
   const headline = createMemo(() => cardHeadline(props.item.proposal.path, props.item.body ?? ""));
+  /** The note an edit changes, and the version to read its changes against,
+   *  or null where the card shows the proposal's text instead. */
+  const editChanges = createMemo(() => {
+    const { target_note_id: noteId, base_snapshot_id: against } = props.item.proposal;
+    if (props.item.body === null || !noteId) return null;
+    if ((props.mode ?? "actionable") === "actionable") return { noteId, against: undefined };
+    return against ? { noteId, against } : null;
+  });
   // A short excerpt of the agent's text with its line breaks kept.
   const excerptView = () => (
     <Show when={headline().excerpt}>
@@ -172,18 +180,18 @@ export function ProposalCard(props: Props) {
           {mixesDirections(headline().title) && <DirectionMark />}
           {showText(headline().title)}
         </h3>
-        {/* A waiting edit shows what it changes, not the top of the note it
-            would become. A new note, or one already settled, shows its text. */}
-        <Show
-          when={
-            (props.mode ?? "actionable") === "actionable" &&
-            props.item.body !== null &&
-            props.item.proposal.target_note_id
-          }
-          fallback={excerptView()}
-        >
-          {(noteId) => (
-            <EditChanges noteId={noteId()} body={props.item.body ?? ""} fallback={excerptView()} />
+        {/* An edit shows what it changes, not the top of the note it would
+            become: waiting, against the note now; settled, against the version
+            the agent read. A new note, or a settled edit with no version
+            named, shows its text. */}
+        <Show when={editChanges()} fallback={excerptView()}>
+          {(edit) => (
+            <EditChanges
+              noteId={edit().noteId}
+              body={props.item.body ?? ""}
+              {...(edit().against === undefined ? {} : { against: edit().against })}
+              fallback={excerptView()}
+            />
           )}
         </Show>
       </Show>

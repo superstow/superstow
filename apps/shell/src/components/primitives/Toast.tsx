@@ -127,12 +127,15 @@ function ToastView(props: ViewProps) {
 
   function onActClick() {
     clearTimers();
-    props.toast.action?.onAct();
+    action()?.onAct();
     props.onDismiss();
   }
 
   const tone = () => props.toast.tone ?? "info";
   const countdownSec = () => Math.ceil(remaining() / 1000);
+  // An action that will no longer work is not offered; the toast says why.
+  const lapsed = () => props.toast.action?.lapsed?.() ?? null;
+  const action = () => (lapsed() === null ? props.toast.action : undefined);
 
   return (
     <div
@@ -146,11 +149,14 @@ function ToastView(props: ViewProps) {
         aria-hidden="true"
         class={`${TONE_ICON[tone()]} ${TONE_ICON_COLOR[tone()]} w-4 h-4 shrink-0 mt-px`}
       />
-      <span class="flex-1 text-caption text-fg leading-snug">{props.toast.message}</span>
-      <Show when={props.toast.action && durationMs() !== Infinity}>
+      <span class="flex-1 text-caption text-fg leading-snug">
+        {props.toast.message}
+        <Show when={lapsed()}>{(why) => ` ${why()}`}</Show>
+      </span>
+      <Show when={action() && durationMs() !== Infinity}>
         <span class="font-mono text-caption text-fg-tertiary tabular-nums">{countdownSec()}s</span>
       </Show>
-      <Show when={props.toast.action}>
+      <Show when={action()}>
         {(action) => (
           <button
             type="button"
