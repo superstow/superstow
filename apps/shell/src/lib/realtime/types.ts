@@ -17,6 +17,9 @@ export interface Delivery {
    *  tab is catching up on, not something that just happened. A reconnect's
    *  replay is not history: it is what this tab missed while away. */
   readonly history: boolean;
+  /** The server's id for the event, the same in every tab that hears it, so
+   *  tabs sharing what they heard count it once. Absent where it has none. */
+  readonly eventId?: number;
 }
 
 export type WsEventHandler = (event: WsEvent, delivery: Delivery) => void;
