@@ -938,9 +938,11 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
 
   // Shift+click needs a Shift key: Select gives each card a checkbox, for a
   // phone or a keyboard. A shift+press that selects a card selects no text.
+  // The bar says how to select more the way the person is selecting.
   it.each([
     {
       way: "shift+click",
+      more: /Shift-click/,
       select: (inner: HTMLElement) => {
         expect(fireEvent.mouseDown(inner, { shiftKey: true })).toBe(false);
         fireEvent.click(inner, { shiftKey: true });
@@ -948,12 +950,13 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     },
     {
       way: "Select, then its checkbox",
+      more: /^Tick more cards/,
       select: (inner: HTMLElement) => {
         fireEvent.click(screen.getByRole("button", { name: "Select" }));
         fireEvent.click(within(inner).getByRole("checkbox", { name: /^Select / }));
       },
     },
-  ])("$way selects a card and reveals the action bar", async ({ select }) => {
+  ])("$way selects a card and reveals the action bar", async ({ more, select }) => {
     await unlockForTest();
     render(() => <ReviewingPanel />);
     const card = await waitFor(
@@ -967,7 +970,7 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     expect(screen.queryByTestId("bulk-action-bar")).not.toBeInTheDocument();
     select(inner);
     expect(inner).toHaveAttribute("data-selected", "true");
-    expect(screen.getByTestId("bulk-action-bar")).toBeInTheDocument();
+    expect(within(screen.getByTestId("bulk-action-bar")).getByText(more)).toBeInTheDocument();
   });
 
   it("bulk discard from the action bar hides all selected cards and toasts once", async () => {

@@ -5,6 +5,8 @@ import { Button } from "@/components/primitives/Button";
 type Props = {
   count: number;
   busy?: boolean;
+  /** Select mode is on: each card has a checkbox, and no Shift is needed. */
+  selecting?: boolean;
   onDiscard: () => void;
   onClear: () => void;
 };
@@ -31,7 +33,7 @@ export function BulkActionBar(props: Props) {
             <span class="text-fg-secondary"> selected</span>
           </span>
           <span class="font-sans text-caption text-fg-tertiary max-md:hidden">
-            Shift-click to select more
+            {props.selecting ? "Tick more cards to select them" : "Shift-click to select more"}
           </span>
           <Button variant="ghost" size="sm" disabled={props.busy} onClick={props.onClear}>
             Clear

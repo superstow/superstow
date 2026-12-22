@@ -843,6 +843,7 @@ export function ReviewingPanel(props: Props) {
         <BulkActionBar
           count={selectedIds().length}
           busy={bulkBusy()}
+          selecting={selecting()}
           onDiscard={() => void bulkDiscard()}
           onClear={clearSelection}
         />
