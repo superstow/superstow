@@ -1111,6 +1111,8 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
   // where the server will take it: not for one sealed under a shared key a
   // disconnect or Re-secure has moved on from, which its card says first. A
   // move while the Undo shows, in this tab or another, takes it away at once.
+  // In a bulk discard after a move, one on the old key does not take the Undo
+  // from one on the new key.
   it.each([
     { via: "single", olderKey: true, undoFails: false, keyMoves: null },
     { via: "bulk", olderKey: true, undoFails: false, keyMoves: null },
@@ -1118,6 +1120,7 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     { via: "single", olderKey: false, undoFails: false, keyMoves: "this tab" },
     { via: "single", olderKey: false, undoFails: false, keyMoves: "another tab" },
     { via: "bulk", olderKey: false, undoFails: false, keyMoves: "another tab" },
+    { via: "bulk", olderKey: false, undoFails: false, keyMoves: "before, with one on the new key" },
   ])("a discard says plainly what Undo can do ($via, older key: $olderKey, undo fails: $undoFails, key moves in: $keyMoves)", async ({
     via,
     olderKey,
@@ -1134,6 +1137,13 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
       ...(olderKey || keyMoves ? { seal_key: store.sharedKeyVersion } : {}),
     });
     if (olderKey) store.sharedKeyVersion += 1;
+    const mixed = keyMoves === "before, with one on the new key";
+    if (mixed) {
+      moveSharedKey();
+      const q = store.proposals.get("prop-002");
+      if (!q) throw new Error("seed proposal prop-002 is missing");
+      store.proposals.set("prop-002", { ...q, seal_key: store.sharedKeyVersion });
+    }
     if (undoFails) {
       vi.spyOn(transport.proposals, "undo").mockRejectedValue(
         new ApiErrorResponse(500, { code: "server_error", message: "Synthetic undo failure" }),
@@ -1146,9 +1156,15 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
       { timeout: 5000 },
     );
     // Said on the card before the press, not only after it.
-    expect(within(card).queryByTestId("proposal-no-undo") !== null).toBe(olderKey);
+    expect(within(card).queryByTestId("proposal-no-undo") !== null).toBe(olderKey || mixed);
     if (via === "bulk") {
       fireEvent.click(within(card).getByTestId("proposal-card"), { shiftKey: true });
+      if (mixed) {
+        const other = screen
+          .getByText(/Proposed new note: error handling spec/)
+          .closest("li") as HTMLElement;
+        fireEvent.click(within(other).getByTestId("proposal-card"), { shiftKey: true });
+      }
       fireEvent.click(
         within(screen.getByTestId("bulk-action-bar")).getByRole("button", { name: /^Discard$/ }),
       );
@@ -1158,7 +1174,10 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     );
 
     const toast = await screen.findByTestId("toast");
-    if (keyMoves) {
+    if (mixed) {
+      expect(toast).toHaveTextContent(/can't be undone/);
+      expect(within(toast).getByRole("button", { name: "Undo" })).toBeInTheDocument();
+    } else if (keyMoves) {
       expect(within(toast).getByRole("button", { name: "Undo" })).toBeInTheDocument();
       if (keyMoves === "this tab") moveSharedKey();
       else {

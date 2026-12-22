@@ -147,11 +147,12 @@ export function Privacy() {
           time Superstow opens. So the notifications bell keeps its count through a reload and shows
           the same in every tab, your browser keeps your account number, the ids of your bridges, of
           the agents' proposals it counted and of the events it heard, and the counts (in local
-          storage), never a note's name or text, until you lock or sign out. Your key itself is kept
-          encrypted (in IndexedDB), so that a reload does not ask for your passphrase, until you
-          lock or sign out, or your lock time passes with Superstow not in use. Then an open
-          Superstow page removes it soon after, or if none is open, the next one to open does.
-          Anyone with a copy of this browser's profile before then could reach it.
+          storage), never a note's name or text, until you lock or sign out, or until Superstow next
+          opens after its last tab was closed. Your key itself is kept encrypted (in IndexedDB), so
+          that a reload does not ask for your passphrase, until you lock or sign out, or your lock
+          time passes with Superstow not in use. Then an open Superstow page removes it soon after,
+          or if none is open, the next one to open does. Anyone with a copy of this browser's
+          profile before then could reach it.
         </p>
 
         <h2>How long we keep it</h2>

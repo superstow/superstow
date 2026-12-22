@@ -6,14 +6,14 @@
  */
 
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { BillingSummary, WsEvent } from "@/lib/api/types";
 import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
 import { shortDate } from "@/lib/format/datetime";
 import { _resetNoticesForTests, setNoticesEnabled } from "@/lib/notices/store";
 import { _resetPendingCountForTests } from "@/lib/proposals/pending-count";
 import { publish } from "@/lib/realtime/bus";
-import { sessionStore } from "@/lib/session";
+import { endSession, sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { type FakePairing, seed, store } from "../../../support/fake-transport";
 import { renderRouted } from "../../../support/router";
@@ -85,10 +85,27 @@ const proposed = (id: string, bridge = "pair-001"): WsEvent =>
 
 const button = () => screen.getByRole("button", { name: /^Notifications/ });
 
-/** Reload the page, or open another tab: what the tabs keep is still there
- *  for the bar that renders next. */
+/** Reload the page: it unloads without its cleanup, so what it kept, in this
+ *  tab and for all of them, is still there for the bar that renders next. */
 function reload(): void {
+  const left = { ...sessionStorage };
   cleanup();
+  for (const [key, value] of Object.entries(left)) sessionStorage.setItem(key, value);
+}
+
+/** Another tab of this browser shows the bell, until the returned release. */
+function anotherTabOpen(): () => void {
+  let release = () => {};
+  void navigator.locks.request(
+    "superstow-notices-open",
+    { mode: "shared" },
+    () =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+  );
+  onTestFinished(() => release());
+  return () => release();
 }
 
 /** Where the tabs of this browser keep the bridges' notices. */
@@ -345,6 +362,54 @@ describe("Notices", () => {
         .getAllByRole("link")
         .map((a) => a.textContent),
     ).toEqual([expect.stringContaining(says)]);
+  });
+
+  // The bell is shared for as long as the session that heard it: a lock, a
+  // sign-out or Forget ends it in every tab. An idle lock ends it only in the
+  // tab that went idle, unless no other tab shows it. A page opened with no
+  // tab of the session left (after a browser closed, or a session that ended
+  // without a lock) does not bring back what that session heard.
+  it.each([
+    {
+      ends: "a lock",
+      otherTab: true,
+      end: () => endSession({ keepImport: true, reason: "locked" }),
+      kept: false,
+    },
+    { ends: "a sign-out", otherTab: true, end: () => endSession(), kept: false },
+    {
+      ends: "an idle lock while another tab shows the bell",
+      otherTab: true,
+      end: () => endSession({ keepImport: true, idle: true, reason: "idle" }),
+      kept: true,
+    },
+    {
+      ends: "an idle lock in the last tab",
+      otherTab: false,
+      end: () => endSession({ keepImport: true, idle: true, reason: "idle" }),
+      kept: false,
+    },
+    { ends: "the last tab closing", otherTab: false, end: () => cleanup(), kept: false },
+    { ends: "this tab closing", otherTab: true, end: () => cleanup(), kept: true },
+  ])("after $ends, the shared bell is kept: $kept", async ({ otherTab, end, kept }) => {
+    sessionStore.signIn(null, "acct-one");
+    if (otherTab) anotherTabOpen();
+    renderBar();
+    publish(proposed("prop_1"));
+    await waitFor(() => expect(button()).toHaveAccessibleName("Notifications, 1 new"));
+    end();
+    // A new tab, opened afterwards on the same account.
+    sessionStorage.clear();
+    cleanup();
+    sessionStore.signIn(null, "acct-one");
+    await unlockForTest();
+    renderBar();
+    await waitFor(() =>
+      expect(button()).toHaveAccessibleName(kept ? "Notifications, 1 new" : "Notifications"),
+    );
+    // And stays that way once the page has looked for other tabs.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(button()).toHaveAccessibleName(kept ? "Notifications, 1 new" : "Notifications");
   });
 
   it("clears the list", async () => {

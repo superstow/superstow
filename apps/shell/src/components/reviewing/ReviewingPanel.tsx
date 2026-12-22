@@ -465,7 +465,7 @@ export function ReviewingPanel(props: Props) {
     if (ids.length === 0) return;
     // Named and judged before they leave the list.
     const names = new Map(ids.map((id) => [id, proposalName(itemById(id))]));
-    const sealKeys = ids.map((id) => itemById(id)?.proposal.seal_key);
+    const sealKeys = new Map(ids.map((id) => [id, itemById(id)?.proposal.seal_key]));
     const blocked = new Set(
       ids.filter((id) => {
         const item = itemById(id);
@@ -504,6 +504,9 @@ export function ReviewingPanel(props: Props) {
     // One sealed under a shared key that has moved on cannot be undone, so
     // Undo is offered for the rest only, and the toast names those it leaves.
     const undoable = succeeded.filter((id) => !blocked.has(id));
+    // Only the ones Undo is offered for: one already named as stuck must not
+    // take the Undo from the rest.
+    const undoableKeys = undoable.map((id) => sealKeys.get(id));
     const stuck = succeeded.filter((id) => blocked.has(id));
     const why =
       stuck.length === 0
@@ -519,7 +522,7 @@ export function ReviewingPanel(props: Props) {
               label: "Undo",
               onAct: () => void bulkUndo(undoable, names),
               // A key moved since: some would be refused, so none are offered.
-              lapsed: () => sealKeys.map(undoLostSince).find((why) => why !== null) ?? null,
+              lapsed: () => undoableKeys.map(undoLostSince).find((why) => why !== null) ?? null,
             },
           }
         : {}),
