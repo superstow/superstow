@@ -490,10 +490,6 @@
   .app-topbar__brand[data-explorer] {
     width: auto;
   }
-  /* A phone has one note at a time; the explorer is how you switch. */
-  .note-tabs-wrap {
-    display: none;
-  }
   .topbar-cmdk {
     width: 28px;
     padding: 0;
@@ -601,6 +597,14 @@
      Not the landing page's demo frame, which is not where the toast sits. */
   .app-frame:not(.app-demo) {
     padding-bottom: var(--toast-room, 0px);
+  }
+}
+/* A phone has one note at a time; the explorer is how you switch. Wider than
+   a phone, a narrow window (a split tablet, a half-screen browser) still has
+   room in the bar for the open note's tab, so the strip stays. */
+@media (max-width: 599px) {
+  .note-tabs-wrap {
+    display: none;
   }
 }
 /* Below 360px even the icon pushes a note page's bar past the screen's edge,
