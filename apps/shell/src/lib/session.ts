@@ -54,6 +54,8 @@ export function endSession(
     readonly keepImport?: boolean;
     readonly idle?: boolean;
     readonly reason?: LockReason | null;
+    /** The app page it locked on, for the unlock to go back to. */
+    readonly page?: string | null;
   } = {},
 ): void {
   // Before the key goes: a running import aborts its request rather than
@@ -65,6 +67,7 @@ export function endSession(
   transport.lock({
     ...(opts.idle ? { ifIdleFor: getIdleLockMs() } : {}),
     reason: opts.reason ?? null,
+    page: opts.page ?? null,
   });
   resetNotesStore();
   resetFolderSettingsStore();

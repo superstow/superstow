@@ -76,7 +76,9 @@ describe("a reload", () => {
   });
 
   /** The lock screen says why, whether the lock time passed while the page was
-   *  gone or the page locked itself and is opened again (Back, an app link). */
+   *  gone or the page locked itself and is opened again (Back, an app link).
+   *  One that locked itself goes back to where it locked, however far Back
+   *  went while the lock screen showed. */
   it.each([
     {
       name: "after the lock time",
@@ -85,18 +87,21 @@ describe("a reload", () => {
         vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5 * 60_000);
       },
       says: "reload",
+      returns: "/settings",
     },
     {
       name: "on a page that idle-locked while another tab was in use",
-      before: async () => endSession({ keepImport: true, idle: true, reason: "idle" }),
+      before: async () =>
+        endSession({ keepImport: true, idle: true, reason: "idle", page: "/connect" }),
       says: "idle",
+      returns: "/connect",
     },
-  ])("$name asks for the passphrase, and says why", async ({ before, says }) => {
+  ])("$name asks for the passphrase, and says why", async ({ before, says, returns }) => {
     applyIdleLockMinutes(5);
     await unlockForTest();
     await before();
     try {
-      expect(await guardFrom("/settings")).toBe(`/unlock?return=/settings&reason=${says}`);
+      expect(await guardFrom("/settings")).toBe(`/unlock?return=${returns}&reason=${says}`);
     } finally {
       vi.restoreAllMocks();
     }

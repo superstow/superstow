@@ -9,7 +9,8 @@ import { transport } from "@/lib/transport";
  * What a locked app page shows while it tries the key kept on this device (see
  * `resumeSession`): nothing, then the page if the key opened, or the lock
  * screen. A key that was kept but whose lock time had passed says so there, and
- * a page that locked itself (and is opened again by Back or a link) says why.
+ * a page that locked itself (and is opened again by Back or a link) says why,
+ * and goes back to the page it locked on, not to the one Back reached.
  *
  * Signals, not a resource: a resource settling would re-run the layout above.
  */
@@ -25,7 +26,7 @@ export function ResumeGate(props: { readonly here: string; readonly children: ()
         {(decided) => (
           <Navigate
             href={unlockUrlReturningTo(
-              props.here,
+              transport.lockedPage() ?? props.here,
               decided() === "expired" ? "reload" : (transport.lockReason() ?? undefined),
             )}
           />

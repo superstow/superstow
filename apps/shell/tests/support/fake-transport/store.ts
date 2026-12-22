@@ -133,6 +133,8 @@ export type Store = {
   lockedHere: boolean;
   /** Why this page locked, while `lockedHere`. */
   lockReason: import("@/lib/auth/lock-reason").LockReason | null;
+  /** Where this page locked, while `lockedHere`. */
+  lockedPage: string | null;
   /** The key kept on this device for a reload, as the web transport keeps it:
    *  whose it is and the last activity. Null once wiped. */
   kept: { accountId: string; lastActive: number } | null;
@@ -192,6 +194,7 @@ function freshStore(): Store {
     unlocked: false,
     lockedHere: false,
     lockReason: null,
+    lockedPage: null,
     kept: null,
     account: null,
     notes: new Map(),
