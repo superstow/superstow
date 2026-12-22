@@ -36,21 +36,25 @@ export function safeReturnTo(raw: unknown): string {
 
 /**
  * Where a sign-in or an unlock lands. A safe `?return=` wins. Without one, a
- * returning person goes back to the note they last had open on this device,
- * or else to the note they changed last; only a vault with no notes yet lands
- * on the welcome page, which is for a new vault. `liveNotes` is asked only
- * when there is no return, and a failure counts as none.
+ * returning person goes back to a note they opened on this device: `opened`,
+ * the note last open here and then the open tabs, the first still there. Only
+ * a device with none of them goes to the note changed last, which may be one
+ * an agent made and the person never opened; only a vault with no notes yet
+ * lands on the welcome page, which is for a new vault. `liveNotes` is asked
+ * only when there is no return, and a failure counts as none.
  */
 export async function landingAfterSignIn(
   raw: unknown,
-  lastNote: string | null,
+  opened: ReadonlyArray<string>,
   liveNotes: () => Promise<
     ReadonlyArray<{ readonly note_id: string; readonly updated_at: string }>
   >,
 ): Promise<string> {
   if (typeof raw === "string" && safeReturnTo(raw) === raw) return raw;
   const notes = await liveNotes().catch(() => []);
-  if (lastNote && notes.some((n) => n.note_id === lastNote)) return noteHref(lastNote);
+  const live = new Set(notes.map((n) => n.note_id));
+  const back = opened.find((id) => live.has(id));
+  if (back) return noteHref(back);
   let latest: (typeof notes)[number] | undefined;
   for (const n of notes) if (!latest || n.updated_at > latest.updated_at) latest = n;
   return latest ? noteHref(latest.note_id) : DEFAULT_RETURN_TO;
