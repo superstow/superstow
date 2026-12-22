@@ -29,6 +29,8 @@ type Props<N extends Listable> = {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly onClear: () => void;
+  /** Said after "Nothing new" in an empty list: where to find what was before. */
+  readonly empty?: (close: (refocus: boolean) => void) => JSX.Element;
   /** What the lines' ages are counted from; the clock unless given. */
   readonly now?: Date;
 };
@@ -104,7 +106,12 @@ export function NoticesView<N extends Listable>(props: Props<N>) {
           </div>
           <Show
             when={props.notices.length > 0}
-            fallback={<p class="notices-panel__empty">Nothing new from your agents.</p>}
+            fallback={
+              <p class="notices-panel__empty">
+                Nothing new from your agents.
+                <Show when={props.empty}>{(empty) => <> {empty()(close)}</>}</Show>
+              </p>
+            }
           >
             <ul class="notices-panel__list" aria-label="Notifications">
               <For each={props.notices}>

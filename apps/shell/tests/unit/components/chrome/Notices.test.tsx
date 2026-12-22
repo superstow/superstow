@@ -129,7 +129,7 @@ describe("Notices", () => {
     publish(proposed("prop_old"), undefined, { history: true });
     publish({ type: "proposal.created", proposal: { proposal_id: "p" } } as unknown as WsEvent);
     fireEvent.click(button());
-    expect(await screen.findByText("Nothing new from your agents.")).toBeInTheDocument();
+    expect(await screen.findByText(/^Nothing new from your agents\./)).toBeInTheDocument();
     expect(button()).toHaveAccessibleName("Notifications");
   });
 
@@ -237,7 +237,7 @@ describe("Notices", () => {
     setNoticesEnabled(true);
     // What arrived while off is not kept.
     fireEvent.click(await screen.findByRole("button", { name: "Notifications" }));
-    expect(await screen.findByText("Nothing new from your agents.")).toBeInTheDocument();
+    expect(await screen.findByText(/^Nothing new from your agents\./)).toBeInTheDocument();
   });
 
   // A reload unloads the page without its cleanup, so what this tab kept is
@@ -264,9 +264,20 @@ describe("Notices", () => {
     fireEvent.click(button());
     await screen.findByText(/1 proposal from/);
     fireEvent.click(screen.getByRole("button", { name: "Clear" }));
-    expect(await screen.findByText("Nothing new from your agents.")).toBeInTheDocument();
+    expect(await screen.findByText(/^Nothing new from your agents\./)).toBeInTheDocument();
     // The Clear button is gone with the list, so focus goes back to the bell.
     expect(document.activeElement).toBe(button());
+  });
+
+  // The list holds what is new in this session; a decline names a note, so
+  // it is not kept over a reload. What agents did before is in History, and
+  // the empty list says so.
+  it("points an empty list at History", async () => {
+    const { history } = renderBar();
+    fireEvent.click(button());
+    fireEvent.click(await screen.findByRole("link", { name: "History" }));
+    await waitFor(() => expect(history.get()).toBe("/reviewing/history"));
+    expect(screen.queryByTestId("notices-panel")).toBeNull();
   });
 });
 
