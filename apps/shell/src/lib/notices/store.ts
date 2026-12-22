@@ -32,10 +32,22 @@ import {
 
 /**
  * The notices, shared by everything that shows them. They are about what
- * happened while the app was open, and they go when the session does (a lock
- * or sign-out). What agents did is kept in this browser's local storage and
- * shared by its tabs, so every tab's bell counts the same, a reload keeps the
- * count, and a notice read or cleared in one tab is read or cleared in all.
+ * happened while the app was open. What agents did is kept in this browser's
+ * local storage and shared by its tabs, so every tab's bell counts the same, a
+ * reload keeps the count, and a notice read or cleared in one tab is read or
+ * cleared in all.
+ *
+ * They last as long as the session that heard them, in every tab:
+ *
+ * | What happens                                  | The kept notices            |
+ * |-----------------------------------------------|-----------------------------|
+ * | a lock, sign-out, Forget or new passphrase    | go, in every tab            |
+ * | an idle lock while another tab shows them     | go from the idle tab only   |
+ * | an idle lock in the last tab showing them     | go                          |
+ * | this tab reloads                              | stay                        |
+ * | a page opens while no other tab shows them    | go: the session that heard  |
+ * | (the browser was closed, or the session ran   | them ended without a lock   |
+ * | out with no lock)                             |                             |
  * What is kept names bridges and the proposals it counted by id and counts
  * events, never a note. A declined proposal's notice names notes, so it is
  * held in this tab's memory only.
@@ -243,32 +255,124 @@ function lapseSeen(): void {
   if (held.unread) setLapse({ ...held, unread: false });
 }
 
-/** Forget every notice this tab holds. What the tabs keep stays theirs. */
-function forgetHere(): void {
+/** The Web Lock every tab holds, shared, while it shows the notices: how a
+ *  tab knows whether another tab of the session is still open. */
+const OPEN_LOCK = "superstow-notices-open";
+/** In this tab's session storage while it shows the notices: a reload, which
+ *  ends the page without its cleanup, finds it and keeps what the tabs kept. */
+const HERE_KEY = "superstow.notices.here";
+
+/** This tab's session storage, where there is one this page may use. */
+function tabStorage(): Storage | null {
+  try {
+    return typeof sessionStorage === "undefined" ? null : sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+/** Lets go of this tab's hold on OPEN_LOCK; resolves once it is gone. */
+let letGo: (() => Promise<void>) | null = null;
+
+/** Hold OPEN_LOCK while this tab shows the notices. */
+function holdOpen(): void {
+  if (letGo || typeof navigator === "undefined" || !navigator.locks) return;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const done = navigator.locks
+    .request(OPEN_LOCK, { mode: "shared" }, () => held)
+    .then(
+      () => undefined,
+      () => undefined,
+    );
+  letGo = () => {
+    release();
+    return done;
+  };
+}
+
+/** Whether a tab other than this one shows the notices. Unknown (no Web
+ *  Locks) counts as yes: what is kept is then left alone. */
+async function otherTabOpen(): Promise<boolean> {
+  try {
+    if (typeof navigator === "undefined" || !navigator.locks) return true;
+    const { held = [] } = await navigator.locks.query();
+    return held.some((lock) => lock.name === OPEN_LOCK);
+  } catch {
+    return true;
+  }
+}
+
+/** Forget every notice this tab holds, and stop counting as a tab that shows
+ *  them. What the tabs keep stays theirs. */
+function forgetHere(): Promise<void> {
   adopt(null);
   setLapse(null);
   setDeclines([]);
+  try {
+    tabStorage()?.removeItem(HERE_KEY);
+  } catch {
+    // Refused: a reload of this tab may keep what the others keep.
+  }
+  const going = letGo;
+  letGo = null;
+  return going?.() ?? Promise.resolve();
 }
 
 /** Drop every notice, here and in every tab of this browser. */
 function dropAll(): void {
-  forgetHere();
+  void forgetHere();
   keep([]);
 }
 
+/** Forget the notices here, and drop what the tabs keep unless another tab
+ *  still shows them. */
+function dropUnlessOtherTab(): void {
+  void forgetHere()
+    .then(otherTabOpen)
+    .then((other) => {
+      if (!other) keep([]);
+    });
+}
+
 /** Hear events while anything shows the notices, and follow the other tabs;
- *  forget them here when nothing does. */
+ *  forget them here when nothing does. What the tabs kept is taken on a
+ *  reload of this tab, or while another tab is open; otherwise the session
+ *  that heard it has ended (the browser closed, or the session ran out with
+ *  no lock), and it is dropped. */
 const holdHearing = createHold(() => {
-  // What the tabs kept, from before a reload or from tabs open since.
-  adopt(readKept());
+  let reloaded = false;
+  try {
+    const storage = tabStorage();
+    reloaded = storage?.getItem(HERE_KEY) === "1";
+    storage?.setItem(HERE_KEY, "1");
+  } catch {
+    // Refused: decided by the other tabs alone.
+  }
+  let live = true;
+  if (reloaded) {
+    adopt(readKept());
+    holdOpen();
+  } else {
+    // Asked before this tab holds the lock itself, so it does not count.
+    void otherTabOpen().then((other) => {
+      if (!live) return;
+      if (other) adopt(readKept());
+      else if (notices().length === 0) keep([]);
+      holdOpen();
+    });
+  }
   const unsubscribe = realtime.subscribeToEvents(hear);
   const unsubscribeDeclined = listenDeclined(heardDeclined);
   if (typeof window !== "undefined") window.addEventListener("storage", onStorage);
   return () => {
+    live = false;
     unsubscribe();
     unsubscribeDeclined();
     if (typeof window !== "undefined") window.removeEventListener("storage", onStorage);
-    forgetHere();
+    void forgetHere();
   };
 });
 
@@ -329,6 +433,12 @@ export function setNoticesEnabled(on: boolean): void {
 /** Drop the notices held: the session ended, and a decline names a note. */
 export function dropNotices(): void {
   dropAll();
+}
+
+/** An idle lock here: the notices go from this tab, and from the others only
+ *  if none of them still shows them (they stay unlocked while in use). */
+export function dropNoticesHere(): void {
+  dropUnlessOtherTab();
 }
 
 /** Test seam: forget the shared state between suites. */
