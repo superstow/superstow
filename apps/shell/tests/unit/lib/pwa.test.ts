@@ -1,20 +1,29 @@
 /**
  * The "new version" notice is for a page running older code than the newest
  * worker. Pages are fetched network first, so a page that loads online already
- * runs the version its load found: that one takes over quietly, and only a
- * version that turns up later, or one found offline, is offered.
+ * runs the version its load found: that one takes over quietly when no other
+ * window is open, and only a version that turns up later, one found offline,
+ * or one other windows still run older code beside, is offered.
  */
 
 import { describe, expect, it, vi } from "vitest";
 import { offerUpdates, type WorkerContainer } from "@/lib/pwa";
 
+/** Windows of the app open, this one included, as the worker counts them. */
+let openWindows = 1;
+
 class FakeWorker extends EventTarget {
   readonly messages: unknown[] = [];
+  tookOver = false;
   constructor(public state: ServiceWorkerState) {
     super();
   }
-  postMessage(message: unknown) {
+  /** As `sw.js` answers: it takes over only for the one window open. */
+  postMessage(message: unknown, ports: MessagePort[] = []) {
     this.messages.push(message);
+    if (message !== "take-over-if-alone") return;
+    this.tookOver = openWindows === 1;
+    ports[0]?.postMessage(this.tookOver);
   }
   become(state: ServiceWorkerState) {
     this.state = state;
@@ -44,12 +53,14 @@ class FakeRegistration extends EventTarget {
   }
 }
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
 
 async function load(opts: {
   controlled: boolean;
   setUp: (registration: FakeRegistration) => void;
+  windows?: number;
 }) {
+  openWindows = opts.windows ?? 1;
   const registration = new FakeRegistration();
   opts.setUp(registration);
   const events = new EventTarget();
@@ -100,11 +111,23 @@ describe("the new version notice", () => {
       },
       offered: true,
     },
-  ])("is offered for $name: $offered", async ({ controlled, setUp, offered }) => {
-    const { offers, registration } = await load({ controlled, setUp });
+    {
+      // Taking over would clear the cache the other window's code loads from.
+      name: "the version this page loaded, with another window open",
+      controlled: true,
+      setUp: (r: FakeRegistration) => {
+        r.waiting = new FakeWorker("installed");
+      },
+      windows: 2,
+      offered: true,
+    },
+  ])("is offered for $name: $offered", async ({ controlled, setUp, windows, offered }) => {
+    const { offers, registration } = await load({ controlled, setUp, windows });
     expect(offers.length > 0).toBe(offered);
-    // One loaded already takes over without a reload; none is left waiting.
-    if (controlled && !offered) expect(registration.waiting?.messages).toEqual(["skip-waiting"]);
+    // One loaded already takes over without a reload when it is alone; none
+    // takes over behind another window's back.
+    expect(registration.waiting?.tookOver ?? false).toBe(controlled && !offered);
+    expect(registration.waiting?.messages ?? []).not.toContain("skip-waiting");
   });
 
   it("is offered for a version deployed while the page is open, and reloads into it", async () => {
