@@ -35,10 +35,12 @@ export function registerServiceWorker(onUpdate: (apply: () => void) => void): vo
  * Pages are fetched network first (see `sw.js`), so a page that loads online
  * already runs the newest version, whatever worker is in control. A newer
  * worker found as it loads holds that same version: it takes over quietly,
- * with nothing to reload for. Offering it as "new" showed the notice on a
- * fresh visit to a device that had run an older version. Only a version that
- * turns up while the page is open, or one found waiting while offline (the
- * page then came from the cache), is offered.
+ * with nothing to reload for, if this is the one window open (the worker
+ * counts them: taking over clears the cache older windows load from).
+ * Offering it as "new" showed the notice on a fresh visit to a device that had
+ * run an older version. A version that turns up while the page is open, one
+ * found waiting while offline (the page then came from the cache), or one
+ * another window still runs older code beside, is offered.
  */
 export async function offerUpdates(
   container: WorkerContainer,
@@ -73,7 +75,14 @@ export async function offerUpdates(
   if (loaded) {
     if (!online) offer(loaded);
     else if (container.controller) {
-      whenInstalled(loaded, () => loaded.postMessage("skip-waiting"));
+      whenInstalled(loaded, () => {
+        const answer = new MessageChannel();
+        answer.port1.onmessage = (event) => {
+          answer.port1.close();
+          if (event.data !== true) offer(loaded);
+        };
+        loaded.postMessage("take-over-if-alone", [answer.port2]);
+      });
     }
   }
   registration.addEventListener("updatefound", () => {

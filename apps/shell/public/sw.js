@@ -25,9 +25,21 @@ self.addEventListener("activate", (event) => {
 });
 
 // The page asks the waiting worker to take over when the person accepts the
-// "new version" prompt.
+// "new version" prompt. A page that loaded this version asks it to take over
+// quietly: only when that page is the one window open, since activating
+// clears the old cache another window's older code still loads from. The
+// answer says whether it did, so the page can offer the prompt instead.
 self.addEventListener("message", (event) => {
   if (event.data === "skip-waiting") self.skipWaiting();
+  if (event.data === "take-over-if-alone") {
+    event.waitUntil(
+      self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((windows) => {
+        const alone = windows.length <= 1;
+        if (alone) self.skipWaiting();
+        event.ports[0]?.postMessage(alone);
+      }),
+    );
+  }
 });
 
 self.addEventListener("fetch", (event) => {
