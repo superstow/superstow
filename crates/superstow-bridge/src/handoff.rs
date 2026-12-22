@@ -157,7 +157,8 @@ fn respond(head: &str, guard: &Guard, target: Option<&str>) -> String {
     let Some(target) = target else {
         return plain(
             "410 Gone",
-            "This bridge is not waiting for approval now. Ask your agent again for a new address.",
+            "This bridge is not waiting for approval now. If it is not approved yet, ask your \
+             agent to try again, then open the address it gives.",
         );
     };
     format!(
