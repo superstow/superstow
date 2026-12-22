@@ -30,8 +30,11 @@ describe("createArmedAction", () => {
     expect(armed.armedId()).toBeNull();
   });
 
-  it("disarms after the timeout", () => {
+  // Long enough for a deliberate second click: about 4 seconds was too short.
+  it("stays armed for a deliberate second click, then disarms after the timeout", () => {
     armed.click("a");
+    vi.advanceTimersByTime(9_000);
+    expect(armed.armedId()).toBe("a");
     vi.advanceTimersByTime(ARMED_TIMEOUT_MS);
     expect(armed.armedId()).toBeNull();
     armed.click("a");
