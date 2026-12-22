@@ -91,9 +91,14 @@ export function NoteEditor(props: Props) {
     const note = saver.cardNote();
     return note ? CARD_NOTES[note] : null;
   };
-  // A save here wins; until then, when the note was last written (which may
-  // arrive after the editor mounts).
-  const savedAt = () => saver.savedAt() ?? props.lastSavedAt ?? null;
+  // The later of a text save here and when the note was last written (which
+  // may arrive after the editor mounts, and moves with a properties save).
+  const savedAt = () => {
+    const here = saver.savedAt();
+    const written = props.lastSavedAt ?? null;
+    if (!here || !written) return here ?? written;
+    return here > written ? here : written;
+  };
   let releaseOpen: (() => void) | undefined;
 
   /// A click on the blank page from the top of the text down, below it or

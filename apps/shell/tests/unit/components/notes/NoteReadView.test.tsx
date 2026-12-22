@@ -360,6 +360,34 @@ describe("NoteReadView", () => {
     expect(update).not.toHaveBeenCalled();
   });
 
+  it("moves the Saved time for a properties save, as for a text save", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const time = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+    const savedAt = (h: number, m: number) => `Saved ${time.format(new Date(2026, 11, 22, h, m))}`;
+    vi.setSystemTime(new Date(2026, 11, 22, 10, 0));
+    await unlockForTest();
+    renderWithUi(createWorkspaceUi(), () => (
+      <MemoryRouter>
+        <Route path="*" component={() => <NoteReadView noteId="note-001" />} />
+      </MemoryRouter>
+    ));
+    await waitFor(() => expect(screen.getByText(/First capture body/)).toBeInTheDocument());
+    typeInto(screen.getByTestId("note-editor-surface"), " edited");
+    expect(await screen.findByText(savedAt(10, 0), {}, { timeout: 3000 })).toBeInTheDocument();
+
+    vi.setSystemTime(new Date(2026, 11, 22, 11, 30));
+    const [box] = await screen.findAllByRole("textbox", { name: "Value of source" });
+    if (!box) throw new Error("no property to change");
+    fireEvent.focusIn(box);
+    fireEvent.input(box, { target: { value: "elsewhere" } });
+    fireEvent.change(box);
+    fireEvent.focusOut(box);
+    expect(await screen.findByText(savedAt(11, 30))).toBeInTheDocument();
+  });
+
   it("offers no frontmatter to edit until the list that holds it has loaded", async () => {
     await unlockForTest();
     const list = vi
