@@ -26,6 +26,7 @@ import { UNKNOWN_BRIDGE } from "@/lib/bridges/label";
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { refetchNotes } from "@/lib/notes/store";
 import { declinedMessage, useDeclined } from "@/lib/proposals/declined";
+import { undoLostSince } from "@/lib/proposals/key-moved";
 import { applyFilters, projectProposals } from "@/lib/proposals/proposal-data";
 import { pendingProposals, useOpenedPending } from "@/lib/proposals/store";
 import { realtime } from "@/lib/realtime";
@@ -169,14 +170,21 @@ export function ReviewingPanel(props: Props) {
   };
   /**
    * Say an accept or discard landed, with Undo for `undoMs` while it can be
-   * undone. One that cannot says why instead.
+   * undone. One that cannot says why instead, and so does one whose shared
+   * key `sealKey` a disconnect or Re-secure, in any tab, moves on from while
+   * the Undo shows.
    */
   function pushResolved(
-    proposalId: string,
-    message: string,
-    cannotUndo: string | null,
+    resolved: {
+      readonly proposalId: string;
+      readonly message: string;
+      readonly cannotUndo: string | null;
+      readonly sealKey: number | undefined;
+    },
     undoMs: number = UNDO_TIMEOUT_MS,
   ): void {
+    const { proposalId, message, sealKey } = resolved;
+    const cannotUndo = resolved.cannotUndo ?? undoLostSince(sealKey);
     if (cannotUndo) {
       toasts.push({ message: `${message} ${cannotUndo}`, tone: "info", durationMs: 6_000 });
       return;
@@ -185,7 +193,11 @@ export function ReviewingPanel(props: Props) {
       message,
       tone: "info",
       durationMs: undoMs,
-      action: { label: "Undo", onAct: () => void undoAction(proposalId) },
+      action: {
+        label: "Undo",
+        onAct: () => void undoAction(proposalId),
+        lapsed: () => undoLostSince(sealKey),
+      },
     });
   }
   // A new note an agent proposed into a private folder is declined unseen,
@@ -203,7 +215,15 @@ export function ReviewingPanel(props: Props) {
         // One whose window has passed is old news.
         const remaining = notice.undoUntil - Date.now();
         if (remaining > 0) {
-          pushResolved(notice.proposalId, notice.message, notice.cannotUndo ?? null, remaining);
+          pushResolved(
+            {
+              proposalId: notice.proposalId,
+              message: notice.message,
+              cannotUndo: notice.cannotUndo ?? null,
+              sealKey: notice.sealKey,
+            },
+            remaining,
+          );
         }
       }
     }
@@ -252,7 +272,12 @@ export function ReviewingPanel(props: Props) {
     try {
       await fn();
       onSuccess?.();
-      pushResolved(proposalId, label, item ? transport.proposals.cannotUndo(item.proposal) : null);
+      pushResolved({
+        proposalId,
+        message: label,
+        cannotUndo: item ? transport.proposals.cannotUndo(item.proposal) : null,
+        sealKey: item?.proposal.seal_key,
+      });
     } catch (err) {
       setHidden(proposalId, false);
       // 409 conflicts route through the dedicated dialog so the user
@@ -440,10 +465,15 @@ export function ReviewingPanel(props: Props) {
     if (ids.length === 0) return;
     // Named and judged before they leave the list.
     const names = new Map(ids.map((id) => [id, proposalName(itemById(id))]));
+    const sealKeys = ids.map((id) => itemById(id)?.proposal.seal_key);
     const blocked = new Set(
       ids.filter((id) => {
         const item = itemById(id);
-        return item ? transport.proposals.cannotUndo(item.proposal) !== null : false;
+        if (!item) return false;
+        return (
+          (transport.proposals.cannotUndo(item.proposal) ??
+            undoLostSince(item.proposal.seal_key)) !== null
+        );
       }),
     );
     clearSelection();
@@ -484,7 +514,14 @@ export function ReviewingPanel(props: Props) {
       tone: "info",
       durationMs: undoable.length > 0 ? UNDO_TIMEOUT_MS : 6_000,
       ...(undoable.length > 0
-        ? { action: { label: "Undo", onAct: () => void bulkUndo(undoable, names) } }
+        ? {
+            action: {
+              label: "Undo",
+              onAct: () => void bulkUndo(undoable, names),
+              // A key moved since: some would be refused, so none are offered.
+              lapsed: () => sealKeys.map(undoLostSince).find((why) => why !== null) ?? null,
+            },
+          }
         : {}),
     });
   }

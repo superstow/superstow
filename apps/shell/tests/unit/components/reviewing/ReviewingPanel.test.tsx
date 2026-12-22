@@ -15,11 +15,19 @@ import { resetReviewFilter, setReviewFilter } from "@/components/reviewing/revie
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { _resetShortcutRegistryForTests } from "@/lib/keyboard/registry";
 import { _resetNotesStoreForTests, createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
+import { _resetKeyMovesForTests } from "@/lib/proposals/key-moved";
 import { projectProposals } from "@/lib/proposals/proposal-data";
 import { _resetMockBusForTests, publish } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
+import { createTabChannel } from "@/lib/session/other-tabs";
 import { transport } from "@/lib/transport";
-import { nowIso, seed, store } from "../../../support/fake-transport";
+import {
+  moveSharedKey,
+  nowIso,
+  SEED_ACCOUNT_ID,
+  seed,
+  store,
+} from "../../../support/fake-transport";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 /**
@@ -37,6 +45,7 @@ function resolveInStore(proposalId: string, status: "accepted" | "rejected" | "d
 beforeEach(() => {
   sessionStore.signOut();
   lockForTest();
+  _resetKeyMovesForTests();
   _resetShortcutRegistryForTests();
   _resetMockBusForTests();
   _resetNotesStoreForTests();
@@ -1100,25 +1109,31 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
 
   // A discard is named by its note, never by an id, and Undo is offered only
   // where the server will take it: not for one sealed under a shared key a
-  // disconnect or Re-secure has moved on from, which its card says first.
+  // disconnect or Re-secure has moved on from, which its card says first. A
+  // move while the Undo shows, in this tab or another, takes it away at once.
   it.each([
-    { via: "single", olderKey: true, undoFails: false },
-    { via: "bulk", olderKey: true, undoFails: false },
-    { via: "bulk", olderKey: false, undoFails: true },
-  ])("a discard says plainly what Undo can do ($via, older key: $olderKey, undo fails: $undoFails)", async ({
+    { via: "single", olderKey: true, undoFails: false, keyMoves: null },
+    { via: "bulk", olderKey: true, undoFails: false, keyMoves: null },
+    { via: "bulk", olderKey: false, undoFails: true, keyMoves: null },
+    { via: "single", olderKey: false, undoFails: false, keyMoves: "this tab" },
+    { via: "single", olderKey: false, undoFails: false, keyMoves: "another tab" },
+    { via: "bulk", olderKey: false, undoFails: false, keyMoves: "another tab" },
+  ])("a discard says plainly what Undo can do ($via, older key: $olderKey, undo fails: $undoFails, key moves in: $keyMoves)", async ({
     via,
     olderKey,
     undoFails,
+    keyMoves,
   }) => {
+    sessionStore.signIn(null, SEED_ACCOUNT_ID);
     await unlockForTest();
     const p = store.proposals.get("prop-001");
     if (!p) throw new Error("seed proposal prop-001 is missing");
     store.proposals.set("prop-001", {
       ...p,
       path: "decisions/mock-layer",
-      ...(olderKey ? { seal_key: 1 } : {}),
+      ...(olderKey || keyMoves ? { seal_key: store.sharedKeyVersion } : {}),
     });
-    if (olderKey) store.sharedKeyVersion = 2;
+    if (olderKey) store.sharedKeyVersion += 1;
     if (undoFails) {
       vi.spyOn(transport.proposals, "undo").mockRejectedValue(
         new ApiErrorResponse(500, { code: "server_error", message: "Synthetic undo failure" }),
@@ -1143,7 +1158,21 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     );
 
     const toast = await screen.findByTestId("toast");
-    if (olderKey) {
+    if (keyMoves) {
+      expect(within(toast).getByRole("button", { name: "Undo" })).toBeInTheDocument();
+      if (keyMoves === "this tab") moveSharedKey();
+      else {
+        const otherTab = createTabChannel();
+        onTestFinished(() => otherTab.close());
+        otherTab.tell({
+          kind: "key-moved",
+          accountId: SEED_ACCOUNT_ID,
+          version: store.sharedKeyVersion + 1,
+        });
+      }
+      await waitFor(() => expect(within(toast).queryByRole("button", { name: "Undo" })).toBeNull());
+      expect(toast).toHaveTextContent(/can't be undone/);
+    } else if (olderKey) {
       expect(toast).toHaveTextContent(/can't be undone/);
       expect(within(toast).queryByRole("button", { name: "Undo" })).toBeNull();
     } else {

@@ -214,6 +214,7 @@ function proposalWire(proposal: FakeProposal): Proposal {
       ? { frontmatter_changes: proposal.frontmatter_changes }
       : {}),
     ...(proposal.base_snapshot_id ? { base_snapshot_id: proposal.base_snapshot_id } : {}),
+    ...(proposal.seal_key !== undefined ? { seal_key: proposal.seal_key } : {}),
   } as Proposal;
 }
 
@@ -261,6 +262,16 @@ function writeRules(rules: ReadonlyArray<FolderSetting>): void {
 /** As the web transport: a tab hears of its own writes of the rules from here,
  *  never from the event stream. */
 const rulesListeners = new Set<() => void>();
+
+/** Who hears that this page moved the shared key. */
+const keyMovedListeners = new Set<(version: number) => void>();
+
+/** What a disconnect or Re-secure from this page does to the shared key, which
+ *  the fake does not model otherwise: it moves on, and the page says so. */
+export function moveSharedKey(): void {
+  store.sharedKeyVersion += 1;
+  for (const listener of [...keyMovedListeners]) listener(store.sharedKeyVersion);
+}
 function rulesWritten(): void {
   store.rulesChangedAt = nowIso();
   for (const listener of [...rulesListeners]) listener();
@@ -1022,6 +1033,10 @@ export function createFakeTransport(): Transport {
     deleteAccount: () => Promise.reject(new Error("the fake transport does not model this")),
     forgetDevice: () => Promise.reject(new Error("the fake transport does not model this")),
     onForgottenElsewhere: () => () => undefined,
+    onSharedKeyMoved(listener) {
+      keyMovedListeners.add(listener);
+      return () => keyMovedListeners.delete(listener);
+    },
 
     async unlock(secret) {
       // The web transport needs both to open the account's key wrap.

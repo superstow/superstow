@@ -30,6 +30,9 @@ export type Carried =
       readonly undoUntil: number;
       /** Why it cannot be undone, if so: shown in place of Undo. */
       readonly cannotUndo?: string;
+      /** The shared key a bridge sealed it under, if one did: a move of the
+       *  key past it takes the Undo away. */
+      readonly sealKey?: number;
     };
 
 // The review editor leaves for the queue once an accept or discard lands, so

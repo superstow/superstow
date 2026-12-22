@@ -7,6 +7,7 @@ import type { Proposal } from "@/lib/api/types";
 import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
 import { UNKNOWN_BRIDGE_OPENING } from "@/lib/bridges/label";
 import { relativeTime } from "@/lib/format/datetime";
+import { undoLostSince } from "@/lib/proposals/key-moved";
 import { type DecryptedProposal, projectProposals } from "@/lib/proposals/proposal-data";
 import { pendingProposals, useOpenedPending } from "@/lib/proposals/store";
 import { transport } from "@/lib/transport";
@@ -30,6 +31,9 @@ type Outcome = {
   readonly kind: "accepted" | "discarded";
   /** Why it cannot be undone, shown in place of Undo. */
   readonly cannotUndo: string | null;
+  /** The shared key a bridge sealed it under, if one did: a disconnect or
+   *  Re-secure in any tab that moves the key past it takes the Undo away. */
+  readonly sealKey: number | undefined;
 };
 
 /** What the page showed when the proposal list was read. */
@@ -162,7 +166,12 @@ export function NoteProposals(props: Props) {
     try {
       if (kind === "accepted") await transport.proposals.accept(item);
       else await transport.proposals.dismiss(id);
-      setOutcome({ id, kind, cannotUndo: transport.proposals.cannotUndo(item.proposal) });
+      setOutcome({
+        id,
+        kind,
+        cannotUndo: transport.proposals.cannotUndo(item.proposal),
+        sealKey: item.proposal.seal_key,
+      });
       actedOn.set(id, pendingProposals.value());
       setItems((list) => list.filter((p) => p.proposal.proposal_id !== id));
       if (kind === "accepted") {
@@ -202,26 +211,29 @@ export function NoteProposals(props: Props) {
   return (
     <div class="flex flex-col gap-3 empty:hidden" data-testid="note-proposals">
       <Show when={outcome()}>
-        {(o) => (
-          <p class="note-proposal-outcome m-0 flex items-center gap-3 font-mono text-[11px] text-fg-tertiary">
-            {o().kind === "accepted" ? "Proposal accepted." : "Proposal discarded."}
-            <Show when={o().cannotUndo}>{(why) => <span class="font-sans">{why()}</span>}</Show>
-            <button
-              hidden={o().cannotUndo !== null}
-              type="button"
-              class="bg-transparent border-none p-0 font-mono text-[11px] text-accent-ink cursor-pointer underline underline-offset-3 focus-ring rounded-sm"
-              disabled={busy() === o().id || !props.canAccept}
-              onClick={() => void undo(o())}
-            >
-              Undo
-            </button>
-            <Show when={error()?.id === o().id}>
-              <span class="font-sans text-caption text-warning" role="alert">
-                {error()?.message}
-              </span>
-            </Show>
-          </p>
-        )}
+        {(o) => {
+          const cannotUndo = () => o().cannotUndo ?? undoLostSince(o().sealKey);
+          return (
+            <p class="note-proposal-outcome m-0 flex items-center gap-3 font-mono text-[11px] text-fg-tertiary">
+              {o().kind === "accepted" ? "Proposal accepted." : "Proposal discarded."}
+              <Show when={cannotUndo()}>{(why) => <span class="font-sans">{why()}</span>}</Show>
+              <button
+                hidden={cannotUndo() !== null}
+                type="button"
+                class="bg-transparent border-none p-0 font-mono text-[11px] text-accent-ink cursor-pointer underline underline-offset-3 focus-ring rounded-sm"
+                disabled={busy() === o().id || !props.canAccept}
+                onClick={() => void undo(o())}
+              >
+                Undo
+              </button>
+              <Show when={error()?.id === o().id}>
+                <span class="font-sans text-caption text-warning" role="alert">
+                  {error()?.message}
+                </span>
+              </Show>
+            </p>
+          );
+        }}
       </Show>
       <For each={items()}>
         {(item) => (

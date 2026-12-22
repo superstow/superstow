@@ -101,6 +101,7 @@ export function createHttpTransport({
   const forgottenListeners = new Set<() => void>();
   // What reads the access rules again once this tab has written them.
   const rulesListeners = new Set<() => void>();
+  const keyMovedListeners = new Set<(version: number) => void>();
   // Reactive "is unlocked" flag, kept in lock-step with `key` so guards reading
   // `isUnlocked()` react to this transport's own custody state.
   const [unlocked, setUnlocked] = createSignal(false);
@@ -153,6 +154,9 @@ export function createHttpTransport({
     },
     onRulesWritten: () => {
       for (const listener of [...rulesListeners]) listener();
+    },
+    onKeyMoved: (version) => {
+      for (const listener of [...keyMovedListeners]) listener(version);
     },
     // Nothing on screen to save first: the vault forgets its copy now, and locks
     // unless this is still unlocking.
@@ -403,6 +407,10 @@ export function createHttpTransport({
     onForgottenElsewhere(listener: () => void): () => void {
       forgottenListeners.add(listener);
       return () => forgottenListeners.delete(listener);
+    },
+    onSharedKeyMoved(listener: (version: number) => void): () => void {
+      keyMovedListeners.add(listener);
+      return () => keyMovedListeners.delete(listener);
     },
     lock: lockNow,
     lockReason: () => (lockedHere ? lockedBecause : null),

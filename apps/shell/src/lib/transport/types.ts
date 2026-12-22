@@ -642,6 +642,9 @@ export interface Transport {
    *  it gone. The listener saves what is open and locks, as Lock vault does; with none,
    *  this locks at once. */
   onForgottenElsewhere(listener: () => void): () => void;
+  /** A disconnect or Re-secure from this page moved the shared key to
+   *  `version`: a proposal sealed under an older one can no longer be undone. */
+  onSharedKeyMoved(listener: (version: number) => void): () => void;
   /**
    * A locked page, signed in to `accountId`: open the key this device kept, if
    * `resumeDecision` allows it under the lock time `timeoutMs` (null: never).

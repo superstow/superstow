@@ -10,3 +10,4 @@ export type {
   Store,
 } from "./store";
 export { FAKE_PUSH_KEY, mintId, nowIso, reset, store } from "./store";
+export { moveSharedKey } from "./transport";

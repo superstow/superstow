@@ -597,13 +597,15 @@ function ReviewEditorMounted(props: {
 
   /** The queue this leaves for says what happened, with Undo while it can. */
   function carryResolved(message: string): void {
-    const cannotUndo = transport.proposals.cannotUndo(props.loaded.item.proposal);
+    const { proposal } = props.loaded.item;
+    const cannotUndo = transport.proposals.cannotUndo(proposal);
     carryToQueue({
       kind: "resolved",
       message,
       proposalId,
       undoUntil: Date.now() + UNDO_TIMEOUT_MS,
       ...(cannotUndo ? { cannotUndo } : {}),
+      ...(proposal.seal_key ? { sealKey: proposal.seal_key } : {}),
     });
   }
 

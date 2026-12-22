@@ -8,10 +8,11 @@ import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoteProposals } from "@/components/notes/NoteProposals";
+import { _resetKeyMovesForTests } from "@/lib/proposals/key-moved";
 import { publish } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
-import { seed, store } from "../../../support/fake-transport";
+import { moveSharedKey, SEED_ACCOUNT_ID, seed, store } from "../../../support/fake-transport";
 import { renderRouted } from "../../../support/router";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
@@ -40,6 +41,7 @@ function renderFor(
 
 beforeEach(async () => {
   sessionStore.signOut();
+  _resetKeyMovesForTests();
   seed();
   await unlockForTest();
 });
@@ -127,11 +129,19 @@ describe("NoteProposals", () => {
     );
   });
 
-  it("discards in place", async () => {
+  // A disconnect or Re-secure while its Undo shows takes the Undo away.
+  it("discards in place, with Undo until the shared key moves", async () => {
+    sessionStore.signIn(null, SEED_ACCOUNT_ID);
+    const row = store.proposals.get("prop-001");
+    if (row) row.seal_key = store.sharedKeyVersion;
     renderFor("note-002");
     fireEvent.click(await screen.findByRole("button", { name: "Discard" }));
     await waitFor(() => expect(screen.queryByTestId("note-proposal")).toBeNull());
     expect(screen.getByText("Proposal discarded.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
+    moveSharedKey();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Undo" })).toBeNull());
+    expect(screen.getByText(/can't be undone/)).toBeInTheDocument();
   });
 
   it("explains a conflict instead of failing silently", async () => {

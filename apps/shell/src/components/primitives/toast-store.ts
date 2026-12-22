@@ -16,6 +16,12 @@ export type ToastItem = {
   readonly action?: {
     readonly label: string;
     readonly onAct: () => void;
+    /**
+     * Why the action will no longer work, or null while it does. Read
+     * reactively: once it gives a reason, the action goes and the reason is
+     * said after the message.
+     */
+    readonly lapsed?: () => string | null;
   };
   /** Auto-dismiss timeout in ms. Default 5000. Use Infinity to pin. */
   readonly durationMs?: number;
