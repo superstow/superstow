@@ -7,27 +7,34 @@ import { transport } from "@/lib/transport";
 const CARD_PLACES = 3;
 
 /**
- * What an edit changes in its note, for its card in the queue: the note's
- * lines and the agent's, place by place. Read against the note as it is now,
- * as accepting it would land. Nothing shows while the note is read, and
- * `fallback` if it cannot be.
+ * What an edit changes in its note, for its card: the note's lines and the
+ * agent's, place by place. In the queue, read against the note as it is now,
+ * as accepting it would land; in History, against `against`, the version the
+ * agent read, since a settled edit's note may hold its words by now. Nothing
+ * shows while the note is read, and `fallback` if it cannot be.
  */
 export function EditChanges(props: {
   readonly noteId: string;
   /** The agent's whole text for the note. */
   readonly body: string;
+  /** The version to read the changes against. Absent: the note as it is now. */
+  readonly against?: string;
   readonly fallback: JSX.Element;
 }) {
   // Undefined while it is read; null when it could not be.
   const [current, setCurrent] = createSignal<string | null | undefined>(undefined);
   createEffect(
     on(
-      () => props.noteId,
-      (noteId) => {
+      () => [props.noteId, props.against] as const,
+      ([noteId, against]) => {
         let live = true;
         setCurrent(undefined);
-        transport.notes.readBody(noteId).then(
-          (read) => live && setCurrent(read.body),
+        const read =
+          against === undefined
+            ? transport.notes.readBody(noteId).then((r) => r.body)
+            : transport.notes.readVersion(noteId, against);
+        read.then(
+          (body) => live && setCurrent(body),
           () => live && setCurrent(null),
         );
         onCleanup(() => {

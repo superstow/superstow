@@ -73,25 +73,55 @@ describe("ReviewingPanel — pending", () => {
 
   // An edit's card showed the top of the note it would make, so what the
   // agent wanted changed could only be seen by opening it. It shows the
-  // changed lines, the note's and the agent's apart.
-  it("an edit's card shows the lines it changes in the note as it is now", async () => {
+  // changed lines, the note's and the agent's apart: in the queue against the
+  // note as it is now, as accepting would land; in History against the
+  // version the agent read, since the note it changed holds its words now.
+  it.each([
+    { view: "queue", now: "Season from tab two.", read: undefined, yours: "Season from tab two." },
+    {
+      view: "history",
+      now: "Season with salt.",
+      read: "Season to taste.",
+      yours: "Season to taste.",
+    },
+  ])("an edit's card shows the lines it changes in the $view", async ({
+    view,
+    now,
+    read,
+    yours,
+  }) => {
     await unlockForTest();
     const note = store.notes.get("note-002");
     if (!note) throw new Error("seed note note-002 is missing");
-    store.notes.set("note-002", { ...note, body: "# Mock\n\nKeep this.\nSeason from tab two." });
+    store.notes.set("note-002", {
+      ...note,
+      body: `# Mock\n\nKeep this.\n${now}`,
+      ...(read
+        ? {
+            versions: [
+              {
+                snapshot_id: "snap-read",
+                body: `# Mock\n\nKeep this.\n${read}`,
+                created_at: nowIso(),
+              },
+            ],
+          }
+        : {}),
+    });
     const p = store.proposals.get("prop-001");
     if (!p) throw new Error("seed proposal prop-001 is missing");
     store.proposals.set("prop-001", {
       ...p,
       path: "decisions/mock-layer",
       body: "# Mock\n\nKeep this.\nSeason with salt.",
+      ...(read ? { base_snapshot_id: "snap-read" } : {}),
     });
-    render(() => <ReviewingPanel />);
-    const card = (await screen.findByRole("heading", { name: "mock-layer" })).closest(
-      "li",
-    ) as HTMLElement;
-    const yours = await within(card).findByRole("group", { name: "Yours" });
-    expect(yours).toHaveTextContent("Season from tab two.");
+    if (view === "history") resolveInStore("prop-001", "accepted");
+    render(() => <ReviewingPanel view={view === "history" ? "history" : "pending"} />);
+    const card = (
+      await screen.findByRole("heading", { name: "mock-layer" }, { timeout: 5000 })
+    ).closest("li") as HTMLElement;
+    expect(await within(card).findByRole("group", { name: "Yours" })).toHaveTextContent(yours);
     expect(within(card).getByRole("group", { name: "Agent's" })).toHaveTextContent(
       "Season with salt.",
     );
