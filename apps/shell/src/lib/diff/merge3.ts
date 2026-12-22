@@ -8,29 +8,44 @@ import { diffSequence } from "@/lib/diff/inline";
  * one after the other between marker lines, so nothing either side wrote is
  * lost and the person picks what stays.
  *
- * The markers are markdown paragraphs of their own (bold, set apart by blank
- * lines), so the review editor shows them as plain marked text and never reads
- * one as a heading or a rule.
+ * The markers are plain paragraphs of their own, set apart by blank lines, so
+ * the review editor never reads one as a heading or a rule. They carry no
+ * formatting: text typed over one would take it on. The editor marks them by
+ * their words instead (`isMarkerLine`).
  */
 
-export const CLASH_START = "**Both changed this part. The note now:**";
-export const CLASH_AGENT = "**The agent's version:**";
-export const CLASH_END = "**End of both versions.**";
+export const CLASH_START = "Both changed this part. The note now:";
+export const CLASH_AGENT = "The agent's version:";
+export const CLASH_END = "End of both versions.";
 /** Opens the agent's text when the version it read could not be opened. */
 export const ALONGSIDE_START =
-  "**The agent's version, written against an earlier version of this note:**";
+  "The agent's version, written against an earlier version of this note:";
 
 /** The marker text alone, as it reads once the editor has written it out:
- *  without the bold and any escaping around it. */
+ *  without any escaping, or the bold an older build's markers had. */
 const bare = (line: string) => line.replace(/[*\\]/g, "").trim();
 /** Every marker line: any one left in the text would land in the note. */
 const MARKERS = new Set([CLASH_START, CLASH_AGENT, CLASH_END, ALONGSIDE_START].map(bare));
+
+/** Whether `line` is a marker line, and not text either side wrote. */
+export function isMarkerLine(line: string): boolean {
+  return MARKERS.has(bare(line));
+}
+
+/** Lines that open a marked part. */
+const OPENERS = new Set([CLASH_START, ALONGSIDE_START].map(bare));
+
+/** How many marked parts `text` still opens: what the review's notice counts. */
+export function markedParts(text: string): number {
+  if (![...OPENERS].some((opener) => text.includes(opener))) return 0;
+  return splitLines(text).filter((line) => OPENERS.has(bare(line))).length;
+}
 
 /** Whether `text` still holds a marked part the person has not settled. */
 export function hasUnsettledMarks(text: string): boolean {
   // Checked on every keystroke: most text holds none, so skip the split.
   for (const marker of MARKERS) {
-    if (text.includes(marker)) return splitLines(text).some((line) => MARKERS.has(bare(line)));
+    if (text.includes(marker)) return splitLines(text).some(isMarkerLine);
   }
   return false;
 }

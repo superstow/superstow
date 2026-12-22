@@ -235,6 +235,8 @@ type CreateEditorOptions = {
   suggest?: LinkSuggestHandlers;
   /** What embeds name and show. Without it an embed shows as its source. */
   embeds?: EmbedHandlers;
+  /** Run after the editor's own, for a surface's extras. */
+  plugins?: ReadonlyArray<Plugin>;
 };
 
 export type EditorHandle = {
@@ -603,7 +605,10 @@ export function createEditor(opts: CreateEditorOptions): EditorHandle {
   const state = EditorState.create({
     doc: opts.initialDoc,
     schema,
-    plugins: editorPlugins(opts.onSaveShortcut, opts.links, opts.suggest, opts.embeds),
+    plugins: [
+      ...editorPlugins(opts.onSaveShortcut, opts.links, opts.suggest, opts.embeds),
+      ...(opts.plugins ?? []),
+    ],
   });
 
   const view = new EditorView(opts.container, {
