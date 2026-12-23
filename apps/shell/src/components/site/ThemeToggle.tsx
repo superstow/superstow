@@ -1,6 +1,6 @@
 import { createSignal, onCleanup, onMount } from "solid-js";
 import { iconButton } from "@/components/primitives/icon-button";
-import { applyTheme, THEMES, type ThemeId, type ThemeMode } from "@/lib/theme";
+import { applyTheme, onThemeChange, THEMES, type ThemeId, type ThemeMode } from "@/lib/theme";
 
 /**
  * Light or dark, for the public pages. It sets the same stored preference as
@@ -13,12 +13,10 @@ export function ThemeToggle() {
   // Follow the page's actual theme, which the OS can also change while the
   // preference is still "system".
   onMount(() => {
-    const root = document.documentElement;
-    const read = () => setMode(THEMES[root.dataset.theme as ThemeId]?.mode ?? "dark");
+    const read = () =>
+      setMode(THEMES[document.documentElement.dataset.theme as ThemeId]?.mode ?? "dark");
     read();
-    const observer = new MutationObserver(read);
-    observer.observe(root, { attributes: true, attributeFilter: ["data-theme"] });
-    onCleanup(() => observer.disconnect());
+    onCleanup(onThemeChange(read));
   });
 
   const next = (): ThemeMode => (mode() === "dark" ? "light" : "dark");
