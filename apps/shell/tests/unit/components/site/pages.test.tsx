@@ -146,7 +146,7 @@ describe("public pages", () => {
     renderPage(Privacy);
     // What lib/bridge-approval.ts keeps while a bridge waits for approval.
     expect(
-      screen.getByText(/bridge's code and its approval secret \(in local storage\)/),
+      screen.getByText(/bridge's code and its approval secret, in local storage/),
     ).toBeInTheDocument();
     // What lib/notices/store.ts keeps for the bell across a reload.
     expect(
