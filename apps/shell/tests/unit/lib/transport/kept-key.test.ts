@@ -36,6 +36,8 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 beforeEach(() => {
   installFakeServer(KDF);
+  // Where a page locked is kept for the tab: each test is a tab of its own.
+  sessionStorage.clear();
   clock = 1_000_000;
   kept = createMemoryKeptKeyStore();
 });
@@ -45,6 +47,8 @@ describe("the key kept for a reload", () => {
     readonly name: string;
     readonly before: (t: Transport) => Promise<void> | void;
     readonly resumes: boolean;
+    /** Where the lock screen of a page loaded again in this tab returns to. */
+    readonly returns?: string;
   }>([
     { name: "nothing happened", before: () => undefined, resumes: true },
     {
@@ -84,7 +88,12 @@ describe("the key kept for a reload", () => {
       },
       resumes: true,
     },
-    { name: "the person locked", before: (t) => t.lock(), resumes: false },
+    {
+      name: "the person locked",
+      before: (t) => t.lock({ reason: "locked", page: "/notes/n1" }),
+      resumes: false,
+      returns: "/notes/n1",
+    },
     { name: "the person forgot this device", before: (t) => t.forgetDevice(), resumes: false },
     {
       name: "the passphrase changed",
@@ -93,7 +102,7 @@ describe("the key kept for a reload", () => {
       },
       resumes: false,
     },
-  ])("after $name, a reload resumes: $resumes", async ({ before, resumes }) => {
+  ])("after $name, a reload resumes: $resumes", async ({ before, resumes, returns }) => {
     const first = page();
     await first.unlock(TEST_SECRET);
     const sealed = first.localPrefs.seal("Legal/Divorce");
@@ -104,6 +113,9 @@ describe("the key kept for a reload", () => {
 
     expect(decision === "resume").toBe(resumes);
     expect(reload.isUnlocked()).toBe(resumes);
+    // A page that locked itself is still locked there, and for the same reason.
+    expect(reload.lockedPage()).toBe(returns ?? null);
+    expect(reload.lockReason() !== null).toBe(returns !== undefined);
     // What it opened is the account's own key.
     if (resumes) expect(reload.localPrefs.open(sealed as string)).toBe("Legal/Divorce");
     // Whatever was not opened is gone, so a later reload cannot open it either.
