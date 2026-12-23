@@ -7,6 +7,7 @@
  */
 
 import { beforeEach, describe, expect, it, onTestFinished } from "vitest";
+import { _loadFromHistoryForTests } from "@/lib/auth/tab-lock";
 import {
   createMemoryKeptKeyStore,
   type KeptKeyStore,
@@ -114,8 +115,12 @@ describe("the key kept for a reload", () => {
     expect(decision === "resume").toBe(resumes);
     expect(reload.isUnlocked()).toBe(resumes);
     // A page that locked itself is still locked there, and for the same reason.
-    expect(reload.lockedPage()).toBe(returns ?? null);
-    expect(reload.lockReason() !== null).toBe(returns !== undefined);
+    // Back from it, that is, as a page load from history.
+    _loadFromHistoryForTests(true);
+    onTestFinished(() => _loadFromHistoryForTests(null));
+    const shown = reload.lockShown("/settings");
+    expect(shown?.page ?? null).toBe(returns ?? null);
+    expect((shown?.reason ?? null) !== null).toBe(returns !== undefined);
     // What it opened is the account's own key.
     if (resumes) expect(reload.localPrefs.open(sealed as string)).toBe("Legal/Divorce");
     // Whatever was not opened is gone, so a later reload cannot open it either.

@@ -28,7 +28,7 @@
 
 import { createSignal } from "solid-js";
 import type { createApiClient } from "@/lib/api/client";
-import { forgetTabLock, keepTabLock, tabLock } from "@/lib/auth/tab-lock";
+import { forgetTabLock, keepTabLock, tabLockFor } from "@/lib/auth/tab-lock";
 import { resumeDecision } from "@/lib/idle-lock";
 import { createAccountActions } from "./account";
 import { createBridgesGateway } from "./bridges";
@@ -126,6 +126,9 @@ export function createHttpTransport({
   // Why and where it locked are kept for the tab (see `tab-lock`), so a page
   // loaded again in it while locked says why and goes back there.
   let lockedHere = false;
+  // The account the last resume asked about: whose lock a page loaded while
+  // locked may show.
+  let resumingFor: string | null = null;
   // Whether this page kept the key, or opened the one kept: if it has gone
   // since, another tab locked the vault, or its lock time passed everywhere.
   let keptHere = false;
@@ -207,7 +210,7 @@ export function createHttpTransport({
   function lockNow(opts: Parameters<Transport["lock"]>[0] = {}): void {
     locks++;
     lockedHere = true;
-    keepTabLock({ reason: opts.reason ?? null, page: opts.page ?? null });
+    keepTabLock({ accountId: keyAccountId, reason: opts.reason ?? null, page: opts.page ?? null });
     keptHere = false;
     const accountId = keyAccountId;
     if (opts.ifIdleFor !== undefined && accountId) {
@@ -333,6 +336,7 @@ export function createHttpTransport({
       await keepKey(newKey, accountId);
     },
     async resume({ accountId, timeoutMs, unlockedElsewhere }) {
+      resumingFor = accountId;
       if (!kept || key || (lockedHere && !unlockedElsewhere)) return "none";
       const locksBefore = locks;
       // A page waits on this before it shows anything: storage that does not
@@ -411,8 +415,10 @@ export function createHttpTransport({
       return () => keyMovedListeners.delete(listener);
     },
     lock: lockNow,
-    lockReason: () => (unlocked() ? null : (tabLock()?.reason ?? null)),
-    lockedPage: () => (unlocked() ? null : (tabLock()?.page ?? null)),
+    lockShown: (here) =>
+      unlocked()
+        ? null
+        : tabLockFor({ here, accountId: resumingFor, lockedInThisPage: lockedHere }),
     isUnlocked(): boolean {
       return unlocked();
     },

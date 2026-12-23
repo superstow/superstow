@@ -156,8 +156,8 @@ export function Privacy() {
         </p>
         <p>
           When your vault locks, that tab keeps the address of the page it locked on (which can hold
-          a note's id) and why (in session storage), so unlocking goes back there, until it unlocks
-          or the tab is closed.
+          a note's id), why and your account number (in session storage), so unlocking goes back
+          there, until it unlocks, you sign out or the tab is closed.
         </p>
         <p>
           Your key itself is kept encrypted (in IndexedDB), so that a reload does not ask for your

@@ -23,14 +23,17 @@ export function ResumeGate(props: { readonly here: string; readonly children: ()
     <Switch>
       <Match when={outcome() === "resume"}>{props.children()}</Match>
       <Match when={outcome()}>
-        {(decided) => (
-          <Navigate
-            href={unlockUrlReturningTo(
-              transport.lockedPage() ?? props.here,
-              decided() === "expired" ? "reload" : (transport.lockReason() ?? undefined),
-            )}
-          />
-        )}
+        {(decided) => {
+          const shown = transport.lockShown(props.here);
+          return (
+            <Navigate
+              href={unlockUrlReturningTo(
+                shown?.page ?? props.here,
+                decided() === "expired" ? "reload" : (shown?.reason ?? undefined),
+              )}
+            />
+          );
+        }}
       </Match>
     </Switch>
   );
