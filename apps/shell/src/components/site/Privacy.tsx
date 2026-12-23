@@ -147,8 +147,9 @@ export function Privacy() {
             These stay through sign-out and Forget this device, until you delete the account.
           </li>
           <li>
-            Encrypted drafts of agents' proposals you are reviewing, in IndexedDB, until you accept
-            or discard the proposal.
+            Encrypted drafts of agents' proposals you edit while reviewing them, in IndexedDB, with
+            the proposal's id unencrypted. Each stays until you accept or discard that proposal on
+            its review page in this browser, or delete the account.
           </li>
           <li>Encrypted copies of text in your notes that is not saved yet, in IndexedDB.</li>
           <li>
