@@ -21,14 +21,14 @@ keep running.
    for your client. For Claude Code it is:
 
    ```sh
-   claude mcp add superstow -- npx -y @superstow/bridge@0.1.0 --server https://your-superstow-address
+   claude mcp add superstow -- npx -y @superstow/bridge@0.2.1 --server https://your-superstow-address
    ```
 
    Codex takes the same line with `codex mcp add`. OpenCode, Cursor and Claude
    Desktop take the same command as a JSON entry; the page shows each one.
 
    An agent that is not listed works if it can start a local (stdio) MCP
-   server: give it the command `npx -y @superstow/bridge@0.1.0 --server
+   server: give it the command `npx -y @superstow/bridge@0.2.1 --server
    https://your-superstow-address`, usually as `npx` plus a list of arguments.
 2. The first time the agent uses superstow, the bridge opens your browser on
    **Approve a bridge** and prints an address to open and the characters to
@@ -37,10 +37,16 @@ keep running.
    also tells you what to type could get you to approve their bridge.
 
    If an agent runs `superstow-bridge connect` for you, it sees the characters
-   to type and the page's address, but not the full approval address: that is shown
-   only in a terminal, because whoever holds it can approve the bridge onto
-   their own account. Approve in the browser window that opened, or run
-   `superstow-bridge connect` in your own terminal to see the full address.
+   to type and a local `http://127.0.0.1` address, but not the full approval
+   address: that is shown only in a terminal, because whoever holds it can
+   approve the bridge onto their own account. Open the local address in a
+   browser on the same computer, while `connect` runs, and it takes you to the
+   approval page. Or run `superstow-bridge connect` in your own terminal to see
+   the full address.
+
+   After you disconnect a bridge in the web app, restart the agent (or run
+   `superstow-bridge connect`) to approve it again. A bridge still running
+   when you disconnect it does not ask on its own.
 3. Ask the agent again. It can now read what you shared.
 
 One bridge serves one computer: every app you connect there uses the same
@@ -51,14 +57,14 @@ unless you point it at the same folder with `--home` or
 `SUPERSTOW_BRIDGE_HOME`; one started with another `--home` or `--server` is a
 bridge of its own too.
 
-Until the npm package is published, build it from source instead:
+You can also build the bridge from source:
 `cargo build --release -p superstow-bridge`, then use
 `target/release/superstow-bridge --server https://your-superstow-address` as the
 command.
 
 ### Updating the bridge
 
-The connect line pins an exact version (`@superstow/bridge@0.1.0`), on
+The connect line pins an exact version (`@superstow/bridge@0.2.1`), on
 purpose: the bridge holds your shared key, so it never changes under you
 without your say. That also means it never updates by itself.
 

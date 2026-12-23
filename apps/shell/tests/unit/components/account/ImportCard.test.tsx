@@ -102,13 +102,89 @@ const manifestOf = (...paths: string[]) =>
   });
 
 describe("ImportCard and the default level for new notes", () => {
-  it("says how many notes and folders the default shares, before anything is sent", async () => {
-    await transport.folders.settings.setDefaultAccess("shared");
+  it.each([
+    {
+      cause: "the default level",
+      share: () => transport.folders.settings.setDefaultAccess("shared"),
+      says: /default level.*shares 3 new notes/i,
+    },
+    {
+      cause: "a folder rule",
+      share: () => transport.folders.settings.set("vault", "shared"),
+      says: /3 notes go into folders shared with agents/i,
+    },
+  ])("says how many notes $cause shares, before anything is sent", async ({ share, says }) => {
+    await share();
     const { container } = render(() => <ImportCard />);
     await toPreview(container, 3);
-    const line = await screen.findByTestId("import-default-level");
-    expect(line).toHaveTextContent(/3 notes/);
-    expect(line).toHaveTextContent(/shared with agents/i);
+    expect(await screen.findByTestId("import-default-level")).toHaveTextContent(says);
+  });
+
+  it("keeps the last answer when reading it again fails", async () => {
+    const settings = transport.folders.settings;
+    await settings.setDefaultAccess("shared");
+    const read = vi.spyOn(settings, "previewDefaultLevel");
+    // Every write of the rules has the preview read again.
+    const readAgain = async () => {
+      const before = read.mock.calls.length;
+      await settings.setDefaultAccess("shared");
+      await waitFor(() => expect(read.mock.calls.length).toBeGreaterThan(before));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    };
+
+    // A first read that fails leaves the line out and the preview usable.
+    read.mockRejectedValueOnce(new Error("down"));
+    const { container } = render(() => <ImportCard />);
+    await toPreview(container, 3);
+    await waitFor(() => expect(read).toHaveBeenCalled());
+    expect(screen.queryByTestId("import-default-level")).toBeNull();
+    expect(screen.getByRole("button", { name: /^Import 3 notes$/ })).toBeEnabled();
+    await readAgain();
+    expect(screen.getByTestId("import-default-level")).toHaveTextContent(/3 new notes/);
+
+    read.mockRejectedValueOnce(new Error("down"));
+    await readAgain();
+    expect(screen.getByTestId("import-default-level")).toHaveTextContent(/3 new notes/);
+  });
+
+  it("still says it during the run: read late, and on coming back to the page", async () => {
+    const settings = transport.folders.settings;
+    await settings.setDefaultAccess("shared");
+    const answer = await settings.previewDefaultLevel(["vault/a", "vault/b", "vault/c"]);
+    let land = () => {};
+    vi.spyOn(settings, "previewDefaultLevel").mockImplementationOnce(
+      () => new Promise((resolve) => (land = () => resolve(answer))),
+    );
+    // The first note is made, and shares its folder; the second holds the run.
+    const realCreate = transport.notes.createNote.bind(transport.notes);
+    let carryOn = () => {};
+    const held = new Promise<void>((resolve) => (carryOn = resolve));
+    const create = vi.spyOn(transport.notes, "createNote");
+    create
+      .mockImplementationOnce(async (input) => {
+        // As the web transport stamps it: the rest of the folder is then
+        // covered, so asking again would count nothing.
+        await settings.set("vault", "shared");
+        return realCreate(input);
+      })
+      .mockImplementation(async (input) => {
+        await held;
+        return realCreate(input);
+      });
+
+    const first = render(() => <ImportCard />);
+    await toPreview(first.container, 3);
+    fireEvent.click(screen.getByRole("button", { name: /^Import 3 notes$/ }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+    expect(screen.queryByTestId("import-default-level")).toBeNull();
+    land();
+    expect(await screen.findByTestId("import-default-level")).toHaveTextContent(/3 new notes/);
+
+    first.unmount();
+    render(() => <ImportCard />);
+    expect(await screen.findByTestId("import-default-level")).toHaveTextContent(/3 new notes/);
+    carryOn();
+    await waitFor(() => expect(importRunning()).toBe(false));
   });
 
   it("says nothing of sharing while the default is private", async () => {
@@ -116,6 +192,12 @@ describe("ImportCard and the default level for new notes", () => {
     await toPreview(container, 3);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(screen.queryByTestId("import-default-level")).toBeNull();
+
+    // Agent access is on the same page, so the default can change under the preview.
+    await transport.folders.settings.setDefaultAccess("shared");
+    expect(await screen.findByTestId("import-default-level")).toHaveTextContent(/3 new notes/);
+    await transport.folders.settings.setDefaultAccess("private");
+    await waitFor(() => expect(screen.queryByTestId("import-default-level")).toBeNull());
   });
 
   it("asks every note it makes to take the default", async () => {
@@ -279,10 +361,10 @@ describe("ImportCard result advisory", () => {
       "1 file in hidden folders skipped",
     );
     expect(screen.getByText(/did not resolve/)).toHaveTextContent(
-      "1 frontmatter link did not resolve, kept as written",
+      "1 link in properties did not resolve, kept as written",
     );
-    expect(screen.getByText(/unmodeled frontmatter/)).toHaveTextContent(
-      "1 note carries unmodeled frontmatter",
+    expect(screen.getByText(/properties the app can.t show as fields/)).toHaveTextContent(
+      "1 note carries properties",
     );
     // Plain words: nothing sets a flag on the note, so the copy names none.
     expect(screen.queryByText(/unknown_ref/)).not.toBeInTheDocument();
@@ -300,16 +382,16 @@ describe("ImportCard result advisory", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: /^Import 1 note$/ })).toBeInTheDocument(),
     );
-    expect(screen.getByText(/unmodeled frontmatter/)).toHaveTextContent(
-      "1 note carries unmodeled frontmatter",
+    expect(screen.getByText(/properties the app can.t show as fields/)).toHaveTextContent(
+      "1 note carries properties",
     );
 
     fireEvent.click(screen.getByRole("button", { name: /^Import 1 note$/ }));
     await waitFor(() => expect(screen.getByText("Import complete")).toBeInTheDocument(), {
       timeout: 8000,
     });
-    expect(screen.getByText(/unmodeled frontmatter/)).toHaveTextContent(
-      "1 note carries unmodeled frontmatter",
+    expect(screen.getByText(/properties the app can.t show as fields/)).toHaveTextContent(
+      "1 note carries properties",
     );
   }, 15000);
 
@@ -415,7 +497,7 @@ describe("ImportCard result advisory", () => {
     const one = (await transport.notes.list()).find((n) => n.path === "vault/one");
     expect(one?.frontmatter).toEqual({ project: "[\u005bAlpha]]", client: "[\u005bGhost]]" });
     expect(screen.getByTestId("import-links-unresolved")).toHaveTextContent(
-      "1 frontmatter link did not resolve, kept as written.",
+      "1 link in properties did not resolve, kept as written.",
     );
     expect(screen.queryByTestId("import-failure-summary")).not.toBeInTheDocument();
   }, 15000);
@@ -645,7 +727,7 @@ describe("ImportCard preview checks", () => {
       timeout: 8000,
     });
     // The kept-aside note shows the advisory, which must not claim nothing was.
-    expect(screen.getByText(/unmodeled frontmatter/)).toBeInTheDocument();
+    expect(screen.getByText(/properties the app can.t show as fields/)).toBeInTheDocument();
     expect(screen.queryByText(/Nothing is rejected/)).not.toBeInTheDocument();
     expect(screen.getByTestId("import-result-summary")).toHaveTextContent(
       "2 notes imported, 1 not imported",

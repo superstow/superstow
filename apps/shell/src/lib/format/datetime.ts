@@ -3,9 +3,38 @@
  * timestamp (no implicit timezone); local where it's user-facing.
  */
 
+import { createSignal } from "solid-js";
+
+const MINUTE_MS = 60_000;
+const [minute, setMinute] = createSignal(0);
+let timer: ReturnType<typeof setInterval> | null = null;
+
+/**
+ * The time now, for a relative time. Read in a reactive scope (a component's
+ * markup), it is read again once a minute, so "2 minutes ago" on screen keeps
+ * up. One timer for the page, started by the first read: not one per row.
+ */
+function clockNow(): Date {
+  if (timer === null) {
+    timer = setInterval(() => setMinute((m) => m + 1), MINUTE_MS);
+    // Node's keeps a test process alive; a browser's has no such method.
+    (timer as { unref?: () => void }).unref?.();
+  }
+  minute();
+  return new Date();
+}
+
+/** Test seam: stop the clock, so the next read starts it under the timers
+ *  in use then (fake or real). */
+export function _resetClockForTests(): void {
+  if (timer !== null) clearInterval(timer);
+  timer = null;
+}
+
 /** "just now", "5 minutes ago", "2 hours ago", "1 day ago", then from a week
- *  back the short date, "12 May 2026". */
-export function relativeTime(iso: string, now: Date = new Date()): string {
+ *  back the short date, "12 May 2026". Without `now`, it keeps up where it is
+ *  shown (see `clockNow`). */
+export function relativeTime(iso: string, now: Date = clockNow()): string {
   const then = new Date(iso);
   const seconds = Math.round((now.getTime() - then.getTime()) / 1000);
   if (seconds < 60) return "just now";

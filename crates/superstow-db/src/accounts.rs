@@ -17,7 +17,10 @@ pub struct AccountRow {
     pub created_at: String,
 }
 
-pub async fn insert(pool: &DbPool, row: &AccountRow) -> Result<(), DbError> {
+pub async fn insert(
+    executor: impl sqlx::Executor<'_, Database = sqlx::Sqlite>,
+    row: &AccountRow,
+) -> Result<(), DbError> {
     sqlx::query(
         "INSERT INTO accounts \
          (account_id, passphrase_hash, kdf_params, status, paid_through_at, \
@@ -31,7 +34,7 @@ pub async fn insert(pool: &DbPool, row: &AccountRow) -> Result<(), DbError> {
     .bind(&row.paid_through_at)
     .bind(&row.last_login_at)
     .bind(&row.created_at)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(())
 }

@@ -39,6 +39,9 @@ type Props = {
   onClose: () => void;
   /** Close after an item is selected. Default true; a multi-select (filter) sets false. */
   closeOnSelect?: boolean;
+  /** The button that opened it, when it toggles the menu: a press on it is left
+   *  to that button, rather than closing the menu for its click to open again. */
+  trigger?: HTMLElement;
 };
 
 /** The gap kept between the menu and every edge of the window. */
@@ -142,7 +145,7 @@ export function ContextMenu(props: Props) {
   onMount(() => {
     document.addEventListener("keydown", onKeyDown);
     dismissOnEscape(close);
-    dismissOnPressOutside(() => [containerRef], close);
+    dismissOnPressOutside(() => [containerRef, props.trigger], close);
     window.addEventListener("resize", place);
     // Defer focus to the next microtask so the menu has mounted.
     queueMicrotask(() => {

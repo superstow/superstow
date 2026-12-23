@@ -462,6 +462,15 @@ export function installFakeServer(initialKdf: KdfParams) {
         if (!made) return json(404, { code: "not_found", message: "note not found" });
         if (made.origin) return json(400, { code: "invalid_input", message: "has an origin" });
         made.origin = { pairing_id: acceptPairing };
+        // History lists it, with the time an undo checks the note against.
+        const id = proposalId[1] as string;
+        const row = waiting.find((p) => p.proposal_id === id) ?? { proposal_id: id };
+        resolved.push({
+          ...row,
+          target_note_id: null,
+          status: "accepted",
+          resolved_at: nextStamp(),
+        });
         return json(200, {});
       }
       const target = acceptTarget ? notes.get(acceptTarget) : undefined;
@@ -495,6 +504,8 @@ export function installFakeServer(initialKdf: KdfParams) {
     if (proposalId && method === "POST" && proposalId[2] === "undo") {
       const made = typeof body?.note_id === "string" ? notes.get(body.note_id) : undefined;
       if (made?.origin?.pairing_id === acceptPairing) delete made.origin;
+      const settled = resolved.findIndex((p) => p.proposal_id === proposalId[1]);
+      if (settled >= 0) resolved.splice(settled, 1);
       const before = undone.get(proposalId[1] as string);
       const target = acceptTarget ? notes.get(acceptTarget) : undefined;
       if (before && target) target.snapshot = before;
@@ -611,6 +622,7 @@ export function installFakeServer(initialKdf: KdfParams) {
       if (plan === null) return json(500, { code: "internal", message: "billing is down" });
       return json(200, {
         enabled: plan !== "no plans",
+        limits: plan !== "no plans",
         plan: plan === "paid" ? "paid" : "free",
         paid_through_at: plan === "paid" ? "2027-01-01T00:00:00Z" : null,
         storage_used: 0,

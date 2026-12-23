@@ -15,7 +15,7 @@ export function Terms() {
           means you accept them.{" "}
           {SOURCE_PUBLIC
             ? "Superstow's software is open source under the AGPL; these terms cover the hosted service, not your rights to the code."
-            : "Superstow's code will be published under the AGPL at public launch; these terms cover the hosted service, not rights to the code."}
+            : "Superstow's source will be published under the AGPL soon; these terms cover the hosted service, not rights to the code."}
         </p>
 
         <h2>Your account</h2>

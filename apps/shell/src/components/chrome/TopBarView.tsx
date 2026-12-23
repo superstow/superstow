@@ -57,7 +57,7 @@ export function TopBarView(props: Props) {
       <div class="app-topbar__end">
         {props.end}
         <Show when={props.showFrontmatter}>
-          <BarToggle name="frontmatter" side="right" toggle={props.frontmatter} />
+          <BarToggle name="properties" side="right" toggle={props.frontmatter} />
         </Show>
       </div>
     </Dynamic>

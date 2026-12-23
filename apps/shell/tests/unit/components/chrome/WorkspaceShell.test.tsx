@@ -51,6 +51,94 @@ describe("WorkspaceShell lock guard", () => {
 describe("WorkspaceShell on a narrow screen", () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  /** A window whose width the test sets, telling the shell as it changes. */
+  function resizableWindow(start = 1200) {
+    let width = start;
+    const listeners = new Set<() => void>();
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      get matches() {
+        const max = /max-width:\s*(\d+)px/.exec(query)?.[1];
+        return max !== undefined && width <= Number(max);
+      },
+      addEventListener: (_: string, fn: () => void) => listeners.add(fn),
+      removeEventListener: (_: string, fn: () => void) => listeners.delete(fn),
+    }));
+    return (to: "narrow" | "wide" | number) => {
+      width = to === "narrow" ? 600 : to === "wide" ? 1200 : to;
+      for (const fn of [...listeners]) fn();
+    };
+  }
+
+  it.each([
+    { stored: undefined, resized: false, open: true },
+    { stored: true, resized: false, open: false },
+    { stored: false, resized: true, open: true },
+    { stored: undefined, resized: true, open: true },
+    { stored: true, resized: true, open: false },
+  ])("on a wide screen the explorer is open unless the person closed it (closed: $stored, narrow and back: $resized)", async ({
+    stored,
+    resized,
+    open,
+  }) => {
+    const resize = resizableWindow();
+    localStorage.setItem(
+      "mv-ui",
+      JSON.stringify(stored === undefined ? {} : { sidebarCollapsed: stored }),
+    );
+    await unlockForTest();
+    const { container } = renderRouted(
+      () => (
+        <WorkspaceShell sidebar={<button type="button">EXPLORER</button>}>
+          <div>WORKSPACE CONTENT</div>
+        </WorkspaceShell>
+      ),
+      "/welcome",
+    );
+    const frame = container.querySelector(".app-frame") as HTMLElement;
+    if (resized) {
+      resize("narrow");
+      await waitFor(() => expect(frame.dataset.explorer).toBe("closed"));
+      resize("wide");
+    }
+    await waitFor(() => expect(frame.dataset.explorer).toBe(open ? "open" : "closed"));
+  });
+
+  /** Says it has frontmatter, so the properties column has something to show. */
+  function HasFrontmatter() {
+    useWorkspaceUi()?.setHasFrontmatter(true);
+    return <div>WORKSPACE CONTENT</div>;
+  }
+
+  // Between a phone and a wide screen both columns leave the note too narrow
+  // to write in: one shows at a time, the one opened last, and the other is
+  // closed without changing what a wide screen goes back to.
+  it("at a middle width shows one column at a time, and a wide screen gets both back", async () => {
+    const resize = resizableWindow(800);
+    localStorage.setItem("mv-ui", JSON.stringify({ infoPanelOpen: true }));
+    await unlockForTest();
+    const { container } = renderRouted(
+      () => (
+        <WorkspaceShell sidebar={<button type="button">EXPLORER</button>}>
+          <HasFrontmatter />
+        </WorkspaceShell>
+      ),
+      "/welcome",
+    );
+    const frame = container.querySelector(".app-frame") as HTMLElement;
+    const shown = () => [frame.dataset.explorer, frame.dataset.frontmatter];
+    await waitFor(() => expect(shown()).toEqual(["open", "closed"]));
+
+    fireEvent.click(screen.getByRole("button", { name: "Show properties" }));
+    await waitFor(() => expect(shown()).toEqual(["closed", "open"]));
+    fireEvent.click(screen.getByRole("button", { name: "Show explorer" }));
+    await waitFor(() => expect(shown()).toEqual(["open", "closed"]));
+
+    resize("wide");
+    await waitFor(() => expect(shown()).toEqual(["open", "open"]));
+    resize(800);
+    await waitFor(() => expect(shown()).toEqual(["open", "closed"]));
+  });
+
   it("opens the explorer over the page, closes it on Escape, and remembers nothing", async () => {
     vi.stubGlobal("matchMedia", (query: string) => ({
       matches: query.includes("max-width"),
@@ -136,11 +224,13 @@ describe("WorkspaceShell keys behind an open dialog", () => {
 
   it("leaves the columns alone on Mod+\\ and Mod+Shift+\\", async () => {
     const frame = await renderShell();
+    await settle();
+    const explorer = frame.dataset.explorer;
     openDialog();
     press({ key: "\\", ctrlKey: true });
     press({ key: "\\", ctrlKey: true, shiftKey: true });
     await settle();
-    expect(frame.dataset.explorer).toBe("closed");
+    expect(frame.dataset.explorer).toBe(explorer);
     expect(frame.dataset.frontmatter).toBe("closed");
   });
 

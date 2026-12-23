@@ -34,3 +34,17 @@ describe("the landed card of a bridge kept on an old key", () => {
     expect(screen.getByTestId("kept-behind").textContent).toMatch(/^a bridge is behind: /);
   });
 });
+
+describe("where the landed card says the note is", () => {
+  it("says Unfiled for a note filed with no path, where the note list shows it", () => {
+    render(() => (
+      <LandedOutsideCard
+        note={{ ...note, path: null }}
+        pairingLabel="Claude Code"
+        onKeep={() => undefined}
+        onRemove={() => undefined}
+      />
+    ));
+    expect(screen.getByTestId("landed-outside-path").textContent).toBe("Unfiled");
+  });
+});

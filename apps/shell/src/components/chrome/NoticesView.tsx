@@ -29,6 +29,8 @@ type Props<N extends Listable> = {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly onClear: () => void;
+  /** Said after "Nothing new" in an empty list: where to find what was before. */
+  readonly empty?: (close: (refocus: boolean) => void) => JSX.Element;
   /** What the lines' ages are counted from; the clock unless given. */
   readonly now?: Date;
 };
@@ -42,7 +44,7 @@ export function NoticesView<N extends Listable>(props: Props<N>) {
   let root: HTMLDivElement | undefined;
   let button: HTMLButtonElement | undefined;
 
-  const label = () => (props.unread > 0 ? `Notices, ${props.unread} new` : "Notices");
+  const label = () => (props.unread > 0 ? `Notifications, ${props.unread} new` : "Notifications");
 
   // The bell is always in view in the app; the demo's may have scrolled away,
   // and focusing it must not drag the page back.
@@ -73,7 +75,7 @@ export function NoticesView<N extends Listable>(props: Props<N>) {
         aria-label={label()}
         aria-expanded={props.open}
         aria-controls={props.open ? panelId : undefined}
-        title="Notices"
+        title="Notifications"
         data-testid="notices-button"
       >
         <span aria-hidden="true" class="i-iconoir-bell icon-md" />
@@ -87,7 +89,7 @@ export function NoticesView<N extends Listable>(props: Props<N>) {
       <Show when={props.open}>
         <div id={panelId} class="notices-panel" data-testid="notices-panel">
           <div class="notices-panel__head">
-            <span class="notices-panel__title">Notices</span>
+            <span class="notices-panel__title">Notifications</span>
             <Show when={props.notices.length > 0}>
               <button
                 type="button"
@@ -104,9 +106,14 @@ export function NoticesView<N extends Listable>(props: Props<N>) {
           </div>
           <Show
             when={props.notices.length > 0}
-            fallback={<p class="notices-panel__empty">Nothing new from your agents.</p>}
+            fallback={
+              <p class="notices-panel__empty">
+                Nothing new from your agents.
+                <Show when={props.empty}>{(empty) => <> {empty()(close)}</>}</Show>
+              </p>
+            }
           >
-            <ul class="notices-panel__list" aria-label="Notices">
+            <ul class="notices-panel__list" aria-label="Notifications">
               <For each={props.notices}>
                 {(notice) => {
                   const at = new Date(notice.at).toISOString();

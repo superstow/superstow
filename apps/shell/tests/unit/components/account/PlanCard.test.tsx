@@ -1,10 +1,11 @@
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BillingSummary } from "@/lib/api/types";
 import { shortDate } from "@/lib/format/datetime";
 
 let summary: BillingSummary = {
   enabled: true,
+  limits: true,
   plan: "free",
   paid_through_at: null,
   storage_used: 95 * 1024 * 1024,
@@ -18,6 +19,19 @@ const billing = {
   checkout: vi.fn(async (_m: number) => "https://test.checkout.dodopayments.com/session/x"),
 };
 
+// Whether payments are open to the public, flipped per case: checkout needs
+// both that and a server that takes payments.
+let paymentsOpen = true;
+vi.mock("@/lib/billing/plans", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/billing/plans")>();
+  return {
+    ...actual,
+    get PAYMENTS_OPEN() {
+      return paymentsOpen;
+    },
+  };
+});
+
 vi.mock("@/lib/transport", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/transport")>();
   return { ...actual, transport: { ...actual.transport, billing } };
@@ -27,6 +41,10 @@ const { PlanCard } = await import("@/components/account/PlanCard");
 const { refreshBillingSummary } = await import("@/lib/billing/use-billing-summary");
 
 describe("PlanCard", () => {
+  afterEach(() => {
+    paymentsOpen = true;
+  });
+
   it("shows the plan and usage, and sends the chosen duration to checkout", async () => {
     const assign = vi.fn();
     vi.stubGlobal("location", { ...window.location, assign });
@@ -71,6 +89,7 @@ describe("PlanCard", () => {
     billing.summary.mockResolvedValueOnce({
       ...summary,
       enabled,
+      limits: enabled,
       plan: at.plan,
       paid_through_at: end,
     });
@@ -80,17 +99,30 @@ describe("PlanCard", () => {
     else expect(card).not.toHaveTextContent("Your paid time");
   });
 
-  it("says so when the server takes no payments", async () => {
-    summary = { ...summary, enabled: false };
+  it.each([
+    ["has no plans", { limits: false }, false, /does not take payments, and limits nothing/],
+    [
+      "has plans but takes no payments yet",
+      { limits: true },
+      true,
+      /free plan\. Paid plans open soon/,
+    ],
+    [
+      "takes payments before they open to the public",
+      { limits: true, enabled: true },
+      false,
+      /free plan\. Paid plans open soon/,
+    ],
+  ] as const)("offers no checkout when the server %s", async (_what, at, open, says) => {
+    paymentsOpen = open;
+    summary = { ...summary, enabled: false, ...at };
     render(() => <PlanCard />);
-    await waitFor(() =>
-      expect(screen.getByText(/does not take payments, and limits nothing/)).toBeInTheDocument(),
-    );
+    expect(await screen.findByText(says)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add time" })).toBeNull();
   });
 
   it("stays current after a write that changes usage, such as an accept", async () => {
-    summary = { ...summary, enabled: true, storage_used: 10 * 1024 * 1024 };
+    summary = { ...summary, enabled: true, limits: true, storage_used: 10 * 1024 * 1024 };
     render(() => <PlanCard />);
     await waitFor(() => expect(screen.getByText(/10 MB of 100 MB/)).toBeInTheDocument());
     summary = { ...summary, storage_used: 12 * 1024 * 1024 };
@@ -99,7 +131,7 @@ describe("PlanCard", () => {
   });
 
   it("keeps the last summary when a later read fails", async () => {
-    summary = { ...summary, enabled: true, storage_used: 10 * 1024 * 1024 };
+    summary = { ...summary, enabled: true, limits: true, storage_used: 10 * 1024 * 1024 };
     render(() => <PlanCard />);
     await waitFor(() => expect(screen.getByText(/10 MB of 100 MB/)).toBeInTheDocument());
     const asked = billing.summary.mock.calls.length;

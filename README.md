@@ -6,7 +6,7 @@ superstow is a web app. Notes, their titles, folder names and frontmatter are en
 
 ## Status
 
-Pre-release. The web app runs from source (see Development below and [`docs/developing.md`](./docs/developing.md)); there are no hosted accounts or pre-built binaries yet.
+Pre-release. The web app runs from source (see Development below and [`docs/developing.md`](./docs/developing.md)); hosted sign-up is open at [superstow.com](https://superstow.com), and the bridge is on npm as `@superstow/bridge`.
 
 ## Connecting agents
 

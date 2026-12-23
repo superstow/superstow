@@ -16,8 +16,9 @@ use crate::client_ip::ClientIp;
 use crate::error::{ApiError, ApiErrorCode, ApiResult};
 use crate::state::AppState;
 
-/// `GET /api/v1/billing`: the plan, what is used against it, and whether this
-/// server takes payments at all.
+/// `GET /api/v1/billing`: the plan, what is used against it, whether this
+/// server takes payments (`enabled`) and whether it has plans (`limits`). A
+/// server can have plans before it takes payments.
 pub async fn summary(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
@@ -31,7 +32,7 @@ pub async fn summary(
         "paid_through_at": plan.paid_through,
         "storage_used": usage.storage_bytes,
         "storage_limit": plan.storage_limit,
-        "limits": state.dodo.is_some(),
+        "limits": state.engine.plan_limits(),
         "bridges_used": usage.bridges,
         "bridge_limit": plan.bridge_limit,
         "payments": payments.iter().map(|p| json!({

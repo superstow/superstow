@@ -124,13 +124,34 @@ async function loadWorker(windows: Window[] = []) {
     handlers.get(type)?.({ ...event, waitUntil: (p: Promise<unknown>) => waits.push(p) });
     await Promise.all(waits);
   };
-  return { dispatch, showNotification, clients: scope.clients, opened };
+  return { dispatch, showNotification, clients: scope.clients, opened, scope };
 }
 
 const pushOf = (payload: unknown) => ({
   data: {
     json: () => (typeof payload === "string" ? JSON.parse(payload) : payload),
   },
+});
+
+// A page that loaded the new version asks it to take over quietly. Activating
+// clears the old cache, which an older window still loads its code from, so it
+// takes over only when that page is the one window open, and says which.
+describe("a quiet take-over", () => {
+  it.each([
+    { windows: 1, takesOver: true },
+    { windows: 2, takesOver: false },
+  ])("with $windows window(s) open, takes over: $takesOver", async ({ windows, takesOver }) => {
+    const worker = await loadWorker(
+      Array.from({ length: windows }, (_, i) => ({ url: `https://superstow.test/n${i}` })),
+    );
+    const answer = vi.fn();
+    await worker.dispatch("message", {
+      data: "take-over-if-alone",
+      ports: [{ postMessage: answer }],
+    });
+    expect(worker.scope.skipWaiting).toHaveBeenCalledTimes(takesOver ? 1 : 0);
+    expect(answer).toHaveBeenCalledWith(takesOver);
+  });
 });
 
 describe("the worker's notifications", () => {

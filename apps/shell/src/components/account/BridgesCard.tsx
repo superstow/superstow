@@ -1,6 +1,7 @@
 import { A } from "@solidjs/router";
 import {
   type Accessor,
+  createMemo,
   createResource,
   createSignal,
   For,
@@ -22,6 +23,8 @@ import {
   enableFolderSettingsOnClient,
 } from "@/lib/folders/settings-store";
 import { relativeTime } from "@/lib/format/datetime";
+import { keyChangeWarning } from "@/lib/proposals/key-change";
+import { useUndoLostOnKeyChange } from "@/lib/proposals/pending-count";
 import { transport } from "@/lib/transport";
 import { createArmedAction } from "@/lib/ui/armed-action";
 import { ConnectAgentGuide } from "./ConnectAgentGuide";
@@ -40,6 +43,8 @@ export function BridgesCard() {
   const [bridges, { refetch, mutate }] = createResource(() => transport.bridges.list(), {
     storage: keepRowsAcrossReloads,
   });
+  // Disconnecting changes the shared key: Confirm says what that does to Undo.
+  const undoLost = useUndoLostOnKeyChange();
   const disconnect = createArmedAction(async (bridgeId) => {
     try {
       await transport.bridges.revoke(bridgeId);
@@ -51,8 +56,12 @@ export function BridgesCard() {
   // Only read `.latest` once it holds a value: on an errored resource it
   // rethrows, which would take the whole Settings page down with this card.
   const loaded = () => bridges.state === "ready" || bridges.state === "refreshing";
-  const active = () =>
-    (loaded() ? (bridges.latest ?? []) : []).filter((b) => b.revoked_at === null);
+  const listed = () => (loaded() ? (bridges.latest ?? []) : []);
+  const active = () => listed().filter((b) => b.revoked_at === null);
+  // A disconnected bridge stays listed, revoked: the Re-secure panel drops it.
+  const disconnected = createMemo<ReadonlySet<string>>(
+    () => new Set(listed().flatMap((b) => (b.revoked_at === null ? [] : [b.bridge_id]))),
+  );
   // Whether anything is shared with agents, once the rules have loaded.
   const rules = createFolderSettingsStore().resource;
   onMount(enableFolderSettingsOnClient);
@@ -81,7 +90,8 @@ export function BridgesCard() {
           when={active().length > 0}
           fallback={
             <p class="m-0 font-sans text-ui text-fg-secondary" data-testid="bridges-empty">
-              No bridges connected yet.
+              {/* "Yet" only while none ever was. */}
+              {listed().length > 0 ? "No bridges connected." : "No bridges connected yet."}
             </p>
           }
         >
@@ -91,6 +101,7 @@ export function BridgesCard() {
                 <BridgeRow
                   bridge={bridge}
                   action={disconnect}
+                  armedWarning={keyChangeWarning("Disconnecting", undoLost())}
                   onRenamed={(renamed) => {
                     // Shown at once; the reload confirms it.
                     mutate((list) =>
@@ -112,7 +123,7 @@ export function BridgesCard() {
       <Show when={disconnect.error()}>
         {(msg) => <SettingMessage tone="error">{msg()}</SettingMessage>}
       </Show>
-      <ResecureSharing onDone={refetch} />
+      <ResecureSharing onDone={refetch} disconnected={disconnected()} />
     </SettingsCard>
   );
 }
@@ -139,6 +150,8 @@ function keepRowsAcrossReloads(
 function BridgeRow(props: {
   readonly bridge: Bridge;
   readonly action: ReturnType<typeof createArmedAction>;
+  /** Said under the row while its Disconnect asks to be confirmed. */
+  readonly armedWarning: string | null;
   readonly onRenamed: (renamed: Bridge) => void;
 }) {
   const id = () => props.bridge.bridge_id;
@@ -185,6 +198,13 @@ function BridgeRow(props: {
           <span class="font-sans text-caption text-fg-secondary">
             Disconnect not confirmed. It may still be connected.
           </span>
+        </Show>
+        <Show when={props.action.armedId() === id() && props.armedWarning}>
+          {(warning) => (
+            <span class="font-sans text-caption text-warning" role="status">
+              {warning()}
+            </span>
+          )}
         </Show>
       </div>
       {/* Hidden while renaming, so the field has the row's width. */}

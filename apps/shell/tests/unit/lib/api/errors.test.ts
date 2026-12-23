@@ -11,6 +11,7 @@ import {
   personRefusal,
   STORAGE_FULL_MESSAGE,
 } from "@/lib/api/errors";
+import { expectAddTimeOnlyOnceOpen } from "../../../support/payments";
 
 const server = (
   status: number,
@@ -53,6 +54,8 @@ describe("errorText", () => {
     );
     // One bridge is one computer, not one app: every app there shares it.
     expect(BRIDGE_LIMIT_MESSAGE).toMatch(/one bridge, which every app on one computer shares/);
+    expectAddTimeOnlyOnceOpen(BRIDGE_LIMIT_MESSAGE);
+    expectAddTimeOnlyOnceOpen(STORAGE_FULL_MESSAGE);
   });
 });
 

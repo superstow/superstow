@@ -300,6 +300,10 @@ interface SealedVaultDeps {
    *  null while nobody can say (see `Realtime.vaultChangesHeard`). Absent: every
    *  plain read fetches them. */
   readonly vaultChanges?: () => number | null;
+  /** A write that sent the rules document ended, landed or not. */
+  readonly onRulesWritten?: () => void;
+  /** A rotation from this page landed: the shared key is now `version`. */
+  readonly onKeyMoved?: (version: number) => void;
 }
 
 /**
@@ -392,6 +396,8 @@ export function createSealedVault({
   onRecordGone = () => undefined,
   onForgottenElsewhere = () => false,
   vaultChanges = () => null,
+  onRulesWritten = () => undefined,
+  onKeyMoved = () => undefined,
 }: SealedVaultDeps) {
   let notes = new Map<string, OpenNote>();
   let notesLoaded = false;
@@ -400,6 +406,9 @@ export function createSealedVault({
   let rules: Doc<ReadonlyArray<FolderSetting>> = { version: 0, value: [] };
   // Read and written with the rules, in the same document, at its version.
   let ruleSettings: RulesSettings = DEFAULT_RULES_SETTINGS;
+  // When the server last stored the rules document, as it says; null when not
+  // known (not read yet, or written here since the last read).
+  let rulesChangedAt: string | null = null;
   let bridgesDoc: Doc<BridgesDoc> = { version: 0, value: EMPTY_BRIDGES };
   let docsLoaded = false;
   // The last complete read of the documents: the vault changes heard when it was
@@ -409,6 +418,8 @@ export function createSealedVault({
   // Moved as each write starts and ends, and on lock. A read that overlaps one
   // may land after what it wrote, or belong to the vault before, and is not reused.
   let writeMark = 0;
+  // Whether the write in progress sent the rules, landed or not.
+  let rulesSent = false;
   // Documents the last read of a write that only reduces sharing could not open.
   // Their value and version above are not current: nothing may plan from them.
   let unreadable: ReadonlyMap<VaultDocName, Error> = new Map();
@@ -705,6 +716,7 @@ export function createSealedVault({
       value: { rules: [], settings: DEFAULT_RULES_SETTINGS },
     };
     let nextBridges: Doc<BridgesDoc> = { version: 0, value: EMPTY_BRIDGES };
+    let nextRulesAt: string | null = null;
     const content = getKey();
     for (const doc of docs) {
       nextServed.set(doc.name, doc.version);
@@ -713,6 +725,7 @@ export function createSealedVault({
           decodeFolders(openDoc("folders", doc, content)),
         );
       } else if (doc.name === "access_rules") {
+        nextRulesAt = doc.updated_at;
         nextRules = opened(
           "access_rules",
           doc,
@@ -763,6 +776,7 @@ export function createSealedVault({
     folders = nextFolders;
     rules = { version: nextRules.version, value: nextRules.value.rules };
     ruleSettings = nextRules.value.settings;
+    rulesChangedAt = broken.has("access_rules") ? null : nextRulesAt;
     served.clear();
     for (const [name, version] of nextServed) served.set(name, version);
     unreadable = broken;
@@ -1552,6 +1566,7 @@ export function createSealedVault({
           throw rotation ? (refusedOverRevoked(err) ?? err) : err;
         });
     }
+    if (m.rules) rulesSent = true;
     const res = await send();
 
     /** What lands in this page once the batch is answered. */
@@ -1606,6 +1621,7 @@ export function createSealedVault({
         }
         for (const [id, path] of placed) if (!reseal.has(id)) gate.wrote(id, 0, path);
         for (const id of released) gate.release(id);
+        if (rotating) onKeyMoved(nextVersion);
       }
     }
     applyLanded();
@@ -1808,6 +1824,9 @@ export function createSealedVault({
       if (name === "access_rules" && m.rules) {
         rules = { version, value: m.rules };
         ruleSettings = { ...DEFAULT_RULES_SETTINGS, ...m.settings };
+        // The server's time of this write is in the next read of the documents.
+        rulesChangedAt = null;
+        docsRead = null;
       }
       if (name === "bridges") {
         bridgesDoc = { version, value: nextBridges ?? bridgesDoc.value };
@@ -1997,6 +2016,10 @@ export function createSealedVault({
         // answer was lost may have landed: the next plain read fetches again.
         writeMark++;
         docsRead = null;
+        // After that, so what is told reads the rules as they are now.
+        const tell = rulesSent && getAccountId() === account;
+        rulesSent = false;
+        if (tell) onRulesWritten();
         // Whatever stopped it, what it learned is kept.
         await flushRecord();
       }
@@ -2340,6 +2363,12 @@ export function createSealedVault({
      * a replayed copy could call a folder private that the person has shared
      * since. Never, when it cannot tell.
      */
+    /** When the server last stored the rules, or null when this page does not
+     *  know (a write here since the last read, or none read). */
+    rulesChangedAt(): string | null {
+      return rulesChangedAt;
+    },
+
     privateRuleDecides(): (path: string) => boolean {
       if (!rulesPassMark()) return () => false;
       const read = rulesFrom(rules.value);
@@ -2461,6 +2490,7 @@ export function createSealedVault({
       folders = { version: 0, value: [] };
       rules = { version: 0, value: [] };
       ruleSettings = DEFAULT_RULES_SETTINGS;
+      rulesChangedAt = null;
       docsLoaded = false;
       docsRead = null;
       writeMark++;

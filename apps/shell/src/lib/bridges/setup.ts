@@ -6,22 +6,14 @@
  * gets the same command; only where it is written differs.
  */
 
-/** The npm package that ships the bridge's prebuilt binaries. */
+/** The public npm package that ships the bridge's prebuilt binaries. */
 export const BRIDGE_PACKAGE = "@superstow/bridge";
 /**
  * The bridge version this app was built with. Pinned, so an agent's client
  * never quietly runs whatever was published last: that process holds the
  * shared key. Bumped with each release of the bridge.
  */
-export const BRIDGE_VERSION = "0.1.0";
-/**
- * Whether `BRIDGE_PACKAGE@BRIDGE_VERSION` is on npm yet. Until it is, every
- * snippet's `npx` fails, so the guide says how to build the bridge instead.
- * Flip with the first publish, and the from-source note goes.
- */
-export const BRIDGE_PUBLISHED = false;
-/** The bridge binary a source build leaves, relative to the checkout. */
-export const BRIDGE_SOURCE_BINARY = "target/release/superstow-bridge";
+export const BRIDGE_VERSION = "0.2.1";
 
 export type AgentClient =
   | "claude-code"
@@ -44,7 +36,16 @@ export type ClientSetup = {
   /** Where the snippet goes, in a few words. */
   readonly where: string;
   readonly snippet: string;
+  /** What happens once the snippet is in: where the approval page opens, and
+   *  where the five characters to type on it appear. */
+  readonly next: string;
 };
+
+/** The step after the snippet. The bridge runs under the app, which shows the
+ *  person none of its output, so the app itself shows the five characters. */
+function nextStep(start: string, app: string): string {
+  return `${start} and ask it to use Superstow. A Superstow page opens in your browser, and ${app} shows you five characters to type there.`;
+}
 
 function args(server: string): ReadonlyArray<string> {
   return ["-y", `${BRIDGE_PACKAGE}@${BRIDGE_VERSION}`, "--server", server];
@@ -69,6 +70,7 @@ export function clientSetups(origin: string): ReadonlyArray<ClientSetup> {
       group: "chat",
       where: "Add to claude_desktop_config.json (Settings, Developer, Edit config)",
       snippet: mcpServersJson(server),
+      next: nextStep("Restart Claude Desktop", "Claude"),
     },
     {
       client: "claude-code",
@@ -76,6 +78,7 @@ export function clientSetups(origin: string): ReadonlyArray<ClientSetup> {
       group: "coding",
       where: "Run in a terminal",
       snippet: `claude mcp add superstow -- ${command}`,
+      next: nextStep("Start Claude Code", "Claude Code"),
     },
     {
       client: "codex",
@@ -83,6 +86,7 @@ export function clientSetups(origin: string): ReadonlyArray<ClientSetup> {
       group: "coding",
       where: "Run in a terminal",
       snippet: `codex mcp add superstow -- ${command}`,
+      next: nextStep("Start Codex", "Codex"),
     },
     {
       client: "grok-build",
@@ -90,6 +94,7 @@ export function clientSetups(origin: string): ReadonlyArray<ClientSetup> {
       group: "coding",
       where: "Run in a terminal",
       snippet: `grok mcp add superstow -- ${command}`,
+      next: nextStep("Start Grok Build", "Grok Build"),
     },
     {
       client: "opencode",
@@ -100,6 +105,7 @@ export function clientSetups(origin: string): ReadonlyArray<ClientSetup> {
         $schema: "https://opencode.ai/config.json",
         mcp: { superstow: { type: "local", command: ["npx", ...args(server)], enabled: true } },
       }),
+      next: nextStep("Start OpenCode", "OpenCode"),
     },
     {
       client: "cursor",
@@ -107,6 +113,7 @@ export function clientSetups(origin: string): ReadonlyArray<ClientSetup> {
       group: "coding",
       where: "Add to ~/.cursor/mcp.json",
       snippet: mcpServersJson(server),
+      next: nextStep("Restart Cursor", "Cursor"),
     },
     {
       client: "other",
@@ -115,6 +122,7 @@ export function clientSetups(origin: string): ReadonlyArray<ClientSetup> {
       where:
         "Any agent that can start a local MCP server (stdio). Give it this command; most take it as a command plus a list of arguments",
       snippet: command,
+      next: nextStep("Start your agent", "your agent"),
     },
   ];
 }

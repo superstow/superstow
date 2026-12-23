@@ -26,7 +26,7 @@ export function DeleteFolderDialog(props: Props) {
   return (
     <ConfirmDialog
       titleId="delete-folder-title"
-      title={<>Delete folder “{folderName()}”?</>}
+      title={<>Move folder “{folderName()}” to Trash?</>}
       confirmLabel="Move to Trash"
       tone="danger"
       onConfirm={props.onConfirm}

@@ -120,9 +120,12 @@ pub struct Engine {
     db: DbPool,
     sink: Arc<dyn EventSink>,
     auth: AuthPolicy,
-    /// Whether plan limits apply. Only a server that takes payments limits
-    /// anyone: a self-hosted copy with no billing has no plans at all.
+    /// Whether plan limits apply. A self-hosted copy with no billing has no
+    /// plans at all; the hosted service has them, taking payments or not.
     plan_limits: bool,
+    /// Whether the server takes payments, so a refusal at a plan limit can
+    /// offer to add time. Plans can apply before payments open.
+    payments: bool,
 }
 
 impl Engine {
@@ -132,13 +135,25 @@ impl Engine {
             sink,
             auth,
             plan_limits: false,
+            payments: false,
         }
     }
 
-    /// Turn plan limits on (a server that takes payments) or off.
+    /// Turn plan limits on (the hosted service) or off.
     pub fn with_plan_limits(mut self, on: bool) -> Self {
         self.plan_limits = on;
         self
+    }
+
+    /// Say whether the server takes payments (checkout is set up).
+    pub fn with_payments(mut self, on: bool) -> Self {
+        self.payments = on;
+        self
+    }
+
+    /// Whether plan limits apply on this server.
+    pub fn plan_limits(&self) -> bool {
+        self.plan_limits
     }
 
     /// Construct an engine with no live event fan-out (durable persistence
@@ -150,6 +165,7 @@ impl Engine {
             sink: Arc::new(NullEventSink),
             auth: AuthPolicy::default(),
             plan_limits: false,
+            payments: false,
         }
     }
 

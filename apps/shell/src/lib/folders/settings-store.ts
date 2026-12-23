@@ -13,15 +13,23 @@ import { transport } from "@/lib/transport";
  * resource is per-instance (a module-scoped one has no owner and trips
  * `prepareResource` during SSR) but every instance's source watches
  * module-scoped `enabled` + `refetchTrigger` signals, so a bump refetches
- * all of them in lockstep. A share or unshare made in the explorer is
- * therefore visible in the settings cards the moment it lands, and
- * vice versa — no surface holds a private copy that only its own writes
- * can update.
+ * all of them in lockstep. The transport says when this tab has written the
+ * rules and the event stream when another has, so no caller has to ask for a
+ * refresh, and a write that changes the rules on the way to something else (a
+ * trash, a rename) cannot leave the old levels showing.
  */
 
 const [enabled, setEnabled] = createSignal(false);
 const [refetchTrigger, setRefetchTrigger] = createSignal(0);
-let realtimeUnsub: (() => void) | null = null;
+let stopListening: (() => void) | null = null;
+
+/**
+ * Moves each time the rules may have changed; null until the client has enabled
+ * the store. For the source of a resource that reads what the rules decide.
+ */
+export function rulesRevision(): number | null {
+  return !isServer && enabled() ? refetchTrigger() : null;
+}
 
 export type FolderSettingsStore = {
   readonly resource: Resource<ReadonlyArray<FolderSetting>>;
@@ -30,10 +38,7 @@ export type FolderSettingsStore = {
 export function createFolderSettingsStore(): FolderSettingsStore {
   // Read via `.latest` at the call sites (the explorer-reactivity guardrail):
   // a refetch never suspends the tree under the root <Suspense>.
-  const [resource] = createResource(
-    () => (!isServer && enabled() ? refetchTrigger() : null),
-    () => transport.folders.settings.list(),
-  );
+  const [resource] = createResource(rulesRevision, () => transport.folders.settings.list());
   return { resource };
 }
 
@@ -48,10 +53,7 @@ export function createRuleSettingResource<T extends string>(
   readonly resource: Resource<T>;
   readonly saved: (value: T) => void;
 } {
-  const [resource, { mutate }] = createResource(
-    () => (!isServer && enabled() ? refetchTrigger() : null),
-    () => read(),
-  );
+  const [resource, { mutate }] = createResource(rulesRevision, () => read());
   return { resource, saved: (value) => void mutate(() => value) };
 }
 
@@ -62,23 +64,18 @@ export function createRuleSettingResource<T extends string>(
 export function enableFolderSettingsOnClient(): void {
   if (isServer) return;
   if (!enabled()) setEnabled(true);
-  // Rules changed on another device arrive as `vault.changed`.
-  if (!realtimeUnsub) {
-    realtimeUnsub = realtime.subscribeToEvents((event) => {
-      if (event.type === "vault.changed" || event.type === "resync") refreshFolderSettings();
-    });
-  }
-}
-
-/**
- * Refetch the settings into every live store instance. Call after ANY write
- * to agent access (`set`, `delete`) wherever it
- * happens — explorer menu, settings card, pairing flow — so no surface is
- * left showing a stale view of what agents can read.
- */
-export function refreshFolderSettings(): void {
-  if (isServer) return;
-  setRefetchTrigger((n) => n + 1);
+  if (stopListening) return;
+  const refetch = () => setRefetchTrigger((n) => n + 1);
+  // Rules changed on another device arrive as `vault.changed`, which the server
+  // never sends to the tab that made the change.
+  const stopEvents = realtime.subscribeToEvents((event) => {
+    if (event.type === "vault.changed" || event.type === "resync") refetch();
+  });
+  const stopWrites = transport.folders.settings.onWritten(refetch);
+  stopListening = () => {
+    stopEvents();
+    stopWrites();
+  };
 }
 
 /**
@@ -87,8 +84,8 @@ export function refreshFolderSettings(): void {
  * memory into the next session.
  */
 export function resetFolderSettingsStore(): void {
-  realtimeUnsub?.();
-  realtimeUnsub = null;
+  stopListening?.();
+  stopListening = null;
   setEnabled(false);
   setRefetchTrigger(0);
 }

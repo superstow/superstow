@@ -102,9 +102,10 @@ export function LandedOutsideCard(props: Props) {
           </Show>
           <span aria-hidden="true">·</span>
         </Show>
-        <span>at</span>
+        {/* A note with no path has no folder: the note list shows it in Unfiled. */}
+        <span>{props.note.path === null && !props.note.unreadable ? "in" : "at"}</span>
         <span class="text-fg-secondary truncate" data-testid="landed-outside-path">
-          {props.note.path ?? (props.note.unreadable ? "no readable path" : "vault root")}
+          {props.note.path ?? (props.note.unreadable ? "no readable path" : "Unfiled")}
         </span>
       </div>
 

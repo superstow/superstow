@@ -11,7 +11,7 @@ import type { Transport } from "@/lib/transport/types";
 import { seed } from "../../../support/fake-transport";
 
 let originalAuth: Transport["auth"];
-const signOut = vi.fn<() => Promise<void>>();
+const signOut = vi.fn<(bearer: string | null) => Promise<void>>();
 
 beforeEach(() => {
   seed();
@@ -36,9 +36,20 @@ describe("signOutOfServer", () => {
     signOut.mockResolvedValue(undefined);
     const revoke = vi.spyOn(transport.sessions, "revoke");
     await signOutOfServer();
-    expect(signOut).toHaveBeenCalledTimes(1);
+    // Sent after the tab's state was dropped, and still naming its session.
+    expect(signOut).toHaveBeenCalledExactlyOnceWith("bearer-a");
     expect(revoke).not.toHaveBeenCalled();
     expect(sessionStore.getBearer()).toBeNull();
+  });
+
+  /** The tab may close the moment it has gone home: the sign-out is sent at
+   *  once, not after removing notifications, which can take seconds. */
+  it("asks the server to end the session without waiting on notifications", async () => {
+    signOut.mockResolvedValue(undefined);
+    vi.spyOn(transport.push, "remove").mockImplementation(() => new Promise(() => undefined));
+    void signOutOfServer();
+    await Promise.resolve();
+    expect(signOut).toHaveBeenCalledExactlyOnceWith("bearer-a");
   });
 
   it("still drops local state when the server cannot be reached", async () => {

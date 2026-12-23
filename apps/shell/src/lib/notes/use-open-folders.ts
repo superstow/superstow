@@ -1,6 +1,7 @@
 import { createEffect, createSignal, onMount } from "solid-js";
 import type { NoteMetadata } from "@/lib/api/types";
 import { isUnderPath, parentFolder, rewriteDescendantPath } from "@/lib/notes/paths";
+import { UNFILED } from "@/lib/notes/tree";
 import { applyExpandedFolders, getExpandedFolders } from "@/lib/theme";
 
 /**
@@ -39,10 +40,13 @@ export function useOpenFolders(opts: {
   // Reveal the folder chain of the note being opened (including on launch,
   // when the last route is restored). Pure add — a manual collapse of an
   // unrelated folder is never touched.
+  // A note with no folder sits in Unfiled, which opens for it the same way.
   createEffect(() => {
     const id = activeNoteId();
-    const path = id ? (notesById().get(id)?.path ?? null) : null;
-    if (path) revealFolder(parentFolder(path));
+    const note = id ? notesById().get(id) : undefined;
+    if (!note || note.deleted_at !== null) return;
+    if (note.path === null) openFolder(UNFILED);
+    else revealFolder(parentFolder(note.path));
   });
   /** Open a folder and every folder above it. */
   function revealFolder(path: string | null) {

@@ -1071,11 +1071,22 @@ async fn a_lapsed_account_over_its_limit_can_lower_a_trusted_folder() {
 
 #[tokio::test]
 async fn the_free_plan_connects_one_bridge() {
+    // The refusal offers to add time only where the server takes payments.
+    for payments in [true, false] {
+        the_free_plan_connects_one_bridge_with(payments).await;
+    }
+}
+
+async fn the_free_plan_connects_one_bridge_with(payments: bool) {
     let mut state = test_state().await;
-    state.engine = state.engine.clone().with_plan_limits(true);
+    state.engine = state
+        .engine
+        .clone()
+        .with_plan_limits(true)
+        .with_payments(payments);
     let app = build_router(state);
     let Signup { session, account } = signup_with_door(&app).await;
-    approved_bridge(&app, &session, &account).await;
+    let (_, first) = approved_bridge(&app, &session, &account).await;
     let pair = BridgeKeyPair::generate();
     let (_, created) = send(
         &app,
@@ -1086,31 +1097,92 @@ async fn the_free_plan_connects_one_bridge() {
     )
     .await;
     let wrap = seal_to(&pair.public, &[1; 32], &ad_for_bridge_wrap(&account, 1)).unwrap();
-    let (status, body) = send(
-        &app,
-        Method::POST,
-        &format!(
-            "/api/v1/bridges/requests/{}/approve",
-            created["request_id"].as_str().unwrap()
-        ),
-        Auth::Session(&session),
-        Some(json!({
-            "bridge_id": "pair_second",
-            "wrapped_shared_key": wrap,
-            "shared_key_version": 1,
-        })),
-    )
-    .await;
+    let request_id = created["request_id"].as_str().unwrap();
+    let (approve_at, poll_at) = (
+        format!("/api/v1/bridges/requests/{request_id}/approve"),
+        format!("/api/v1/bridge/requests/{request_id}/poll"),
+    );
+    let approve = || {
+        send(
+            &app,
+            Method::POST,
+            &approve_at,
+            Auth::Session(&session),
+            Some(json!({
+                "bridge_id": "pair_second",
+                "wrapped_shared_key": wrap,
+                "shared_key_version": 1,
+            })),
+        )
+    };
+    let poll = || {
+        send(
+            &app,
+            Method::POST,
+            &poll_at,
+            Auth::None,
+            Some(json!({ "poll_secret": created["poll_secret"] })),
+        )
+    };
+    // Another account at its limit cannot mark the request refused with an
+    // approval that fails anyway: a shared key version not its own, or an id
+    // already taken.
+    let Signup {
+        session: other,
+        account: other_account,
+    } = signup_with_door(&app).await;
+    let (_, other_bridge) = approved_bridge(&app, &other, &other_account).await;
+    let other_bridge_id = other_bridge.split('.').next().unwrap();
+    for (bridge_id, version) in [("pair_byother", 99), (other_bridge_id, 1)] {
+        let (status, body) = send(
+            &app,
+            Method::POST,
+            &approve_at,
+            Auth::Session(&other),
+            Some(json!({
+                "bridge_id": bridge_id,
+                "wrapped_shared_key": wrap,
+                "shared_key_version": version,
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        let (_, polled) = poll().await;
+        assert_eq!(polled, json!({ "status": "pending" }));
+    }
+
+    let (status, body) = approve().await;
     assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{body}");
     assert_eq!(body["code"], json!("quota_exceeded"));
     // One bridge is one computer, not one app: every app there shares it.
+    let message = body["message"].as_str().unwrap();
     assert!(
-        body["message"]
-            .as_str()
-            .unwrap()
-            .contains("one bridge, which every app on one computer shares"),
+        message.contains("one bridge, which every app on one computer shares"),
         "{body}"
     );
+    assert_eq!(message.contains("add time"), payments, "{body}");
+
+    // The request still waits, so the same code can be approved once the old
+    // bridge is gone, and the waiting bridge is told why it was refused.
+    let (_, polled) = poll().await;
+    assert_eq!(
+        polled,
+        json!({ "status": "pending", "blocked_reason": "bridge_limit" })
+    );
+    let first_id = first.split('.').next().unwrap();
+    let (status, _) = send(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/bridges/{first_id}"),
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, body) = approve().await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, polled) = poll().await;
+    assert_eq!(polled["status"], json!("approved"), "{polled}");
 }
 
 /// A pairing request belongs to no account until one approves it, and anyone

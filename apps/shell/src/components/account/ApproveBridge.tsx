@@ -78,6 +78,18 @@ export function ApproveBridge() {
   // For the request on screen. Never in a stage: a stage's text can reach the page.
   let approvalSecret: string | null = null;
 
+  // The plan has no room for another bridge: said before the person types a
+  // code, since the approve would be refused. The form stays, for once they
+  // have disconnected one elsewhere.
+  const [full, setFull] = createSignal(false);
+  onMount(() => {
+    transport.billing.summary().then(
+      (s) => setFull(s.bridge_limit !== null && s.bridges_used >= s.bridge_limit),
+      // Nothing known: the approve itself still says so if it is refused.
+      () => {},
+    );
+  });
+
   const fail = (message: string) => setStage({ kind: "failed", message });
 
   async function look() {
@@ -86,13 +98,15 @@ export function ApproveBridge() {
       const fingerprint = typed.length === 5 ? normaliseCode(half + typed) : null;
       if (fingerprint === null) {
         fail(
-          'Type the five characters your bridge printed after "type these five characters on the page", or the last five of an older bridge\'s short code.',
+          "Type the five characters your AI app shows in its chat, or your terminal shows if you ran connect, or the last five of an older bridge's short code.",
         );
         return;
       }
       approvalSecret = approvalSecretFor(half);
       if (approvalSecret === null) {
-        fail(`${LOST} Open the whole address again, here, or type the whole code instead.`);
+        fail(
+          `${LOST} Open the whole address again, here, or type the whole code instead. If your AI app started the bridge, ask your AI app again: a bridge new enough gives an address that opens this page. Open it in this browser.`,
+        );
         return;
       }
       await find(fingerprint);
@@ -181,6 +195,19 @@ export function ApproveBridge() {
         title="Approve a bridge"
         description="A bridge lets an AI agent read the notes you share and propose changes to them. It runs on your own computer."
       />
+      <Show when={full() && !approved()}>
+        <p
+          role="note"
+          class="font-sans text-caption text-fg m-0 px-3 py-2 border border-warning/20 bg-warning-soft max-w-prose"
+          data-testid="bridge-limit"
+        >
+          {BRIDGE_LIMIT_MESSAGE} It is listed in{" "}
+          <A href="/settings#bridges" class="text-fg">
+            Settings, Bridges
+          </A>
+          .
+        </p>
+      </Show>
       <Card elevation="flat">
         {/* Once approved there is nothing left to type: the form goes, so the page
             reads as done rather than as waiting for another code. */}
@@ -215,7 +242,7 @@ export function ApproveBridge() {
             >
               <div class="flex flex-col gap-2">
                 <label for="bridge-code-confirm" class="font-sans text-caption text-fg-tertiary">
-                  Type these five characters from your terminal
+                  Type the five characters your AI app shows
                 </label>
                 <Input
                   value={confirmation()}
@@ -233,10 +260,11 @@ export function ApproveBridge() {
                   id="bridge-code-confirm-hint"
                   class="font-sans text-caption text-fg-secondary max-w-prose"
                 >
-                  Your bridge printed them on the line "Then type these five characters on the
-                  page". An older bridge printed a short code instead: type its last five
-                  characters. They are not in the link or on this page, so a link alone cannot fill
-                  them in. If you did not start a bridge, close this page.
+                  Your AI app shows them in its chat. If you ran connect in a terminal, they are on
+                  the line "Then type these five characters on the page". An older bridge printed a
+                  short code instead: type its last five characters. They are not in the link or on
+                  this page, so a link alone cannot fill them in. If you did not start a bridge,
+                  close this page.
                 </span>
               </div>
             </Show>
@@ -258,6 +286,14 @@ export function ApproveBridge() {
               </Show>
             </div>
           </form>
+          {/* The whole code is only ever in a terminal. A person who lost the page
+              their agent sent them to gets back by the address it gives instead. */}
+          <Show when={!halfFromLink()}>
+            <p class="font-sans text-caption text-fg-secondary mt-3 mb-0 max-w-prose">
+              Lost the approval page? Ask your AI app again: it gives an address that opens the
+              page. Open it in this browser.
+            </p>
+          </Show>
         </Show>
 
         {/* Outside the live region: focus moves to its heading, which announces it,
@@ -271,8 +307,9 @@ export function ApproveBridge() {
             </Match>
             <Match when={stage().kind === "missing"}>
               <p class="font-sans text-caption text-fg-secondary m-0">
-                No bridge is waiting with that code. Check it against the one the bridge shows, or
-                start the bridge again: a code lasts ten minutes.
+                No bridge is waiting with that code. Check it against the one your AI app or
+                terminal shows. A request lasts ten minutes: if it has been longer, ask your AI app
+                again. It makes a new request with the same code, so then press Find again here.
               </p>
             </Match>
             <Match when={pending()}>
@@ -315,10 +352,11 @@ export function ApproveBridge() {
                     data-testid="bridge-name"
                   />
                   <p class="font-sans text-caption text-fg-secondary m-0 max-w-prose">
-                    Approve only if this code matches the one your bridge shows. It will be able to
-                    read the notes and folders you share with agents, and propose changes. Your
-                    private notes stay unreadable to it. You can disconnect it at any time in
-                    Settings.
+                    Approve only if you started this bridge just now. Its code ends in the five
+                    characters your AI app showed you, or matches the whole code your terminal
+                    printed. It will be able to read the notes and folders you share with agents,
+                    and propose changes. Your private notes stay unreadable to it. You can
+                    disconnect it at any time in Settings.
                   </p>
                   <div class="flex gap-3">
                     <Button

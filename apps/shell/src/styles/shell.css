@@ -480,20 +480,12 @@
   display: none;
 }
 
-/* Narrow screens (phones, a split tablet): no room for columns, so each one
-   slides over the page as a drawer, above a scrim that closes it. Keep this
-   width in step with NARROW_QUERY in lib/ui/workspace-layout.ts. */
-@media (max-width: 767px) {
-  .app-topbar {
-    padding: 0 6px 0 12px;
-  }
-  .app-topbar__brand[data-explorer] {
-    width: auto;
-  }
-  /* A phone has one note at a time; the explorer is how you switch. */
-  .note-tabs-wrap {
-    display: none;
-  }
+/* A compact top bar, below the width where the full bar and an open tab fit
+   beside the explorer column. The search box shrinks to its icon and the
+   review entry to its icon or count (each says its full name to assistive
+   tech, TopBar.tsx), so the open-note tabs keep room. The landing page's
+   demo does the same in a narrow slot (site.css). */
+@media (max-width: 959px) {
   .topbar-cmdk {
     width: 28px;
     padding: 0;
@@ -505,8 +497,6 @@
   .topbar-cmdk kbd {
     display: none;
   }
-  /* On a note page the words push the bar past the screen's edge, so the
-     empty review entry shrinks to its icon, as the search box does. */
   .topbar-chip--empty {
     justify-content: center;
     width: 22px;
@@ -515,21 +505,17 @@
   .topbar-chip--empty .topbar-chip__icon {
     display: inline-block;
   }
-  .topbar-chip--empty .topbar-chip__label {
-    display: none;
-  }
-  /* A note page's bar also holds the save status and the frontmatter
-     toggle, so on a phone the brand is its mark alone and the review entry
-     with notes waiting is its count alone; both say their full name to
-     assistive tech (TopBar.tsx). */
-  .app-topbar__wordmark [data-component="wordmark"],
+  .topbar-chip--empty .topbar-chip__label,
   .topbar-chip--accent .topbar-chip__label {
     display: none;
   }
-  /* Never narrower than the new-note button, which an overfull bar used
-     to squeeze under the search button. */
+  /* The tabs take only the room the bar's end leaves, and scroll within it.
+     Their basis is the new-note button's width (BAR_BUTTON, 28px), not the
+     tabs' own width: sized by its content, the box never shrank and pushed
+     the end's buttons off the screen. Never narrower than that button,
+     which an overfull bar used to squeeze under the search button. */
   .app-topbar__tabs {
-    flex: 1 0 auto;
+    flex: 1 0 28px;
   }
   .app-topbar__end {
     flex-shrink: 1;
@@ -551,6 +537,23 @@
   }
   .app-topbar__status {
     overflow: hidden;
+  }
+}
+/* Narrow screens (phones, a split tablet): no room for columns, so each one
+   slides over the page as a drawer, above a scrim that closes it. Keep this
+   width in step with NARROW_QUERY in lib/ui/workspace-layout.ts. */
+@media (max-width: 767px) {
+  .app-topbar {
+    padding: 0 6px 0 12px;
+  }
+  .app-topbar__brand[data-explorer] {
+    width: auto;
+  }
+  /* A note page's bar also holds the save status and the frontmatter
+     toggle, so on a phone the brand is its mark alone; it says its full
+     name to assistive tech (TopBar.tsx). */
+  .app-topbar__wordmark [data-component="wordmark"] {
+    display: none;
   }
   .app-explorer,
   .app-frontmatter {
@@ -601,6 +604,14 @@
      Not the landing page's demo frame, which is not where the toast sits. */
   .app-frame:not(.app-demo) {
     padding-bottom: var(--toast-room, 0px);
+  }
+}
+/* A phone has one note at a time; the explorer is how you switch. Wider than
+   a phone, a narrow window (a split tablet, a half-screen browser) still has
+   room in the bar for the open note's tab, so the strip stays. */
+@media (max-width: 599px) {
+  .note-tabs-wrap {
+    display: none;
   }
 }
 /* Below 360px even the icon pushes a note page's bar past the screen's edge,

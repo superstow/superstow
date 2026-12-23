@@ -46,6 +46,7 @@ beforeEach(() => {
     steps.push("login");
     return {
       account: { account_id: ACCOUNT },
+      session: { session_id: "sess-001" },
       bearer_token: "bearer-001",
     } as unknown as AuthLoginResponse;
   });
@@ -134,6 +135,8 @@ describe("LoginForm", () => {
       "Account numbers look like ACRN-XXXX-XXXX-XXXX-XXXX.",
     );
     expect(loginParams).not.toHaveBeenCalled();
+    // The account number is what to fix, so the cursor goes there.
+    expect(screen.getByLabelText("Account number")).toHaveFocus();
   });
 
   it("still hashes once when the settings cannot be fetched, then says why", async () => {

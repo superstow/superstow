@@ -6,6 +6,9 @@
  * pass returns the same envelope. Adding a code here means the server gets
  * an enum variant.
  */
+
+import { onceTimeOnSale } from "@/lib/billing/plans";
+
 export type ApiErrorCode =
   | "not_authenticated"
   | "not_found"
@@ -93,12 +96,15 @@ export function personConflict(message: string): ApiErrorResponse {
 
 /** What a person reads when a write would pass the account's storage limit.
  *  Every plan has one; only the free plan gets more room by adding time. */
-export const STORAGE_FULL_MESSAGE =
-  "Your storage is full. Delete notes and empty the trash to make room. On the free plan, adding time also gives more room.";
+export const STORAGE_FULL_MESSAGE = `Your storage is full. Delete notes and empty the trash to make room.${onceTimeOnSale(
+  " On the free plan, adding time also gives more room.",
+)}`;
 
 /** What a person reads when approving a bridge past the plan's bridge limit. */
-export const BRIDGE_LIMIT_MESSAGE =
-  "The free plan connects one bridge, which every app on one computer shares. Disconnect it, or add time for more.";
+export const BRIDGE_LIMIT_MESSAGE = `The free plan connects one bridge, which every app on one computer shares. ${onceTimeOnSale(
+  "Disconnect it, or add time for more.",
+  "Disconnect it to connect another.",
+)}`;
 
 /** What a person reads when a request could not reach the server at all. */
 export const NETWORK_MESSAGE = "Couldn't reach the server. Check your connection.";

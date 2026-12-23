@@ -96,11 +96,36 @@ describe("ProposalCard", () => {
     expect(screen.getByText("m")).toBeInTheDocument();
   });
 
-  it("renders the body and pairing label", () => {
-    render(() => (
-      <ProposalCard item={makeItem({ body: "Hello world", pairingLabel: "Claude Code (dev)" })} />
-    ));
-    expect(screen.getByText("Hello world")).toBeInTheDocument();
+  // The card leads with the note's name, not the body run together, and keeps
+  // the body's line breaks in a short excerpt under it.
+  it.each([
+    {
+      name: "a path",
+      path: "travel/Note ten",
+      body: "Day one\nDay two",
+      title: "Note ten",
+      excerpt: "Day one\nDay two",
+    },
+    {
+      name: "a heading",
+      path: null,
+      body: "# Plan\n\nStep one\nStep two",
+      title: "Plan",
+      excerpt: "Step one\nStep two",
+    },
+    { name: "one line", path: null, body: "Hello world", title: "Hello world", excerpt: null },
+  ])("names the note and shows an excerpt ($name)", ({ path, body, title, excerpt }) => {
+    const item = makeItem({
+      body,
+      pairingLabel: "Claude Code (dev)",
+      proposal: makeProposal(path ? { path } : {}),
+    });
+    render(() => <ProposalCard item={item} />);
+    expect(screen.getByRole("heading", { name: title })).toBeInTheDocument();
+    if (excerpt) {
+      const shown = screen.getByText((_, el) => el?.tagName === "P" && el.textContent === excerpt);
+      expect(shown).toHaveClass("whitespace-pre-line");
+    }
     expect(screen.getByText("Claude Code (dev)")).toBeInTheDocument();
   });
 
@@ -170,6 +195,28 @@ describe("ProposalCard", () => {
     expect(screen.queryByRole("button", { name: /undo/i })).toBeNull();
   });
 
+  // History says how each one ended, in the buttons' words, and when it was
+  // decided rather than when it was proposed.
+  it.each([
+    { status: "accepted", outcome: "Accepted" },
+    { status: "dismissed", outcome: "Discarded" },
+    { status: "rejected", outcome: "Declined: its folder is private" },
+  ] as const)("says a $status proposal's outcome and when it was decided", ({
+    status,
+    outcome,
+  }) => {
+    const item = makeItem({
+      proposal: makeProposal({
+        status,
+        created_at: new Date(Date.now() - 3 * 86_400_000).toISOString(),
+        resolved_at: new Date(Date.now() - 2 * 3_600_000).toISOString(),
+      }),
+    });
+    render(() => <ProposalCard item={item} mode="readonly" />);
+    expect(screen.getByTestId("proposal-outcome")).toHaveTextContent(`${outcome} 2 hours ago`);
+    expect(screen.queryByText(/3 days ago/)).toBeNull();
+  });
+
   it("shows a new note's destination, so the queue can be triaged", () => {
     // Two proposals with the same title are the same card until you can see
     // which folder each is aimed at.
@@ -184,14 +231,14 @@ describe("ProposalCard", () => {
     expect(screen.getByTestId("proposal-destination")).toHaveTextContent("captures/inbox-item");
   });
 
-  it("says vault root when a new note names no destination", () => {
+  it("says Unfiled when a new note names no destination", () => {
     render(() => (
       <ProposalCard
         item={makeItem({ badge: "new", proposal: makeProposal({ target_note_id: null }) })}
       />
     ));
-    // Blank would read as "unknown"; the root IS where it lands.
-    expect(screen.getByTestId("proposal-destination")).toHaveTextContent("vault root");
+    // Blank would read as "unknown"; a note with no path is in Unfiled.
+    expect(screen.getByTestId("proposal-destination")).toHaveTextContent("Unfiled");
   });
 
   it("shows no destination on an edit, which lands wherever its target lives", () => {

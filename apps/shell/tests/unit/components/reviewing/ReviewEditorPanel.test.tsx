@@ -9,9 +9,10 @@ import { MemoryRouter, Route, useParams } from "@solidjs/router";
 import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import { createRoot, type JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { openForMerge } from "@/components/reviewing/edit-first";
 import { takeCarried } from "@/components/reviewing/left-note";
 import { ReviewEditorPanel } from "@/components/reviewing/ReviewEditorPanel";
+import { resetReviewFilter, setReviewFilter } from "@/components/reviewing/review-filter";
+import { ALONGSIDE_START, CLASH_AGENT, CLASH_END, CLASH_START } from "@/lib/diff/merge3";
 import { _resetNotesStoreForTests, createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
 import { _resetMockBusForTests } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
@@ -70,6 +71,9 @@ beforeEach(() => {
   // Fresh in-memory draft backend per test (jsdom has no IndexedDB).
   _resetMockBusForTests();
   _resetNotesStoreForTests();
+  // Notices an earlier test's editor left for a queue it never showed.
+  takeCarried();
+  resetReviewFilter();
   seed();
 });
 
@@ -90,6 +94,25 @@ describe("ReviewEditorPanel — load + ribbon", () => {
     expect(screen.getByRole("button", { name: /Back to queue/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^Accept$/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^Discard$/ })).toBeInTheDocument();
+  });
+
+  // The editor counts its place and steps in the queue as the queue shows it.
+  it.each([
+    { name: "unfiltered", badges: [], shown: "3 of 3", prev: "error handling spec" },
+    { name: "edits only", badges: ["edit" as const], shown: "2 of 2", prev: "latency simulator" },
+  ])("counts its place in the queue as filtered ($name)", async ({ badges, shown, prev }) => {
+    setReviewFilter({ sources: new Set(), badges: new Set(badges), sort: "oldest" });
+    await unlockForTest();
+    renderAt("prop-003");
+    await reviewOpen();
+    const place = (text: string) => (_: string, el: Element | null) =>
+      el?.tagName === "SPAN" && el.classList.contains("font-mono") && el.textContent === text;
+    expect(screen.getByText(place(shown))).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Next proposal" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Previous proposal" }));
+    expect(
+      await screen.findByText(new RegExp(prev), undefined, { timeout: 5000 }),
+    ).toBeInTheDocument();
   });
 
   it("keeps Discard and Accept together on a toolbar that wraps when narrow", async () => {
@@ -155,9 +178,9 @@ describe("ReviewEditorPanel — load + ribbon", () => {
     // The draft seeds the working copy's frontmatter.
     fireEvent.click(screen.getByTestId("edit-frontmatter"));
     await waitFor(() =>
-      expect(
-        (screen.getByTestId("review-frontmatter-yaml") as HTMLTextAreaElement).value,
-      ).toContain("https://example.test"),
+      expect(screen.getByRole("textbox", { name: "Value of source" })).toHaveValue(
+        "https://example.test",
+      ),
     );
 
     const updateSpy = vi.spyOn(transport.notes, "updateMetadata");
@@ -364,8 +387,11 @@ describe("ReviewEditorPanel — accepting an edit", () => {
     await changesOpen();
     fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
     await waitFor(() => expect(acceptSpy).toHaveBeenCalled());
-    // The body on screen, and nothing else.
-    expect(acceptSpy.mock.calls[0]?.[1]).toEqual({ body: "Proposed addition: latency simulator" });
+    // The body on screen, checked against the head it was shown against.
+    expect(acceptSpy.mock.calls[0]?.[1]).toEqual({
+      body: "Proposed addition: latency simulator",
+      base: "snap-note-002-1",
+    });
   });
 
   /** The issue's case: the agent moves the status on with the body. */
@@ -516,7 +542,10 @@ describe("ReviewEditorPanel — resolve", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Discard$/ }));
 
     await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
-    expect(takeCarried()).toMatch(/still in your notes, at inbox\/left behind/);
+    expect(takeCarried().map((c) => c.message)).toEqual([
+      "Discarded.",
+      expect.stringMatching(/still in your notes, at inbox\/left behind/),
+    ]);
   });
 
   it("discarding right after an edit does not resurrect the draft (save/resolve race)", async () => {
@@ -611,6 +640,20 @@ describe("ReviewEditorPanel — resolve", () => {
     await waitFor(() => expect(editable.textContent).toContain(marker));
   }
 
+  /** Keeps both versions a merge marked and deletes the marker lines. */
+  async function settleMarks(): Promise<void> {
+    const editable = screen
+      .getByTestId("review-editor-surface")
+      .querySelector<HTMLElement>("[contenteditable]");
+    if (!editable) throw new Error("editor contenteditable not found");
+    editable.textContent = [ALONGSIDE_START, CLASH_START, CLASH_AGENT, CLASH_END].reduce(
+      (text, marker) => text.replaceAll(marker.replaceAll("*", ""), ""),
+      editable.textContent ?? "",
+    );
+    fireEvent.input(editable, { bubbles: true });
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Accept$/ })).toBeEnabled());
+  }
+
   it("accept commits text typed into the editor, not the proposal's", async () => {
     await unlockForTest();
     renderAt("prop-001");
@@ -621,72 +664,114 @@ describe("ReviewEditorPanel — resolve", () => {
 
     await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
     expect((await transport.notes.readBody("note-002")).body).toContain("TYPED-MARKER");
+    // The queue it leaves for offers Undo, as an accept there does.
+    expect(takeCarried()).toEqual([
+      expect.objectContaining({ kind: "resolved", message: "Accepted.", proposalId: "prop-001" }),
+    ]);
   });
 
-  // prop-003 was written against text note-001 no longer holds, so the queue's
-  // Accept is refused and its dialog's Edit first opens it here, to merge against
-  // the note as it is. Opened any other way, the agent's read still decides.
+  /** Writes `body` as note-001's new head, as a save elsewhere would. */
+  async function saveNote001(body: string): Promise<void> {
+    const head = await transport.notes.readBody("note-001");
+    await transport.notes.patchBody("note-001", {
+      body,
+      opCount: head.opCount + 1,
+      previousSnapshotId: head.snapshotId,
+    });
+  }
+
+  // prop-003 was written against an older version of note-001. However it is
+  // opened, the review starts from both versions merged, so an accept never
+  // replaces what the note gained after the agent read it.
   it.each([
-    { via: "Edit first", changedWhileOpen: false, saveFails: false, refused: null },
+    { name: "untouched", agentReadKept: true, typed: null },
+    // Marked: not accepted until the markers are gone.
+    { name: "untouched, the agent's read gone", agentReadKept: false, typed: null, marked: true },
+    { name: "typed in", agentReadKept: true, typed: "MERGED-MARKER" },
     {
-      via: "Edit first",
-      changedWhileOpen: true,
-      saveFails: false,
-      refused: /while you were merging/,
+      name: "typed in, left and reopened",
+      agentReadKept: true,
+      typed: "MERGED-MARKER",
+      reopened: true,
     },
-    { via: "Open", changedWhileOpen: false, saveFails: false, refused: /after the agent read it/ },
-    { via: "Open", changedWhileOpen: false, saveFails: true, refused: /after the agent read it/ },
-  ])("text merged after the agent's read lands only on the head Edit first showed (via $via, changed while open: $changedWhileOpen, draft save fails: $saveFails)", async ({
-    via,
-    changedWhileOpen,
-    saveFails,
-    refused,
+    {
+      name: "changed again while open",
+      agentReadKept: true,
+      typed: "MERGED-MARKER",
+      changedWhileOpen: true,
+    },
+  ])("a proposal written against an older version keeps the note's later words ($name)", async ({
+    agentReadKept,
+    typed,
+    reopened = false,
+    changedWhileOpen = false,
+    marked = false,
   }) => {
     await unlockForTest();
-    if (saveFails) vi.spyOn(transport.drafts, "save").mockRejectedValue(new Error("no storage"));
-    if (via === "Edit first") openForMerge("prop-003");
-    renderAt("prop-003");
-    await openResult();
-    await typeInEditor("MERGED-MARKER");
-    if (changedWhileOpen) {
-      const head = await transport.notes.readBody("note-001");
-      await transport.notes.patchBody("note-001", {
-        body: "typed in another tab",
-        opCount: head.opCount + 1,
-        previousSnapshotId: head.snapshotId,
-      });
+    const agentRead = (await transport.notes.readBody("note-001")).snapshotId;
+    const p = store.proposals.get("prop-003");
+    if (!p) throw new Error("seed proposal prop-003 is missing");
+    if (agentReadKept) store.proposals.set("prop-003", { ...p, base_snapshot_id: agentRead });
+    await saveNote001("First capture body\n\nadded later by the person");
+    const first = renderAt("prop-003");
+    await reviewOpen();
+    // Markers are deleted in the editor, so a marked merge opens in Result.
+    expect(screen.getByRole("button", { name: marked ? /^Result$/ : /^Changes$/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("review-merged")).toHaveTextContent(
+      agentReadKept ? /Both versions are merged/ : /could not be opened/,
+    );
+    if (typed) {
+      await openResult();
+      await typeInEditor(typed);
     }
-    const newer = (await transport.notes.readBody("note-001")).body;
+    if (reopened) {
+      // The draft keeps the version it was merged on, so it is not merged twice.
+      first.unmount();
+      await waitFor(async () =>
+        expect((await transport.drafts.load("prop-003"))?.body).toContain(typed),
+      );
+      renderAt("prop-003");
+      await changesOpen();
+      expect(screen.queryByTestId("review-merged")).toBeNull();
+    }
 
+    // Saved elsewhere while the review was open: the accept is refused and the
+    // text here is merged onto the newer note, to check again.
+    const newer = `${(await transport.notes.readBody("note-001")).body}\n\ntyped in another tab`;
+    if (changedWhileOpen) await saveNote001(newer);
+    if (marked) {
+      expect(screen.getByRole("button", { name: /^Accept$/ })).toBeDisabled();
+      expect(screen.getByText(/Resolve the marked parts before you accept/)).toBeInTheDocument();
+      await settleMarks();
+      // Settled: the notice no longer says a part is marked.
+      expect(screen.getByTestId("review-merged")).not.toHaveTextContent(/marked/);
+    }
     fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
+    if (changedWhileOpen) {
+      expect(await screen.findByText(/changed again while you were reviewing/)).toBeTruthy();
+      expect((await transport.notes.readBody("note-001")).body).toBe(newer);
+      fireEvent.click(await screen.findByRole("button", { name: /^Accept$/ }));
+    }
 
-    if (refused === null) {
-      await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
-      expect((await transport.notes.readBody("note-001")).body).toContain("MERGED-MARKER");
-      return;
-    }
-    const message = await screen.findByText(refused);
-    expect((await transport.notes.readBody("note-001")).body).toBe(newer);
-    const pending = await transport.proposals.list("pending");
-    expect(pending.map((p) => p.proposal_id)).toContain("prop-003");
-    if (saveFails) {
-      // Nothing was stored, so nothing is said to be kept.
-      expect(message).not.toHaveTextContent(/Your text here is kept/);
-    } else {
-      expect(message).toHaveTextContent(/Your text here is kept/);
-      // Kept for Edit first to open again, though typed inside the save delay.
-      expect((await transport.drafts.load("prop-003"))?.body).toContain("MERGED-MARKER");
-    }
+    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
+    const after = (await transport.notes.readBody("note-001")).body;
+    expect(after.split("added later by the person")).toHaveLength(2);
+    expect(after).toContain("Proposed paragraph rewrite");
+    if (typed) expect(after).toContain(typed);
+    if (changedWhileOpen) expect(after).toContain("typed in another tab");
   });
 });
 
 describe("ReviewEditorPanel — frontmatter rail and destination", () => {
-  it("Edit opens the frontmatter rail as YAML", async () => {
+  it("Edit opens the properties rail", async () => {
     await unlockForTest();
     renderAtInShell("prop-002");
     await reviewOpen();
     fireEvent.click(screen.getByTestId("edit-frontmatter"));
-    await waitFor(() => expect(screen.getByTestId("review-frontmatter-yaml")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("properties-list")).toBeInTheDocument());
   });
 
   /* ── destination ──────────────────────────────────────────────────────────
@@ -709,6 +794,32 @@ describe("ReviewEditorPanel — frontmatter rail and destination", () => {
     const dest = (await screen.findByTestId("review-field-path")) as HTMLInputElement;
     expect(dest.value).toBe("captures/wrong-folder");
     expect(dest.readOnly).toBe(false);
+  });
+
+  // A new note's page did not say what agents could do with the note once
+  // accepted. It names the level, as the accept would give it: the rule over
+  // where it lands, or the default level, and follows the destination. With
+  // no destination the note has no place for the default to reach: the
+  // accept keeps it private, whatever the default.
+  it.each([
+    { path: "decisions/new-note", level: "Shared" },
+    { path: "captures/new-note", level: "Private" },
+    { path: null, level: "Private" },
+  ])("names the level a new note at $path arrives at", async ({ path, level }) => {
+    await unlockForTest();
+    await transport.folders.settings.set("decisions", "shared", "folder");
+    await transport.folders.settings.setDefaultAccess(path === null ? "shared" : "private");
+    const p = store.proposals.get("prop-002");
+    if (!p) throw new Error("seed proposal prop-002 is missing");
+    store.proposals.set("prop-002", { ...p, path });
+
+    renderAt("prop-002");
+    await reviewOpen();
+    await waitFor(() =>
+      expect(screen.getByTestId("review-arrives")).toHaveTextContent(
+        `Accepted, it will be ${level}.`,
+      ),
+    );
   });
 
   it("accept files the note where the reviewer retargeted it", async () => {

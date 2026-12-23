@@ -28,10 +28,10 @@ type Props = {
  * focusing the figure swaps it for what a click does ("Upgrade plan" or
  * "Plan and storage"), on the same line. No banner, no nagging.
  *
- * "Lock vault", not "Sign out": there is no account and no server session to
- * sign out of. The control drops the key from memory and returns to the unlock
- * screen, the same thing the idle timer does, on demand. Without a lock
- * handler it is absent rather than disabled.
+ * "Lock vault" drops the key, from memory and as kept on this device, and
+ * returns to the unlock screen, the same thing the idle timer does, on demand.
+ * The server session stays; Sign out is in Settings and the command palette.
+ * Without a lock handler it is absent rather than disabled.
  */
 export function InstrumentStatusLine(props: Props) {
   return (

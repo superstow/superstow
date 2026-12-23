@@ -18,6 +18,7 @@ import { SegmentedControl } from "@/components/primitives/SegmentedControl";
 import { DirectionNote, savedOrder, showText } from "@/components/reviewing/hidden-marks";
 import { errorText, isConflict } from "@/lib/api/errors";
 import type { AgentProvenance } from "@/lib/api/types";
+import { onceTimeOnSale } from "@/lib/billing/plans";
 import { useBridgeDirectory } from "@/lib/bridges/directory";
 import { changeCount, compactDiff } from "@/lib/diff/compact";
 import { mixesDirections } from "@/lib/diff/hidden";
@@ -229,7 +230,7 @@ export function NoteHistoryPanel(props: Props) {
           <span class="i-iconoir-xmark icon-sm" aria-hidden="true" />
         </button>
       </header>
-      <p class="note-history__line">History covers the note's text, not its name or frontmatter.</p>
+      <p class="note-history__line">History covers the note's text, not its name or properties.</p>
       <p role="status" class="note-history__line">
         {notice()}
       </p>
@@ -283,7 +284,7 @@ export function NoteHistoryPanel(props: Props) {
             <Show when={kept()?.by === "free" ? kept()?.days : undefined}>
               {(days) => (
                 <p class="note-history__line">
-                  {`The free plan keeps ${days()} days of earlier versions. Add time to keep them longer. `}
+                  {`The free plan keeps ${days()} days of earlier versions. ${onceTimeOnSale("Add time to keep them longer.", "Paid plans, which keep them longer, open soon.")} `}
                   <A href="/settings#plan" class="text-fg">
                     See your plan
                   </A>
@@ -455,10 +456,21 @@ function VersionView(props: {
 
   return (
     <section class="note-history__version" aria-label="Version">
-      <div class="px-2">
+      {/* Restore sits up here, by the way back, so it is in view without
+          scrolling past a long version. */}
+      <div class="flex items-center justify-between gap-2 px-2">
         <Button variant="ghost" size="sm" onClick={() => props.onBack()}>
           <span class="i-iconoir-arrow-left icon-sm" aria-hidden="true" />
           All versions
+        </Button>
+        <Button
+          variant="primary"
+          size="sm"
+          disabled={busy() || opened() === undefined || refusedWhy() !== undefined}
+          title={refusedWhy()}
+          onClick={() => void restore()}
+        >
+          Restore this version
         </Button>
       </div>
       <p class="note-history__line text-fg">
@@ -466,6 +478,14 @@ function VersionView(props: {
         <Show when={props.author}>{(name) => ` · ${name()}`}</Show>
         <Show when={props.version.current}>{" · the text now"}</Show>
       </p>
+      <Show when={refusedWhy()}>{(why) => <p class="note-history__line">{why()}</p>}</Show>
+      <Show when={error()}>
+        {(message) => (
+          <p role="alert" class="note-history__line text-warning">
+            {message()}
+          </p>
+        )}
+      </Show>
       <div class="flex items-center gap-2 px-4 pb-2">
         <SegmentedControl
           options={VIEW_OPTIONS}
@@ -476,7 +496,9 @@ function VersionView(props: {
         />
       </div>
       <Show when={view() === "changes" && opened() !== undefined && !same()}>
-        <p class="note-history__line">Struck out: in the note now. Underlined: in this version.</p>
+        <p class="note-history__line">
+          If you restore this version: struck-out text is removed, underlined text comes back.
+        </p>
       </Show>
       <Show when={opened() !== undefined && mixed()}>
         <DirectionNote pressed={saved()} onToggle={() => setSaved((on) => !on)} class="mx-4 mb-2" />
@@ -522,25 +544,6 @@ function VersionView(props: {
             </Show>
           </div>
         </Show>
-      </Show>
-      <div class="note-history__foot">
-        <Button
-          variant="primary"
-          size="sm"
-          disabled={busy() || opened() === undefined || refusedWhy() !== undefined}
-          title={refusedWhy()}
-          onClick={() => void restore()}
-        >
-          Restore this version
-        </Button>
-        <Show when={refusedWhy()}>{(why) => <span class="text-fg-tertiary">{why()}</span>}</Show>
-      </div>
-      <Show when={error()}>
-        {(message) => (
-          <p role="alert" class="note-history__line text-warning">
-            {message()}
-          </p>
-        )}
       </Show>
     </section>
   );

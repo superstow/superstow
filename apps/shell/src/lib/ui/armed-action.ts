@@ -2,8 +2,9 @@ import { createEffect, createSignal, onCleanup } from "solid-js";
 import { errorText } from "@/lib/api/errors";
 import { isDialogOpen } from "@/lib/keyboard/registry";
 
-/** How long a first click stays armed before it quietly disarms. */
-export const ARMED_TIMEOUT_MS = 5000;
+/** How long a first click stays armed before it quietly disarms: long enough
+ *  to read what the button now says and press it again on purpose. */
+export const ARMED_TIMEOUT_MS = 10_000;
 
 /** What `createArmedAction` hands its caller. */
 export type ArmedAction<T> = {

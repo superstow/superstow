@@ -1,15 +1,15 @@
-import { Navigate, useLocation } from "@solidjs/router";
+import { useLocation } from "@solidjs/router";
 import { createEffect, createSignal, type JSX, on, onCleanup, onMount, Show } from "solid-js";
 import { isServer } from "solid-js/web";
 import { CommandPalette } from "@/components/chrome/CommandPalette";
+import { ResumeGate } from "@/components/chrome/ResumeGate";
 import { TopBar } from "@/components/chrome/TopBar";
 import { useCreateNote } from "@/components/chrome/use-create-note";
 import { type ExplorerActions, WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
-import { unlockUrlReturningTo } from "@/lib/auth/return-to";
 import { isDialogOpen, matchesCombo } from "@/lib/keyboard/registry";
 import { applyInfoPanelOpen, applySidebarCollapsed, getUiPrefs } from "@/lib/theme";
 import { transport } from "@/lib/transport";
-import { createNarrowLayout } from "@/lib/ui/workspace-layout";
+import { createMediaQuery, createNarrowLayout, ONE_COLUMN_QUERY } from "@/lib/ui/workspace-layout";
 
 type Props = {
   /** Note-explorer slot. Kept mounted in the left column, never unmounted. */
@@ -36,21 +36,22 @@ type Props = {
 export function WorkspaceShell(props: Props) {
   const location = useLocation();
 
-  // Lock guard. The content key is memory-only and wiped on page reload,
-  // while the session cookie survives — so an authed surface can be reached
-  // with a valid session but no key (the "locked" state). Route to unlock,
+  // Lock guard. A page load starts with no key in memory, while the session
+  // cookie survives. The key kept on this device opens again if the lock time
+  // has not passed; otherwise the lock screen asks for the passphrase,
   // preserving the destination. Skipped on the server (no key there).
   if (!isServer && !transport.isUnlocked()) {
     // The hash too, so a link to a section (/settings#plan) still lands there.
     return (
-      <Navigate
-        href={unlockUrlReturningTo(`${location.pathname}${location.search}${location.hash}`)}
-      />
+      <ResumeGate here={`${location.pathname}${location.search}${location.hash}`}>
+        {() => <WorkspaceShell {...props} />}
+      </ResumeGate>
     );
   }
 
-  // Column state. Both start hidden; the user's last choice is restored on
-  // mount. `collapsed` = explorer hidden; `infoOpen` = frontmatter shown.
+  // Column state. Both start hidden; on a wide screen the person's last
+  // choice is applied as the shell mounts and each time the window widens
+  // again. `collapsed` = explorer hidden; `infoOpen` = frontmatter shown.
   const [collapsed, setCollapsed] = createSignal(true);
   const [infoOpen, setInfoOpen] = createSignal(false);
   const [hasFrontmatter, setHasFrontmatter] = createSignal(false);
@@ -83,16 +84,19 @@ export function WorkspaceShell(props: Props) {
   // when you go somewhere, and its state is not remembered, so it never
   // overwrites the wide-screen preference.
   // Becoming narrow with drawers open would leave them covering the page:
-  // close them, as a phone starts.
-  const narrow = createNarrowLayout(() => closeDrawers());
+  // close them, as a phone starts. Wide, at the start or again after being
+  // narrow, the columns are as the person left them.
+  const narrow = createNarrowLayout({ onNarrow: () => closeDrawers(), onWide: applyColumnPrefs });
+
+  /** The columns as last chosen on a wide screen. The explorer is open unless
+   *  the person closed it, so someone new finds their notes beside the page. */
+  function applyColumnPrefs() {
+    const prefs = getUiPrefs();
+    setCollapsed(prefs.sidebarCollapsed === true);
+    setInfoOpen(prefs.infoPanelOpen === true);
+  }
 
   onMount(() => {
-    if (!narrow()) {
-      const prefs = getUiPrefs();
-      // Remember-last-state: only un-tuck if the pref was explicitly opened.
-      if (prefs.sidebarCollapsed === false) setCollapsed(false);
-      if (prefs.infoPanelOpen === true) setInfoOpen(true);
-    }
     requestAnimationFrame(() => setMotionReady(true));
   });
 
@@ -108,22 +112,24 @@ export function WorkspaceShell(props: Props) {
     ),
   );
 
-  // On a narrow screen only one drawer covers the page at a time.
+  // The column opened last, which stays when only one fits.
+  let lastOpened: "explorer" | "frontmatter" = "explorer";
   const toggleSidebar = () =>
     setCollapsed((c) => {
       const next = !c;
+      if (!next) lastOpened = "explorer";
       if (!narrow()) applySidebarCollapsed(next);
-      else if (!next) setInfoOpen(false);
       return next;
     });
   const toggleInfo = () =>
     setInfoOpen((o) => {
       const next = !o;
+      if (next) lastOpened = "frontmatter";
       if (!narrow()) applyInfoPanelOpen(next);
-      else if (next) setCollapsed(true);
       return next;
     });
   const setInfoOpenPersist = (open: boolean) => {
+    if (open) lastOpened = "frontmatter";
     setInfoOpen(open);
     if (!narrow()) applyInfoPanelOpen(open);
   };
@@ -134,6 +140,23 @@ export function WorkspaceShell(props: Props) {
 
   const explorerOpen = () => !collapsed();
   const frontmatterOpen = () => infoOpen() && hasFrontmatter();
+
+  // Below a middle width only one column shows at a time: on a phone one
+  // drawer covers the page, and above it both columns beside the page would
+  // leave the note too narrow to write in. The one opened last stays. The
+  // other closes without being remembered, so a wide screen, or this one made
+  // wide, shows both again as the person left them.
+  const oneColumn = createMediaQuery(ONE_COLUMN_QUERY);
+  createEffect(() => {
+    if (!oneColumn() || !explorerOpen() || !frontmatterOpen()) return;
+    if (lastOpened === "frontmatter") setCollapsed(true);
+    else setInfoOpen(false);
+  });
+  createEffect(
+    on(oneColumn, (now, was) => {
+      if (was && !now) applyColumnPrefs();
+    }),
+  );
   const overlayOpen = () => narrow() && (explorerOpen() || frontmatterOpen());
 
   // Focus, for a drawer that covers the page: into it on open (the page

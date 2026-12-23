@@ -1,12 +1,12 @@
 import { For } from "solid-js";
 import {
+  type ShownStrength,
   STRENGTH_BAR_COUNT,
   STRENGTH_LABEL,
-  type StrengthLevel,
 } from "@/lib/auth/passphrase-strength";
 
 type Props = {
-  readonly level: StrengthLevel;
+  readonly level: ShownStrength;
   /** Referenced by the field's `aria-describedby`. */
   readonly id: string;
 };

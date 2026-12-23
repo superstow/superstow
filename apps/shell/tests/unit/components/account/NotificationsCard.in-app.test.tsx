@@ -1,11 +1,10 @@
 /**
- * Settings, Notices: one switch, saved for this browser, and a pointer to
- * Notifications while this device has none.
+ * Settings, Notifications, in the app: one switch, saved for this browser, and
+ * a pointer to the device part of the card while this device has none.
  */
 
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { NoticesCard } from "@/components/account/NoticesCard";
 import { NotificationsCard } from "@/components/account/NotificationsCard";
 import { _resetNoticesForTests, noticesEnabled, setNoticesEnabled } from "@/lib/notices/store";
 import { sessionStore } from "@/lib/session";
@@ -15,8 +14,10 @@ import { installPushBrowser, removePushBrowser } from "../../../support/push-bro
 import { renderRouted } from "../../../support/router";
 
 beforeEach(() => {
+  seed();
   localStorage.clear();
   _resetNoticesForTests();
+  sessionStore.signIn("bearer", SEED_ACCOUNT_ID);
 });
 
 afterEach(() => {
@@ -25,13 +26,23 @@ afterEach(() => {
   sessionStore.signOut();
 });
 
-const setUp = () => screen.queryByRole("link", { name: "Set up notifications" });
+const setUp = () => screen.queryByText(/Turn them on below/);
 const turnOn = () => screen.findByRole("button", { name: "Turn on for this device" });
 
-describe("NoticesCard", () => {
-  it("is on by default, and the switch turns notices off and on", () => {
-    render(() => <NoticesCard />);
-    const toggle = screen.getByRole("switch", { name: "Show notices" });
+describe("Notifications in the app", () => {
+  it("are in one card with the device's own, under their own headings", () => {
+    render(() => <NotificationsCard />);
+    const card = screen.getByTestId("notifications-card");
+    expect(card).toHaveTextContent(/^Notifications/);
+    expect(screen.getByRole("region", { name: "In the app" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("region", { name: "On this device, even with Superstow closed" }),
+    ).toBeInTheDocument();
+  });
+
+  it("is on by default, and the switch turns them off and on", () => {
+    render(() => <NotificationsCard />);
+    const toggle = screen.getByRole("switch", { name: "Show notifications in the app" });
     expect(toggle).toHaveAttribute("aria-checked", "true");
 
     fireEvent.click(toggle);
@@ -43,8 +54,8 @@ describe("NoticesCard", () => {
     expect(getNoticesEnabled()).toBe(true);
   });
 
-  it("says notices never carry anything from a note", () => {
-    render(() => <NoticesCard />);
+  it("says notifications never carry anything from a note", () => {
+    render(() => <NotificationsCard />);
     expect(screen.getByText(/never anything from a note/)).toBeInTheDocument();
   });
 
@@ -98,34 +109,22 @@ describe("NoticesCard", () => {
       settled: () => turnOn(),
       shows: false,
     },
-  ])("points at Notifications only where this device $here", async ({ setup, settled, shows }) => {
-    seed();
-    sessionStore.signIn("bearer", SEED_ACCOUNT_ID);
+  ])("points at the device part only where this device $here", async ({
+    setup,
+    settled,
+    shows,
+  }) => {
     setup();
-    renderRouted(() => (
-      <>
-        <NoticesCard />
-        <NotificationsCard />
-      </>
-    ));
+    renderRouted(NotificationsCard);
     await settled();
     // Let the status read land before judging the hidden rows.
     await waitFor(() => expect(Boolean(setUp())).toBe(shows));
-    if (!shows) return;
-    expect(setUp()?.getAttribute("href")).toMatch(/#notifications$/);
   });
 
   it("drops the pointer once notifications are turned on here", async () => {
-    seed();
-    sessionStore.signIn("bearer", SEED_ACCOUNT_ID);
     installPushBrowser();
-    renderRouted(() => (
-      <>
-        <NoticesCard />
-        <NotificationsCard />
-      </>
-    ));
-    expect(await screen.findByRole("link", { name: "Set up notifications" })).toBeInTheDocument();
+    renderRouted(NotificationsCard);
+    expect(await screen.findByText(/Turn them on below/)).toBeInTheDocument();
     fireEvent.click(await turnOn());
     await screen.findByText("On for this device");
     expect(setUp()).toBeNull();

@@ -1,8 +1,8 @@
 /**
- * The public site while Superstow is in private beta: accounts are by invite,
- * the source is not published yet and the bridge is not on npm. Nothing on
- * the site may offer what a visitor cannot have today, and every page a
- * payment reviewer looks for is one click from the footer.
+ * The public site: anyone can sign up for the free plan, paid plans open
+ * later, the source is not published yet and the bridge is public on npm.
+ * Nothing on the site may offer what a visitor cannot have today, and every
+ * page a payment reviewer looks for is one click from the footer.
  *
  * The flags are constants, so a test that needs the other value mocks the
  * module before loading the pages fresh.
@@ -17,7 +17,6 @@ const SOURCE = "https://example.com/superstow";
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.doUnmock("@/lib/site/source");
-  vi.doUnmock("@/lib/bridges/setup");
   vi.resetModules();
 });
 
@@ -57,32 +56,31 @@ async function renderSite(page: PageName | null) {
 const main = () => screen.getByRole("main");
 const footer = () => screen.getByRole("navigation", { name: "Footer" });
 
-describe("private beta", () => {
-  it("marks the header and offers only Sign in", async () => {
+describe("signing up", () => {
+  it("the header offers Sign in and Sign up, and no beta mark", async () => {
     await renderSite(null);
-    expect(within(screen.getByRole("banner")).getByText("Private beta")).toBeInTheDocument();
     expect(screen.getAllByRole("link", { name: "Sign in" })[0]).toHaveAttribute("href", "/signin");
-    expect(screen.queryByRole("link", { name: /Start free/ })).toBeNull();
+    expect(screen.getAllByRole("link", { name: "Sign up" })[0]).toHaveAttribute("href", "/signup");
+    expect(screen.getByRole("banner")).not.toHaveTextContent(/beta/i);
   });
 
-  it.each([
-    "Landing",
-    "Pricing",
-  ] as const)("%s has no way to sign up, only the beta line", async (page) => {
+  it.each(["Landing", "Pricing"] as const)("%s offers a free sign-up", async (page) => {
     await renderSite(page);
-    expect(screen.queryByRole("link", { name: /Start free/ })).toBeNull();
-    const signups = screen
-      .queryAllByRole("link")
-      .filter((a) => a.getAttribute("href")?.startsWith("/signup"));
-    expect(signups).toEqual([]);
-    expect(within(main()).getAllByText("Superstow is in private beta.").length).toBeGreaterThan(0);
+    expect(within(main()).getAllByRole("link", { name: "Sign up free" })[0]).toHaveAttribute(
+      "href",
+      "/signup",
+    );
+    expect(document.body).not.toHaveTextContent(/private beta|by invite/i);
   });
 
-  it("the landing's closing section asks nothing of a visitor", async () => {
-    await renderSite("Landing");
-    expect(screen.queryByRole("heading", { name: "Start with one folder." })).toBeNull();
-    const heading = screen.getByRole("heading", { name: "Accounts are by invite for now." });
-    expect(heading.closest("section")).toHaveTextContent("Superstow is in private beta.");
+  it("pricing shows the prices, says paid plans open soon and offers no way to pay", async () => {
+    await renderSite("Pricing");
+    expect(main()).toHaveTextContent(/Paid plans open soon/);
+    expect(main()).toHaveTextContent(/\$\d+/);
+    expect(screen.queryByRole("link", { name: /Add time/ })).toBeNull();
+    // What the free plan leaves out: trusted writes always wait for review.
+    const trusted = screen.getByRole("rowheader", { name: /without review/ }).closest("tr");
+    expect(trusted).toHaveTextContent(/waits for your review/);
   });
 });
 
@@ -95,9 +93,15 @@ describe("the footer", () => {
       ["Privacy", "/privacy"],
       ["Refunds", "/refunds"],
       ["Contact", "mailto:support@superstow.com"],
+      ["Licences", "/licenses.txt"],
     ]) {
       expect(within(footer()).getByRole("link", { name })).toHaveAttribute("href", href);
     }
+    // A file, not a page: without this the router would open its not-found page.
+    expect(within(footer()).getByRole("link", { name: "Licences" })).toHaveAttribute(
+      "rel",
+      expect.stringContaining("external"),
+    );
   });
 });
 
@@ -141,11 +145,11 @@ describe("while the source is private", () => {
     );
   });
 
-  it("says the code will be published at public launch, not that it is open source", async () => {
+  it("says the source will be published, not that it is open source", async () => {
     await renderSite("Landing");
     expect(document.body).not.toHaveTextContent(/Open source/i);
     expect(screen.getByRole("contentinfo")).toHaveTextContent(
-      /code will be published under the AGPL at public launch/i,
+      /source will be published under the AGPL/i,
     );
   });
 
@@ -207,31 +211,13 @@ describe("once the source is public", () => {
   });
 });
 
-describe("while the bridge is not on npm", () => {
-  it("the landing shows no setup to paste, and says invited users get it with their invite", async () => {
+describe("connecting an agent", () => {
+  it("the landing says to sign up for the setup, and shows it with the one line", async () => {
     await renderSite("Landing");
-    expect(screen.queryByText(/claude mcp add superstow/)).toBeNull();
-    expect(screen.queryByTestId("connect-agent-snippet")).toBeNull();
-    expect(screen.queryByRole("radio", { name: "Codex" })).toBeNull();
-    // The connect steps say how it works, without telling anyone to paste now.
     const agents = screen.getByRole("region", { name: "Connect the app you already use." });
     const steps = within(agents).getAllByRole("list")[0] as HTMLElement;
-    expect(steps).not.toHaveTextContent(/\bpaste\b/i);
-    expect(steps).toHaveTextContent(/Invited users get setup details with their invite\./);
-    expect(steps).not.toHaveTextContent(/email/i);
-    // Nor does the list of apps that work today.
-    const works = within(agents).getByTestId("works-with");
-    expect(works).not.toHaveTextContent(/\bpaste\b/i);
-    expect(works).not.toHaveTextContent(/in a terminal|config file/i);
-    expect(works).toHaveTextContent(/Claude Desktop/);
-  });
-
-  it("once published, the landing shows the setup and the one line", async () => {
-    vi.doMock("@/lib/bridges/setup", async (importOriginal) => ({
-      ...(await importOriginal<typeof import("@/lib/bridges/setup")>()),
-      BRIDGE_PUBLISHED: true,
-    }));
-    await renderSite("Landing");
+    expect(steps).toHaveTextContent(/Sign up, then Settings shows the setup for your app\./);
+    expect(steps).not.toHaveTextContent(/invite/i);
     expect(screen.getAllByText(/claude mcp add superstow/).length).toBeGreaterThan(0);
     expect(screen.getByTestId("connect-agent-snippet")).toBeInTheDocument();
     const works = screen.getByTestId("works-with");

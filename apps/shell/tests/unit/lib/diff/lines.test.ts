@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type DiffRow, diffLines, type LineDiff } from "@/lib/diff/lines";
+import { changedBlocks, type DiffRow, diffLines, type LineDiff } from "@/lib/diff/lines";
 
 const SIGN = { equal: " ", added: "+", removed: "-" } as const;
 const allRows = (diff: LineDiff) => diff.sections.flatMap((s) => [...s.rows]);
@@ -158,5 +158,46 @@ describe("diffLines", () => {
     expect([diff.added, diff.removed, diff.approximate]).toEqual([2001, 2000, true]);
     expect(marks(diff).slice(0, 2)).toEqual([[], [" x"]]);
     expect(marks(diff).filter((m) => m?.[0] === " x").length).toBeGreaterThan(200);
+  });
+});
+
+describe("changedBlocks", () => {
+  /** Each block as its two sides, each line with its changed words in []. */
+  const sides = (before: string, after: string) =>
+    changedBlocks(before, after).map((block) =>
+      [block.removed, block.added].map((rows) =>
+        rows
+          .map((row) =>
+            row.words
+              ? row.words.map((w) => (w.kind === "equal" ? w.text : `[${w.text}]`)).join("")
+              : `[${row.text}]`,
+          )
+          .join("|"),
+      ),
+    );
+
+  // A word diff run together read "Season [from][with] [tab two][salt]":
+  // each side keeps its own words, in order.
+  it.each<[string, string, string, ReadonlyArray<ReadonlyArray<string>>]>([
+    ["nothing changed", "a\nb", "a\nb", []],
+    [
+      "a line reworded reads as two sentences",
+      "# Soup\nSeason from tab two.",
+      "# Soup\nSeason with salt.",
+      [["Season [from] [tab two].", "Season [with] [salt]."]],
+    ],
+    ["a line added", "a\nc", "a\nb\nc", [["", "[b]"]]],
+    ["a line removed", "a\nb\nc", "a\nc", [["[b]", ""]]],
+    [
+      "two places far apart are two blocks",
+      "x\n1\n2\n3\n4\n5\n6\n7\n8\ny",
+      "X\n1\n2\n3\n4\n5\n6\n7\n8\nY",
+      [
+        ["[x]", "[X]"],
+        ["[y]", "[Y]"],
+      ],
+    ],
+  ])("%s", (_name, before, after, expected) => {
+    expect(sides(before, after)).toEqual(expected);
   });
 });

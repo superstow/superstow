@@ -8,16 +8,26 @@ import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-lib
 import { createRoot } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
-import { takeMerge } from "@/components/reviewing/edit-first";
+import { DEFAULT_FILTER_STATE } from "@/components/reviewing/FilterBar";
 import { carryToQueue } from "@/components/reviewing/left-note";
 import { HISTORY_LIMIT, ReviewingPanel } from "@/components/reviewing/ReviewingPanel";
+import { resetReviewFilter, setReviewFilter } from "@/components/reviewing/review-filter";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { _resetShortcutRegistryForTests } from "@/lib/keyboard/registry";
 import { _resetNotesStoreForTests, createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
+import { _resetKeyMovesForTests } from "@/lib/proposals/key-moved";
+import { projectProposals } from "@/lib/proposals/proposal-data";
 import { _resetMockBusForTests, publish } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
+import { createTabChannel } from "@/lib/session/other-tabs";
 import { transport } from "@/lib/transport";
-import { nowIso, seed, store } from "../../../support/fake-transport";
+import {
+  moveSharedKey,
+  nowIso,
+  SEED_ACCOUNT_ID,
+  seed,
+  store,
+} from "../../../support/fake-transport";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 /**
@@ -35,9 +45,11 @@ function resolveInStore(proposalId: string, status: "accepted" | "rejected" | "d
 beforeEach(() => {
   sessionStore.signOut();
   lockForTest();
+  _resetKeyMovesForTests();
   _resetShortcutRegistryForTests();
   _resetMockBusForTests();
   _resetNotesStoreForTests();
+  resetReviewFilter();
   seed();
 });
 
@@ -55,12 +67,74 @@ describe("ReviewingPanel — pending", () => {
     await unlockForTest();
     render(() => <ReviewingPanel />);
     await waitFor(
-      () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
+      () =>
+        expect(
+          screen.getByRole("heading", { name: /Proposed addition: latency simulator/ }),
+        ).toBeInTheDocument(),
       { timeout: 5000 },
     );
-    expect(screen.getByText(/Proposed new note: error handling spec/)).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: /Proposed new note: error handling spec/ }),
+    ).toBeInTheDocument();
     const cards = screen.getAllByTestId("proposal-card");
     expect(cards.length).toBe(3);
+  });
+
+  // An edit's card showed the top of the note it would make, so what the
+  // agent wanted changed could only be seen by opening it. It shows the
+  // changed lines, the note's and the agent's apart: in the queue against the
+  // note as it is now, as accepting would land; in History against the
+  // version the agent read, since the note it changed holds its words now.
+  it.each([
+    { view: "queue", now: "Season from tab two.", read: undefined, yours: "Season from tab two." },
+    {
+      view: "history",
+      now: "Season with salt.",
+      read: "Season to taste.",
+      yours: "Season to taste.",
+    },
+  ])("an edit's card shows the lines it changes in the $view", async ({
+    view,
+    now,
+    read,
+    yours,
+  }) => {
+    await unlockForTest();
+    const note = store.notes.get("note-002");
+    if (!note) throw new Error("seed note note-002 is missing");
+    store.notes.set("note-002", {
+      ...note,
+      body: `# Mock\n\nKeep this.\n${now}`,
+      ...(read
+        ? {
+            versions: [
+              {
+                snapshot_id: "snap-read",
+                body: `# Mock\n\nKeep this.\n${read}`,
+                created_at: nowIso(),
+              },
+            ],
+          }
+        : {}),
+    });
+    const p = store.proposals.get("prop-001");
+    if (!p) throw new Error("seed proposal prop-001 is missing");
+    store.proposals.set("prop-001", {
+      ...p,
+      path: "decisions/mock-layer",
+      body: "# Mock\n\nKeep this.\nSeason with salt.",
+      ...(read ? { base_snapshot_id: "snap-read" } : {}),
+    });
+    if (view === "history") resolveInStore("prop-001", "accepted");
+    render(() => <ReviewingPanel view={view === "history" ? "history" : "pending"} />);
+    const card = (
+      await screen.findByRole("heading", { name: "mock-layer" }, { timeout: 5000 })
+    ).closest("li") as HTMLElement;
+    expect(await within(card).findByRole("group", { name: "Yours" })).toHaveTextContent(yours);
+    expect(within(card).getByRole("group", { name: "Agent's" })).toHaveTextContent(
+      "Season with salt.",
+    );
+    expect(card).not.toHaveTextContent("Keep this.");
   });
 
   it("renders the empty state when no proposals are pending", async () => {
@@ -75,6 +149,28 @@ describe("ReviewingPanel — pending", () => {
       timeout: 5000,
     });
     expect(screen.getByText(/No proposals waiting on you/)).toBeInTheDocument();
+  });
+
+  // The filter is kept from an earlier visit with its bar closed, so a queue
+  // it empties must say so and offer the way out, never "all clear".
+  it("a kept filter that hides every waiting proposal says so, and Clear filter shows them", async () => {
+    await unlockForTest();
+    resolveInStore("prop-002", "dismissed");
+    setReviewFilter({ ...DEFAULT_FILTER_STATE, badges: new Set(["new"]) });
+    render(() => <ReviewingPanel />);
+    await screen.findByText("2 proposals hidden by your filter", undefined, { timeout: 5000 });
+    expect(screen.queryByTestId("empty-queue")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filter" }));
+    expect(await screen.findAllByTestId("proposal-card")).toHaveLength(2);
+  });
+
+  it("drops a kept source filter for a bridge no longer listed", async () => {
+    await unlockForTest();
+    setReviewFilter({ ...DEFAULT_FILTER_STATE, sources: new Set(["bridge-that-is-gone"]) });
+    render(() => <ReviewingPanel />);
+    await waitFor(() => expect(screen.getAllByTestId("proposal-card")).toHaveLength(3), {
+      timeout: 5000,
+    });
   });
 
   it("calls onUnauthorized when no content key is loaded", () => {
@@ -346,7 +442,10 @@ describe("ReviewingPanel — history", () => {
     resolveInStore("prop-001", "accepted");
     render(() => <ReviewingPanel view="history" />);
     await waitFor(
-      () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
+      () =>
+        expect(
+          screen.getByRole("heading", { name: /Proposed addition: latency simulator/ }),
+        ).toBeInTheDocument(),
       { timeout: 5000 },
     );
     // prop-002 is still pending so it should not appear in history
@@ -379,7 +478,10 @@ describe("ReviewingPanel — history", () => {
     resolveInStore("prop-001", "accepted");
     render(() => <ReviewingPanel view="history" />);
     await waitFor(
-      () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
+      () =>
+        expect(
+          screen.getByRole("heading", { name: /Proposed addition: latency simulator/ }),
+        ).toBeInTheDocument(),
       { timeout: 5000 },
     );
     expect(screen.queryByRole("button", { name: /Accept/ })).not.toBeInTheDocument();
@@ -444,7 +546,10 @@ describe("ReviewingPanel — action loop", () => {
     render(() => <ReviewingPanel />);
 
     const latencyCard = await waitFor(
-      () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
+      () =>
+        screen
+          .getByRole("heading", { name: /Proposed addition: latency simulator/ })
+          .closest("li") as HTMLElement,
       { timeout: 5000 },
     );
     const acceptBtn = within(latencyCard).getByRole("button", { name: /^Accept$/ });
@@ -493,8 +598,9 @@ describe("ReviewingPanel — action loop", () => {
   });
 
   // With no reload: the list the drawer reads carries the agent that proposed
-  // the note, and an undo takes it off again.
-  it("a new note accepted from the queue lists its agent as its origin, until an undo", async () => {
+  // the note, and an undo takes the untouched note back out of it, even once
+  // the person has left the queue.
+  it("a new note accepted from the queue lists its agent as its origin, until an undo removes it", async () => {
     await unlockForTest();
     const p = store.proposals.get("prop-002");
     if (!p) throw new Error("seed proposal prop-002 is missing");
@@ -507,7 +613,7 @@ describe("ReviewingPanel — action loop", () => {
       return notes;
     });
     const accepted = () => explorer.liveNotes().find((n) => n.path === "specs/error-handling");
-    render(() => <ReviewingPanel />);
+    const { unmount } = render(() => <ReviewingPanel />);
     const card = await waitFor(
       () => screen.getByText(/Proposed new note: error handling spec/).closest("li") as HTMLElement,
       { timeout: 5000 },
@@ -522,14 +628,10 @@ describe("ReviewingPanel — action loop", () => {
     const undo = await within(await screen.findByTestId("toast")).findByRole("button", {
       name: "Undo",
     });
+    // The person opens the note: the queue goes, its Undo stays and still works.
+    unmount();
     fireEvent.click(undo);
-    await vi.waitFor(
-      () => {
-        expect(accepted()).toBeDefined();
-        expect(accepted()?.origin).toBeUndefined();
-      },
-      { timeout: 3000 },
-    );
+    await vi.waitFor(() => expect(accepted()).toBeUndefined(), { timeout: 3000 });
   });
 
   it("clicking Undo on the toast restores the card to the queue", async () => {
@@ -537,7 +639,10 @@ describe("ReviewingPanel — action loop", () => {
     render(() => <ReviewingPanel />);
 
     const latencyCard = await waitFor(
-      () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
+      () =>
+        screen
+          .getByRole("heading", { name: /Proposed addition: latency simulator/ })
+          .closest("li") as HTMLElement,
       { timeout: 5000 },
     );
     fireEvent.click(within(latencyCard).getByRole("button", { name: /^Accept$/ }));
@@ -548,7 +653,10 @@ describe("ReviewingPanel — action loop", () => {
     fireEvent.click(undoBtn);
 
     await waitFor(
-      () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
+      () =>
+        expect(
+          screen.getByRole("heading", { name: /Proposed addition: latency simulator/ }),
+        ).toBeInTheDocument(),
       { timeout: 5000 },
     );
     expect(screen.queryByTestId("toast")).not.toBeInTheDocument();
@@ -559,7 +667,10 @@ describe("ReviewingPanel — action loop", () => {
     render(() => <ReviewingPanel />);
 
     const card = await waitFor(
-      () => screen.getByText(/Proposed new note: error handling spec/).closest("li") as HTMLElement,
+      () =>
+        screen
+          .getByRole("heading", { name: /Proposed new note: error handling spec/ })
+          .closest("li") as HTMLElement,
       { timeout: 5000 },
     );
     fireEvent.click(within(card).getByRole("button", { name: /^Discard$/ }));
@@ -578,7 +689,10 @@ describe("ReviewingPanel — action loop", () => {
     });
     render(() => <ReviewingPanel />);
     const card = await waitFor(
-      () => screen.getByText(/Proposed new note: error handling spec/).closest("li") as HTMLElement,
+      () =>
+        screen
+          .getByRole("heading", { name: /Proposed new note: error handling spec/ })
+          .closest("li") as HTMLElement,
       { timeout: 5000 },
     );
 
@@ -591,13 +705,37 @@ describe("ReviewingPanel — action loop", () => {
     );
   });
 
-  it("244: the review editor's notice shows in the queue it leaves for", async () => {
+  // What the review editor says as it leaves shows in the queue: a note a
+  // discard left, and an accept with the same Undo the queue's own offers.
+  it.each([
+    { carried: "left note", undo: false },
+    { carried: "accept", undo: true },
+  ])("the review editor's notice shows in the queue it leaves for ($carried)", async ({ undo }) => {
     await unlockForTest();
-    carryToQueue("carried over");
+    if (undo) {
+      const [item] = await projectProposals(
+        (await transport.proposals.list("pending")).filter((p) => p.proposal_id === "prop-001"),
+        [],
+      );
+      if (!item) throw new Error("seed proposal prop-001 is missing");
+      await transport.proposals.accept(item);
+      carryToQueue({
+        kind: "resolved",
+        message: "Accepted.",
+        proposalId: "prop-001",
+        undoUntil: Date.now() + 10_000,
+      });
+    } else carryToQueue({ kind: "left", message: "carried over" });
 
     render(() => <ReviewingPanel />);
 
-    expect(await screen.findByTestId("toast")).toHaveTextContent("carried over");
+    const toast = await screen.findByTestId("toast");
+    expect(toast).toHaveTextContent(undo ? "Accepted." : "carried over");
+    if (!undo) return;
+    fireEvent.click(within(toast).getByRole("button", { name: "Undo" }));
+    expect(
+      await screen.findByText(/Proposed addition: latency simulator/, undefined, { timeout: 5000 }),
+    ).toBeInTheDocument();
   });
 
   // Auto-dismiss behaviour lives in the Toast primitive's own test
@@ -607,32 +745,86 @@ describe("ReviewingPanel — action loop", () => {
   // honest place for the timing assertion.
 });
 
+describe("ReviewingPanel: proposals into a private folder", () => {
+  it("names each one it declined, and keeps one that waited from before, marked", async () => {
+    await unlockForTest();
+    await transport.folders.settings.set("travel", "private");
+    const p = store.proposals.get("prop-002");
+    if (!p) throw new Error("seed proposal prop-002 is missing");
+    const later = new Date(Date.now() + 60_000).toISOString();
+    store.proposals.set("prop-002", { ...p, path: "travel/Note ten", created_at: later });
+    store.proposals.set("prop-004", {
+      ...p,
+      proposal_id: "prop-004",
+      path: "travel/Old plan",
+      body: "Proposed before the folder went private",
+      created_at: "2026-01-01T00:00:00.000Z",
+    });
+
+    render(() => <ReviewingPanel />);
+
+    expect(
+      await screen.findByText(
+        "Declined 1 proposal into a private folder: travel/Note ten",
+        undefined,
+        { timeout: 5000 },
+      ),
+    ).toBeInTheDocument();
+    const kept = await screen.findByText(/Proposed before the folder went private/);
+    expect(
+      within(kept.closest("li") as HTMLElement).getByTestId("proposal-private-now"),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Proposed new note: error handling spec/)).toBeNull();
+  });
+});
+
 describe("ReviewingPanel — keyboard + filters + bulk select", () => {
-  it("`/` toggles the filter bar; `?` toggles the shortcuts panel", async () => {
+  // Each tool answers its key and a button on the page, which also names the
+  // key, so a person who has not learnt the keys finds them.
+  const press = (key: string) => () =>
+    document.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  const clickButton = (name: string) => () =>
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${name}`) }));
+  it.each([
+    { how: "keyboard", filter: press("/"), shortcuts: press("?") },
+    { how: "button", filter: clickButton("Filter"), shortcuts: clickButton("Shortcuts") },
+  ])("the filter bar and shortcuts panel open by $how", async ({ filter, shortcuts }) => {
     await unlockForTest();
     render(() => <ReviewingPanel />);
     await waitFor(
-      () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
+      () =>
+        expect(
+          screen.getByRole("heading", { name: /Proposed addition: latency simulator/ }),
+        ).toBeInTheDocument(),
       { timeout: 5000 },
+    );
+    expect(screen.getByRole("button", { name: /^Filter/ })).toHaveAttribute("title", "Filter (/)");
+    expect(screen.getByRole("link", { name: "History" })).toHaveAttribute(
+      "href",
+      "/reviewing/history",
     );
 
     expect(screen.queryByTestId("filter-bar")).not.toBeInTheDocument();
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }));
+    filter();
     expect(screen.getByTestId("filter-bar")).toBeInTheDocument();
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }));
+    filter();
     expect(screen.queryByTestId("filter-bar")).not.toBeInTheDocument();
 
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "?", bubbles: true }));
+    shortcuts();
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(screen.getByText("Keyboard shortcuts")).toBeInTheDocument();
+    expect(screen.getByText(/to select several/)).toBeInTheDocument();
   });
 
   it("`?` from a physical keyboard opens the shortcuts panel and closes it again", async () => {
     await unlockForTest();
     render(() => <ReviewingPanel />);
     await waitFor(
-      () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
+      () =>
+        expect(
+          screen.getByRole("heading", { name: /Proposed addition: latency simulator/ }),
+        ).toBeInTheDocument(),
       { timeout: 5000 },
     );
     const pressQuestionMark = () =>
@@ -661,7 +853,10 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
       </RouteErrorBoundary>
     ));
     await waitFor(
-      () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
+      () =>
+        expect(
+          screen.getByRole("heading", { name: /Proposed addition: latency simulator/ }),
+        ).toBeInTheDocument(),
       { timeout: 5000 },
     );
     expect(screen.queryByText("This page stopped working.")).toBeNull();
@@ -671,7 +866,10 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     await unlockForTest();
     render(() => <ReviewingPanel />);
     await waitFor(
-      () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
+      () =>
+        expect(
+          screen.getByRole("heading", { name: /Proposed addition: latency simulator/ }),
+        ).toBeInTheDocument(),
       { timeout: 5000 },
     );
     const press = (target: EventTarget, repeat = false) =>
@@ -709,7 +907,10 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     await unlockForTest();
     render(() => <ReviewingPanel />);
     await waitFor(
-      () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
+      () =>
+        expect(
+          screen.getByRole("heading", { name: /Proposed addition: latency simulator/ }),
+        ).toBeInTheDocument(),
       { timeout: 5000 },
     );
     const press = () =>
@@ -741,7 +942,10 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     await unlockForTest();
     render(() => <ReviewingPanel />);
     await waitFor(
-      () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
+      () =>
+        expect(
+          screen.getByRole("heading", { name: /Proposed addition: latency simulator/ }),
+        ).toBeInTheDocument(),
       { timeout: 5000 },
     );
     const queue = screen.getByTestId("proposal-queue");
@@ -757,7 +961,10 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     await unlockForTest();
     render(() => <ReviewingPanel />);
     await waitFor(
-      () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
+      () =>
+        expect(
+          screen.getByRole("heading", { name: /Proposed addition: latency simulator/ }),
+        ).toBeInTheDocument(),
       { timeout: 5000 },
     );
     // Default focused index is 0 → latency-simulator card.
@@ -768,29 +975,55 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     expect(await screen.findByTestId("toast")).toHaveTextContent("Accepted.");
   });
 
-  it("shift+click on a card toggles bulk selection + reveals the action bar", async () => {
+  // Shift+click needs a Shift key: Select gives each card a checkbox, for a
+  // phone or a keyboard. A shift+press that selects a card selects no text.
+  // The bar says how to select more the way the person is selecting.
+  it.each([
+    {
+      way: "shift+click",
+      more: /Shift-click/,
+      select: (inner: HTMLElement) => {
+        expect(fireEvent.mouseDown(inner, { shiftKey: true })).toBe(false);
+        fireEvent.click(inner, { shiftKey: true });
+      },
+    },
+    {
+      way: "Select, then its checkbox",
+      more: /^Tick more cards/,
+      select: (inner: HTMLElement) => {
+        fireEvent.click(screen.getByRole("button", { name: "Select" }));
+        fireEvent.click(within(inner).getByRole("checkbox", { name: /^Select / }));
+      },
+    },
+  ])("$way selects a card and reveals the action bar", async ({ more, select }) => {
     await unlockForTest();
     render(() => <ReviewingPanel />);
     const card = await waitFor(
-      () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
+      () =>
+        screen
+          .getByRole("heading", { name: /Proposed addition: latency simulator/ })
+          .closest("li") as HTMLElement,
       { timeout: 5000 },
     );
     const inner = within(card).getByTestId("proposal-card");
     expect(screen.queryByTestId("bulk-action-bar")).not.toBeInTheDocument();
-    fireEvent.click(inner, { shiftKey: true });
+    select(inner);
     expect(inner).toHaveAttribute("data-selected", "true");
-    expect(screen.getByTestId("bulk-action-bar")).toBeInTheDocument();
+    expect(within(screen.getByTestId("bulk-action-bar")).getByText(more)).toBeInTheDocument();
   });
 
   it("bulk discard from the action bar hides all selected cards and toasts once", async () => {
     await unlockForTest();
     render(() => <ReviewingPanel />);
     const first = await waitFor(
-      () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
+      () =>
+        screen
+          .getByRole("heading", { name: /Proposed addition: latency simulator/ })
+          .closest("li") as HTMLElement,
       { timeout: 5000 },
     );
     const second = screen
-      .getByText(/Proposed new note: error handling spec/)
+      .getByRole("heading", { name: /Proposed new note: error handling spec/ })
       .closest("li") as HTMLElement;
     fireEvent.click(within(first).getByTestId("proposal-card"), { shiftKey: true });
     fireEvent.click(within(second).getByTestId("proposal-card"), { shiftKey: true });
@@ -813,11 +1046,14 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     );
     render(() => <ReviewingPanel />);
     const first = await waitFor(
-      () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
+      () =>
+        screen
+          .getByRole("heading", { name: /Proposed addition: latency simulator/ })
+          .closest("li") as HTMLElement,
       { timeout: 5000 },
     );
     const second = screen
-      .getByText(/Proposed new note: error handling spec/)
+      .getByRole("heading", { name: /Proposed new note: error handling spec/ })
       .closest("li") as HTMLElement;
     fireEvent.click(within(first).getByTestId("proposal-card"), { shiftKey: true });
     fireEvent.click(within(second).getByTestId("proposal-card"), { shiftKey: true });
@@ -837,7 +1073,10 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     await unlockForTest();
     render(() => <ReviewingPanel />);
     const card = await waitFor(
-      () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
+      () =>
+        screen
+          .getByRole("heading", { name: /Proposed addition: latency simulator/ })
+          .closest("li") as HTMLElement,
       { timeout: 5000 },
     );
     fireEvent.click(within(card).getByTestId("proposal-card"), { shiftKey: true });
@@ -850,7 +1089,10 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     await unlockForTest();
     render(() => <ReviewingPanel />);
     await waitFor(
-      () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
+      () =>
+        expect(
+          screen.getByRole("heading", { name: /Proposed addition: latency simulator/ }),
+        ).toBeInTheDocument(),
       { timeout: 5000 },
     );
     const queue = screen.getByTestId("proposal-queue");
@@ -865,51 +1107,114 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     expect(document.activeElement).toBe(items[1]);
   });
 
-  it("bulkUndo surfaces a danger toast when the underlying undo fails", async () => {
+  // A discard is named by its note, never by an id, and Undo is offered only
+  // where the server will take it: not for one sealed under a shared key a
+  // disconnect or Re-secure has moved on from, which its card says first. A
+  // move while the Undo shows, in this tab or another, takes it away at once.
+  // In a bulk discard after a move, one on the old key does not take the Undo
+  // from one on the new key.
+  it.each([
+    { via: "single", olderKey: true, undoFails: false, keyMoves: null },
+    { via: "bulk", olderKey: true, undoFails: false, keyMoves: null },
+    { via: "bulk", olderKey: false, undoFails: true, keyMoves: null },
+    { via: "single", olderKey: false, undoFails: false, keyMoves: "this tab" },
+    { via: "single", olderKey: false, undoFails: false, keyMoves: "another tab" },
+    { via: "bulk", olderKey: false, undoFails: false, keyMoves: "another tab" },
+    { via: "bulk", olderKey: false, undoFails: false, keyMoves: "before, with one on the new key" },
+  ])("a discard says plainly what Undo can do ($via, older key: $olderKey, undo fails: $undoFails, key moves in: $keyMoves)", async ({
+    via,
+    olderKey,
+    undoFails,
+    keyMoves,
+  }) => {
+    sessionStore.signIn(null, SEED_ACCOUNT_ID);
     await unlockForTest();
-
-    // Force every undo to fail at the transport seam. The dismiss itself
-    // genuinely landed in the store, so the card won't reappear — the
-    // danger toast is the only honest signal the user has.
-    vi.spyOn(transport.proposals, "undo").mockRejectedValue(
-      new ApiErrorResponse(500, { code: "server_error", message: "Synthetic undo failure" }),
-    );
+    const p = store.proposals.get("prop-001");
+    if (!p) throw new Error("seed proposal prop-001 is missing");
+    store.proposals.set("prop-001", {
+      ...p,
+      path: "decisions/mock-layer",
+      ...(olderKey || keyMoves ? { seal_key: store.sharedKeyVersion } : {}),
+    });
+    if (olderKey) store.sharedKeyVersion += 1;
+    const mixed = keyMoves === "before, with one on the new key";
+    if (mixed) {
+      moveSharedKey();
+      const q = store.proposals.get("prop-002");
+      if (!q) throw new Error("seed proposal prop-002 is missing");
+      store.proposals.set("prop-002", { ...q, seal_key: store.sharedKeyVersion });
+    }
+    if (undoFails) {
+      vi.spyOn(transport.proposals, "undo").mockRejectedValue(
+        new ApiErrorResponse(500, { code: "server_error", message: "Synthetic undo failure" }),
+      );
+    }
 
     render(() => <ReviewingPanel />);
     const card = await waitFor(
       () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
       { timeout: 5000 },
     );
-    fireEvent.click(within(card).getByTestId("proposal-card"), { shiftKey: true });
-    fireEvent.click(
-      within(screen.getByTestId("bulk-action-bar")).getByRole("button", { name: /^Discard$/ }),
-    );
+    // Said on the card before the press, not only after it.
+    expect(within(card).queryByTestId("proposal-no-undo") !== null).toBe(olderKey || mixed);
+    if (via === "bulk") {
+      fireEvent.click(within(card).getByTestId("proposal-card"), { shiftKey: true });
+      if (mixed) {
+        const other = screen
+          .getByText(/Proposed new note: error handling spec/)
+          .closest("li") as HTMLElement;
+        fireEvent.click(within(other).getByTestId("proposal-card"), { shiftKey: true });
+      }
+      fireEvent.click(
+        within(screen.getByTestId("bulk-action-bar")).getByRole("button", { name: /^Discard$/ }),
+      );
+    } else fireEvent.click(within(card).getByRole("button", { name: /^Discard$/ }));
     await waitFor(() =>
       expect(screen.queryByText(/Proposed addition: latency simulator/)).not.toBeInTheDocument(),
     );
-    const toast = await screen.findByTestId("toast");
-    fireEvent.click(within(toast).getByRole("button", { name: "Undo" }));
 
-    // Danger toast names the failure so the user isn't left guessing.
-    await waitFor(
-      () => {
-        const dangerToast = screen
-          .queryAllByTestId("toast")
-          .find((t) => t.textContent?.includes("Couldn't restore"));
-        expect(dangerToast).toBeDefined();
-      },
-      { timeout: 5000 },
-    );
-    // The proposal stays gone from the pending queue (it's discarded
-    // server-side; the undo didn't take effect).
-    expect(screen.queryByText(/Proposed addition: latency simulator/)).not.toBeInTheDocument();
+    const toast = await screen.findByTestId("toast");
+    if (mixed) {
+      expect(toast).toHaveTextContent(/can't be undone/);
+      expect(within(toast).getByRole("button", { name: "Undo" })).toBeInTheDocument();
+    } else if (keyMoves) {
+      expect(within(toast).getByRole("button", { name: "Undo" })).toBeInTheDocument();
+      if (keyMoves === "this tab") moveSharedKey();
+      else {
+        const otherTab = createTabChannel();
+        onTestFinished(() => otherTab.close());
+        otherTab.tell({
+          kind: "key-moved",
+          accountId: SEED_ACCOUNT_ID,
+          version: store.sharedKeyVersion + 1,
+        });
+      }
+      await waitFor(() => expect(within(toast).queryByRole("button", { name: "Undo" })).toBeNull());
+      expect(toast).toHaveTextContent(/can't be undone/);
+    } else if (olderKey) {
+      expect(toast).toHaveTextContent(/can't be undone/);
+      expect(within(toast).queryByRole("button", { name: "Undo" })).toBeNull();
+    } else {
+      fireEvent.click(within(toast).getByRole("button", { name: "Undo" }));
+      await waitFor(
+        () =>
+          expect(screen.getByTestId("toast-stack")).toHaveTextContent(
+            /Couldn't restore "decisions\/mock-layer"/,
+          ),
+        { timeout: 5000 },
+      );
+    }
+    expect(document.body.textContent).not.toContain("prop-001");
   });
 
   it("focusedIndex clamps visually when items shrink", async () => {
     await unlockForTest();
     render(() => <ReviewingPanel />);
     await waitFor(
-      () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
+      () =>
+        expect(
+          screen.getByRole("heading", { name: /Proposed addition: latency simulator/ }),
+        ).toBeInTheDocument(),
       { timeout: 5000 },
     );
     // Move focus to the last visible card (index 2).
@@ -945,15 +1250,16 @@ describe("ReviewingPanel — open navigation", () => {
     render(() => <ReviewingPanel onEditProposal={onEditProposal} />);
 
     const card = await waitFor(
-      () => screen.getByText(/Proposed new note: error handling spec/).closest("li") as HTMLElement,
+      () =>
+        screen
+          .getByRole("heading", { name: /Proposed new note: error handling spec/ })
+          .closest("li") as HTMLElement,
       { timeout: 5000 },
     );
     fireEvent.click(within(card).getByRole("button", { name: /^Open$/ }));
 
     expect(onEditProposal).toHaveBeenCalledOnce();
     expect(onEditProposal.mock.calls[0]?.[0]).toMatch(/^prop-/);
-    // Open is not Edit first: the editor accepts against what the agent read.
-    expect(takeMerge(onEditProposal.mock.calls[0]?.[0])).toBe(false);
     // Navigation path is taken, so the inline panel must not mount.
     expect(within(card).queryByTestId("edit-first-panel")).not.toBeInTheDocument();
   });
@@ -962,7 +1268,10 @@ describe("ReviewingPanel — open navigation", () => {
     await unlockForTest();
     render(() => <ReviewingPanel onEditProposal={vi.fn()} />);
     const card = await waitFor(
-      () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
+      () =>
+        screen
+          .getByRole("heading", { name: /Proposed addition: latency simulator/ })
+          .closest("li") as HTMLElement,
       { timeout: 5000 },
     );
     expect(within(card).getByRole("button", { name: /^Open$/ })).toBeInTheDocument();
@@ -994,7 +1303,7 @@ describe("ReviewingPanel — conflict dialog", () => {
     const conflictCard = await waitFor(
       () =>
         screen
-          .getByText(/Proposed paragraph rewrite \(will conflict on accept\)/)
+          .getByRole("heading", { name: /Proposed paragraph rewrite \(will conflict on accept\)/ })
           .closest("li") as HTMLElement,
       { timeout: 5000 },
     );
@@ -1006,7 +1315,7 @@ describe("ReviewingPanel — conflict dialog", () => {
     // Card was optimistically hidden during the failed accept; the
     // conflict dialog absorbs the failure (no toast), and we expect the
     // card to be restored to the queue once the conflict path runs.
-    expect(screen.getByText(/Proposed paragraph rewrite/)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /Proposed paragraph rewrite/ })).toBeInTheDocument();
     expect(screen.queryByTestId("toast")).not.toBeInTheDocument();
   });
 
@@ -1018,7 +1327,7 @@ describe("ReviewingPanel — conflict dialog", () => {
     const conflictCard = await waitFor(
       () =>
         screen
-          .getByText(/Proposed paragraph rewrite \(will conflict on accept\)/)
+          .getByRole("heading", { name: /Proposed paragraph rewrite \(will conflict on accept\)/ })
           .closest("li") as HTMLElement,
       { timeout: 5000 },
     );
@@ -1029,9 +1338,8 @@ describe("ReviewingPanel — conflict dialog", () => {
 
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(onEditProposal).toHaveBeenCalledOnce();
-    expect(onEditProposal.mock.calls[0]?.[0]).toMatch(/^prop-/);
-    // The editor it opens merges against the note as it is now.
-    expect(takeMerge(onEditProposal.mock.calls[0]?.[0])).toBe(true);
+    // Straight to this proposal's review, which merges it onto the note as it is now.
+    expect(onEditProposal.mock.calls[0]?.[0]).toBe("prop-003");
   });
 
   it("ConflictDialog → Cancel leaves the card pending in the queue without acting", async () => {
@@ -1041,7 +1349,7 @@ describe("ReviewingPanel — conflict dialog", () => {
     const conflictCard = await waitFor(
       () =>
         screen
-          .getByText(/Proposed paragraph rewrite \(will conflict on accept\)/)
+          .getByRole("heading", { name: /Proposed paragraph rewrite \(will conflict on accept\)/ })
           .closest("li") as HTMLElement,
       { timeout: 5000 },
     );
@@ -1053,7 +1361,9 @@ describe("ReviewingPanel — conflict dialog", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     // Card is still in the queue, no toast surfaced.
     expect(
-      screen.getByText(/Proposed paragraph rewrite \(will conflict on accept\)/),
+      screen.getByRole("heading", {
+        name: /Proposed paragraph rewrite \(will conflict on accept\)/,
+      }),
     ).toBeInTheDocument();
     expect(screen.queryByTestId("toast")).not.toBeInTheDocument();
   });
@@ -1065,14 +1375,16 @@ describe("ReviewingPanel — conflict dialog", () => {
     await waitFor(
       () =>
         expect(
-          screen.getByText(/Proposed paragraph rewrite \(will conflict on accept\)/),
+          screen.getByRole("heading", {
+            name: /Proposed paragraph rewrite \(will conflict on accept\)/,
+          }),
         ).toBeInTheDocument(),
       { timeout: 5000 },
     );
     fireEvent.click(
       within(
         screen
-          .getByText(/Proposed paragraph rewrite \(will conflict on accept\)/)
+          .getByRole("heading", { name: /Proposed paragraph rewrite \(will conflict on accept\)/ })
           .closest("li") as HTMLElement,
       ).getByRole("button", { name: /^Accept$/ }),
     );
@@ -1138,7 +1450,10 @@ describe("ReviewingPanel — live updates", () => {
     await unlockForTest();
     render(() => <ReviewingPanel />);
     await waitFor(
-      () => expect(screen.getByText(/Proposed new note: error handling spec/)).toBeInTheDocument(),
+      () =>
+        expect(
+          screen.getByRole("heading", { name: /Proposed new note: error handling spec/ }),
+        ).toBeInTheDocument(),
       { timeout: 5000 },
     );
 
@@ -1173,7 +1488,10 @@ describe("ReviewingPanel — live updates", () => {
     resolveInStore("prop-001", "accepted");
     render(() => <ReviewingPanel view="history" />);
     await waitFor(
-      () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
+      () =>
+        expect(
+          screen.getByRole("heading", { name: /Proposed addition: latency simulator/ }),
+        ).toBeInTheDocument(),
       { timeout: 5000 },
     );
 

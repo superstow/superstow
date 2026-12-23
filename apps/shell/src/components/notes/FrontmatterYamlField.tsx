@@ -4,11 +4,12 @@ import { errorText } from "@/lib/api/errors";
 import type { Frontmatter } from "@/lib/api/types";
 import { frontmatterToYaml, parseFrontmatterYaml } from "@/lib/notes/frontmatter-yaml";
 import { openLinkAt, yamlLinkEdit } from "@/lib/notes/link-suggest";
+import { registerEditorFlush } from "@/lib/notes/unsaved-edits";
 import { textareaCaretRect } from "@/lib/ui/caret-rect";
 
 /**
- * Frontmatter as one plain YAML text area, shared by the note drawer and the
- * review rail. The draft is committed on blur (or when the field goes away
+ * A note's properties as one plain YAML text area: "Edit as text" in
+ * `PropertiesField`, shared by the note drawer and the review rail. The draft is committed on blur (or when the field goes away
  * mid-edit), and only when it parses; a draft that does not parse, or whose
  * save fails, stays on screen with the reason beneath it.
  *
@@ -25,12 +26,16 @@ export function FrontmatterYamlField(props: {
   onChange: (next: Frontmatter) => unknown;
   /** The notes a link typed here can name. */
   links?: LinkSuggestSource;
+  /** Told whether text here is unsaved (it does not parse, or its save
+   *  failed), so whatever would remove the field can keep it instead. */
+  onUnsaved?: (unsaved: boolean) => void;
   "data-testid"?: string;
 }) {
   const id = `fm-yaml-${createUniqueId()}`;
   const [draft, setDraft] = createSignal(frontmatterToYaml(props.frontmatter));
   const [error, setError] = createSignal<string | null>(null);
   const [editing, setEditing] = createSignal(false);
+  createEffect(() => props.onUnsaved?.(error() !== null));
 
   createEffect(
     on(
@@ -43,29 +48,37 @@ export function FrontmatterYamlField(props: {
     ),
   );
 
-  function commit() {
+  /** Save the draft if it parses, returning the save while it is on its way. */
+  function commit(): Promise<void> | undefined {
     setEditing(false);
     const result = parseFrontmatterYaml(draft());
     if (!result.ok) {
       setError(result.error);
-      return;
+      return undefined;
     }
     setError(null);
     // Unchanged text is not a change: re-saving would bump the note for nothing.
-    if (frontmatterToYaml(result.frontmatter) === frontmatterToYaml(props.frontmatter)) return;
+    if (frontmatterToYaml(result.frontmatter) === frontmatterToYaml(props.frontmatter)) {
+      return undefined;
+    }
     const text = draft();
     const saving = props.onChange(result.frontmatter);
-    if (saving instanceof Promise) {
-      saving.catch((e: unknown) => {
+    if (!(saving instanceof Promise)) return undefined;
+    return saving.then(
+      () => {},
+      (e: unknown) => {
         // The store has reverted by now; put the person's text back with why.
         setDraft(text);
         setError(`Couldn't save: ${errorText(e, "the server refused it.")}`);
-      });
-    }
+      },
+    );
   }
 
+  // A lock waits for the draft being typed to save before the key goes, as it
+  // does for the note's text.
+  onCleanup(registerEditorFlush(() => (editing() ? commit() : undefined)));
   onCleanup(() => {
-    if (editing()) commit();
+    if (editing()) void commit();
   });
 
   let area: HTMLTextAreaElement | undefined;
@@ -104,10 +117,14 @@ export function FrontmatterYamlField(props: {
   }
 
   return (
-    <div class="px-3 py-[10px]">
-      <label for={id} class="font-mono text-[10.5px] text-fg-tertiary tracking-[0.04em] block mb-1">
-        frontmatter
+    <div>
+      {/* The pane above is headed Properties already: named once on screen. */}
+      <label for={id} class="sr-only">
+        Properties as text
       </label>
+      <p id={`${id}-hint`} class="m-0 mb-1 font-sans text-caption text-fg-tertiary">
+        Written as YAML: one <code class="font-mono">key: value</code> per line.
+      </p>
       <textarea
         ref={area}
         id={id}
@@ -117,7 +134,7 @@ export function FrontmatterYamlField(props: {
         placeholder="status: draft"
         value={draft()}
         aria-invalid={error() !== null}
-        aria-describedby={error() !== null ? `${id}-error` : undefined}
+        aria-describedby={error() !== null ? `${id}-hint ${id}-error` : `${id}-hint`}
         onFocus={() => setEditing(true)}
         onInput={(e) => {
           setDraft(e.currentTarget.value);

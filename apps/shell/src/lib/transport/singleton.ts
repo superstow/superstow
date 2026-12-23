@@ -4,6 +4,7 @@
  */
 import { api } from "@/lib/api/client";
 import { realtime } from "@/lib/realtime";
+import { getIdleLockMs } from "@/lib/theme";
 import { createHttpTransport } from "./http";
 import { mirrorOpenState } from "./open-flag";
 import type { Transport } from "./types";
@@ -12,6 +13,7 @@ import type { Transport } from "./types";
 export const transport: Transport = createHttpTransport({
   api,
   vaultChanges: () => realtime.vaultChangesHeard(),
+  lockTimeMs: getIdleLockMs,
 });
 
 // The public pages read the lock state from this flag, not the transport.

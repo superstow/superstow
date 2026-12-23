@@ -6,7 +6,7 @@ import { noteDisplayName } from "@/lib/notes/display-name";
 import { closeTab, openTab, pruneTabs, stepTab } from "@/lib/notes/open-tabs";
 import { createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
 import { noteHref, useActiveNoteId, WORKSPACE_HOME } from "@/lib/routes";
-import { applyOpenTabs, getOpenTabs } from "@/lib/theme";
+import { applyLastNote, applyOpenTabs, getOpenTabs } from "@/lib/theme";
 
 /**
  * Alt with [ and ] steps through the tabs, Alt+W closes the one showing.
@@ -45,11 +45,15 @@ export function NoteTabs() {
 
   const activeId = useActiveNoteId();
 
-  // Opening a note opens its tab, beside the one that was showing.
+  // Opening a note opens its tab, beside the one that was showing, and makes it
+  // the note a sign-in on this device goes back to.
   let previousActive: string | null = null;
   createEffect(
     on(activeId, (id) => {
-      if (id) setTabs(openTab(tabs(), id, previousActive));
+      if (id) {
+        setTabs(openTab(tabs(), id, previousActive));
+        applyLastNote(id);
+      }
       previousActive = id;
     }),
   );

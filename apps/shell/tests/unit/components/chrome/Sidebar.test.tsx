@@ -18,7 +18,7 @@ import {
   vi,
 } from "vitest";
 import { Sidebar } from "@/components/chrome/Sidebar";
-import type { FolderSetting } from "@/lib/api/types";
+import type { FolderSetting, RuleKind } from "@/lib/api/types";
 import { _resetFolderSettingsStoreForTests } from "@/lib/folders/settings-store";
 import { takeNewNote } from "@/lib/notes/new-note";
 import { _resetNotesStoreForTests, createNotesStore, refetchNotes } from "@/lib/notes/store";
@@ -322,10 +322,28 @@ describe("Sidebar open folders", () => {
     expect(getExpandedFolders()).toEqual([]);
   });
 
-  it("opens the folders above the open note, and remembers them", async () => {
+  it.each([
+    { where: "in a folder", id: "note-002", name: "mock-layer", folder: "decisions" },
+    // A first note, made with no folder, lands in Unfiled.
+    { where: "with no folder", id: "note-loose", name: "loose idea", folder: "Unfiled" },
+  ])("opens the folders above the open note $where, and remembers them", async ({
+    id,
+    name,
+    folder,
+  }) => {
+    applyExpandedFolders(new Set());
+    const loose = store.notes.get("note-001");
+    if (!loose) throw new Error("seed changed");
+    store.notes.set("note-loose", {
+      ...loose,
+      note_id: "note-loose",
+      path: null,
+      unfiled_name: name,
+    });
     // Routed straight at a note, the way a restored session is.
-    await renderSidebar({ at: "/notes/note-002", showing: "mock-layer" });
-    expect(getExpandedFolders()).toContain("decisions");
+    await renderSidebar({ at: `/notes/${id}`, showing: folder });
+    expect(await screen.findByText(name)).toBeInTheDocument();
+    expect(getExpandedFolders()).toContain(folder);
   });
 });
 
@@ -771,20 +789,42 @@ describe("Sidebar moves", () => {
 
 describe("Sidebar trash", () => {
   it.each([
-    ["no note open", "/welcome", "/welcome"],
-    ["another note open", "/notes/note-001", "/notes/note-001"],
+    ["a note, with no note open", "mock-layer", "/welcome", "/welcome", /Moved "mock-layer"/],
+    ["a note, with another open", "mock-layer", "/notes/note-001", "/notes/note-001", /mock-layer/],
     // A live editor over a note in the trash would still take typing, and the
     // next save would target a deleted note. Home, not the public site.
-    ["it open, leaving it for the workspace", "/notes/note-002", WORKSPACE_HOME],
-  ])("moves an unlinked note to the trash in one click, with %s", async (_, at, after) => {
+    [
+      "a note, leaving it open for the workspace",
+      "mock-layer",
+      "/notes/note-002",
+      WORKSPACE_HOME,
+      /mock-layer/,
+    ],
+    [
+      "a folder, with its notes",
+      "decisions",
+      "/welcome",
+      "/welcome",
+      /Moved "decisions" and 1 note/,
+    ],
+  ])("moves %s to the trash in one click, and Undo brings it back", async (_, row, at, after, said) => {
+    // Trashed on its own before: Undo brings back what this trash took, not it.
+    const earlier = await transport.notes.createNote({ body: "x", path: "decisions/earlier" });
+    await transport.notes.delete(earlier.note_id);
     const { history } = await renderSidebar({ at, showing: "mock-layer" });
 
-    await chooseRowMenu("mock-layer", "Move to trash");
+    await chooseRowMenu(row, "Move to trash");
 
     await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull());
     // In the trash, not deleted for good.
     expect(store.notes.get("note-002")?.deleted_at).toEqual(expect.any(String));
     await waitFor(() => expect(history.get()).toBe(after));
+
+    const toast = (await screen.findByText(said)).closest("[role=status]") as HTMLElement;
+    fireEvent.click(within(toast).getByRole("button", { name: "Undo" }));
+    await screen.findByText("mock-layer");
+    expect(store.notes.get("note-002")?.deleted_at ?? null).toBeNull();
+    expect(store.notes.get(earlier.note_id)?.deleted_at).toEqual(expect.any(String));
   });
 
   // The notes listed are the ones Referenced by lists: frontmatter and text
@@ -833,6 +873,8 @@ describe("Sidebar trash", () => {
     await chooseRowMenu(row, "Move to trash");
 
     const dialog = await screen.findByRole("dialog");
+    // Its title says what its button does.
+    expect(dialog).toHaveAccessibleName(/^Move .+ to Trash\?$/);
     const listed = within(dialog).queryAllByRole("listitem");
     expect(listed.map((li) => li.textContent?.trim())).toEqual(names);
     expect(within(dialog).queryByText(/links in it were not checked/) !== null).toBe(unread);
@@ -1295,13 +1337,32 @@ describe("Sidebar agent access", () => {
     }
   });
 
-  it("says in the level menu what applies when the row has no rule of its own", async () => {
-    await transport.folders.settings.set("decisions", "shared");
+  it.each([
+    {
+      name: "a folder above sets one",
+      setUp: () => transport.folders.settings.set("decisions", "shared"),
+      label: "Inherited: shared",
+      says: /From decisions/,
+    },
+    {
+      // The default level is for new notes; this one was here before it.
+      name: "nothing does, while new notes default to shared",
+      setUp: () => transport.folders.settings.setDefaultAccess("shared"),
+      label: "Not set: private",
+      says: /only to new notes/,
+    },
+  ])("says in the level menu what applies when the row has no rule of its own: $name", async ({
+    setUp,
+    label,
+    says,
+  }) => {
+    await setUp();
     await renderSidebar({ showing: "mock-layer" });
 
     await openAccessMenu("mock-layer");
 
-    const current = screen.getByRole("menuitemradio", { name: "Inherited: shared" });
+    const current = screen.getByRole("menuitemradio", { name: label });
+    expect(current).toHaveAccessibleDescription(says);
     expect(current).toBeDisabled();
     expect(current).toHaveAttribute("aria-checked", "true");
     // Every level is offered, each with its one-line description.
@@ -1323,6 +1384,44 @@ describe("Sidebar agent access", () => {
     const row = inherited.closest("button") as HTMLElement;
     const name = within(row).getByText("mock-layer");
     expect(name.compareDocumentPosition(inherited) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  // The server tells a tab nothing of its own writes, so each must be read back.
+  it.each<[string, string, RuleKind, () => Promise<void>, string, string | null]>([
+    [
+      "private, once a folder is trashed and an import brings its path back",
+      "decisions",
+      "folder",
+      async () => {
+        await chooseRowMenu("decisions", "Move to trash");
+        await waitFor(() => expect(screen.queryByText("decisions")).toBeNull());
+        await transport.notes.createNote({ body: "", path: "decisions/imported" });
+        refetchNotes();
+      },
+      "imported",
+      null,
+    ],
+    [
+      "the note's own level, once it is renamed",
+      "decisions/mock-layer",
+      "file",
+      async () => void (await renameRow("mock-layer", "renamed")),
+      "renamed",
+      "Trusted, set here",
+    ],
+  ])("shows %s", async (_, key, kind, act, showing, mark) => {
+    await transport.folders.settings.set(key, "trusted", kind);
+    await renderSidebar({ showing: "mock-layer" });
+    await screen.findByRole("img", { name: "Trusted, set here" });
+
+    await act();
+
+    await screen.findByText(showing);
+    await waitFor(() =>
+      expect(
+        screen.queryAllByRole("img", { name: /^(Shared|Trusted)/ }).map((el) => el.ariaLabel),
+      ).toEqual(mark ? [mark] : []),
+    );
   });
 
   /**

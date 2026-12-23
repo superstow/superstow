@@ -1,7 +1,7 @@
 import { createUniqueId, Show } from "solid-js";
 import { FrontmatterHelp } from "@/components/notes/FrontmatterHelp";
-import { FrontmatterYamlField } from "@/components/notes/FrontmatterYamlField";
 import type { LinkSuggestSource } from "@/components/notes/LinkSuggest";
+import { PropertiesField } from "@/components/notes/PropertiesField";
 import { FormInput, FormRow } from "@/components/primitives/FormRow";
 import { RightPane } from "@/components/primitives/RightPane";
 import type { Frontmatter } from "@/lib/api/types";
@@ -27,7 +27,7 @@ export function ReviewFrontmatterRail(props: {
 }) {
   const pathId = `review-path-${createUniqueId()}`;
   return (
-    <RightPane label="Frontmatter" info={<FrontmatterHelp />}>
+    <RightPane label="Properties" info={<FrontmatterHelp />}>
       {/* Where it lands, shown first because it is the first thing a reviewer
           has to judge: a correct note in the wrong folder is still wrong.
           Editable, because the alternative was accept-where-it-landed or
@@ -38,14 +38,14 @@ export function ReviewFrontmatterRail(props: {
             <FormInput
               id={pathId}
               value={props.path ?? ""}
-              placeholder={props.placeholder ?? "Untitled at the vault root"}
+              placeholder={props.placeholder ?? "None: it goes in Unfiled"}
               onInput={(e) => onPathChange()(e.currentTarget.value)}
               data-testid="review-field-path"
             />
           </FormRow>
         )}
       </Show>
-      <FrontmatterYamlField
+      <PropertiesField
         frontmatter={props.frontmatter}
         onChange={props.onChange}
         links={props.links}

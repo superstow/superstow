@@ -1,10 +1,13 @@
-import { For, Show } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 import { Badge } from "@/components/primitives/Badge";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { mixesDirections } from "@/lib/diff/hidden";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
-import { bridgeName, type DecryptedProposal } from "@/lib/proposals/proposal-data";
+import { bridgeName, type DecryptedProposal, outcomeOf } from "@/lib/proposals/proposal-data";
+import { transport } from "@/lib/transport";
+import { NO_UNDO_AHEAD } from "@/lib/transport/errors";
+import { EditChanges } from "./EditChanges";
 import { FrontmatterChanges } from "./FrontmatterChanges";
 import { DirectionMark, showText } from "./hidden-marks";
 import { KeptBehindNotice } from "./KeptBehindNotice";
@@ -25,6 +28,9 @@ type Props = {
   onOpen?: (id: string) => void;
   /** Fires on shift+click anywhere on the card body (not on inner buttons). */
   onShiftSelect?: (id: string) => void;
+  /** Shows a checkbox that selects the card, for selecting by touch or
+   *  keyboard: the queue's Select mode. */
+  onToggleSelect?: (id: string) => void;
   /**
    * Reverse an auto-accepted proposal from the History view. When provided
    * and the item was auto-accepted, a readonly card shows an Undo button.
@@ -34,6 +40,30 @@ type Props = {
   busy?: boolean;
 };
 
+/**
+ * What the card leads with: the note's name (the last part of its path), or
+ * with no path the body's first heading or line, and the excerpt under it. A
+ * name taken from the body is not repeated in the excerpt.
+ */
+export function cardHeadline(
+  path: string | null | undefined,
+  body: string,
+): { readonly title: string; readonly excerpt: string } {
+  const leaf = path?.split("/").pop()?.trim();
+  if (leaf) return { title: leaf, excerpt: body.trim() };
+  const lines = body.split(/\r\n?|\n/);
+  const at = lines.findIndex((line) => line.trim() !== "");
+  if (at === -1) return { title: "Untitled", excerpt: "" };
+  const title = (lines[at] ?? "").replace(/^\s{0,3}#{1,6}\s+/, "").trim();
+  return {
+    title,
+    excerpt: lines
+      .slice(at + 1)
+      .join("\n")
+      .trim(),
+  };
+}
+
 const BADGE_LABEL: Record<DecryptedProposal["badge"], string> = {
   new: "new note",
   edit: "edit",
@@ -41,18 +71,45 @@ const BADGE_LABEL: Record<DecryptedProposal["badge"], string> = {
 };
 
 export function ProposalCard(props: Props) {
-  function onCardClick(event: MouseEvent) {
-    if (!event.shiftKey) return;
-    if (!props.onShiftSelect) return;
-    // Don't toggle selection when the click landed on an interactive
-    // element inside the card — Accept / Open / Discard
-    // already own their own clicks.
+  const headline = createMemo(() => cardHeadline(props.item.proposal.path, props.item.body ?? ""));
+  /** The note an edit changes, and the version to read its changes against,
+   *  or null where the card shows the proposal's text instead. */
+  const editChanges = createMemo(() => {
+    const { target_note_id: noteId, base_snapshot_id: against } = props.item.proposal;
+    if (props.item.body === null || !noteId) return null;
+    if ((props.mode ?? "actionable") === "actionable") return { noteId, against: undefined };
+    return against ? { noteId, against } : null;
+  });
+  // A short excerpt of the agent's text with its line breaks kept.
+  const excerptView = () => (
+    <Show when={headline().excerpt}>
+      {(excerpt) => (
+        <p
+          class="font-sans text-caption text-fg-secondary whitespace-pre-line line-clamp-4 m-0"
+          dir="auto"
+        >
+          {mixesDirections(excerpt()) && <DirectionMark />}
+          {showText(excerpt(), { multiline: true })}
+        </p>
+      )}
+    </Show>
+  );
+  /** A shift+click on the card itself, not on a control inside it: Accept,
+   *  Open, Discard and the checkbox own their own clicks. */
+  const selectsByShift = (event: MouseEvent) => {
+    if (!event.shiftKey || !props.onShiftSelect) return false;
     const target = event.target;
-    if (target instanceof HTMLElement && target.closest("button, input, textarea, a")) {
-      return;
-    }
+    return !(target instanceof Element && target.closest("button, input, textarea, a"));
+  };
+  function onCardClick(event: MouseEvent) {
+    if (!selectsByShift(event)) return;
     event.preventDefault();
-    props.onShiftSelect(props.item.proposal.proposal_id);
+    props.onShiftSelect?.(props.item.proposal.proposal_id);
+  }
+  // A shift+press also extends the page's text selection over the cards
+  // between; one that selects a card selects no text.
+  function onCardMouseDown(event: MouseEvent) {
+    if (selectsByShift(event)) event.preventDefault();
   }
 
   return (
@@ -64,16 +121,51 @@ export function ProposalCard(props: Props) {
       data-testid="proposal-card"
       data-selected={props.selected ? "true" : undefined}
       onClick={onCardClick}
+      onMouseDown={onCardMouseDown}
     >
-      <div class="flex items-center justify-between gap-3">
-        {/* Kind badges are mono — the label carries the meaning, not colour. */}
-        <Badge data-badge={props.item.badge}>{BADGE_LABEL[props.item.badge]}</Badge>
-        <span
-          class="font-sans text-caption text-fg-tertiary tabular-nums"
-          title={shortDate(props.item.proposal.created_at)}
-        >
-          {relativeTime(props.item.proposal.created_at)}
+      {/* On a phone a long outcome ("Declined: its folder is private 29
+          minutes ago") goes to its own line, at the right, rather than
+          squeezing the kind badge. */}
+      <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <span class="flex items-center gap-3 shrink-0">
+          <Show when={props.onToggleSelect}>
+            <input
+              type="checkbox"
+              class="w-4 h-4 m-0 shrink-0 cursor-pointer focus-ring"
+              checked={!!props.selected}
+              aria-label={`Select ${headline().title}`}
+              onChange={() => props.onToggleSelect?.(props.item.proposal.proposal_id)}
+            />
+          </Show>
+          {/* Kind badges are mono: the label carries the meaning, not colour. */}
+          <Badge data-badge={props.item.badge}>{BADGE_LABEL[props.item.badge]}</Badge>
         </span>
+        {/* History says how it ended and when that was decided; the queue,
+            when it was proposed. */}
+        <Show
+          when={(props.mode ?? "actionable") === "readonly" && outcomeOf(props.item.proposal)}
+          fallback={
+            <span
+              class="font-sans text-caption text-fg-tertiary tabular-nums"
+              title={shortDate(props.item.proposal.created_at)}
+            >
+              {relativeTime(props.item.proposal.created_at)}
+            </span>
+          }
+        >
+          {(outcome) => {
+            const at = () => props.item.proposal.resolved_at ?? props.item.proposal.created_at;
+            return (
+              <span
+                class="ml-auto font-sans text-caption text-fg-tertiary tabular-nums text-right"
+                title={shortDate(at())}
+                data-testid="proposal-outcome"
+              >
+                {outcome()} {relativeTime(at())}
+              </span>
+            );
+          }}
+        </Show>
       </div>
 
       <Show
@@ -84,12 +176,27 @@ export function ProposalCard(props: Props) {
           </p>
         }
       >
-        {/* The agent's text, so its hidden characters show as marks; it takes
-            its direction from its own text, apart from the card's. */}
-        <p class="font-sans text-body text-fg line-clamp-2" dir="auto">
-          {mixesDirections(props.item.body ?? "") && <DirectionMark />}
-          {showText(props.item.body ?? "", { multiline: true })}
-        </p>
+        {/* The note's name, then what the proposal says. Both show hidden
+            characters as marks and take their direction from their own text,
+            apart from the card's. */}
+        <h3 class="font-sans text-body font-medium text-fg m-0 truncate" dir="auto">
+          {mixesDirections(headline().title) && <DirectionMark />}
+          {showText(headline().title)}
+        </h3>
+        {/* An edit shows what it changes, not the top of the note it would
+            become: waiting, against the note now; settled, against the version
+            the agent read. A new note, or a settled edit with no version
+            named, shows its text. */}
+        <Show when={editChanges()} fallback={excerptView()}>
+          {(edit) => (
+            <EditChanges
+              noteId={edit().noteId}
+              body={props.item.body ?? ""}
+              {...(edit().against === undefined ? {} : { against: edit().against })}
+              fallback={excerptView()}
+            />
+          )}
+        </Show>
       </Show>
 
       <div class="flex items-center gap-2 flex-wrap font-mono text-caption text-fg-tertiary">
@@ -122,7 +229,7 @@ export function ProposalCard(props: Props) {
           <span aria-hidden="true">·</span>
           <span>to</span>
           <span class="text-fg-secondary truncate" data-testid="proposal-destination">
-            <Path text={props.item.proposal.path ?? "vault root"} />
+            <Path text={props.item.proposal.path ?? "Unfiled"} />
           </span>
         </Show>
       </div>
@@ -145,8 +252,27 @@ export function ProposalCard(props: Props) {
         </div>
       </Show>
 
+      <Show when={props.item.proposal.private_now && (props.mode ?? "actionable") === "actionable"}>
+        <p class="font-sans text-caption text-warning" data-testid="proposal-private-now">
+          This folder is now private. The agent proposed this note before that, so it waits for you:
+          accept it to file it there, or discard it.
+        </p>
+      </Show>
+
       <Show when={props.item.proposal.kept_behind && (props.mode ?? "actionable") === "actionable"}>
         <KeptBehindNotice item={props.item} />
+      </Show>
+
+      {/* Said before the press, not only in the toast after it. */}
+      <Show
+        when={
+          (props.mode ?? "actionable") === "actionable" &&
+          transport.proposals.cannotUndo(props.item.proposal) !== null
+        }
+      >
+        <p class="m-0 font-sans text-caption text-warning" data-testid="proposal-no-undo">
+          {NO_UNDO_AHEAD}
+        </p>
       </Show>
 
       <Show when={(props.mode ?? "actionable") === "actionable"}>

@@ -7,6 +7,7 @@ import { render, screen } from "@solidjs/testing-library";
 import { describe, expect, it } from "vitest";
 import { AccessLineView } from "@/components/notes/AccessLineView";
 import type { AccessMarkSpec } from "@/lib/folders/access-levels";
+import { expectAddTimeOnlyOnceOpen } from "../../../support/payments";
 
 const mark = (level: AccessMarkSpec["level"]): AccessMarkSpec => ({
   level,
@@ -25,6 +26,7 @@ describe("AccessLineView", () => {
     render(() => <AccessLineView mark={mark("trusted")} lapsed />);
     const { title } = screen.getByTestId("note-access");
     expect(title).toMatch(/paid time ended/);
+    expectAddTimeOnlyOnceOpen(title);
     expect(title).not.toMatch(/land straight away/);
   });
 

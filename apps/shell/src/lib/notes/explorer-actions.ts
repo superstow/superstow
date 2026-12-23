@@ -11,6 +11,7 @@ import { mayMarkTrusted } from "@/lib/billing/plans";
 import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
 import { moveNotice } from "@/lib/folders/access-levels";
 import {
+  type FolderRestoreScope,
   fileUnfiledPaths,
   folderMovePaths,
   type MoveEffect,
@@ -18,7 +19,6 @@ import {
   planNoteMoveRules,
   type SamePathNarrowing,
 } from "@/lib/folders/plan";
-import { refreshFolderSettings } from "@/lib/folders/settings-store";
 import { type AccessRule, mayRead, resolveAccess, rulesFrom } from "@/lib/folders/sharing";
 import { displayNameFromPath, folderLabel, noteDisplayName } from "@/lib/notes/display-name";
 import { nameRefusal, noteAlreadyThere, takenPath } from "@/lib/notes/links";
@@ -85,7 +85,13 @@ export type ExplorerDeps = {
   readonly navigate: (to: string) => void;
   /** Says what went wrong under the tree; null clears it. */
   readonly setMutationError: (message: string | null) => void;
-  readonly moveToasts: { push(toast: { message: string; durationMs: number }): unknown };
+  readonly moveToasts: {
+    push(toast: {
+      message: string;
+      durationMs: number;
+      action?: { label: string; onAct: () => void };
+    }): unknown;
+  };
   readonly openFolder: (path: string) => void;
   readonly revealFolder: (path: string | null) => void;
   readonly moveOpenFolders: (from: string, to: string) => void;
@@ -215,7 +221,6 @@ export function createExplorerActions(deps: ExplorerDeps) {
     openFolder(name);
     refetchNotes();
     void refetchFolders();
-    refreshFolderSettings();
     if (held) {
       moveToasts.push({
         message: `These notes stayed private. They're now in "${name}", which agents can read.`,
@@ -336,11 +341,9 @@ export function createExplorerActions(deps: ExplorerDeps) {
     }
   }
 
-  // A move can change what agents may do with the item, so refresh the marks
-  // and say so. Trusted is not news when paid time has lapsed: changes still
-  // wait for review.
+  // A move can change what agents may do with the item, so say so. Trusted is
+  // not news when paid time has lapsed: changes still wait for review.
   function announceMove(effect: MoveEffect | null, path: string, dest: string | null) {
-    refreshFolderSettings();
     if (effect === null || (effect === "now-trusted" && !mayMarkTrusted(billing()))) return;
     moveToasts.push({
       message: moveNotice(
@@ -461,16 +464,41 @@ export function createExplorerActions(deps: ExplorerDeps) {
     if (active && gone(active)) navigate(WORKSPACE_HOME);
   }
 
+  /** Say what went to the trash, with an Undo that brings it back. A trash
+   *  can be one click, so the way back is right there. */
+  function announceTrashed(what: string, undo: () => Promise<void>) {
+    moveToasts.push({
+      message: `Moved ${what} to the trash.`,
+      action: { label: "Undo", onAct: () => void undo() },
+      durationMs: 8000,
+    });
+  }
+
   function commitDelete(noteId: string) {
     return mutate("Delete failed.", async () => {
+      const note = notesById().get(noteId);
       await transport.notes.delete(noteId);
       refetchNotes();
       leaveIfViewing((active) => active === noteId);
+      announceTrashed(note ? `"${noteDisplayName(note)}"` : "the note", () =>
+        restoreTrashNote(noteId),
+      );
     });
   }
 
   function commitDeleteFolder(folderPath: string) {
     return mutate("Delete folder failed.", async () => {
+      // What this trash takes, so its Undo brings back exactly that and not
+      // what was trashed under the folder before.
+      const took: FolderRestoreScope = {
+        notes: liveNotes()
+          .filter((n) => isUnderPath(n.path, folderPath))
+          .map((n) => n.note_id),
+        folders: folderMarkers()
+          .filter((f) => f.deleted_at === null && isUnderPath(f.folder_path, folderPath))
+          .map((f) => f.folder_path),
+      };
+      const notesIn = took.notes.length;
       await transport.folders.dirs.delete(folderPath);
       // Read the open note's path BEFORE the refetch drops it from the store,
       // or there is nothing left to compare against the deleted folder.
@@ -482,6 +510,10 @@ export function createExplorerActions(deps: ExplorerDeps) {
       // Deleting a folder trashes the notes under it, so the open note can
       // disappear without ever being the delete's target.
       leaveIfViewing(() => isUnderPath(activePath, folderPath));
+      const name = `"${folderLabel(folderPath)}"`;
+      announceTrashed(notesIn > 0 ? `${name} and ${counted(notesIn, "note")}` : name, () =>
+        restoreTrashFolder(folderPath, took),
+      );
     });
   }
 
@@ -489,7 +521,6 @@ export function createExplorerActions(deps: ExplorerDeps) {
   function writeAccess(key: string, kind: RuleKind, access: Access | null) {
     return mutate("Couldn't change what agents can do here.", async () => {
       await transport.folders.settings.set(key, access, kind);
-      refreshFolderSettings();
     });
   }
 
@@ -506,7 +537,6 @@ export function createExplorerActions(deps: ExplorerDeps) {
   // A restore can hold notes private where the rules would now open them. Those
   // holds are the private note rules it added in a place agents can read.
   async function announceRestore(before: ReadonlyArray<FolderSetting>, scope: string) {
-    refreshFolderSettings();
     const after = await transport.folders.settings.list();
     const resolved = rulesFrom(after);
     const had = new Set(before.map((r) => r.folder_path));
@@ -564,10 +594,11 @@ export function createExplorerActions(deps: ExplorerDeps) {
     });
   }
 
-  function restoreTrashFolder(folderPath: string) {
+  /** Bring a folder back from the trash; `only` is for a trash's Undo. */
+  function restoreTrashFolder(folderPath: string, only?: FolderRestoreScope) {
     return mutate("Restore failed.", async () => {
       const rulesBefore = await transport.folders.settings.list();
-      const restored = await transport.folders.dirs.restore(folderPath);
+      const restored = await transport.folders.dirs.restore(folderPath, only);
       refetchNotes();
       void refetchFolders();
       await announceRestore(rulesBefore, folderPath);

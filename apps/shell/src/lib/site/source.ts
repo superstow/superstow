@@ -1,7 +1,7 @@
 /**
  * Whether Superstow's source is published yet. Until it is, the site offers no
- * link to it, makes no open-source or self-hosting claim, and says the code
- * will be published under the AGPL at public launch. Flip with the first
+ * link to it, makes no open-source or self-hosting claim, and says the source
+ * will be published under the AGPL soon. Flip with the first
  * public release of the repository.
  *
  * Before flipping it: `SUPPORT_EMAIL`, `SECURITY_EMAIL` and the refunds page

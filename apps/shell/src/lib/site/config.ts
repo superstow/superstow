@@ -36,6 +36,11 @@ export const SECURITY_EMAIL = "security@superstow.com";
 /** Where notes for the person who builds Superstow go. */
 export const HELLO_EMAIL = "hello@superstow.com";
 
+/** The licence, as the site states it: published, or not yet. */
+export const LICENCE_LINE = SOURCE_PUBLIC
+  ? "Open source, AGPL"
+  : "The source will be published under the AGPL soon";
+
 // Not even read while the source is private, so no page can link to it.
 const sourceUrl = SOURCE_PUBLIC ? opt(env.VITE_SOURCE_URL) : null;
 

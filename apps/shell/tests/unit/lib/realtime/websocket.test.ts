@@ -131,23 +131,28 @@ describe("websocket replay cursor", () => {
 });
 
 describe("history and news", () => {
-  function listen(): Array<{ type: string; history: boolean }> {
+  /** What subscribers are told; `ids` gets each event's id, as the tabs share
+   *  what they heard by it. */
+  function listen(ids: Array<number | undefined> = []): Array<{ type: string; history: boolean }> {
     const seen: Array<{ type: string; history: boolean }> = [];
-    unsubscribe = wsBackend((event, delivery) =>
-      seen.push({ type: event.type, history: delivery.history }),
-    );
+    unsubscribe = wsBackend((event, delivery) => {
+      seen.push({ type: event.type, history: delivery.history });
+      ids.push(delivery.eventId);
+    });
     latest().fire("open");
     return seen;
   }
 
-  it("delivers a first connect's replay as history, and what follows as news", () => {
-    const seen = listen();
+  it("delivers a first connect's replay as history, and what follows as news, each with its id", () => {
+    const ids: Array<number | undefined> = [];
+    const seen = listen(ids);
     latest().frame({ type: "proposal.created", proposal: {}, event_id: 1, replayed: true });
     latest().frame({ type: "proposal.created", proposal: {}, event_id: 2 });
     expect(seen).toEqual([
       { type: "proposal.created", history: true },
       { type: "proposal.created", history: false },
     ]);
+    expect(ids).toEqual([1, 2]);
   });
 
   it("delivers a reconnect's replay as news: it is what this tab missed", () => {

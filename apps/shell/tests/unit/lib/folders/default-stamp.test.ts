@@ -121,21 +121,47 @@ describe("defaultStamp", () => {
 });
 
 describe("previewStamps", () => {
-  it("counts nothing while the default is private", () => {
-    expect(previewStamps(["a", "b/c"], "private", ctx())).toEqual({ notes: 0, folders: 0 });
+  const none = { shared: 0, trusted: 0 };
+
+  it("counts nothing the default shares while it is private", () => {
+    expect(previewStamps(["a", "b/c"], "private", ctx())).toEqual({
+      notes: 0,
+      folders: 0,
+      underRules: none,
+    });
   });
 
-  it("counts the notes and folders the default shares", () => {
+  it("counts the notes and folders the default shares, and those rules already share", () => {
     const c = ctx({ rules: [rule("work", "shared"), rule("diary", "private")] });
     const paths = ["idea", "proj/a", "proj/sub/b", "proj/sub/c", "work/x", "diary/y", "z/q"];
     // idea (its own rule), proj and z (new folders) with proj/sub under proj.
-    expect(previewStamps(paths, "shared", c)).toEqual({ notes: 5, folders: 3 });
+    expect(previewStamps(paths, "shared", c)).toEqual({
+      notes: 5,
+      folders: 3,
+      underRules: { shared: 1, trusted: 0 },
+    });
+  });
+
+  it.each([
+    { level: "private" as const, why: "the default is private" },
+    { level: "shared" as const, why: "the default is shared" },
+  ])("counts notes going into shared folders when $why", ({ level }) => {
+    const c = ctx({
+      rules: [rule("work", "shared"), rule("ops", "trusted"), rule("ops/keep", "private")],
+      notePaths: ["work/old"],
+    });
+    expect(previewStamps(["work/a", "work/b", "ops/c", "ops/keep/d"], level, c)).toEqual({
+      notes: 0,
+      folders: 0,
+      underRules: { shared: 2, trusted: 1 },
+    });
   });
 
   it("counts a note in a folder that is already there by its own rule", () => {
     expect(previewStamps(["old/a", "old/b"], "trusted", ctx({ notePaths: ["old/k"] }))).toEqual({
       notes: 2,
       folders: 0,
+      underRules: none,
     });
   });
 });

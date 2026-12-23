@@ -19,9 +19,9 @@ export function Security() {
     >
       <Prose>
         <p>
-          Your notes, their titles, folder names and frontmatter are encrypted in your browser
-          before they are uploaded, under a key the server never holds. It stores sealed bytes it
-          cannot read. This page says exactly how, and where the limits are.
+          Your notes, their titles, folder names and properties are encrypted in your browser before
+          they are uploaded, under a key the server never holds. It stores sealed bytes it cannot
+          read. This page says exactly how, and where the limits are.
         </p>
 
         <h2>Your keys</h2>
@@ -29,8 +29,19 @@ export function Security() {
           Your notes are sealed with a <strong>content key</strong>: 32 random bytes made in your
           browser when you sign up. The server stores it only wrapped (encrypted) under a key
           derived from your passphrase with Argon2id (19 MiB of memory, 2 passes), so a copy of the
-          database does not open it. Your browser unwraps it when you unlock, keeps it in the tab's
-          memory, and forgets it when you lock, close the tab or stay idle for the time you chose.
+          database does not open it. Your browser unwraps it when you unlock.
+        </p>
+        <p>
+          The key then stays on this device, encrypted, so a reload or a new tab does not ask for
+          your passphrase. It is kept in IndexedDB, sealed with AES-GCM under a key your browser
+          will not let any script export, but which is stored in the same browser profile. It stays
+          until you lock or sign out, or until no Superstow tab here has been used for the lock time
+          you chose. Locking or signing out in one tab closes your vault in every tab here.
+          Forgetting this device or changing your passphrase wipes it too. Once that time passes,
+          any Superstow page open on this device, the lock screen included, removes it within about
+          a minute, longer if the browser holds back a hidden tab. If none is open, the key stays
+          until Superstow next opens here, which removes it. Anyone with a copy of this browser's
+          profile before then could reach it, so lock or sign out when you leave a shared computer.
         </p>
         <p>
           Signing in sends a hash of your passphrase, made with a separate derivation, and the
@@ -42,7 +53,7 @@ export function Security() {
         <h2>What is encrypted</h2>
         <ul>
           <li>Every note body, and every earlier version of it.</li>
-          <li>Each note's path (and so its title and folder) and its frontmatter.</li>
+          <li>Each note's path (and so its title and folder) and its properties.</li>
           <li>Your folder list and your agent access rules.</li>
           <li>What agents propose, including their summaries.</li>
         </ul>
@@ -157,7 +168,7 @@ export function Security() {
             Every end-to-end encrypted web app shares this limit.{" "}
             {SOURCE_PUBLIC
               ? "The code is open source; if it is outside what you can accept, run your own server."
-              : "The code will be published under the AGPL at public launch, so anyone can read what the server sends."}
+              : "The source will be published under the AGPL soon, so anyone can read what the server sends."}
           </li>
           <li>
             <strong>Your device.</strong> Malware on your computer, or someone at your unlocked
@@ -205,7 +216,7 @@ export function Security() {
           <Show when={SITE.hosting}>{(h) => <>, with servers and backups hosted by {h()}</>}</Show>.{" "}
           <Show
             when={SOURCE_PUBLIC}
-            fallback={<>The code will be published under the AGPL at public launch.</>}
+            fallback={<>The source will be published under the AGPL soon.</>}
           >
             Superstow is open source under the AGPL
             <Show when={SITE.sourceUrl}>

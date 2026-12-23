@@ -2,6 +2,8 @@ import { type JSX, onCleanup, onMount, Show } from "solid-js";
 import { createLinkedEditorOptions, EditorPaper } from "@/components/notes/EditorPaper";
 import { createToolbarBinding } from "@/components/notes/EditorToolbar";
 import type { NoteLinks } from "@/components/notes/note-links";
+import { isMarkerLine } from "@/lib/diff/merge3";
+import { markedLinesPlugin } from "@/lib/editor/marked-lines";
 import { loadMarkdown, spliceMarkdown } from "@/lib/editor/splice";
 import { createEditor, type EditorHandle } from "@/lib/editor/view";
 
@@ -57,6 +59,8 @@ export function ReviewEditor(props: Props) {
       // Mod-S has nothing to flush to (autosave handles persistence); just
       // swallow the browser's save dialog.
       onSaveShortcut: () => true,
+      // A merge's marker lines stand out, with no bold to type into.
+      plugins: [markedLinesPlugin(isMarkerLine)],
       ...linked.options(),
     });
     toolbar.attach(editor);
@@ -70,6 +74,7 @@ export function ReviewEditor(props: Props) {
   return (
     <EditorPaper
       toolbar={toolbar.toolbar()}
+      overText={toolbar.tableMenu()}
       linked={linked}
       surfaceRef={(el) => {
         containerRef = el;

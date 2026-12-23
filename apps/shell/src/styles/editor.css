@@ -214,6 +214,11 @@
   border-bottom-style: dashed;
   border-bottom-color: var(--hairline-1);
 }
+/* A review's merge marker lines, picked out by their words: bold, with no
+   bold in the text for what is typed over one to take on. */
+.superstow-editor .ProseMirror .marked-line {
+  font-weight: 600;
+}
 .superstow-editor .ProseMirror .mv-wikilink.ProseMirror-selectednode {
   outline: 1px solid var(--color-accent-line);
   outline-offset: 1px;

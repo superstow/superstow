@@ -1,7 +1,7 @@
 /**
  * The public pages: each renders and quotes the plans from the shared table
- * rather than its own copy. What the private beta hides (sign-up, the source,
- * self-hosting, the bridge's setup) is covered in `private-beta.test.tsx`.
+ * rather than its own copy. What the public site offers and hides (sign-up,
+ * the source, self-hosting, the bridge's setup) is covered in `public-site.test.tsx`.
  */
 
 import { readFileSync } from "node:fs";
@@ -146,7 +146,11 @@ describe("public pages", () => {
     renderPage(Privacy);
     // What lib/bridge-approval.ts keeps while a bridge waits for approval.
     expect(
-      screen.getByText(/bridge's code and its approval secret \(in local storage\)/),
+      screen.getByText(/bridge's code and its approval secret, in local storage/),
+    ).toBeInTheDocument();
+    // What lib/notices/store.ts keeps for the bell across a reload.
+    expect(
+      screen.getByText(/bell's count is kept in this browser \(local storage\)/),
     ).toBeInTheDocument();
     expect(screen.getByText(/the name on the card/)).toBeInTheDocument();
   });

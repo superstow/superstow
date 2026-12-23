@@ -6,7 +6,7 @@
  * promise settles.
  */
 import { transport } from "@/lib/transport";
-import { SEED_ACCOUNT_ID, SEED_KDF_PARAMS, SEED_PASSPHRASE } from "./fake-transport";
+import { SEED_ACCOUNT_ID, SEED_KDF_PARAMS, SEED_PASSPHRASE, store } from "./fake-transport";
 
 export async function unlockForTest(): Promise<void> {
   await transport.unlock({
@@ -18,4 +18,10 @@ export async function unlockForTest(): Promise<void> {
 
 export function lockForTest(): void {
   transport.lock();
+}
+
+/** A page reload: the key leaves memory, and what this device kept stays. */
+export function reloadForTest(): void {
+  store.unlocked = false;
+  store.lockedHere = false;
 }

@@ -7,10 +7,12 @@ import {
   For,
   type JSX,
   Match,
+  on,
   onCleanup,
   onMount,
   Show,
   Switch,
+  untrack,
 } from "solid-js";
 import { RightDrawerPortal } from "@/components/chrome/RightDrawerPortal";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
@@ -225,6 +227,39 @@ export function NoteReadView(props: Props) {
     fetchAndDecrypt,
   );
 
+  // A write from another tab or device moves the note's row when the list is
+  // fetched again, but the text came from one read. Read the head again then,
+  // and give it to the editor, which replaces a clean page with it or asks
+  // over unsaved typing. A row that moved without its head (a rename, this
+  // editor's own save) reads back the same snapshot, which changes nothing.
+  let headRead = 0;
+  createEffect(
+    on(
+      () => metadata()?.updated_at,
+      async () => {
+        if (resource.state !== "ready" || trashed()) return;
+        const read = ++headRead;
+        const shownBefore = untrack(() => liveSnapshot() ?? resource());
+        let head: DecryptedSnapshot;
+        try {
+          head = await transport.notes.readBody(props.noteId, { opened: true });
+        } catch {
+          // A failed read leaves the page as it is: the next change reads again.
+          return;
+        }
+        const shown = untrack(() => liveSnapshot() ?? resource());
+        if (read !== headRead || head.noteId !== props.noteId) return;
+        if (!shown || head.snapshotId === shown.snapshotId) return;
+        // A save here moved the page on while this read was out: what it read
+        // is shown only if it is newer than that save (another writer's, on
+        // top of it), never an older head put back over it.
+        if (shown !== shownBefore && head.opCount <= shown.opCount) return;
+        setLiveSnapshot(head);
+      },
+      { defer: true },
+    ),
+  );
+
   // Solid wraps non-Error throws as Error("Unknown error", { cause }).
   // Our ReadError class extends Error so unwrap isn't strictly needed in
   // current Solid, but the .cause fallback keeps us safe across upgrades.
@@ -243,13 +278,17 @@ export function NoteReadView(props: Props) {
 
   // Persist a frontmatter change from the info drawer. Optimistic: the store
   // overlay reflects it instantly (no list refetch, no tree re-render), the
-  // write-through runs in the background, and a failure reconciles.
+  // write-through runs in the background, and a failure reconciles. Once it
+  // lands, the note's time moves with it, as the Saved time shows.
   function saveMetadata(frontmatter: Frontmatter): Promise<unknown> {
     applyNoteMetadata(props.noteId, { frontmatter });
-    return transport.notes.updateMetadata(props.noteId, { frontmatter }).catch((e: unknown) => {
-      clearNoteOverlay(props.noteId);
-      throw e;
-    });
+    return transport.notes.updateMetadata(props.noteId, { frontmatter }).then(
+      (saved) => applyNoteMetadata(props.noteId, { updated_at: saved.updated_at }),
+      (e: unknown) => {
+        clearNoteOverlay(props.noteId);
+        throw e;
+      },
+    );
   }
 
   // Rename from the in-paper title. The title edits the leaf name; reattach the

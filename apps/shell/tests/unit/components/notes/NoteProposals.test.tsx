@@ -4,14 +4,15 @@
  * to do instead of failing silently.
  */
 
-import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
+import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoteProposals } from "@/components/notes/NoteProposals";
+import { _resetKeyMovesForTests } from "@/lib/proposals/key-moved";
 import { publish } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
-import { seed, store } from "../../../support/fake-transport";
+import { moveSharedKey, SEED_ACCOUNT_ID, seed, store } from "../../../support/fake-transport";
 import { renderRouted } from "../../../support/router";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
@@ -40,6 +41,7 @@ function renderFor(
 
 beforeEach(async () => {
   sessionStore.signOut();
+  _resetKeyMovesForTests();
   seed();
   await unlockForTest();
 });
@@ -55,11 +57,14 @@ describe("NoteProposals", () => {
     renderFor("note-002");
     const blocks = await screen.findAllByTestId("note-proposal");
     expect(blocks).toHaveLength(1);
+    // Each side apart, so neither reads with the other's words in it.
     const diff = screen.getByTestId("note-proposal-diff");
-    const added = [...diff.querySelectorAll("ins")].map((e) => e.textContent).join("");
-    const removed = [...diff.querySelectorAll("del")].map((e) => e.textContent).join("");
-    expect(added).toContain("latency simulator");
-    expect(removed).toContain("original");
+    const yours = within(diff).getByRole("group", { name: "Yours" });
+    const agents = within(diff).getByRole("group", { name: "Agent's" });
+    expect(yours).toHaveTextContent("The original text.");
+    expect(yours).not.toHaveTextContent("latency simulator");
+    expect(agents).toHaveTextContent("Proposed addition: latency simulator");
+    expect(agents).not.toHaveTextContent("original");
   });
 
   it("shows nothing for a note without proposals", async () => {
@@ -112,11 +117,31 @@ describe("NoteProposals", () => {
     expect(accept.getAttribute("title")).toBe("Wait for your changes to save");
   });
 
-  it("discards in place", async () => {
+  // After a disconnect or Re-secure, one sealed under the old shared key has
+  // no Undo once settled: said before the press, not only after it.
+  it("says before an accept that one on an older shared key cannot be undone", async () => {
+    const row = store.proposals.get("prop-001");
+    if (row) row.seal_key = 1;
+    store.sharedKeyVersion = 2;
+    renderFor("note-002");
+    expect(await screen.findByTestId("note-proposal")).toHaveTextContent(
+      /Accepting or discarding this can't be undone/,
+    );
+  });
+
+  // A disconnect or Re-secure while its Undo shows takes the Undo away.
+  it("discards in place, with Undo until the shared key moves", async () => {
+    sessionStore.signIn(null, SEED_ACCOUNT_ID);
+    const row = store.proposals.get("prop-001");
+    if (row) row.seal_key = store.sharedKeyVersion;
     renderFor("note-002");
     fireEvent.click(await screen.findByRole("button", { name: "Discard" }));
     await waitFor(() => expect(screen.queryByTestId("note-proposal")).toBeNull());
     expect(screen.getByText("Proposal discarded.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
+    moveSharedKey();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Undo" })).toBeNull());
+    expect(screen.getByText(/can't be undone/)).toBeInTheDocument();
   });
 
   it("explains a conflict instead of failing silently", async () => {
@@ -124,7 +149,11 @@ describe("NoteProposals", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Accept" }));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("changed after the agent read it");
-    expect(screen.getByTestId("note-proposal")).toBeTruthy();
+    // Straight to its review, which merges it, not to the queue to go round again.
+    expect(screen.getByRole("link", { name: "Open in review" })).toHaveAttribute(
+      "href",
+      "/reviewing/edit/prop-003",
+    );
   });
 
   it("warns when the proposal was written against an older version", async () => {
@@ -132,6 +161,10 @@ describe("NoteProposals", () => {
     if (row) row.base_snapshot_id = "the-head-the-agent-read";
     renderFor("note-002", { snapshotId: "a-newer-head" });
     expect(await screen.findByText(/Written against an earlier version/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Open it in review/ })).toHaveAttribute(
+      "href",
+      "/reviewing/edit/prop-001",
+    );
   });
 
   it("does not warn when the agent read the version shown", async () => {
@@ -190,6 +223,10 @@ describe("NoteProposals", () => {
     serverSays(true);
     renderFor("note-002", { snapshotId: "a-newer-head" });
     expect(await screen.findByText(/Written against an earlier version/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Open it in review/ })).toHaveAttribute(
+      "href",
+      "/reviewing/edit/prop-001",
+    );
   });
 
   it("warns when the page is behind an edit the agent read", async () => {

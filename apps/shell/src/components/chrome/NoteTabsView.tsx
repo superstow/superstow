@@ -1,6 +1,7 @@
 import { A } from "@solidjs/router";
-import { createEffect, createSignal, For, on, Show } from "solid-js";
-import { createScrollOverflow } from "@/lib/ui/scroll-overflow";
+import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
+import { onThemeChange } from "@/lib/theme";
+import { createScrollOverflow, scrollToShow } from "@/lib/ui/scroll-overflow";
 
 /**
  * The open-note tab strip as it looks: the tabs, the fade and the arrows at
@@ -30,17 +31,37 @@ export function NoteTabsView(props: {
   createEffect(() => {
     if (props.ids.length === 0) setStrip(undefined);
   });
-  createEffect(
-    on([() => props.ids, () => props.activeId], () => {
-      // After the tabs render: bring the showing one into view, then measure.
-      queueMicrotask(() => {
-        const el = strip();
-        const tab = el?.querySelector('[aria-current="page"]')?.closest(".note-tab");
-        if (el && tab) scrollWithin(el, tab);
-        overflow.refresh();
-      });
-    }),
-  );
+  /** Bring the showing tab into view, clear of the fades, then measure. */
+  const showActive = () => {
+    const el = strip();
+    const tab = el?.querySelector('[aria-current="page"]')?.closest(".note-tab");
+    if (el && tab) scrollWithin(el, tab);
+    overflow.refresh();
+  };
+  // After the tabs render.
+  createEffect(on([() => props.ids, () => props.activeId], () => queueMicrotask(showActive)));
+  // And whenever the strip changes width: the window or a panel beside it
+  // resizing, or the arrows appearing, narrows it and can push the showing
+  // tab out of sight. And on a theme change: the browser can drop the strip's
+  // scroll then, with no resize and no scroll event to say so. Next frame, as
+  // a resize inside the callback can loop.
+  createEffect(() => {
+    const el = strip();
+    if (!el) return;
+    let frame = 0;
+    const later = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(showActive);
+    };
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(later);
+    observer?.observe(el);
+    const stopTheme = onThemeChange(later);
+    onCleanup(() => {
+      observer?.disconnect();
+      stopTheme();
+      cancelAnimationFrame(frame);
+    });
+  });
 
   return (
     <Show when={props.ids.length > 0}>
@@ -126,16 +147,21 @@ export function NoteTabsView(props: {
   );
 }
 
+/** How much of each end of the strip its fade covers (`.note-tabs` in shell.css). */
+const FADE_PX = 32;
+
 /**
- * Bring `tab` into view by scrolling the strip alone. `scrollIntoView` would
- * also scroll every scrolling ancestor, the page included, which on a page
- * that shows the strip partly off screen pulls the page under the reader.
+ * Bring `tab` into view by scrolling the strip alone, clear of the fade at
+ * an end with more tabs past it. `scrollIntoView` would also scroll every
+ * scrolling ancestor, the page included, which on a page that shows the
+ * strip partly off screen pulls the page under the reader.
  */
 function scrollWithin(strip: Element, tab: Element) {
-  const s = strip.getBoundingClientRect();
-  const t = tab.getBoundingClientRect();
-  if (t.left < s.left) strip.scrollLeft -= s.left - t.left;
-  else if (t.right > s.right) strip.scrollLeft += t.right - s.right;
+  strip.scrollLeft += scrollToShow(
+    strip.getBoundingClientRect(),
+    tab.getBoundingClientRect(),
+    FADE_PX,
+  );
 }
 
 /** Scrolls the tab strip a page towards one end. Pointer only: the keyboard

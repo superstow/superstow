@@ -6,10 +6,12 @@ import {
   createUniqueId,
   For,
   on,
+  onMount,
   Show,
 } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { ACCESS_LEVELS } from "@/lib/folders/access-levels";
+import { enableFolderSettingsOnClient, rulesRevision } from "@/lib/folders/settings-store";
 import {
   activeImport,
   clearFinishedImport,
@@ -42,7 +44,9 @@ import {
 } from "@/lib/notes/markdown-import-files";
 import { parentFolder } from "@/lib/notes/paths";
 import { transport } from "@/lib/transport";
+import type { DefaultLevelPreview } from "@/lib/transport/types";
 import { createCopy } from "@/lib/ui/copy";
+import { loadedLatest } from "@/lib/ui/held-latest";
 import { SettingMessage, SettingsCard } from "./SettingsCard";
 
 /** What the advisory counts. */
@@ -99,7 +103,7 @@ type AdvisoryLine = { readonly count: number; readonly testid?: string; readonly
 /** Every advisory line with its count, whether or not it applies. A new line
  *  is added here and nowhere else. */
 function advisoryLines(counts: AdvisoryCounts): AdvisoryLine[] {
-  const links = (n: number) => `${formatCount(n)} frontmatter link${n === 1 ? "" : "s"}`;
+  const links = (n: number) => `${formatCount(n)} link${n === 1 ? "" : "s"} in properties`;
   const complex = counts.complexNotes;
   return [
     {
@@ -114,7 +118,7 @@ function advisoryLines(counts: AdvisoryCounts): AdvisoryLine[] {
     },
     {
       count: complex,
-      text: `${formatCount(complex)} note${complex === 1 ? "" : "s"} ${complex === 1 ? "carries" : "carry"} unmodeled frontmatter, preserved verbatim and round-tripped on export.`,
+      text: `${formatCount(complex)} note${complex === 1 ? "" : "s"} ${complex === 1 ? "carries" : "carry"} properties the app can't show as fields, kept as written and given back on export.`,
     },
   ];
 }
@@ -182,7 +186,7 @@ export function ImportCard() {
     return s.kind === "result" ? 3 : 1;
   });
 
-  function toPreview(
+  async function toPreview(
     { files, hidden }: ImportSelection,
     sourceName: string,
     manifest: ExportManifest | null,
@@ -197,7 +201,16 @@ export function ImportCard() {
       });
       return;
     }
-    setStage({ kind: "preview", plan: buildImportPlan(files), sourceName, manifest, hidden });
+    // Links to notes already here count as resolved, as the result counts them.
+    // Unread, they count as they would in an empty vault.
+    const vault = await transport.notes.list().catch(() => []);
+    setStage({
+      kind: "preview",
+      plan: buildImportPlan(files, vault),
+      sourceName,
+      manifest,
+      hidden,
+    });
   }
 
   async function onFolderChange(e: Event) {
@@ -209,7 +222,7 @@ export function ImportCard() {
       list.map((f) => ({ relativePath: f.webkitRelativePath || f.name, read: () => f.text() })),
     );
     const root = list[0]?.webkitRelativePath.split("/")[0] ?? "folder";
-    toPreview(selection, root, null);
+    await toPreview(selection, root, null);
   }
 
   async function onZipChange(e: Event) {
@@ -221,7 +234,7 @@ export function ImportCard() {
       const { manifest, ...selection } = readImportArchive(
         new Uint8Array(await file.arrayBuffer()),
       );
-      toPreview(selection, file.name, manifest);
+      await toPreview(selection, file.name, manifest);
     } catch {
       setStage({ kind: "error", message: "That .zip could not be read." });
     }
@@ -250,7 +263,7 @@ export function ImportCard() {
       description={
         <>
           Bring a folder or <span class="font-mono">.zip</span> of markdown notes, from any tool
-          that exports markdown. Frontmatter, links and folder structure come across as they are.
+          that exports markdown. Properties, links and folder structure come across as they are.
         </>
       }
     >
@@ -362,7 +375,7 @@ function RestingState(props: { onPickFolder: () => void; onPickZip: () => void }
     <div class="flex flex-col gap-4">
       <p class="m-0 font-sans text-caption text-fg-tertiary">
         Vaults from rich-markdown apps get the deepest treatment: wikilink refs, callouts and plugin
-        frontmatter are kept intact.
+        properties are kept intact.
       </p>
       <div class="border border-dashed border-hairline-1 rounded-md bg-surface-2 px-5 py-7 text-center">
         <div class="font-sans text-ui text-fg mb-3">Choose a folder or .zip of markdown</div>
@@ -376,7 +389,7 @@ function RestingState(props: { onPickFolder: () => void; onPickZip: () => void }
         </div>
       </div>
       <p class="m-0 font-sans text-caption text-fg-tertiary">
-        Notes, titles, folder names and frontmatter are encrypted in your browser before upload.
+        Notes, titles, folder names and properties are encrypted in your browser before upload.
       </p>
     </div>
   );
@@ -394,6 +407,19 @@ function Metric(props: { label: string; value: number; warn?: boolean }) {
       </div>
     </div>
   );
+}
+
+/** What the default level shares of each plan, as last read. Kept by plan, which
+ *  the run holds on to, so a card that comes back mid-run still has it. */
+const sharedByPlan = new WeakMap<ImportPlan, Promise<DefaultLevelPreview>>();
+
+/** Read it for `plan`. A read that fails gives the answer before it, if any. */
+function readShared(plan: ImportPlan, paths: string[]): Promise<DefaultLevelPreview> {
+  const before = sharedByPlan.get(plan);
+  const asked = transport.folders.settings.previewDefaultLevel(paths);
+  const answer = before ? asked.catch(() => before) : asked;
+  sharedByPlan.set(plan, answer);
+  return answer;
 }
 
 function PreviewState(props: {
@@ -440,11 +466,25 @@ function PreviewState(props: {
   });
   const toCreate = () => props.plan.stats.total - present().size;
   // What the default level for new notes shares of the notes this run makes, in
-  // the order it makes them. Not known, or nothing: no line.
-  const [shares] = createResource(
-    () => props.plan.notes.filter((n) => !present().has(n.sourcePath)).map((n) => n.path),
-    (paths) => transport.folders.settings.previewDefaultLevel(paths).catch(() => null),
+  // the order it makes them. Not known, or nothing: no line. Worked out again
+  // when the rules or the default change, until the run starts: its own writes
+  // change the rules, and what it has shared so far would no longer count.
+  onMount(enableFolderSettingsOnClient);
+  const [read] = createResource(
+    () => {
+      const revision = rulesRevision();
+      if (revision === null) return null;
+      return props.busy ? "running" : { revision };
+    },
+    (asked) =>
+      asked === "running"
+        ? sharedByPlan.get(props.plan)
+        : readShared(
+            props.plan,
+            props.plan.notes.filter((n) => !present().has(n.sourcePath)).map((n) => n.path),
+          ),
   );
+  const shares = loadedLatest(read);
   const refTargets = (note: ImportPlan["notes"][number]) => frontmatterLinks(note.frontmatter);
 
   return (
@@ -458,7 +498,10 @@ function PreviewState(props: {
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
         <Metric label="Notes" value={props.plan.stats.total} />
         <Metric label="Folders to paths" value={folders()} />
-        <Metric label="Refs resolved" value={props.plan.stats.refsResolvable} />
+        <Metric
+          label="Refs resolved"
+          value={props.plan.stats.refsResolvable + props.plan.stats.textRefsResolvable}
+        />
         <Metric label="Needs a look" value={needsLook()} warn={needsLook() > 0} />
       </div>
 
@@ -503,16 +546,28 @@ function PreviewState(props: {
         </div>
       </div>
 
-      <Show when={shares.latest}>
+      <Show when={shares()}>
         {(s) => (
-          <Show when={s().notes > 0}>
+          <Show when={s().notes > 0 || ruledCount(s()) > 0}>
             <p class="m-0 font-sans text-ui text-fg-secondary" data-testid="import-default-level">
-              Your default level for new notes is{" "}
-              {ACCESS_LEVELS.find((l) => l.access === s().level)?.label ?? s().level}, so{" "}
-              {countOf(s().notes, "note")}
-              <Show when={s().folders > 0}> and {countOf(s().folders, "folder")}</Show> will be
-              shared with agents. Change it under Agent access before you import to keep them
-              private.
+              <Show when={ruledCount(s()) > 0}>
+                {countOf(ruledCount(s()), "note")} {ruledCount(s()) === 1 ? "goes" : "go"} into
+                folders shared with agents
+                <Show when={s().underRules.trusted > 0}>
+                  {" "}
+                  ({formatCount(s().underRules.trusted)}{" "}
+                  {s().underRules.trusted === ruledCount(s()) ? "at" : "of them at"} Trusted)
+                </Show>
+                .{" "}
+              </Show>
+              <Show when={s().notes > 0}>
+                Your default level,{" "}
+                {ACCESS_LEVELS.find((l) => l.access === s().level)?.label ?? s().level}, shares{" "}
+                {countOf(s().notes, "new note")}
+                <Show when={s().folders > 0}> and {countOf(s().folders, "folder")}</Show> with
+                agents.{" "}
+              </Show>
+              Change this under Agent access before you import to keep them private.
             </p>
           </Show>
         )}
@@ -828,6 +883,11 @@ function FailureList(props: { failures: ReadonlyArray<ImportFailure> }) {
       </Show>
     </div>
   );
+}
+
+/** Notes going where a rule already shares them, at any level. */
+function ruledCount(preview: DefaultLevelPreview): number {
+  return preview.underRules.shared + preview.underRules.trusted;
 }
 
 /** "1 note", "3 notes". */

@@ -30,6 +30,23 @@ afterEach(() => {
   lockForTest();
 });
 
+/** Another tab or device saves `body` over the note's head. */
+async function writeElsewhere(noteId: string, body: string) {
+  const head = await transport.notes.readBody(noteId, { fresh: true });
+  await transport.notes.patchBody(noteId, {
+    body,
+    previousSnapshotId: head.snapshotId,
+    opCount: head.opCount + 1,
+  });
+}
+
+function typeInto(surface: HTMLElement, text: string) {
+  const editable = surface.querySelector<HTMLElement>("[contenteditable]");
+  if (!editable) throw new Error("editor contenteditable not found");
+  editable.textContent = (editable.textContent ?? "") + text;
+  fireEvent.input(editable, { bubbles: true });
+}
+
 // NoteReadView embeds NoteRightPane, which uses useNavigate, so every render
 // goes through a router.
 describe("NoteReadView", () => {
@@ -90,6 +107,106 @@ describe("NoteReadView", () => {
     expect(screen.queryByText("This note is in the trash.")).toBeNull();
   });
 
+  it("shows a version written elsewhere, or asks when typing here is unsaved", async () => {
+    await unlockForTest();
+    renderRouted(() => <NoteReadView noteId="note-002" />);
+    const surface = await screen.findByTestId("note-editor-surface");
+    await writeElsewhere("note-002", "Written elsewhere.");
+    refetchNotes();
+    await waitFor(() => expect(surface.textContent).toContain("Written elsewhere."));
+
+    // Typing here not saved yet: the page keeps it, and the card shows both.
+    typeInto(surface, " Typed here.");
+    await writeElsewhere("note-002", "Written again.");
+    refetchNotes();
+    expect(await screen.findByText(/changed somewhere else/i)).toBeInTheDocument();
+    expect(surface.textContent).toContain("Typed here.");
+    fireEvent.click(screen.getByRole("button", { name: "Compare" }));
+    const compare = await screen.findByRole("region", { name: "Your version and theirs" });
+    await waitFor(() => expect(compare.querySelector("ins")?.textContent).toContain("again"));
+    expect(compare.querySelector("del")?.textContent).toContain("Typed here");
+  });
+
+  // A read of the head that was out while this page saved: what it read is
+  // shown only if it is newer than the save.
+  it.each([
+    {
+      name: "never puts back an older version read before this page saved",
+      writtenAfter: null,
+      shows: "Typed here.",
+    },
+    {
+      name: "shows a version written elsewhere after this page saved",
+      writtenAfter: "Written after the save.",
+      shows: "Written after the save.",
+    },
+  ])("$name", async ({ writtenAfter, shows }) => {
+    await unlockForTest();
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    const real = transport.notes.readBody.bind(transport.notes);
+    renderRouted(() => <NoteReadView noteId="note-002" />);
+    const surface = await screen.findByTestId("note-editor-surface");
+    const saved = vi.spyOn(transport.notes, "patchBody");
+    onTestFinished(() => saved.mockRestore());
+    // A slow read: it lands after the save below, with the head as it was
+    // when asked for, or as another writer left it after the save.
+    const read = vi.spyOn(transport.notes, "readBody").mockImplementation(async (id, opts) => {
+      if (opts?.fresh) return real(id, opts);
+      const asked = writtenAfter ? null : real(id, opts);
+      await held;
+      return asked ?? real(id, opts);
+    });
+    onTestFinished(() => read.mockRestore());
+    // The row moves without its text (a rename elsewhere), so the page reads the head.
+    const row = store.notes.get("note-002");
+    if (!row) throw new Error("seed changed");
+    row.updated_at = new Date(Date.now() + 1000).toISOString();
+    refetchNotes();
+    await waitFor(() => expect(read).toHaveBeenCalled());
+
+    typeInto(surface, " Typed here.");
+    await waitFor(() => expect(saved).toHaveBeenCalled());
+    await saved.mock.results[0]?.value;
+    if (writtenAfter) await writeElsewhere("note-002", writtenAfter);
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(surface.textContent).toContain(shows);
+  });
+
+  it("shows the note's text as markdown, read-only, from a toggle", async () => {
+    await unlockForTest();
+    const made = await transport.notes.createNote({
+      body: "# Plan\n\nShip **today**.",
+      path: "Plan",
+    });
+    renderRouted(() => <NoteReadView noteId={made.note_id} />);
+    const toggle = await screen.findByRole("button", { name: "Markdown" });
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(toggle);
+    const source = screen.getByRole("region", { name: "Markdown" });
+    expect(source.textContent).toBe("# Plan\n\nShip **today**.");
+    expect(source.querySelector("[contenteditable]")).toBeNull();
+    // Nothing edits the text out of sight while it shows.
+    expect(screen.getByRole("button", { name: "Bold" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Undo" })).toBeDisabled();
+    // A newer version from elsewhere shows here too.
+    await writeElsewhere(made.note_id, "# Plan\n\nShip *tomorrow*.");
+    refetchNotes();
+    await waitFor(() =>
+      expect(screen.getByRole("region", { name: "Markdown" }).textContent).toBe(
+        "# Plan\n\nShip *tomorrow*.",
+      ),
+    );
+    fireEvent.click(toggle);
+    expect(screen.getByRole("button", { name: "Bold" })).toBeEnabled();
+    expect(screen.queryByRole("region", { name: "Markdown" })).toBeNull();
+    expect(screen.getByText("tomorrow")).toBeInTheDocument();
+  });
+
   it("calls onUnauthorized when the vault is locked", async () => {
     // Lock AFTER the render's setup: a locked vault has no content key in
     // memory, so reads are refused. The body read is under test; the notes
@@ -126,7 +243,10 @@ describe("NoteReadView", () => {
         <NoteReadView noteId="note-001" />
       </RouteErrorBoundary>
     ));
-    await waitFor(() => expect(screen.getByText(/First capture body/)).toBeInTheDocument());
+    // The note's text, and its proposal's "Yours" side, both show it.
+    await waitFor(() =>
+      expect(screen.getAllByText(/First capture body/).length).toBeGreaterThan(0),
+    );
 
     const list = vi
       .spyOn(transport.notes, "list")
@@ -137,7 +257,7 @@ describe("NoteReadView", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
 
     expect(screen.queryByText("This page stopped working.")).toBeNull();
-    expect(screen.getByText(/First capture body/)).toBeInTheDocument();
+    expect(screen.getAllByText(/First capture body/).length).toBeGreaterThan(0);
   });
 
   it("does not rename a note while the list that says where it lives has failed", async () => {
@@ -240,6 +360,34 @@ describe("NoteReadView", () => {
     expect(update).not.toHaveBeenCalled();
   });
 
+  it("moves the Saved time for a properties save, as for a text save", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const time = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+    const savedAt = (h: number, m: number) => `Saved ${time.format(new Date(2026, 11, 22, h, m))}`;
+    vi.setSystemTime(new Date(2026, 11, 22, 10, 0));
+    await unlockForTest();
+    renderWithUi(createWorkspaceUi(), () => (
+      <MemoryRouter>
+        <Route path="*" component={() => <NoteReadView noteId="note-001" />} />
+      </MemoryRouter>
+    ));
+    await waitFor(() => expect(screen.getByText(/First capture body/)).toBeInTheDocument());
+    typeInto(screen.getByTestId("note-editor-surface"), " edited");
+    expect(await screen.findByText(savedAt(10, 0), {}, { timeout: 3000 })).toBeInTheDocument();
+
+    vi.setSystemTime(new Date(2026, 11, 22, 11, 30));
+    const [box] = await screen.findAllByRole("textbox", { name: "Value of source" });
+    if (!box) throw new Error("no property to change");
+    fireEvent.focusIn(box);
+    fireEvent.input(box, { target: { value: "elsewhere" } });
+    fireEvent.change(box);
+    fireEvent.focusOut(box);
+    expect(await screen.findByText(savedAt(11, 30))).toBeInTheDocument();
+  });
+
   it("offers no frontmatter to edit until the list that holds it has loaded", async () => {
     await unlockForTest();
     const list = vi
@@ -252,12 +400,12 @@ describe("NoteReadView", () => {
       </MemoryRouter>
     ));
     await waitFor(() => expect(screen.getByText(/First capture body/)).toBeInTheDocument());
-    // Its text would stand for an empty mapping, and saving it would wipe the real one.
-    expect(document.querySelector("textarea")).toBeNull();
+    // Its fields would stand for an empty mapping, and saving them would wipe the real one.
+    expect(screen.queryByTestId("properties-list")).toBeNull();
 
     list.mockRestore();
     refetchNotes();
-    await waitFor(() => expect(document.querySelector("textarea")).not.toBeNull());
+    await waitFor(() => expect(screen.getByTestId("properties-list")).toBeInTheDocument());
   });
 
   it("lays its frontmatter pane out in the column itself, so the pane fills it", async () => {

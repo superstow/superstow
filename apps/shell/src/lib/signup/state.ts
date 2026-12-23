@@ -1,4 +1,10 @@
-import { clearsNewPassphraseBar, type StrengthLevel } from "@/lib/auth/passphrase-strength";
+import {
+  clearsNewPassphraseBar,
+  type RatedPassphrase,
+  type ShownStrength,
+  type StrengthLevel,
+  shownStrength,
+} from "@/lib/auth/passphrase-strength";
 /**
  * Signup state machine. Pure state — no DOM, no async work.
  *
@@ -35,7 +41,8 @@ export type SignupState = {
   step: SignupStep;
   passphrase: string;
   confirm: string;
-  strength: StrengthLevel;
+  /** The strength check's last verdict, with the value it rated. */
+  rated: RatedPassphrase | null;
   /** Set after `/auth/signup` returns. */
   accountNumber: string | null;
   /** At least one of these flips the Step 2 → 3 gate. */
@@ -56,7 +63,7 @@ const initialState: SignupState = {
   step: "passphrase",
   passphrase: "",
   confirm: "",
-  strength: "too-short",
+  rated: null,
   accountNumber: null,
   copied: false,
   downloaded: false,
@@ -87,9 +94,14 @@ export function createSignupState(inviteCode = inviteFromLocation()) {
 
   /* ─────────── Step 1 — passphrase ─────────── */
 
+  /** What the meter shows for the passphrase as typed now. */
+  function strength(): ShownStrength {
+    return shownStrength(state.passphrase, state.rated);
+  }
+
   function passphraseValid(): boolean {
     return (
-      state.passphrase === state.confirm && clearsNewPassphraseBar(state.passphrase, state.strength)
+      state.passphrase === state.confirm && clearsNewPassphraseBar(state.passphrase, strength())
     );
   }
 
@@ -134,6 +146,7 @@ export function createSignupState(inviteCode = inviteFromLocation()) {
   return {
     state,
     setState,
+    strength,
     passphraseValid,
     recordMintedAccount,
     markCopied,

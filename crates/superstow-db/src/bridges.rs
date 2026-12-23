@@ -25,6 +25,12 @@ pub struct BridgeRequestRow {
     pub expires_at: String,
     /// Where the request came from, while it is pending; `None` after.
     pub source_ip: Option<String>,
+    /// Why its last approval was refused (`bridge_limit`), if one was. Read
+    /// only while the request is pending: an approved request's poll answers
+    /// with its token, so a reason left from before is never shown. `None`
+    /// from a database before the column.
+    #[sqlx(default)]
+    pub blocked_reason: Option<String>,
 }
 
 pub async fn insert_request(pool: &DbPool, row: &BridgeRequestRow) -> Result<(), DbError> {
@@ -77,6 +83,26 @@ pub async fn pending_by_fingerprint(
     .bind(now)
     .fetch_all(pool)
     .await?)
+}
+
+/// Record why an approval of a pending, unexpired request was refused. Its
+/// status does not change: the same request can be approved again.
+pub async fn block_request(
+    executor: impl Executor<'_, Database = Sqlite>,
+    request_id: &str,
+    reason: &str,
+    now: &str,
+) -> Result<(), DbError> {
+    sqlx::query(
+        "UPDATE bridge_requests SET blocked_reason = ? \
+         WHERE request_id = ? AND status = 'pending' AND expires_at > ?",
+    )
+    .bind(reason)
+    .bind(request_id)
+    .bind(now)
+    .execute(executor)
+    .await?;
+    Ok(())
 }
 
 /// Move a request from `from` to `to`, and record whose it became. Only an

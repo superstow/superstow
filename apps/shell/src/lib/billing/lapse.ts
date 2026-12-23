@@ -39,7 +39,7 @@ export interface Lapse {
  *  say: no plans on this server, never paid, or plenty of time left. */
 export function lapseOf(summary: BillingSummary, now: number): Lapse | null {
   const endsAt = summary.paid_through_at;
-  if (!summary.enabled || !endsAt) return null;
+  if (!summary.limits || !endsAt) return null;
   const untilEnd = Date.parse(endsAt) - now;
   if (Number.isNaN(untilEnd)) return null;
   if (summary.plan === "paid") {
@@ -51,7 +51,7 @@ export function lapseOf(summary: BillingSummary, now: number): Lapse | null {
 
 /** When `lapseOf` next changes by time alone, epoch ms; null if it never does. */
 export function nextLapseChange(summary: BillingSummary, now: number): number | null {
-  if (!summary.enabled || summary.paid_through_at === null) return null;
+  if (!summary.limits || summary.paid_through_at === null) return null;
   const end = Date.parse(summary.paid_through_at);
   const changes = [end - ENDING_SOON_DAYS * DAY_MS, end, end + HISTORY_GRACE_DAYS * DAY_MS];
   return changes.find((at) => at > now) ?? null;

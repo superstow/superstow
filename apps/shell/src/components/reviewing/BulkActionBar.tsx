@@ -5,13 +5,15 @@ import { Button } from "@/components/primitives/Button";
 type Props = {
   count: number;
   busy?: boolean;
+  /** Select mode is on: each card has a checkbox, and no Shift is needed. */
+  selecting?: boolean;
   onDiscard: () => void;
   onClear: () => void;
 };
 
 /**
  * Floating action bar that surfaces when the user has multi-selected
- * proposals via shift+click. Bulk-accept is deliberately out of
+ * proposals, by shift+click or with the queue's Select checkboxes. Bulk-accept is deliberately out of
  * scope per the reviewing spec — accepting requires per-proposal
  * judgement. Discard is the only safe bulk operation.
  */
@@ -29,6 +31,9 @@ export function BulkActionBar(props: Props) {
           <span class="font-sans text-caption text-fg">
             <span class="font-medium text-fg">{props.count}</span>
             <span class="text-fg-secondary"> selected</span>
+          </span>
+          <span class="font-sans text-caption text-fg-tertiary max-md:hidden">
+            {props.selecting ? "Tick more cards to select them" : "Shift-click to select more"}
           </span>
           <Button variant="ghost" size="sm" disabled={props.busy} onClick={props.onClear}>
             Clear

@@ -25,6 +25,19 @@ export class TransportLockedError extends Error {
 export const ALREADY_SETTLED =
   "This proposal was already settled, so any changes made here were not applied. Open the note to make them.";
 
+/** Why an accept or discard of a proposal sealed under an older shared key
+ *  cannot be undone. */
+export const UNDO_OLDER_KEY =
+  "It can't be undone: the shared key changed after it was proposed, when a bridge was disconnected or re-secured.";
+
+/** The same, said before the person accepts or discards one. */
+export const NO_UNDO_AHEAD =
+  "Accepting or discarding this can't be undone: the shared key changed after it was proposed, when a bridge was disconnected or re-secured.";
+
+/** Why the server refused any other undo. */
+export const UNDO_REFUSED =
+  "It can't be undone any more: the note changed since, or the time to undo has passed. Edit the note instead.";
+
 /** A bridge's name in a sentence: `opening` where it starts one, `inline`
  *  anywhere else. They differ only for a bridge whose name is not known. */
 export type BridgeNaming = { readonly inline: string; readonly opening: string };

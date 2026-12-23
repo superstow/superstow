@@ -8,6 +8,7 @@ import { renderRoutes } from "../../../support/router";
 
 let summary: BillingSummary = {
   enabled: true,
+  limits: true,
   plan: "free",
   paid_through_at: null,
   storage_used: 0,

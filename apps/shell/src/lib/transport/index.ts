@@ -26,6 +26,7 @@ export { EnvelopeError, TransportLockedError } from "./errors";
 export type {
   CreateAttempt,
   CreateNoteInput,
+  DeclinedProposal,
   DecryptedSnapshot,
   Draft,
   DraftsGateway,

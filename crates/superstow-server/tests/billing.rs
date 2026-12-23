@@ -247,31 +247,46 @@ async fn a_refund_that_arrives_first_cancels_the_payment_after_it() {
     assert_eq!(summary["plan"], json!("free"));
 }
 
+/// Without payment settings no checkout opens. Plans still limit accounts
+/// when the operator turns them on, so a hosted service can open its free
+/// plan before it takes payments; otherwise nobody is limited.
 #[tokio::test]
 async fn without_payment_settings_the_server_takes_no_payments() {
+    for limits in [false, true] {
+        let mut state = AppState::for_tests(test_pool().await);
+        state.engine = state.engine.clone().with_plan_limits(limits);
+        let app = build_router(state);
+        let Signup { session: token, .. } = signup(&app).await;
+        let (_, summary) = send(
+            &app,
+            Method::GET,
+            "/api/v1/billing",
+            Auth::Session(&token),
+            None,
+        )
+        .await;
+        assert_eq!(summary["enabled"], json!(false), "limits {limits}");
+        assert_eq!(summary["limits"], json!(limits), "limits {limits}");
+        assert_eq!(summary["plan"], json!("free"), "limits {limits}");
+        if limits {
+            assert_eq!(summary["bridge_limit"], json!(1));
+            assert!(summary["storage_limit"].is_number());
+        } else {
+            assert_eq!(summary["storage_limit"], Value::Null);
+            assert_eq!(summary["bridge_limit"], Value::Null);
+        }
+        let (status, _) = send(
+            &app,
+            Method::POST,
+            "/api/v1/billing/checkout",
+            Auth::Session(&token),
+            Some(json!({ "months": 1 })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "limits {limits}");
+    }
     let app = test_app().await;
     let Signup { session: token, .. } = signup(&app).await;
-    let (_, summary) = send(
-        &app,
-        Method::GET,
-        "/api/v1/billing",
-        Auth::Session(&token),
-        None,
-    )
-    .await;
-    assert_eq!(summary["enabled"], json!(false));
-    // A server without plans limits nobody.
-    assert_eq!(summary["storage_limit"], Value::Null);
-    assert_eq!(summary["bridge_limit"], Value::Null);
-    let (status, _) = send(
-        &app,
-        Method::POST,
-        "/api/v1/billing/checkout",
-        Auth::Session(&token),
-        Some(json!({ "months": 1 })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     let (status, _) = send(
         &app,
         Method::POST,

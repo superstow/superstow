@@ -6,6 +6,7 @@
 import { render, screen } from "@solidjs/testing-library";
 import { describe, expect, it } from "vitest";
 import { ShareFolderDialog } from "@/components/chrome/ShareFolderDialog";
+import { expectAddTimeOnlyOnceOpen } from "../../../support/payments";
 
 const dialog = (directWrites?: boolean) =>
   render(() => (
@@ -27,7 +28,7 @@ describe("ShareFolderDialog", () => {
 
   it("says they wait for review once paid time has ended", () => {
     dialog(false);
-    expect(screen.getByText(/paid time ended/)).toBeInTheDocument();
+    expectAddTimeOnlyOnceOpen(screen.getByText(/paid time ended/).textContent);
     expect(screen.queryByText(/land straight away/)).toBeNull();
   });
 });

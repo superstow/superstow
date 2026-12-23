@@ -7,6 +7,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_RETURN_TO,
+  landingAfterSignIn,
   safeReturnTo,
   signinUrlReturningTo,
   unlockUrlReturningTo,
@@ -75,5 +76,58 @@ describe("signinUrlReturningTo", () => {
     expect(signinUrlReturningTo("//evil.example")).toBe("/signin");
     expect(signinUrlReturningTo(undefined)).toBe("/signin");
     expect(signinUrlReturningTo("/unlock")).toBe("/signin");
+  });
+});
+
+describe("landingAfterSignIn", () => {
+  const notes = [
+    { note_id: "n_old", updated_at: "2026-12-01T00:00:00Z" },
+    { note_id: "n_new", updated_at: "2026-12-20T00:00:00Z" },
+  ];
+
+  /** Only a vault with nothing in it is new: anyone else goes back to a note
+   *  they opened on this device, and only a device with none open goes to the
+   *  latest note. `opened`: the last note open here, then the open tabs. */
+  it.each([
+    { name: "a safe return", raw: "/reviewing", opened: ["n_old"], notes, lands: "/reviewing" },
+    {
+      name: "the note last open here",
+      raw: undefined,
+      opened: ["n_old"],
+      notes,
+      lands: "/notes/n_old",
+    },
+    {
+      // A note made elsewhere, say accepted from the queue, may be the latest
+      // without ever being opened here.
+      name: "a note open in a tab, when the last one is gone or was never recorded",
+      raw: undefined,
+      opened: ["n_gone", "n_old"],
+      notes,
+      lands: "/notes/n_old",
+    },
+    {
+      name: "the latest note, on a device with none open",
+      raw: undefined,
+      opened: [],
+      notes,
+      lands: "/notes/n_new",
+    },
+    {
+      name: "an unsafe return, as if none",
+      raw: "//evil.example",
+      opened: [],
+      notes,
+      lands: "/notes/n_new",
+    },
+    {
+      name: "the welcome page, for a vault with no notes",
+      raw: undefined,
+      opened: [],
+      notes: [],
+      lands: DEFAULT_RETURN_TO,
+    },
+  ])("lands on $name", async ({ raw, opened, notes, lands }) => {
+    expect(await landingAfterSignIn(raw, opened, async () => notes)).toBe(lands);
   });
 });

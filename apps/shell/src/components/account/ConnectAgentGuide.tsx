@@ -1,15 +1,7 @@
 import { createMemo, createSignal, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { SegmentedControl } from "@/components/primitives/SegmentedControl";
-import {
-  type AgentClient,
-  BRIDGE_PACKAGE,
-  BRIDGE_PUBLISHED,
-  BRIDGE_SOURCE_BINARY,
-  BRIDGE_VERSION,
-  clientSetups,
-} from "@/lib/bridges/setup";
-import { SITE } from "@/lib/site/config";
+import { type AgentClient, clientSetups } from "@/lib/bridges/setup";
 import { createCopy } from "@/lib/ui/copy";
 
 /**
@@ -98,34 +90,20 @@ export function ConnectAgentGuide(props: Props) {
                 {copied() === setup().snippet ? "Copied" : "Copy"}
               </Button>
             </div>
+            <p class={NOTE} data-testid="connect-agent-next">
+              {setup().next}
+            </p>
           </div>
         )}
-      </Show>
-      <Show when={!BRIDGE_PUBLISHED}>
-        {/* As wide as the snippet it explains. */}
-        <p
-          class="font-sans text-caption text-fg-secondary m-0"
-          data-testid="connect-agent-from-source"
-        >
-          The bridge package isn't published yet, so the line above won't run. Until it is, build
-          the bridge from {SITE.sourceUrl ? <a href={SITE.sourceUrl}>the source</a> : "the source"}{" "}
-          with <code class="font-mono">cargo build --release -p superstow-bridge</code>, and use the
-          path to <code class="font-mono">{BRIDGE_SOURCE_BINARY}</code> in place of{" "}
-          <code class="font-mono">
-            npx -y {BRIDGE_PACKAGE}@{BRIDGE_VERSION}
-          </code>
-          .
-        </p>
       </Show>
     </>
   );
 
   const FirstUse = () => (
     <p class="font-sans text-caption text-fg-tertiary m-0">
-      The first time the agent uses Superstow, the bridge opens Superstow in your browser and asks
-      you to approve it. On a machine with no browser (over SSH, say), open the link it prints
-      instead. Check the code matches the one the bridge shows. It can then read only what you
-      share, and what it writes waits for your review unless you trusted that place.
+      On a machine with no browser (over SSH, say), your agent gives you a command to run in a
+      terminal there, which prints the page's address. Once approved, the bridge can read only what
+      you share, and what it writes waits for your review unless you trusted that place.
     </p>
   );
 

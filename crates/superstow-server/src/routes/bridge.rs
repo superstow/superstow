@@ -49,7 +49,7 @@ use crate::wire::{
 /// announces it. Push the `bridge-v<version>` tag and confirm the package is
 /// on npm before that server is released: a bridge told to move to a version
 /// npm does not have yet cannot follow the advice.
-pub const LATEST_BRIDGE_VERSION: &str = "0.1.0";
+pub const LATEST_BRIDGE_VERSION: &str = "0.2.1";
 
 /// The longest `User-Agent` read for a version; anything longer is ignored.
 const MAX_BRIDGE_USER_AGENT: usize = 40;
@@ -162,7 +162,7 @@ pub async fn poll_request(
         .poll_bridge_request(&request_id, &req.poll_secret)
         .await?;
     Ok(Json(match outcome {
-        PollOutcome::Pending => BridgePoll::Pending,
+        PollOutcome::Pending { blocked_reason } => BridgePoll::Pending { blocked_reason },
         PollOutcome::Approved { token } => BridgePoll::Approved { token },
         PollOutcome::Expired => BridgePoll::Expired,
     }))

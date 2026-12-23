@@ -6,61 +6,78 @@
 //! `approval_lines` in `src/main.rs`: `only_a_terminal_is_shown_the_secret` and
 //! `the_lines_are_picked_by_the_run_and_where_they_go`.
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 
 const SECRET: &str = "TESTSECRET000000";
+
+/// Whether `output` holds the secret in any form: whole, in the dashed groups
+/// of the whole code, or as the first group that code would start it with.
+fn holds_secret(output: &str) -> bool {
+    output.replace('-', "").contains(SECRET) || output.contains(&SECRET[..4])
+}
+/// The command a bridge built from source names for `connect`, for its server.
+const CONNECT: &str = "superstow-bridge --server https://127.0.0.1:1 connect";
 
 /// The approval secret a waiting request was made with is printed nowhere in
 /// `connect`'s output, in the address or in the whole code.
 #[test]
 fn a_log_never_gets_the_approval_secret() {
-    let output = connect_output_until("superstow-bridge connect");
+    let output = connect_output_until("these five characters on", |_| ());
 
     assert!(output.contains("these five characters on"), "{output}");
-    assert!(!output.contains(SECRET), "{output}");
+    assert!(!holds_secret(&output), "{output}");
     assert!(!output.contains("#s="), "{output}");
 }
 
 /// `connect` with no terminal is often an agent running it for the person. It
-/// is not sent to run `connect` again: it is told where to send the person, and
-/// given the page's address without the secret, so it can name the page.
+/// is not sent to run `connect` again, nor given a page address that the page
+/// refuses without its secret: it is given a local address, and a browser on
+/// this machine opening it is sent on to the whole approval address.
 #[test]
-fn connect_in_a_log_names_the_page_without_the_secret() {
-    let output = connect_output_until("own terminal");
+fn connect_in_a_log_leads_a_browser_to_the_page_without_the_secret() {
+    connect_output_until("works only on this computer", follow_the_local_address);
+}
 
-    // The page's address holds the code's first five characters only: the five
-    // to type on the page are on the line before.
+/// Check `output` from a `connect` still running: the five characters, no
+/// secret, and a local address that sends a browser on to the approval page.
+fn follow_the_local_address(output: &str) {
     let to_type = output
         .lines()
         .find(|line| line.contains("these five characters on "))
         .and_then(|line| line.rsplit(": ").next())
         .unwrap_or_else(|| panic!("no five characters to type in {output}"));
     assert_eq!(to_type.trim().len(), 5, "{output}");
-    let page = "https://127.0.0.1:1/connect?code=";
-    let named = output
-        .lines()
-        .find(|line| line.contains(page))
-        .unwrap_or_else(|| panic!("no page address in {output}"));
-    let linked = named.trim_end().rsplit("code=").next().unwrap_or("");
-    assert_eq!(linked.len(), 5, "{named}");
-    assert!(!linked.contains(to_type.trim()), "{named}");
-    assert!(output.contains("browser"), "{output}");
-    assert!(
-        output.contains("run `superstow-bridge connect` in their own terminal"),
-        "{output}"
-    );
-    assert!(
-        !output.contains("in a terminal for the address"),
-        "{output}"
-    );
-    assert!(!output.contains(SECRET), "{output}");
+    assert!(!output.contains("/connect?code="), "{output}");
+    assert!(!output.contains(CONNECT), "{output}");
+    assert!(!holds_secret(output), "{output}");
     assert!(!output.contains("#s="), "{output}");
+
+    let link = output
+        .split_whitespace()
+        .find(|word| word.starts_with("http://127.0.0.1:"))
+        .unwrap_or_else(|| panic!("no local address in {output}"));
+    let (host, path) = link["http://".len()..].split_once('/').unwrap();
+    let mut stream = std::net::TcpStream::connect(host).unwrap();
+    write!(
+        stream,
+        "GET /{path} HTTP/1.1\r\nHost: {host}\r\nSec-Fetch-Mode: navigate\r\n\r\n"
+    )
+    .unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    let page = "https://127.0.0.1:1/connect?code=";
+    assert!(
+        answer.contains(&format!("\r\nLocation: {page}"))
+            && answer.contains(&format!("#s={SECRET}\r\n")),
+        "{answer}"
+    );
 }
 
 /// Run `connect` on a waiting request with stderr piped, read until `until`
-/// shows or a few lines have, and return all it wrote.
-fn connect_output_until(until: &str) -> String {
+/// shows or a few lines have, hand that to `while_running` before stopping it,
+/// and return all it wrote.
+fn connect_output_until(until: &str, while_running: impl FnOnce(&str)) -> String {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
         dir.path().join("state.json"),
@@ -80,6 +97,8 @@ fn connect_output_until(until: &str) -> String {
         .arg(dir.path())
         .arg("connect")
         .env_remove("SUPERSTOW_SERVER")
+        // A browser can open here, as on a desktop: on Linux that takes a display.
+        .env("DISPLAY", ":0")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -94,8 +113,13 @@ fn connect_output_until(until: &str) -> String {
             break;
         }
     }
+    // Stop it even if the check fails, so no run is left behind.
+    let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| while_running(&output)));
     child.kill().unwrap();
     child.wait().unwrap();
     stderr.read_to_string(&mut output).unwrap();
+    if let Err(failed) = checked {
+        std::panic::resume_unwind(failed);
+    }
     output
 }

@@ -102,6 +102,7 @@ describe("ReviewEditorPanel frontmatter rail", () => {
     await reviewOpen();
 
     fireEvent.click(screen.getByTestId("edit-frontmatter"));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit as text" }));
     const area = (await screen.findByTestId("review-frontmatter-yaml")) as HTMLTextAreaElement;
     // Whatever the agent wrote is visible as written, not sanitised away.
     expect(area.value).toContain("2026-09-05T23:30:18.021Z");
@@ -130,6 +131,7 @@ describe("ReviewEditorPanel frontmatter rail", () => {
     renderAtInShell("prop-fm");
     await reviewOpen();
     fireEvent.click(screen.getByTestId("edit-frontmatter"));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit as text" }));
     const area = (await screen.findByTestId("review-frontmatter-yaml")) as HTMLTextAreaElement;
     fireEvent.focus(area);
     fireEvent.input(area, { target: { value: "date: 2026-09-06\nstatus: draft\n" } });
@@ -143,23 +145,23 @@ describe("ReviewEditorPanel frontmatter rail", () => {
     expect(created?.frontmatter).toEqual({ date: "2026-09-06", status: "draft" });
   });
 
-  it("labels the rail toggle Frontmatter, not Edit, since it only toggles the pane", async () => {
+  it("labels the rail toggle Properties, not Edit, since it only toggles the pane", async () => {
     await unlockForTest();
     seedProposal();
     renderAtInShell("prop-fm");
     await reviewOpen();
 
     const toggle = screen.getByTestId("edit-frontmatter");
-    expect(toggle).toHaveAccessibleName("Frontmatter");
-    expect(toggle).toHaveAttribute("title", expect.stringMatching(/^Show frontmatter \(/));
+    expect(toggle).toHaveAccessibleName("Properties");
+    expect(toggle).toHaveAttribute("title", expect.stringMatching(/^Show properties \(/));
     expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
 
     fireEvent.click(toggle);
-    await screen.findByTestId("review-frontmatter-yaml");
-    expect(toggle).toHaveAttribute("title", expect.stringMatching(/^Hide frontmatter \(/));
+    await screen.findByTestId("properties-list");
+    expect(toggle).toHaveAttribute("title", expect.stringMatching(/^Hide properties \(/));
   });
 
-  it("keeps the name Frontmatter when a narrow screen shows only its icon", async () => {
+  it("keeps the name Properties when a narrow screen shows only its icon", async () => {
     await unlockForTest();
     seedProposal();
     renderAtInShell("prop-fm");
@@ -170,9 +172,9 @@ describe("ReviewEditorPanel frontmatter rail", () => {
     // jsdom applies no media queries, so hide the word the way shell.css does
     // below 768px.
     const word = toggle.querySelector<HTMLElement>(".review-fm-toggle__word");
-    expect(word).toHaveTextContent("Frontmatter");
+    expect(word).toHaveTextContent("Properties");
     if (word) word.style.display = "none";
-    expect(toggle).toHaveAccessibleName("Frontmatter");
+    expect(toggle).toHaveAccessibleName("Properties");
   });
 
   it("looks pressed while the pane is open, like the toolbar's other toggles", async () => {
@@ -184,7 +186,7 @@ describe("ReviewEditorPanel frontmatter rail", () => {
     const toggle = screen.getByTestId("edit-frontmatter");
     expect(toggle).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(toggle);
-    await screen.findByTestId("review-frontmatter-yaml");
+    await screen.findByTestId("properties-list");
     expect(toggle).toHaveAttribute("aria-pressed", "true");
 
     // jsdom computes no UnoCSS, so ask the real generator what the toggle's

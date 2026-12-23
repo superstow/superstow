@@ -6,10 +6,18 @@ import {
   keyError,
   VALUE_MAX_BYTES,
 } from "@/lib/notes/frontmatter-yaml";
-import { frontmatterLinks, linkIndex, resolveLink } from "@/lib/notes/links";
+import {
+  frontmatterLinks,
+  type LinkIndex,
+  type LinkNote,
+  linkIndex,
+  resolveInner,
+  resolveLink,
+} from "@/lib/notes/links";
 import { bodyOverLimit, formatSize, metaOverLimit } from "@/lib/notes/note-limits";
 import { firstFreePath, TakenPaths } from "@/lib/notes/paths";
 import { checkMeta, MetaError, type NoteMeta, serialiseMeta } from "@/lib/notes/sealed-meta";
+import { textLinks } from "@/lib/notes/text-links";
 import { pathError } from "@/lib/notes/validate";
 
 /**
@@ -83,8 +91,12 @@ export type ImportPlan = {
   readonly warnings: ReadonlyArray<ImportWarning>;
   readonly stats: {
     readonly total: number;
+    /** Links in frontmatter, and of those the ones that name a note. */
     readonly refsDetected: number;
     readonly refsResolvable: number;
+    /** Links in the notes' text that name a note. One that names none is
+     *  ordinary (a note not written yet), so it is not counted or warned of. */
+    readonly textRefsResolvable: number;
     /** Notes carrying unmodeled frontmatter (a note with several nested
      *  values counts once). */
     readonly complexNotes: number;
@@ -204,7 +216,7 @@ function parseFrontmatter(text: string | null, warn: Warn): Record<string, unkno
       return result as Record<string, unknown>;
     }
   } catch {
-    warn("parse_error", "Frontmatter isn't valid YAML; imported with an empty frontmatter.");
+    warn("parse_error", "Its properties aren't valid YAML, so it was imported with none.");
   }
   return {};
 }
@@ -249,7 +261,7 @@ function planNote(file: ImportFile, path: string, warn: Warn): PlannedNote | nul
   if (metaOver) {
     warn(
       "too_large",
-      `Too large to import: its frontmatter is ${formatSize(metaOver.bytes)}, and a note holds at most ${formatSize(metaOver.max)} of it.`,
+      `Too large to import: its properties are ${formatSize(metaOver.bytes)}, and a note holds at most ${formatSize(metaOver.max)} of it.`,
     );
     return null;
   }
@@ -265,8 +277,24 @@ function planNote(file: ImportFile, path: string, warn: Warn): PlannedNote | nul
   return { path, frontmatter, body, keptAside, sourcePath: file.path };
 }
 
-/** Build the import plan from a set of files. Pure; resolves nothing yet. */
-export function buildImportPlan(files: ReadonlyArray<ImportFile>): ImportPlan {
+/** How many links in `body`, written in a note at `fromPath`, name a note. A
+ *  link to a heading in the same note names none. */
+export function resolvedTextLinks(body: string, fromPath: string, index: LinkIndex): number {
+  let n = 0;
+  for (const { inner } of textLinks(body)) {
+    if (resolveInner(inner, fromPath, index)?.kind === "note") n++;
+  }
+  return n;
+}
+
+/**
+ * Build the import plan from a set of files. Pure. Links are resolved against
+ * the notes the plan makes and `vault`, the notes already there.
+ */
+export function buildImportPlan(
+  files: ReadonlyArray<ImportFile>,
+  vault: ReadonlyArray<LinkNote> = [],
+): ImportPlan {
   const warnings: ImportWarning[] = [];
   const notes: PlannedNote[] = [];
   const warnFor =
@@ -304,14 +332,17 @@ export function buildImportPlan(files: ReadonlyArray<ImportFile>): ImportPlan {
   }
 
   // Links that resolve among the notes the plan will create, so a link to a
-  // skipped one is unresolved. A link to a note already in the vault is too,
-  // here: the plan does not see the vault, and the result counts again.
-  const index = linkIndex(
-    notes.map((n) => ({ note_id: n.sourcePath, path: n.path, deleted_at: null })),
-  );
+  // skipped one is unresolved, or among the notes already in the vault. The
+  // result counts again, against the vault as the run leaves it.
+  const index = linkIndex([
+    ...vault.filter((n) => n.deleted_at === null),
+    ...notes.map((n) => ({ note_id: n.sourcePath, path: n.path, deleted_at: null })),
+  ]);
   let refsDetected = 0;
   let refsResolvable = 0;
+  let textRefsResolvable = 0;
   for (const note of notes) {
+    textRefsResolvable += resolvedTextLinks(note.body, note.path, index);
     for (const { key, link } of frontmatterLinks(note.frontmatter)) {
       refsDetected++;
       if (resolveLink(link.target, note.path, index)) {
@@ -321,7 +352,7 @@ export function buildImportPlan(files: ReadonlyArray<ImportFile>): ImportPlan {
       warnings.push({
         path: note.sourcePath,
         kind: "unresolved_ref",
-        message: `${key} -> "${link.target}" matches no imported note; kept as written.`,
+        message: `${key} -> "${link.target}" matches no note here or in the import; kept as written.`,
       });
     }
   }
@@ -333,6 +364,7 @@ export function buildImportPlan(files: ReadonlyArray<ImportFile>): ImportPlan {
       total: notes.length,
       refsDetected,
       refsResolvable,
+      textRefsResolvable,
       complexNotes: notes.filter(hasUnmodeledFrontmatter).length,
       notImported: warnings.filter((w) => SKIPPING_WARNINGS.has(w.kind)).length,
     },

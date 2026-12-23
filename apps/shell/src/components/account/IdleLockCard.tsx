@@ -36,9 +36,14 @@ export function IdleLockCard() {
       title="Locking"
       description={
         <>
-          Your vault locks itself after a period without interaction, and asks for your passphrase
-          to open again. Locking clears the key from memory; your notes stay on the server,
-          encrypted, either way. This is a setting for this browser, not for your vault.
+          Your vault locks itself after a period without interaction in any Superstow tab, and asks
+          for your passphrase to open again. Until then your key stays on this device, encrypted, so
+          a reload or a new tab opens without asking. Locking or signing out wipes it and closes
+          every Superstow tab here, and unlocking one tab opens the others. Once the time passes
+          with Superstow not in use, an open Superstow page wipes it soon after, or if none is open,
+          the next one to open does. On a shared computer, lock or sign out when you leave. Your
+          notes stay on the server, encrypted, either way. This is a setting for this browser, not
+          for your vault.
         </>
       }
     >
@@ -58,7 +63,8 @@ export function IdleLockCard() {
 
       <Show when={minutes() === null}>
         <p class="m-0 font-sans text-caption text-fg-tertiary">
-          The vault stays open until you lock it yourself or close or reload the tab.
+          The vault stays open, even after a reload or with the browser closed, until you lock it
+          yourself. Your key stays on this device, encrypted, until then.
         </p>
       </Show>
     </SettingsCard>

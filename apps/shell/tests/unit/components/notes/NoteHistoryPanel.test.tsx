@@ -10,6 +10,7 @@ import { NoteHistoryPanel } from "@/components/notes/NoteHistoryPanel";
 import { sessionStore } from "@/lib/session";
 import { type DecryptedSnapshot, EnvelopeError, transport } from "@/lib/transport";
 import { seed, store } from "../../../support/fake-transport";
+import { expectAddTimeOnlyOnceOpen } from "../../../support/payments";
 import { renderRouted } from "../../../support/router";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
@@ -166,6 +167,7 @@ describe("NoteHistoryPanel", () => {
     const line = screen.queryByText(/free plan keeps 7 days/i);
     expect(line !== null).toBe(shown);
     if (shown) {
+      expectAddTimeOnlyOnceOpen(line?.textContent);
       expect(screen.getByRole("link", { name: "See your plan" })).toHaveAttribute(
         "href",
         "/settings#plan",

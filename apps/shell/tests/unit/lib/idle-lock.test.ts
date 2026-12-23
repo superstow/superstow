@@ -5,7 +5,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { startIdleLock } from "@/lib/idle-lock";
+import { resumeDecision, startIdleLock } from "@/lib/idle-lock";
 
 const MINUTE = 60_000;
 const CHECK = 1000;
@@ -91,11 +91,25 @@ describe("startIdleLock", () => {
     lock.stop();
   });
 
-  it("does nothing after stop", () => {
+  /** Stopped means unmounted: a lock fired then would navigate a page that has gone. */
+  it.each([
+    { name: "before the period passes", asking: false },
+    { name: "while another tab's activity is being asked for", asking: true },
+  ])("does nothing after stop $name", async ({ asking }) => {
     const onIdle = vi.fn();
-    const lock = startIdleLock({ timeoutMs: () => MINUTE, onIdle, checkEveryMs: CHECK });
+    let answer!: (at: number | null) => void;
+    const lock = startIdleLock({
+      timeoutMs: () => MINUTE,
+      onIdle,
+      checkEveryMs: CHECK,
+      ...(asking
+        ? { elsewhere: () => new Promise<number | null>((resolve) => (answer = resolve)) }
+        : {}),
+    });
+    if (asking) vi.advanceTimersByTime(MINUTE);
     lock.stop();
-    vi.advanceTimersByTime(10 * MINUTE);
+    if (asking) answer(null);
+    await vi.advanceTimersByTimeAsync(10 * MINUTE);
     expect(onIdle).not.toHaveBeenCalled();
   });
   /** A long import is work the person started and is waiting on: the vault
@@ -121,5 +135,28 @@ describe("startIdleLock", () => {
     vi.advanceTimersByTime(MINUTE + CHECK);
     expect(onIdle).toHaveBeenCalledTimes(1);
     lock.stop();
+  });
+});
+
+describe("resumeDecision", () => {
+  const NOW = 10 * 60 * MINUTE;
+  const kept = (accountId: string, idleFor: number) => ({ accountId, lastActive: NOW - idleFor });
+
+  it.each([
+    { name: "within the period", kept: kept("A", 4 * MINUTE), timeoutMs: 5 * MINUTE, is: "resume" },
+    { name: "past the period", kept: kept("A", 5 * MINUTE), timeoutMs: 5 * MINUTE, is: "expired" },
+    { name: "never locks", kept: kept("A", 600 * MINUTE), timeoutMs: null, is: "resume" },
+    {
+      name: "a garbled period",
+      kept: kept("A", 20 * MINUTE),
+      timeoutMs: Number.NaN,
+      is: "expired",
+    },
+    { name: "activity in the future", kept: kept("A", -MINUTE), timeoutMs: null, is: "expired" },
+    { name: "another account's", kept: kept("B", 0), timeoutMs: 5 * MINUTE, is: "other-account" },
+    // Lock, Forget this device and the rest wipe it (kept-key.test.ts).
+    { name: "nothing kept", kept: undefined, timeoutMs: 5 * MINUTE, is: "none" },
+  ] as const)("$name: $is", ({ kept, timeoutMs, is }) => {
+    expect(resumeDecision(kept, { accountId: "A", timeoutMs, now: NOW })).toBe(is);
   });
 });

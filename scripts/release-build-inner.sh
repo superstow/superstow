@@ -51,6 +51,11 @@ mkdir -p "$out/web"
 cp "$CARGO_TARGET_DIR/$target/release/superstow-server" "$out/superstow-server"
 # -L: the brand icons are symlinks in the build output; the box refuses any.
 cp -RL apps/shell/.output/public/. "$out/web/"
+# The server's licence and notices. In web/, so that they are in the release
+# archive, which is packed as BUILD-INFO, superstow-server and web/ only.
+# The file names the commit, so it must come after the web build, which has
+# stamped the service worker with a hash of everything in its output.
+node scripts/third-party-notices.mjs superstow-server "$target" "$out/web/licenses-server.txt" "$commit"
 if [ -n "$(find "$out" ! -type f ! -type d -print -quit)" ]; then
   echo "release holds something that is not a plain file:" >&2
   find "$out" ! -type f ! -type d >&2

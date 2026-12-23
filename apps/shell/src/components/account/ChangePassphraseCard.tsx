@@ -3,8 +3,15 @@ import { PassphraseStrengthMeter } from "@/components/auth/PassphraseStrengthMet
 import { Button } from "@/components/primitives/Button";
 import { Input } from "@/components/primitives/Input";
 import { createPassphraseRating } from "@/lib/auth/passphrase-rating";
-import { clearsNewPassphraseBar, type StrengthLevel } from "@/lib/auth/passphrase-strength";
+import {
+  clearsNewPassphraseBar,
+  preloadPassphraseCheck,
+  type RatedPassphrase,
+  shownStrength,
+} from "@/lib/auth/passphrase-strength";
 import { unlockErrorCode } from "@/lib/auth/unlock-error";
+import { sessionStore } from "@/lib/session";
+import { tellOtherTabs } from "@/lib/session/other-tabs";
 import { transport } from "@/lib/transport";
 import { SettingField, SettingMessage, SettingsCard } from "./SettingsCard";
 
@@ -45,11 +52,8 @@ export function ChangePassphraseCard(props: Props) {
   const [confirm, setConfirm] = createSignal("");
   // The verdict remembers which value it rated, so a pending rating of a new
   // value can never let the previous value's verdict through at submit.
-  const [rated, setRated] = createSignal<{ value: string; level: StrengthLevel }>({
-    value: "",
-    level: "too-short",
-  });
-  const strength = (): StrengthLevel => (rated().value === next() ? rated().level : "too-short");
+  const [rated, setRated] = createSignal<RatedPassphrase | null>(null);
+  const strength = () => shownStrength(next(), rated());
   const [submitting, setSubmitting] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [done, setDone] = createSignal<string | null>(null);
@@ -91,6 +95,11 @@ export function ChangePassphraseCard(props: Props) {
       setConfirm("");
       setRated({ value: "", level: "too-short" });
       setDone(signedOutCopy(revokedSessions));
+      // The other tabs' sessions were signed out and the key kept for a reload
+      // has gone: they lock, and say why, rather than finding it gone later.
+      // Only the tabs on this account: a tab on another is not affected.
+      const accountId = sessionStore.accountId();
+      tellOtherTabs({ kind: "locked", reason: "passphrase", ...(accountId ? { accountId } : {}) });
       props.onChanged?.();
     } catch (err) {
       setError(errorCopy(unlockErrorCode(err)));
@@ -110,7 +119,14 @@ export function ChangePassphraseCard(props: Props) {
         </>
       }
     >
-      <form class="flex flex-col gap-4" onSubmit={onSubmit} data-testid="change-passphrase">
+      {/* The strength check loads once someone starts on the form, not with every
+          visit to Settings: it carries a large dictionary. */}
+      <form
+        class="flex flex-col gap-4"
+        onSubmit={onSubmit}
+        onFocusIn={preloadPassphraseCheck}
+        data-testid="change-passphrase"
+      >
         <SettingField for="pp-current" label="Current passphrase">
           <Input
             id="pp-current"

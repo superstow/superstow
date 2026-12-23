@@ -35,7 +35,11 @@ import type {
   RuleKind,
   Session,
 } from "@/lib/api/types";
-import type { SamePathNarrowing } from "@/lib/folders/plan";
+import type { LockReason } from "@/lib/auth/lock-reason";
+import type { TabLockShown } from "@/lib/auth/tab-lock";
+import type { StampPreview } from "@/lib/folders/default-stamp";
+import type { FolderRestoreScope, SamePathNarrowing } from "@/lib/folders/plan";
+import type { ResumeDecision } from "@/lib/idle-lock";
 import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import type { EnvelopeErrorCode } from "./errors";
 
@@ -290,14 +294,34 @@ export interface LeftNote {
   readonly path: string | null;
 }
 
+/** A new note an agent proposed into a private folder, which this browser
+ *  declined unseen: the agent is never told the folder is there. */
+export interface DeclinedProposal {
+  readonly proposalId: string;
+  /** Where the agent asked to put it. */
+  readonly path: string;
+  /** The bridge that proposed it. */
+  readonly bridgeId: string;
+}
+
 export interface ProposalsGateway {
   list(status: "pending" | "resolved"): Promise<ReadonlyArray<Proposal>>;
   reject(proposalId: string, body: { reason?: string }): Promise<Proposal>;
   /** Discard it. Returns a note an earlier try at accepting it left, if any. */
   dismiss(proposalId: string): Promise<LeftNote | null>;
-  /** Take back an accepted proposal. An edit's frontmatter changes go back
-   *  too, each key only while it still holds the agent's value. */
-  undo(proposalId: string): Promise<void>;
+  /** Take back an accepted or discarded proposal. An edit's frontmatter
+   *  changes go back too, each key only while it still holds the agent's
+   *  value. A new note's accept made a note: it goes too, unless it changed
+   *  since the accept, and then it is returned, so the person is told it is
+   *  still there. A refusal is said in words for the person. */
+  undo(proposalId: string): Promise<LeftNote | null>;
+  /** Why `proposal` could not be undone once settled, or null when it could:
+   *  one sealed under a shared key that has moved on since (a bridge was
+   *  disconnected or re-secured) is refused by the server. */
+  cannotUndo(proposal: Proposal): string | null;
+  /** Hear of the proposals this page declines as it lists them (see
+   *  `DeclinedProposal`), so the person is told. Returns the unsubscribe. */
+  onDeclined(listener: (declined: ReadonlyArray<DeclinedProposal>) => void): () => void;
 
   /** Read one proposal's body, opened in the browser. */
   readBody(proposal: Proposal): Promise<ProposalBodyResult>;
@@ -401,6 +425,10 @@ export interface Draft {
   readonly frontmatter: Record<string, unknown>;
   /** Destination path (new-note proposals); null = unfiled / inherit. */
   readonly path: string | null;
+  /** An edit's: the version of the note this text was merged onto, so a note
+   *  that changed since is merged again from here. Absent on a draft of the
+   *  agent's text, which was written against the version the agent read. */
+  readonly base?: string;
   /** Epoch ms of the last edit. Diagnostics + last-write ordering only. */
   readonly updatedAt: number;
 }
@@ -470,6 +498,9 @@ export interface LocalSealer {
   seal(plaintext: string): string | null;
   /** The plain text, or `null` while locked or when this key cannot open it. */
   open(sealed: string): string | null;
+  /** Where the open account's entries sit in this browser's storage, a value
+   *  that does not name the account; `null` while locked. */
+  slot(): string | null;
 }
 
 /** Folder markers: the tree, plus the trash lifecycle. */
@@ -477,7 +508,9 @@ export interface FolderDirsGateway {
   list(opts?: { include_deleted?: boolean }): Promise<ReadonlyArray<Folder>>;
   create(folderPath: string, opts?: StampDefault): Promise<Folder>;
   delete(folderPath: string): Promise<void>;
-  restore(folderPath: string): Promise<Restored<Folder>>;
+  /** Bring a trashed folder back with everything trashed under it, or with
+   *  `only` what one trash took (its Undo). */
+  restore(folderPath: string, only?: FolderRestoreScope): Promise<Restored<Folder>>;
   /** The atomic cascading move; an occupied destination is a conflict. */
   move(from: string, to: string): Promise<Folder>;
   /** File every live note with no folder into this folder, in one change. */
@@ -496,6 +529,11 @@ export interface FolderDirsGateway {
  */
 export interface FolderSettingsGateway {
   list(): Promise<ReadonlyArray<FolderSetting>>;
+  /** Told after every write from this tab that may have changed the rules or the
+   *  settings beside them, whatever it was for (a trash, a rename, a new note at
+   *  the default level), even one whose answer was lost: read them again. The
+   *  server announces a change only to other tabs. Returns the unsubscribe. */
+  onWritten(listener: () => void): () => void;
   /** Set the level on a folder or a note, or clear it with `null` so it
    *  inherits again. Answers with the rule as it now stands, or `null`. */
   set(key: string, access: Access | null, kind?: RuleKind): Promise<FolderSetting | null>;
@@ -511,11 +549,10 @@ export interface FolderSettingsGateway {
   previewDefaultLevel(paths: ReadonlyArray<string>): Promise<DefaultLevelPreview>;
 }
 
-/** What the default level would share of an import. */
-export type DefaultLevelPreview = {
+/** What an import would share with agents: by the default level (`notes`,
+ *  `folders`), and by rules already on where its notes go (`underRules`). */
+export type DefaultLevelPreview = StampPreview & {
   readonly level: Access;
-  readonly notes: number;
-  readonly folders: number;
 };
 
 /**
@@ -553,7 +590,9 @@ export interface BillingGateway {
 export interface PushGateway {
   status(): Promise<PushStatus>;
   save(body: PushSubscriptionRequest): Promise<PushStatus>;
-  remove(): Promise<void>;
+  /** `as`: the session to name, for a sign-out that has already dropped the
+   *  tab's own state. Default: the tab's session. */
+  remove(as?: { readonly bearer: string | null }): Promise<void>;
   /** Ask the server to send this device the test notification. */
   test(): Promise<void>;
 }
@@ -563,9 +602,10 @@ export interface AuthGateway {
   signup(body: AuthSignupRequest): Promise<AuthSignupResponse>;
   loginParams(accountId: string): Promise<AuthLoginParamsResponse>;
   login(body: AuthLoginRequest): Promise<AuthLoginResponse>;
-  /** End the session this tab's bearer names and the one the session cookie
-   *  carries, and clear the cookie. */
-  signOut(): Promise<void>;
+  /** End the session `bearer` names (the one this tab held, taken before its
+   *  state was dropped) and the one the session cookie carries, and clear the
+   *  cookie. Gives up after a deadline. */
+  signOut(bearer: string | null): Promise<void>;
 }
 
 export interface Transport {
@@ -603,7 +643,61 @@ export interface Transport {
    *  it gone. The listener saves what is open and locks, as Lock vault does; with none,
    *  this locks at once. */
   onForgottenElsewhere(listener: () => void): () => void;
-  lock(): void;
+  /** A disconnect or Re-secure from this page moved the shared key to
+   *  `version`: a proposal sealed under an older one can no longer be undone. */
+  onSharedKeyMoved(listener: (version: number) => void): () => void;
+  /**
+   * A locked page, signed in to `accountId`: open the key this device kept, if
+   * `resumeDecision` allows it under the lock time `timeoutMs` (null: never).
+   * Whatever is kept and not opened is wiped. A page that has just loaded asks,
+   * and so does a lock screen once another tab has unlocked
+   * (`unlockedElsewhere`). A page that locked opens this way only then: an
+   * idle lock keeps the key for a reload while another tab is in use, but the
+   * page that locked stays locked. A lock that lands while this runs wins.
+   */
+  resume(here: {
+    readonly accountId: string;
+    readonly timeoutMs: number | null;
+    /** Another tab has just unlocked this account. */
+    readonly unlockedElsewhere?: boolean;
+  }): Promise<ResumeDecision>;
+  /** The person did something: the kept key's lock time counts from now. */
+  markActive(): void;
+  /** When the last activity this page knows of was (for a page that resumed,
+   *  the one stored with the kept key), or `null` while locked. */
+  lastActiveAt(): number | null;
+  /**
+   * What the key kept on this device says, for a page that holds the key: the
+   * last activity in any tab while it is kept for this account; `"gone"` once
+   * it has been wiped since this page kept or opened it (a lock, sign-out or
+   * Forget in another tab, or the lock time passing with no tab in use), which
+   * means the vault is locked in this browser; `"other-account"` once a sign-in
+   * to another account in another tab has kept its key in its place (and moved
+   * the session cookie to that account); null when nothing is known (no store,
+   * locked, or this page wiped it itself).
+   */
+  keptActivity(): Promise<{ readonly lastActive: number } | "gone" | "other-account" | null>;
+  /** Wipe the key kept on this device for a reload, now, and keep it in memory.
+   *  An explicit lock or sign-out does this first, before anything it waits on. */
+  forgetKept(): void;
+  /**
+   * Forget the key, here and as kept on this device. An idle lock passes
+   * `ifIdleFor`, its period (null: never): the kept key then goes only if no
+   * tab has been in use for that long, since another tab may still be.
+   * `reason` is why, for the lock screen if this page is opened again, and
+   * `page` the app page it locked on, for the unlock to go back to.
+   */
+  lock(opts?: {
+    readonly ifIdleFor?: number | null;
+    readonly reason?: LockReason | null;
+    readonly page?: string | null;
+  }): void;
+  /** Why this tab locked and the app page it locked on, for the lock screen of
+   *  `here`, until the tab unlocks or signs out (see `tabLockFor`): Back on the
+   *  lock screen reaches older pages, some as a fresh page load, and an unlock
+   *  goes back to where it locked, not to those. Null when it did not lock, or
+   *  `here` was not reached by Back from it. */
+  lockShown(here: string): TabLockShown | null;
   /** Reactive presence check for guards / resource sources. */
   isUnlocked(): boolean;
 }

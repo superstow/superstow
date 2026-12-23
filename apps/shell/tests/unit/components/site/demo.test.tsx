@@ -46,17 +46,21 @@ function vaultAt(scene: DemoScene): DemoVault {
   });
 }
 
-/** Make the window report a phone-width screen. */
+/** Make the demo's frame measure narrow: a phone, or the frame's slot on a
+ *  wide page. The window is left wide: the frame's own width decides. */
 function asPhone() {
   vi.stubGlobal(
-    "matchMedia",
-    (query: string) =>
-      ({
-        matches: true,
-        media: query,
-        addEventListener: () => {},
-        removeEventListener: () => {},
-      }) as unknown as MediaQueryList,
+    "ResizeObserver",
+    class {
+      constructor(private readonly report: ResizeObserverCallback) {}
+      observe() {
+        this.report(
+          [{ contentRect: { width: 700 } } as ResizeObserverEntry],
+          this as unknown as ResizeObserver,
+        );
+      }
+      disconnect() {}
+    },
   );
 }
 
@@ -75,8 +79,8 @@ const row = (name: string) =>
     .getAllByRole("button")
     .find((b) => b.classList.contains("tree-row") && b.textContent?.includes(name)) as HTMLElement;
 
-const bell = () => screen.getByRole("button", { name: /^Notices/ });
-const noticeList = () => screen.queryByRole("list", { name: "Notices" });
+const bell = () => screen.getByRole("button", { name: /^Notifications/ });
+const noticeList = () => screen.queryByRole("list", { name: "Notifications" });
 
 describe("demo vault", () => {
   it("starts on a private note, with nothing marked", () => {
@@ -183,10 +187,10 @@ describe("AppDemo", () => {
   });
 
   it.each<[DemoScene, string, RegExp]>([
-    ["private", "Notices", /Claude Code connected/],
-    ["shared", "Notices, 1 new", /Codex connected/],
-    ["proposed", "Notices, 1 new", /proposal.*Claude Desktop/],
-    ["trusted", "Notices, 1 new", /changes.*Claude Code/],
+    ["private", "Notifications", /Claude Code connected/],
+    ["shared", "Notifications, 1 new", /Codex connected/],
+    ["proposed", "Notifications, 1 new", /proposal.*Claude Desktop/],
+    ["trusted", "Notifications, 1 new", /changes.*Claude Code/],
   ])("the bell in the %s scene counts what is new and lists it", (scene, name, newest) => {
     render(() => <AppDemo vault={vaultAt(scene)} />);
     expect(bell()).toHaveAccessibleName(name);
@@ -195,7 +199,7 @@ describe("AppDemo", () => {
     const lines = within(noticeList() as HTMLElement).getAllByRole("listitem");
     expect(lines[0]).toHaveTextContent(newest);
     // Opening the list is reading it, and nothing in it leads off the page.
-    expect(bell()).toHaveAccessibleName("Notices");
+    expect(bell()).toHaveAccessibleName("Notifications");
     expect(screen.queryByRole("link")).toBeNull();
   });
 
@@ -233,7 +237,7 @@ describe("AppDemo", () => {
     expect(noticeList()).toBeNull();
     vault.goTo("private");
     vault.goTo("shared");
-    expect(bell()).toHaveAccessibleName("Notices, 1 new");
+    expect(bell()).toHaveAccessibleName("Notifications, 1 new");
   });
 
   it("the trusted scene opens the agent's note and says where it came from", () => {
@@ -321,7 +325,7 @@ describe("AppDemo", () => {
   });
 });
 
-describe("AppDemo on a phone", () => {
+describe("AppDemo in a narrow frame", () => {
   it("starts with the drawers closed and the page usable", () => {
     asPhone();
     const vault = vaultAt("trusted");

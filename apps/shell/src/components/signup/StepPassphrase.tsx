@@ -1,10 +1,11 @@
-import { createSignal, Show } from "solid-js";
+import { createSignal, onMount, Show } from "solid-js";
 import { AuthPassphraseField } from "@/components/auth/AuthPassphraseField";
 import { AuthSubmit } from "@/components/auth/AuthSubmit";
 import { PassphraseStrengthMeter } from "@/components/auth/PassphraseStrengthMeter";
 import { Input } from "@/components/primitives/Input";
 import type { KdfParams } from "@/lib/api/types";
 import { createPassphraseRating } from "@/lib/auth/passphrase-rating";
+import { preloadPassphraseCheck } from "@/lib/auth/passphrase-strength";
 import { computePassphraseHash, defaultKdfParams } from "@/lib/crypto";
 import { beginSession } from "@/lib/session";
 import type { SignupController } from "@/lib/signup/state";
@@ -21,7 +22,7 @@ function refusedCopy(code: string): string {
     case "invite_required":
       return "Your invite code is missing or didn't match. Check it and try again.";
     case "rate_limited":
-      return "Too many sign-ups from your network. Wait an hour and try again.";
+      return "Too many sign-ups right now. Wait an hour and try again.";
     default:
       return "Couldn't create your account. Wait a few minutes and try again.";
   }
@@ -34,7 +35,7 @@ type PendingAccount = {
 };
 
 export function StepPassphrase(props: Props) {
-  const { state, setState, passphraseValid, recordMintedAccount } = props.controller;
+  const { state, setState, strength, passphraseValid, recordMintedAccount } = props.controller;
   const [showPassphrase, setShowPassphrase] = createSignal(false);
   const [submitting, setSubmitting] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
@@ -43,13 +44,18 @@ export function StepPassphrase(props: Props) {
   // again (which would orphan it), and the passphrase is locked: the account's
   // login hash was made from it, so its key must be wrapped under the same one.
   const [pending, setPending] = createSignal<PendingAccount | null>(null);
+  // Most servers need no invite code, so the field appears only once the
+  // server refuses a sign-up for want of one. An invite link's code is sent
+  // without it, and fills it in if the server refuses that code.
+  const [askInvite, setAskInvite] = createSignal(false);
 
   const rate = createPassphraseRating({
     current: () => state.passphrase,
-    onRated: (_value, level) => setState("strength", level),
+    onRated: (value, level) => setState("rated", { value, level }),
     error,
     setError,
   });
+  onMount(preloadPassphraseCheck);
 
   function onPassphraseInput(value: string) {
     setState("passphrase", value);
@@ -90,7 +96,11 @@ export function StepPassphrase(props: Props) {
           kdf_params: params,
           ...(inviteCode ? { invite_code: inviteCode } : {}),
         });
-        beginSession(response.bearer_token, response.account.account_id);
+        beginSession(
+          response.bearer_token,
+          response.account.account_id,
+          response.session.session_id,
+        );
         account = { accountId: response.account.account_id, kdfParams: params };
         setPending(account);
       }
@@ -101,8 +111,11 @@ export function StepPassphrase(props: Props) {
           "Your account was created, but its key could not be saved. Check your connection and press Continue to try again.",
         );
       } else if (err instanceof ApiErrorResponse) {
-        if (err.code === "invite_required") inviteField?.focus();
         setError(refusedCopy(err.code));
+        if (err.code === "invite_required") {
+          setAskInvite(true);
+          inviteField?.focus();
+        }
       } else {
         setError("Couldn't create your account. Check your connection and try again.");
       }
@@ -126,16 +139,7 @@ export function StepPassphrase(props: Props) {
         "fair" strength or better.
       </StepHeader>
 
-      {/* Accounts are by invite in the private beta: say so before anything is
-          typed, with the code's field ready. An invite link fills it in. */}
-      <div class="flex flex-col gap-2.5">
-        <p
-          id="signup-invite-note"
-          class="font-sans text-[13px] leading-relaxed text-fg-secondary m-0"
-        >
-          Superstow is in private beta, so signing up is invite-only. Enter the invite code you were
-          sent.
-        </p>
+      <Show when={askInvite()}>
         <Input
           ref={(el: HTMLInputElement) => {
             inviteField = el;
@@ -145,7 +149,7 @@ export function StepPassphrase(props: Props) {
           id="signup-invite"
           type="text"
           aria-label="Invite code"
-          aria-describedby="signup-invite-note"
+          aria-describedby="signup-error"
           placeholder="Invite code"
           class="text-[13px]"
           value={state.inviteCode}
@@ -154,7 +158,7 @@ export function StepPassphrase(props: Props) {
           autocomplete="off"
           spellcheck={false}
         />
-      </div>
+      </Show>
 
       <div class="flex flex-col gap-2.5">
         <AuthPassphraseField
@@ -168,7 +172,7 @@ export function StepPassphrase(props: Props) {
           describedBy="pp-meter"
         />
         <div class="px-0.5">
-          <PassphraseStrengthMeter id="pp-meter" level={state.strength} />
+          <PassphraseStrengthMeter id="pp-meter" level={strength()} />
         </div>
         <AuthPassphraseField
           id="signup-confirm"
@@ -186,14 +190,29 @@ export function StepPassphrase(props: Props) {
       </div>
 
       <Show when={error()}>
-        <p class="font-sans text-caption text-danger m-0" role="alert">
+        <p id="signup-error" class="font-sans text-caption text-danger m-0" role="alert">
           {error()}
         </p>
       </Show>
 
-      <AuthSubmit disabled={!passphraseValid() || submitting()}>
-        {submitting() ? "Creating account…" : "Continue"}
-      </AuthSubmit>
+      <div class="flex flex-col gap-3">
+        <AuthSubmit disabled={!passphraseValid() || submitting()}>
+          {submitting() ? "Creating account…" : "Continue"}
+        </AuthSubmit>
+        {/* Continue creates the account, so this is where it is agreed to. New
+            tabs, so reading them does not lose the step. */}
+        <p class="m-0 px-0.5 font-sans text-caption text-fg-tertiary leading-relaxed">
+          By continuing you agree to the{" "}
+          <a href="/terms" target="_blank" rel="noopener" class="text-fg-secondary underline">
+            Terms
+          </a>{" "}
+          and the{" "}
+          <a href="/privacy" target="_blank" rel="noopener" class="text-fg-secondary underline">
+            Privacy policy
+          </a>
+          , and confirm you are 16 or older.
+        </p>
+      </div>
     </form>
   );
 }

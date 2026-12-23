@@ -4,7 +4,7 @@ import { SITE } from "@/lib/site/config";
 import { Prose, Section } from "./Section";
 
 /** Bumped whenever this policy changes in substance. */
-export const PRIVACY_UPDATED = "2 December 2026";
+export const PRIVACY_UPDATED = "23 December 2026";
 
 export function Privacy() {
   return (
@@ -61,11 +61,12 @@ export function Privacy() {
             attempts. Lawful basis: the contract, and our legitimate interest in a secure service.
           </li>
           <li>
-            <strong>Notifications</strong>, if you turn them on for a device: the address your
-            browser's push service gave for that device, the keys a notification is encrypted to,
-            and your two choices of what to be told about. Each is tied to that device's signed-in
-            session and deleted with it: when the device signs out, is signed out from elsewhere or
-            its session expires, and when you delete your account. It is also deleted when you turn
+            <strong>Push notifications</strong>, if you turn them on for a device (not the bell in
+            the app, which is kept in your browser: see below): the address your browser's push
+            service gave for that device, the keys a notification is encrypted to, and your two
+            choices of what to be told about. Each is tied to that device's signed-in session and
+            deleted with it: when the device signs out, is signed out from elsewhere or its session
+            expires, and when you delete your account. It is also deleted when you turn
             notifications off, when the same browser turns them on under another session or account,
             when the push service says the address is gone, and after five attempts in a row to send
             to it fail. While the app is open, whether it is in front of you is held in memory only,
@@ -132,17 +133,52 @@ export function Privacy() {
             its own allowance of sign-in attempts.
           </li>
         </ul>
+        <p>Your browser also keeps, on your device:</p>
+        <ul>
+          <li>Your account number and your "stay signed in" choice, in local storage.</li>
+          <li>A few preferences, such as the theme, in local storage.</li>
+          <li>
+            Which notices about paid time ending you have seen, and the day it ends, in local
+            storage, until you sign out.
+          </li>
+          <li>
+            For each account that signs in here, its open folders, bookmarks and the note it last
+            had open (encrypted under its key), and its open tabs (note ids), in local storage.
+            These stay through sign-out and Forget this device, until you delete the account.
+          </li>
+          <li>
+            Encrypted drafts of agents' proposals you edit while reviewing them, in IndexedDB, with
+            the proposal's id unencrypted. Each stays until you accept or discard that proposal on
+            its review page in this browser, or delete the account.
+          </li>
+          <li>Encrypted copies of text in your notes that is not saved yet, in IndexedDB.</li>
+          <li>
+            A record of what this device has seen of your sharing, in IndexedDB, encrypted under
+            your key. It can hold the paths of your notes.
+          </li>
+          <li>
+            When a bridge sends you here to approve it, the first half of the bridge's code and its
+            approval secret, in local storage, until you approve or deny it. After ten minutes it is
+            no longer used, and it is removed the next time Superstow opens.
+          </li>
+        </ul>
         <p>
-          Your browser also keeps, on your device: your account number and your "stay signed in"
-          choice (in local storage), a few preferences such as the theme, which notices about paid
-          time ending you have seen and the day it ends (until you sign out), encrypted drafts (in
-          IndexedDB) of agents' proposals you are reviewing and of text in your notes that is not
-          saved yet, and a record of what this device has seen of your sharing (in IndexedDB), which
-          can hold the paths of your notes and is encrypted under your key. When a bridge sends you
-          here to approve it, your browser keeps the first half of the bridge's code and its
-          approval secret (in local storage) until you approve or deny it; after ten minutes it is
-          no longer used, and it is removed the next time Superstow opens. Your key itself lives
-          only in the tab's memory.
+          The bell's count is kept in this browser (local storage) so it survives a reload and
+          matches across tabs. It holds your account number and the ids of your bridges, their
+          proposals and the agent events it counted, never a note's name or text. It is removed when
+          you lock or sign out, and the next time Superstow opens after you closed every Superstow
+          tab.
+        </p>
+        <p>
+          When your vault locks, that tab keeps the address of the page it locked on (which can hold
+          a note's id), why and your account number (in session storage), so unlocking goes back
+          there, until it unlocks, you sign out or the tab is closed.
+        </p>
+        <p>
+          Your key itself is kept encrypted (in IndexedDB), so that a reload does not ask for your
+          passphrase, until you lock or sign out, or your lock time passes with Superstow not in
+          use. Then an open Superstow page removes it soon after, or if none is open, the next one
+          to open does. Anyone with a copy of this browser's profile before then could reach it.
         </p>
 
         <h2>How long we keep it</h2>

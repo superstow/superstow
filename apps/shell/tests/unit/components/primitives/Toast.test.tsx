@@ -1,7 +1,12 @@
 import { fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { createRoot, createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createToastStack, type ToastItem, ToastStack } from "@/components/primitives/Toast";
+import {
+  createToastStack,
+  dropSessionToasts,
+  type ToastItem,
+  ToastStack,
+} from "@/components/primitives/Toast";
 
 describe("ToastStack", () => {
   beforeEach(() => {
@@ -218,20 +223,48 @@ describe("the app's one toast stack", () => {
     ]);
     bar.dispose();
     explorer.dispose();
-    expect(screen.queryByTestId("toast-stack")).not.toBeInTheDocument();
   });
 
-  it("takes a surface's toasts away when the surface goes, and keeps the others", () => {
-    const app = surface();
+  // Accepting in the queue and opening the note straight after took the
+  // Undo with the queue. A toast stays for its own time on whichever page the
+  // person goes to, and its action still runs from there.
+  it("keeps a surface's toasts for their own time after the surface goes, action and all", () => {
+    vi.useFakeTimers();
+    try {
+      const panel = surface();
+      const onAct = vi.fn();
+      panel.push({ message: "Accepted.", durationMs: 10_000, action: { label: "Undo", onAct } });
+      panel.dispose();
+      vi.advanceTimersByTime(9_000);
+      fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+      expect(onAct).toHaveBeenCalledOnce();
+      expect(screen.queryByTestId("toast")).not.toBeInTheDocument();
+
+      // One left alone still goes when its time is up.
+      const next = surface();
+      next.push({ message: "Discarded.", durationMs: 10_000 });
+      next.dispose();
+      vi.advanceTimersByTime(10_100);
+      expect(screen.queryByTestId("toast")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // A lock or sign-out takes every toast it made, and what settles after it
+  // says nothing: they name notes, and an Undo cannot run on a locked vault.
+  // The app's own notices stay.
+  it("drops the session's toasts when the session ends, and keeps the app's", () => {
+    const app = createRoot(() => createToastStack({ app: true }));
     const panel = surface();
     app.push({ message: "A new version is ready.", durationMs: Infinity });
     panel.push({ message: "Accepted.", durationMs: Infinity });
-    expect(messages()).toHaveLength(2);
-    panel.dispose();
+    dropSessionToasts();
+    panel.push({ message: "Discarded.", durationMs: Infinity });
     expect(messages()).toHaveLength(1);
     expect(messages()[0]).toContain("A new version is ready.");
-    expect(app.toasts()).toHaveLength(1);
-    app.dispose();
+    app.dismiss(app.toasts()[0]?.id ?? "");
+    panel.dispose();
   });
 
   it("removes a toast from its surface when it is dismissed in the stack", () => {
@@ -241,16 +274,6 @@ describe("the app's one toast stack", () => {
     expect(panel.toasts()).toHaveLength(0);
     expect(screen.queryByTestId("toast")).not.toBeInTheDocument();
     panel.dispose();
-  });
-
-  // An action that settles after its screen has gone (an accept the server
-  // answers once the person has left the queue) must not toast on the next
-  // screen: its toast, and its Undo, belonged to the one that went.
-  it("shows nothing a surface pushes after it has gone", () => {
-    const panel = surface();
-    panel.dispose();
-    panel.push({ message: "Accepted.", durationMs: Infinity });
-    expect(screen.queryByTestId("toast")).not.toBeInTheDocument();
   });
 
   // The stack's own dismissals (the X, the timer, after an action) take the
