@@ -123,8 +123,11 @@ export function ProposalCard(props: Props) {
       onClick={onCardClick}
       onMouseDown={onCardMouseDown}
     >
-      <div class="flex items-center justify-between gap-3">
-        <span class="flex items-center gap-3 min-w-0">
+      {/* On a phone a long outcome ("Declined: its folder is private 29
+          minutes ago") goes to its own line, at the right, rather than
+          squeezing the kind badge. */}
+      <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <span class="flex items-center gap-3 shrink-0">
           <Show when={props.onToggleSelect}>
             <input
               type="checkbox"
@@ -154,7 +157,7 @@ export function ProposalCard(props: Props) {
             const at = () => props.item.proposal.resolved_at ?? props.item.proposal.created_at;
             return (
               <span
-                class="font-sans text-caption text-fg-tertiary tabular-nums"
+                class="ml-auto font-sans text-caption text-fg-tertiary tabular-nums text-right"
                 title={shortDate(at())}
                 data-testid="proposal-outcome"
               >
