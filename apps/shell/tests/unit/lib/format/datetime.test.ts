@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { createMemo, createRoot } from "solid-js";
+import { describe, expect, it, vi } from "vitest";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
 
 const NOW = new Date("2026-05-20T12:00:00Z");
@@ -11,6 +12,27 @@ describe("relativeTime", () => {
     expect(relativeTime(ago(2 * 3600), NOW)).toBe("2 hours ago");
     expect(relativeTime(ago(86_400), NOW)).toBe("1 day ago");
     expect(relativeTime(ago(3 * 86_400), NOW)).toBe("3 days ago");
+  });
+
+  // On screen it keeps up: "2 minutes ago" does not stay so until a reload.
+  // One timer for the page, once a minute, moves every one of them on.
+  it("moves on with the clock where it is shown", () => {
+    vi.useFakeTimers({ now: NOW });
+    try {
+      createRoot((dispose) => {
+        const shown = [
+          createMemo(() => relativeTime(ago(2 * 60))),
+          createMemo(() => relativeTime(ago(0))),
+        ];
+        expect(shown.map((s) => s())).toEqual(["2 minutes ago", "just now"]);
+        vi.advanceTimersByTime(10 * 60_000);
+        expect(shown.map((s) => s())).toEqual(["12 minutes ago", "10 minutes ago"]);
+        expect(vi.getTimerCount()).toBe(1);
+        dispose();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("falls back to the short date from a week back", () => {
