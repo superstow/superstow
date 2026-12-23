@@ -4,7 +4,7 @@ import { SITE } from "@/lib/site/config";
 import { Prose, Section } from "./Section";
 
 /** Bumped whenever this policy changes in substance. */
-export const PRIVACY_UPDATED = "22 December 2026";
+export const PRIVACY_UPDATED = "23 December 2026";
 
 export function Privacy() {
   return (
@@ -61,11 +61,12 @@ export function Privacy() {
             attempts. Lawful basis: the contract, and our legitimate interest in a secure service.
           </li>
           <li>
-            <strong>Notifications</strong>, if you turn them on for a device: the address your
-            browser's push service gave for that device, the keys a notification is encrypted to,
-            and your two choices of what to be told about. Each is tied to that device's signed-in
-            session and deleted with it: when the device signs out, is signed out from elsewhere or
-            its session expires, and when you delete your account. It is also deleted when you turn
+            <strong>Push notifications</strong>, if you turn them on for a device (not the bell in
+            the app, which is kept in your browser: see below): the address your browser's push
+            service gave for that device, the keys a notification is encrypted to, and your two
+            choices of what to be told about. Each is tied to that device's signed-in session and
+            deleted with it: when the device signs out, is signed out from elsewhere or its session
+            expires, and when you delete your account. It is also deleted when you turn
             notifications off, when the same browser turns them on under another session or account,
             when the push service says the address is gone, and after five attempts in a row to send
             to it fail. While the app is open, whether it is in front of you is held in memory only,
@@ -144,15 +145,20 @@ export function Privacy() {
           is encrypted under your key. When a bridge sends you here to approve it, your browser
           keeps the first half of the bridge's code and its approval secret (in local storage) until
           you approve or deny it; after ten minutes it is no longer used, and it is removed the next
-          time Superstow opens. So the notifications bell keeps its count through a reload and shows
-          the same in every tab, your browser keeps your account number, the ids of your bridges, of
-          the agents' proposals it counted and of the events it heard, and the counts (in local
-          storage), never a note's name or text, until you lock or sign out, or until Superstow next
-          opens after its last tab was closed. Your key itself is kept encrypted (in IndexedDB), so
-          that a reload does not ask for your passphrase, until you lock or sign out, or your lock
-          time passes with Superstow not in use. Then an open Superstow page removes it soon after,
-          or if none is open, the next one to open does. Anyone with a copy of this browser's
-          profile before then could reach it.
+          time Superstow opens.
+        </p>
+        <p>
+          The bell's count is kept in this browser (local storage) so it survives a reload and
+          matches across tabs. It holds your account number and the ids of your bridges, their
+          proposals and the agent events it counted, never a note's name or text. It is removed when
+          you lock or sign out, and the next time Superstow opens after you closed every Superstow
+          tab.
+        </p>
+        <p>
+          Your key itself is kept encrypted (in IndexedDB), so that a reload does not ask for your
+          passphrase, until you lock or sign out, or your lock time passes with Superstow not in
+          use. Then an open Superstow page removes it soon after, or if none is open, the next one
+          to open does. Anyone with a copy of this browser's profile before then could reach it.
         </p>
 
         <h2>How long we keep it</h2>

@@ -150,7 +150,7 @@ describe("public pages", () => {
     ).toBeInTheDocument();
     // What lib/notices/store.ts keeps for the bell across a reload.
     expect(
-      screen.getByText(/events it heard, and the counts \(in local storage\)/),
+      screen.getByText(/bell's count is kept in this browser \(local storage\)/),
     ).toBeInTheDocument();
     expect(screen.getByText(/the name on the card/)).toBeInTheDocument();
   });
