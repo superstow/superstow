@@ -35,7 +35,12 @@ vi.mock("@/lib/proposals/pending-count", () => ({
   useUndoLostOnKeyChange: () => () => undoLost,
 }));
 vi.mock("@/components/account/ConnectAgentGuide", () => ({ ConnectAgentGuide: () => null }));
-vi.mock("@/components/account/ResecureSharing", () => ({ ResecureSharing: () => null }));
+// Shows which bridges the card tells the Re-secure panel are gone.
+vi.mock("@/components/account/ResecureSharing", () => ({
+  ResecureSharing: (props: { disconnected: ReadonlySet<string> }) => (
+    <span data-testid="resecure-gone">{[...props.disconnected].join(",")}</span>
+  ),
+}));
 
 import { BridgesCard } from "@/components/account/BridgesCard";
 
@@ -89,6 +94,34 @@ describe("BridgesCard", () => {
     // Landing there leaves a margin above the card rather than putting it flush
     // against the top of the window.
     expect(card).toHaveClass("scroll-mt-6");
+  });
+
+  // "Yet" only while no bridge was ever connected: a disconnected one is still
+  // listed, revoked.
+  it.each([
+    { listed: [], says: "No bridges connected yet." },
+    { listed: [bridge({ revoked_at: "2026-12-01T00:00:00Z" })], says: "No bridges connected." },
+  ])("with none connected, says $says", async ({ listed, says }) => {
+    list.mockResolvedValue(listed);
+    render(() => <BridgesCard />);
+    expect(await screen.findByTestId("bridges-empty")).toHaveTextContent(says, {
+      normalizeWhitespace: true,
+    });
+  });
+
+  it("a disconnect tells the Re-secure panel the bridge is gone", async () => {
+    list.mockResolvedValueOnce([bridge(), bridge({ bridge_id: "pair_b", label: "desktop" })]);
+    list.mockResolvedValue([
+      bridge({ revoked_at: "2026-12-01T00:00:00Z" }),
+      bridge({ bridge_id: "pair_b", label: "desktop" }),
+    ]);
+    revoke.mockResolvedValue(undefined);
+    render(() => <BridgesCard />);
+    const [first] = await screen.findAllByRole("button", { name: "Disconnect" });
+    expect(screen.getByTestId("resecure-gone").textContent).toBe("");
+    fireEvent.click(first as HTMLElement);
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(screen.getByTestId("resecure-gone").textContent).toBe("pair_a"));
   });
 
   it("a connected bridge says nothing of the kind", async () => {

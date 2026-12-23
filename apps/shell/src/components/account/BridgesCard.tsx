@@ -1,6 +1,7 @@
 import { A } from "@solidjs/router";
 import {
   type Accessor,
+  createMemo,
   createResource,
   createSignal,
   For,
@@ -55,8 +56,12 @@ export function BridgesCard() {
   // Only read `.latest` once it holds a value: on an errored resource it
   // rethrows, which would take the whole Settings page down with this card.
   const loaded = () => bridges.state === "ready" || bridges.state === "refreshing";
-  const active = () =>
-    (loaded() ? (bridges.latest ?? []) : []).filter((b) => b.revoked_at === null);
+  const listed = () => (loaded() ? (bridges.latest ?? []) : []);
+  const active = () => listed().filter((b) => b.revoked_at === null);
+  // A disconnected bridge stays listed, revoked: the Re-secure panel drops it.
+  const disconnected = createMemo<ReadonlySet<string>>(
+    () => new Set(listed().flatMap((b) => (b.revoked_at === null ? [] : [b.bridge_id]))),
+  );
   // Whether anything is shared with agents, once the rules have loaded.
   const rules = createFolderSettingsStore().resource;
   onMount(enableFolderSettingsOnClient);
@@ -85,7 +90,8 @@ export function BridgesCard() {
           when={active().length > 0}
           fallback={
             <p class="m-0 font-sans text-ui text-fg-secondary" data-testid="bridges-empty">
-              No bridges connected yet.
+              {/* "Yet" only while none ever was. */}
+              {listed().length > 0 ? "No bridges connected." : "No bridges connected yet."}
             </p>
           }
         >
@@ -117,7 +123,7 @@ export function BridgesCard() {
       <Show when={disconnect.error()}>
         {(msg) => <SettingMessage tone="error">{msg()}</SettingMessage>}
       </Show>
-      <ResecureSharing onDone={refetch} />
+      <ResecureSharing onDone={refetch} disconnected={disconnected()} />
     </SettingsCard>
   );
 }
