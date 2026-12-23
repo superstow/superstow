@@ -7,7 +7,7 @@ import { createSignal } from "solid-js";
 
 const MINUTE_MS = 60_000;
 const [minute, setMinute] = createSignal(0);
-let ticking = false;
+let timer: ReturnType<typeof setInterval> | null = null;
 
 /**
  * The time now, for a relative time. Read in a reactive scope (a component's
@@ -15,14 +15,20 @@ let ticking = false;
  * up. One timer for the page, started by the first read: not one per row.
  */
 function clockNow(): Date {
-  if (!ticking) {
-    ticking = true;
-    const timer = setInterval(() => setMinute((m) => m + 1), MINUTE_MS);
+  if (timer === null) {
+    timer = setInterval(() => setMinute((m) => m + 1), MINUTE_MS);
     // Node's keeps a test process alive; a browser's has no such method.
     (timer as { unref?: () => void }).unref?.();
   }
   minute();
   return new Date();
+}
+
+/** Test seam: stop the clock, so the next read starts it under the timers
+ *  in use then (fake or real). */
+export function _resetClockForTests(): void {
+  if (timer !== null) clearInterval(timer);
+  timer = null;
 }
 
 /** "just now", "5 minutes ago", "2 hours ago", "1 day ago", then from a week

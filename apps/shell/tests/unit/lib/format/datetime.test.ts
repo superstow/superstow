@@ -1,6 +1,6 @@
 import { createMemo, createRoot } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import { relativeTime, shortDate } from "@/lib/format/datetime";
+import { _resetClockForTests, relativeTime, shortDate } from "@/lib/format/datetime";
 
 const NOW = new Date("2026-05-20T12:00:00Z");
 const ago = (seconds: number) => new Date(NOW.getTime() - seconds * 1000).toISOString();
@@ -17,6 +17,8 @@ describe("relativeTime", () => {
   // On screen it keeps up: "2 minutes ago" does not stay so until a reload.
   // One timer for the page, once a minute, moves every one of them on.
   it("moves on with the clock where it is shown", () => {
+    // A clock another test started under other timers would not move here.
+    _resetClockForTests();
     vi.useFakeTimers({ now: NOW });
     try {
       createRoot((dispose) => {
@@ -31,6 +33,8 @@ describe("relativeTime", () => {
         dispose();
       });
     } finally {
+      // Nor would this one's, under real timers, for the next test.
+      _resetClockForTests();
       vi.useRealTimers();
     }
   });
