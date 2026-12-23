@@ -52,19 +52,20 @@ describe("WorkspaceShell on a narrow screen", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   /** A window whose width the test sets, telling the shell as it changes. */
-  function resizableWindow() {
-    let narrow = false;
+  function resizableWindow(start = 1200) {
+    let width = start;
     const listeners = new Set<() => void>();
     vi.stubGlobal("matchMedia", (query: string) => ({
       get matches() {
-        return query.includes("max-width") && narrow;
+        const max = /max-width:\s*(\d+)px/.exec(query)?.[1];
+        return max !== undefined && width <= Number(max);
       },
       addEventListener: (_: string, fn: () => void) => listeners.add(fn),
       removeEventListener: (_: string, fn: () => void) => listeners.delete(fn),
     }));
-    return (to: "narrow" | "wide") => {
-      narrow = to === "narrow";
-      for (const fn of listeners) fn();
+    return (to: "narrow" | "wide" | number) => {
+      width = to === "narrow" ? 600 : to === "wide" ? 1200 : to;
+      for (const fn of [...listeners]) fn();
     };
   }
 
@@ -100,6 +101,42 @@ describe("WorkspaceShell on a narrow screen", () => {
       resize("wide");
     }
     await waitFor(() => expect(frame.dataset.explorer).toBe(open ? "open" : "closed"));
+  });
+
+  /** Says it has frontmatter, so the properties column has something to show. */
+  function HasFrontmatter() {
+    useWorkspaceUi()?.setHasFrontmatter(true);
+    return <div>WORKSPACE CONTENT</div>;
+  }
+
+  // Between a phone and a wide screen both columns leave the note too narrow
+  // to write in: one shows at a time, the one opened last, and the other is
+  // closed without changing what a wide screen goes back to.
+  it("at a middle width shows one column at a time, and a wide screen gets both back", async () => {
+    const resize = resizableWindow(800);
+    localStorage.setItem("mv-ui", JSON.stringify({ infoPanelOpen: true }));
+    await unlockForTest();
+    const { container } = renderRouted(
+      () => (
+        <WorkspaceShell sidebar={<button type="button">EXPLORER</button>}>
+          <HasFrontmatter />
+        </WorkspaceShell>
+      ),
+      "/welcome",
+    );
+    const frame = container.querySelector(".app-frame") as HTMLElement;
+    const shown = () => [frame.dataset.explorer, frame.dataset.frontmatter];
+    await waitFor(() => expect(shown()).toEqual(["open", "closed"]));
+
+    fireEvent.click(screen.getByRole("button", { name: "Show properties" }));
+    await waitFor(() => expect(shown()).toEqual(["closed", "open"]));
+    fireEvent.click(screen.getByRole("button", { name: "Show explorer" }));
+    await waitFor(() => expect(shown()).toEqual(["open", "closed"]));
+
+    resize("wide");
+    await waitFor(() => expect(shown()).toEqual(["open", "open"]));
+    resize(800);
+    await waitFor(() => expect(shown()).toEqual(["open", "closed"]));
   });
 
   it("opens the explorer over the page, closes it on Escape, and remembers nothing", async () => {

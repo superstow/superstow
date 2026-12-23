@@ -9,7 +9,7 @@ import { type ExplorerActions, WorkspaceUiProvider } from "@/components/chrome/w
 import { isDialogOpen, matchesCombo } from "@/lib/keyboard/registry";
 import { applyInfoPanelOpen, applySidebarCollapsed, getUiPrefs } from "@/lib/theme";
 import { transport } from "@/lib/transport";
-import { createNarrowLayout } from "@/lib/ui/workspace-layout";
+import { createMediaQuery, createNarrowLayout, ONE_COLUMN_QUERY } from "@/lib/ui/workspace-layout";
 
 type Props = {
   /** Note-explorer slot. Kept mounted in the left column, never unmounted. */
@@ -112,22 +112,24 @@ export function WorkspaceShell(props: Props) {
     ),
   );
 
-  // On a narrow screen only one drawer covers the page at a time.
+  // The column opened last, which stays when only one fits.
+  let lastOpened: "explorer" | "frontmatter" = "explorer";
   const toggleSidebar = () =>
     setCollapsed((c) => {
       const next = !c;
+      if (!next) lastOpened = "explorer";
       if (!narrow()) applySidebarCollapsed(next);
-      else if (!next) setInfoOpen(false);
       return next;
     });
   const toggleInfo = () =>
     setInfoOpen((o) => {
       const next = !o;
+      if (next) lastOpened = "frontmatter";
       if (!narrow()) applyInfoPanelOpen(next);
-      else if (next) setCollapsed(true);
       return next;
     });
   const setInfoOpenPersist = (open: boolean) => {
+    if (open) lastOpened = "frontmatter";
     setInfoOpen(open);
     if (!narrow()) applyInfoPanelOpen(open);
   };
@@ -138,6 +140,23 @@ export function WorkspaceShell(props: Props) {
 
   const explorerOpen = () => !collapsed();
   const frontmatterOpen = () => infoOpen() && hasFrontmatter();
+
+  // Below a middle width only one column shows at a time: on a phone one
+  // drawer covers the page, and above it both columns beside the page would
+  // leave the note too narrow to write in. The one opened last stays. The
+  // other closes without being remembered, so a wide screen, or this one made
+  // wide, shows both again as the person left them.
+  const oneColumn = createMediaQuery(ONE_COLUMN_QUERY);
+  createEffect(() => {
+    if (!oneColumn() || !explorerOpen() || !frontmatterOpen()) return;
+    if (lastOpened === "frontmatter") setCollapsed(true);
+    else setInfoOpen(false);
+  });
+  createEffect(
+    on(oneColumn, (now, was) => {
+      if (was && !now) applyColumnPrefs();
+    }),
+  );
   const overlayOpen = () => narrow() && (explorerOpen() || frontmatterOpen());
 
   // Focus, for a drawer that covers the page: into it on open (the page

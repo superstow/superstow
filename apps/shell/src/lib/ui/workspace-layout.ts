@@ -9,6 +9,27 @@ import { type Accessor, createSignal, onCleanup, onMount } from "solid-js";
  *  drawers instead of sitting beside it. Keep in step with styles/shell.css. */
 export const NARROW_QUERY = "(max-width: 767px)";
 
+/** Below this width the explorer and the properties column do not both fit
+ *  beside a note wide enough to write in (248px and 300px leave it under
+ *  400px), so one shows at a time. The width the top bar turns compact at
+ *  too (styles/shell.css). */
+export const ONE_COLUMN_QUERY = "(max-width: 959px)";
+
+/** Whether `query` matches, followed once mounted; false until then, and where
+ *  the browser cannot say. */
+export function createMediaQuery(query: string): Accessor<boolean> {
+  const [matches, setMatches] = createSignal(false);
+  onMount(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia(query);
+    const sync = () => setMatches(media.matches);
+    sync();
+    media.addEventListener("change", sync);
+    onCleanup(() => media.removeEventListener("change", sync));
+  });
+  return matches;
+}
+
 /** Shift+F10 or the ContextMenu key opens a row's menu. */
 export function isMenuKey(e: KeyboardEvent): boolean {
   return e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
