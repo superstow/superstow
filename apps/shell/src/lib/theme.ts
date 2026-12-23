@@ -62,6 +62,15 @@ function systemPrefersLight(): boolean {
   }
 }
 
+/** Calls `run` whenever the page's theme changes: a preference set here or in
+ *  another tab, or the OS while the preference follows it. Returns the way to
+ *  stop. */
+export function onThemeChange(run: () => void): () => void {
+  const observer = new MutationObserver(run);
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  return () => observer.disconnect();
+}
+
 /** Resolve a stored preference (which may be `"system"`) to a concrete theme id. */
 export function resolveTheme(pref: ThemePreference): ThemeId {
   if (pref !== "system" && pref in THEMES) {

@@ -133,20 +133,34 @@ export function Privacy() {
             its own allowance of sign-in attempts.
           </li>
         </ul>
-        <p>
-          Your browser also keeps, on your device: your account number and your "stay signed in"
-          choice (in local storage), a few preferences such as the theme, which notices about paid
-          time ending you have seen and the day it ends (until you sign out), for each account that
-          signs in here its open folders, bookmarks and the note it last had open (encrypted under
-          its key) and its open tabs (note ids), kept through sign-out and Forget this device until
-          you delete the account, encrypted drafts (in IndexedDB) of agents' proposals you are
-          reviewing and of text in your notes that is not saved yet, and a record of what this
-          device has seen of your sharing (in IndexedDB), which can hold the paths of your notes and
-          is encrypted under your key. When a bridge sends you here to approve it, your browser
-          keeps the first half of the bridge's code and its approval secret (in local storage) until
-          you approve or deny it; after ten minutes it is no longer used, and it is removed the next
-          time Superstow opens.
-        </p>
+        <p>Your browser also keeps, on your device:</p>
+        <ul>
+          <li>Your account number and your "stay signed in" choice, in local storage.</li>
+          <li>A few preferences, such as the theme, in local storage.</li>
+          <li>
+            Which notices about paid time ending you have seen, and the day it ends, in local
+            storage, until you sign out.
+          </li>
+          <li>
+            For each account that signs in here, its open folders, bookmarks and the note it last
+            had open (encrypted under its key), and its open tabs (note ids), in local storage.
+            These stay through sign-out and Forget this device, until you delete the account.
+          </li>
+          <li>
+            Encrypted drafts of agents' proposals you are reviewing, in IndexedDB, until you accept
+            or discard the proposal.
+          </li>
+          <li>Encrypted copies of text in your notes that is not saved yet, in IndexedDB.</li>
+          <li>
+            A record of what this device has seen of your sharing, in IndexedDB, encrypted under
+            your key. It can hold the paths of your notes.
+          </li>
+          <li>
+            When a bridge sends you here to approve it, the first half of the bridge's code and its
+            approval secret, in local storage, until you approve or deny it. After ten minutes it is
+            no longer used, and it is removed the next time Superstow opens.
+          </li>
+        </ul>
         <p>
           The bell's count is kept in this browser (local storage) so it survives a reload and
           matches across tabs. It holds your account number and the ids of your bridges, their

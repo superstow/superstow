@@ -3,9 +3,10 @@
  * a neighbour, and the strip is a nav of links with the open note marked.
  */
 
-import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { NoteTabs } from "@/components/chrome/NoteTabs";
+import { NoteTabsView } from "@/components/chrome/NoteTabsView";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { WORKSPACE_HOME } from "@/lib/routes";
 import { sessionStore } from "@/lib/session";
@@ -81,6 +82,34 @@ describe("NoteTabs", () => {
     applyOpenTabs(["note-001", "note-gone"]);
     renderAt("/notes/note-001");
     await waitFor(() => expect(getOpenTabs()).toEqual(["note-001"]));
+  });
+});
+
+describe("NoteTabsView", () => {
+  /**
+   * The browser can drop a sideways strip's scroll when the theme changes,
+   * with no resize and no scroll event: the showing tab is brought back.
+   * jsdom has no layout, so the strip and the tab are given their boxes.
+   */
+  it("brings the showing tab back into sight when the theme changes", async () => {
+    render(() => (
+      <NoteTabsView ids={["a", "b"]} activeId="b" label={(id) => id} onClose={() => undefined} />
+    ));
+    const strip = await screen.findByRole("navigation", { name: "Open notes" });
+    const tab = screen.getByRole("button", { name: "b" }).closest(".note-tab") as HTMLElement;
+    const box = (left: number, right: number) => () => ({ left, right }) as DOMRect;
+    strip.getBoundingClientRect = box(0, 100);
+    tab.getBoundingClientRect = box(200, 260);
+    strip.scrollLeft = 0;
+    const root = document.documentElement;
+    const was = root.dataset.theme;
+    root.dataset.theme = was === "superstow-light" ? "superstow-dark" : "superstow-light";
+    try {
+      await waitFor(() => expect(strip.scrollLeft).toBeGreaterThan(0));
+    } finally {
+      if (was === undefined) delete root.dataset.theme;
+      else root.dataset.theme = was;
+    }
   });
 });
 

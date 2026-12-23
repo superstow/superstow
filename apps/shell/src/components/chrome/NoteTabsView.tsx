@@ -1,5 +1,6 @@
 import { A } from "@solidjs/router";
 import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
+import { onThemeChange } from "@/lib/theme";
 import { createScrollOverflow, scrollToShow } from "@/lib/ui/scroll-overflow";
 
 /**
@@ -41,18 +42,23 @@ export function NoteTabsView(props: {
   createEffect(on([() => props.ids, () => props.activeId], () => queueMicrotask(showActive)));
   // And whenever the strip changes width: the window or a panel beside it
   // resizing, or the arrows appearing, narrows it and can push the showing
-  // tab out of sight. Next frame, as a resize inside the callback can loop.
+  // tab out of sight. And on a theme change: the browser can drop the strip's
+  // scroll then, with no resize and no scroll event to say so. Next frame, as
+  // a resize inside the callback can loop.
   createEffect(() => {
     const el = strip();
-    if (!el || typeof ResizeObserver === "undefined") return;
+    if (!el) return;
     let frame = 0;
-    const observer = new ResizeObserver(() => {
+    const later = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(showActive);
-    });
-    observer.observe(el);
+    };
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(later);
+    observer?.observe(el);
+    const stopTheme = onThemeChange(later);
     onCleanup(() => {
-      observer.disconnect();
+      observer?.disconnect();
+      stopTheme();
       cancelAnimationFrame(frame);
     });
   });
