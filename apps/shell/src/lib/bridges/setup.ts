@@ -13,7 +13,7 @@ export const BRIDGE_PACKAGE = "@superstow/bridge";
  * never quietly runs whatever was published last: that process holds the
  * shared key. Bumped with each release of the bridge.
  */
-export const BRIDGE_VERSION = "0.2.1";
+export const BRIDGE_VERSION = "0.2.2";
 
 export type AgentClient =
   | "claude-code"
