@@ -36,6 +36,7 @@ import type {
   Session,
 } from "@/lib/api/types";
 import type { LockReason } from "@/lib/auth/lock-reason";
+import type { TabLockShown } from "@/lib/auth/tab-lock";
 import type { StampPreview } from "@/lib/folders/default-stamp";
 import type { FolderRestoreScope, SamePathNarrowing } from "@/lib/folders/plan";
 import type { ResumeDecision } from "@/lib/idle-lock";
@@ -691,14 +692,12 @@ export interface Transport {
     readonly reason?: LockReason | null;
     readonly page?: string | null;
   }): void;
-  /** Why this tab locked, until it unlocks, in this page or one loaded in the
-   *  tab since; null when it did not lock, or was not told why. */
-  lockReason(): LockReason | null;
-  /** The app page this tab locked on, until it unlocks; null when it did not
-   *  lock, or was not told where. Back on the lock screen reaches older pages,
-   *  some as a fresh page load, and an unlock goes back to this one, not to
-   *  those. */
-  lockedPage(): string | null;
+  /** Why this tab locked and the app page it locked on, for the lock screen of
+   *  `here`, until the tab unlocks or signs out (see `tabLockFor`): Back on the
+   *  lock screen reaches older pages, some as a fresh page load, and an unlock
+   *  goes back to where it locked, not to those. Null when it did not lock, or
+   *  `here` was not reached by Back from it. */
+  lockShown(here: string): TabLockShown | null;
   /** Reactive presence check for guards / resource sources. */
   isUnlocked(): boolean;
 }

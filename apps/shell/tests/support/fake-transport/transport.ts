@@ -28,7 +28,7 @@ import type {
   Proposal,
   RuleKind,
 } from "@/lib/api/types";
-import { forgetTabLock, keepTabLock, tabLock } from "@/lib/auth/tab-lock";
+import { forgetTabLock, keepTabLock, tabLockFor } from "@/lib/auth/tab-lock";
 import { WrongPassphraseError } from "@/lib/crypto/key-wrap";
 import { occupiedBy, previewStamps } from "@/lib/folders/default-stamp";
 import {
@@ -490,6 +490,7 @@ export function createFakeTransport(): Transport {
   let keptHere = false;
   // Whose key the page holds.
   let keyAccount: string | null = null;
+  let resumingFor: string | null = null;
 
   const fake: Transport = {
     notes: {
@@ -1059,6 +1060,7 @@ export function createFakeTransport(): Transport {
       store.push.session += 1;
     },
     async resume({ accountId, timeoutMs, unlockedElsewhere }) {
+      resumingFor = accountId;
       if (store.unlocked || (store.lockedHere && !unlockedElsewhere)) return "none";
       const decision = resumeDecision(store.kept ?? undefined, {
         accountId,
@@ -1092,7 +1094,7 @@ export function createFakeTransport(): Transport {
     lock(opts = {}) {
       keptHere = false;
       store.lockedHere = true;
-      keepTabLock({ reason: opts.reason ?? null, page: opts.page ?? null });
+      keepTabLock({ accountId: keyAccount, reason: opts.reason ?? null, page: opts.page ?? null });
       const idle = opts.ifIdleFor !== undefined ? { ifIdleFor: opts.ifIdleFor } : undefined;
       const kept = store.kept;
       const idleKept =
@@ -1107,8 +1109,10 @@ export function createFakeTransport(): Transport {
       prefsSlot = null;
       if (!idleKept) store.kept = null;
     },
-    lockReason: () => (store.unlocked ? null : (tabLock()?.reason ?? null)),
-    lockedPage: () => (store.unlocked ? null : (tabLock()?.page ?? null)),
+    lockShown: (here) =>
+      store.unlocked
+        ? null
+        : tabLockFor({ here, accountId: resumingFor, lockedInThisPage: store.lockedHere }),
     isUnlocked: () => store.unlocked,
   };
   return fake;

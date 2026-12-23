@@ -10,6 +10,7 @@ import { Route } from "@solidjs/router";
 import { screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WorkspaceShell } from "@/components/chrome/WorkspaceShell";
+import { _loadFromHistoryForTests } from "@/lib/auth/tab-lock";
 import { endSession, sessionStore } from "@/lib/session";
 import { applyIdleLockMinutes } from "@/lib/theme";
 import { transport } from "@/lib/transport";
@@ -78,8 +79,20 @@ describe("a reload", () => {
   /** The lock screen says why, whether the lock time passed while the page was
    *  gone or the page locked itself and is opened again (Back, an app link).
    *  One that locked itself goes back to where it locked, however far Back
-   *  went while the lock screen showed. */
-  it.each([
+   *  went while the lock screen showed. A page load that is not Back (a
+   *  bookmark, a typed address, a notification) goes where it was asked to,
+   *  and so does a lock that was another account's. */
+  const idleLockedThenLoaded = async () => {
+    endSession({ keepImport: true, idle: true, reason: "idle", page: "/connect" });
+    store.kept = null;
+    reloadForTest();
+  };
+  it.each<{
+    readonly name: string;
+    readonly before: () => Promise<void>;
+    readonly says: string | null;
+    readonly returns: string;
+  }>([
     {
       name: "after the lock time",
       before: async () => {
@@ -99,23 +112,44 @@ describe("a reload", () => {
     {
       // Back from the lock screen past a page of the site reaches the older
       // app page as a fresh page load, which keeps nothing in memory.
-      name: "on a page that idle-locked, reached again by a page load",
+      name: "on a page that idle-locked, reached again by Back as a page load",
       before: async () => {
-        endSession({ keepImport: true, idle: true, reason: "idle", page: "/connect" });
-        store.kept = null;
-        reloadForTest();
+        await idleLockedThenLoaded();
+        _loadFromHistoryForTests(true);
       },
       says: "idle",
       returns: "/connect",
+    },
+    {
+      name: "on a page that idle-locked, then a bookmark or typed address",
+      before: async () => {
+        await idleLockedThenLoaded();
+        _loadFromHistoryForTests(false);
+      },
+      says: null,
+      returns: "/settings",
+    },
+    {
+      name: "on a page that idle-locked, reached by Back with another account signed in",
+      before: async () => {
+        await idleLockedThenLoaded();
+        _loadFromHistoryForTests(true);
+        if (store.account) store.account = { ...store.account, account_id: "ACRN-OTHER-0002" };
+      },
+      says: null,
+      returns: "/settings",
     },
   ])("$name asks for the passphrase, and says why", async ({ before, says, returns }) => {
     applyIdleLockMinutes(5);
     await unlockForTest();
     await before();
     try {
-      expect(await guardFrom("/settings")).toBe(`/unlock?return=${returns}&reason=${says}`);
+      expect(await guardFrom("/settings")).toBe(
+        `/unlock?return=${returns}${says ? `&reason=${says}` : ""}`,
+      );
     } finally {
       vi.restoreAllMocks();
+      _loadFromHistoryForTests(null);
     }
     expect(transport.isUnlocked()).toBe(false);
   });
