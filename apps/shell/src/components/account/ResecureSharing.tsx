@@ -1,4 +1,4 @@
-import { createResource, createSignal, For, Show } from "solid-js";
+import { createEffect, createResource, createSignal, For, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { errorText } from "@/lib/api/errors";
 import { keyChangeWarning } from "@/lib/proposals/key-change";
@@ -23,10 +23,20 @@ export function ResecureSharing(props: { readonly onDone: () => unknown }) {
   const [done, setDone] = createSignal(false);
   const state = () => (blocked.state === "ready" ? blocked() : null);
   const undoLost = useUndoLostOnKeyChange();
+  const warning = () => keyChangeWarning("Re-securing", undoLost());
+  // The last warning shown since the panel opened. When another tab settles
+  // the waiting proposals the warning goes, but its line keeps its room, so
+  // Re-secure now does not jump up under the pointer.
+  const [shownWarning, setShownWarning] = createSignal<string | null>(null);
+  createEffect(() => {
+    const text = warning();
+    if (text) setShownWarning(text);
+  });
 
   async function open() {
     setError(null);
     setDone(false);
+    setShownWarning(warning());
     try {
       setDropped(new Set<string>());
       setChoices(await transport.bridges.resecureChoices());
@@ -95,8 +105,16 @@ export function ResecureSharing(props: { readonly onDone: () => unknown }) {
               Folder sharing goes back to what this device last saw, so check it afterwards. A
               private note stays private.
             </p>
-            <Show when={keyChangeWarning("Re-securing", undoLost())}>
-              {(warning) => <p class="m-0 font-sans text-ui text-warning">{warning()}</p>}
+            <Show when={warning() ?? shownWarning()}>
+              {(text) => (
+                <p
+                  class="m-0 font-sans text-ui text-warning"
+                  classList={{ invisible: !warning() }}
+                  aria-hidden={warning() ? undefined : "true"}
+                >
+                  {text()}
+                </p>
+              )}
             </Show>
             <ul class="flex flex-col gap-1 list-none pl-0 m-0">
               <For each={list()}>
