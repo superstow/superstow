@@ -150,80 +150,49 @@ fn open_browser(url: &str) -> bool {
         .is_ok()
 }
 
-/// Say how to approve this bridge. On a machine with no display (a server over
-/// SSH) `xdg-open` can start and exit having opened nothing, so the link is shown
-/// as well, to a terminal only.
-fn show_approval(
-    url: &str,
+/// What `connect` says when its output is not a terminal, most often to an agent
+/// running it for the person. The approval address is not in it: its secret
+/// would go into the agent's transcript or a log, and with it and the code
+/// anyone could approve this bridge onto their own account. `way_back`, given
+/// when a browser can open here, is the local address that leads a browser on
+/// this machine to that page, and to nothing anywhere else.
+fn connect_log_lines(
     code: &str,
-    typed: &str,
-    connecting: bool,
     browser_opened: bool,
-    connect: &str,
-) {
-    let to_terminal = std::io::stderr().is_terminal();
-    for line in lines_for(
-        url,
-        code,
-        typed,
-        connecting,
-        to_terminal,
-        browser_opened,
-        connect,
-    ) {
-        eprintln!("{line}");
-    }
-}
-
-/// What a run says about approving it, by who runs it and where its output goes.
-/// A terminal gets the full address. An agent's MCP client keeps this process's
-/// stderr in its logs, and the approval secret in the link goes in no log: there
-/// the person is sent to a terminal for it. `connect` with no terminal is most
-/// often an agent running it for the person, so it is not told to run `connect`.
-fn lines_for(
-    url: &str,
-    code: &str,
-    typed: &str,
-    connecting: bool,
-    to_terminal: bool,
-    browser_opened: bool,
+    way_back: Option<&str>,
     connect: &str,
 ) -> Vec<String> {
-    if connecting && !to_terminal {
-        connect_log_lines(url, code, browser_opened, connect)
-    } else {
-        approval_lines(url, code, typed, to_terminal, connect)
+    let five = to_type(code);
+    let not_shown = "The approval page's own address is not shown here: this output is not a \
+                     terminal, and it could be kept in a log.";
+    match (browser_opened, way_back) {
+        (true, Some(link)) => vec![
+            format!(
+                "Open this address in a browser on this computer, which takes you to the \
+                 approval page: {link}"
+            ),
+            format!("Then type these five characters on that page: {five}"),
+            format!(
+                "{not_shown} The address above works only on this computer, while this \
+                 command runs. The page may also have opened in the default browser."
+            ),
+        ],
+        (true, None) => vec![
+            format!("Type these five characters on the page that opened: {five}"),
+            format!(
+                "{not_shown} Send the person to the page in the browser window that opened, \
+                 or have them run `{connect}` in their own terminal, where the full address is \
+                 shown."
+            ),
+        ],
+        (false, _) => vec![
+            format!("Type these five characters on the approval page: {five}"),
+            format!(
+                "{not_shown} Have the person run `{connect}` in their own terminal, where the \
+                 full address is shown: no browser could open on this machine."
+            ),
+        ],
     }
-}
-
-/// What `connect` says when its output is not a terminal: the short code, and the
-/// page's address up to the `#`, so whoever reads it can name the page without
-/// holding the secret that comes after. A window that opened is named only when
-/// a browser could open.
-fn connect_log_lines(url: &str, code: &str, browser_opened: bool, connect: &str) -> Vec<String> {
-    let page = url.split_once('#').map_or(url, |(page, _)| page);
-    let (on_page, next) = if browser_opened {
-        (
-            "the page that opened",
-            format!(
-                "Send the person to that page in the browser window that opened, or have them \
-                 run `{connect}` in their own terminal, where the full address is shown."
-            ),
-        )
-    } else {
-        (
-            "the approval page",
-            format!(
-                "Have the person run `{connect}` in their own terminal, where the full address \
-                 is shown: no browser could open on this machine."
-            ),
-        )
-    };
-    vec![
-        format!("Type these five characters on {on_page}: {}", to_type(code)),
-        format!("The approval page: {page}"),
-        format!("This output is not a terminal, so the full address is not shown here. {next}"),
-    ]
 }
 
 /// The part of the code the approval link carries: its first five characters.
@@ -334,8 +303,8 @@ fn refusal(reason: &str) -> Option<&'static str> {
 fn disconnected(connect: &str) -> String {
     format!(
         "This bridge was disconnected in superstow, so it cannot read the user's notes. Only if \
-         the user wants it back, they can run `{connect}` in a terminal here, or restart the \
-         agent, to approve it again. Otherwise there is nothing to do."
+         the user wants it back, they can restart the agent, or run `{connect}` on this \
+         computer, to approve it again. Otherwise there is nothing to do."
     )
 }
 
@@ -394,6 +363,10 @@ struct Live {
     /// The user disconnected this bridge while it ran, and it has not been
     /// approved since.
     disconnected: bool,
+    /// This run has had the vault open. A token found revoked before then was
+    /// cut off before this run started, and a start is the person's go-ahead
+    /// to ask again; once open, a revoke is a Disconnect during this run.
+    was_open: bool,
     /// Why superstow last refused to approve the request waiting now, in the
     /// approval page's words, if it did.
     refused: Option<&'static str>,
@@ -458,6 +431,31 @@ impl Live {
         state::save(&self.dir, &self.state).map_err(|e| e.to_string())
     }
 
+    /// What this run says about approving it, by who runs it and where its
+    /// output goes. A terminal gets the full address. An agent's MCP client
+    /// keeps this process's stderr in its logs, and the approval secret goes in
+    /// no log: there the person is sent to a terminal for it. `connect` with no
+    /// terminal is most often an agent running it for the person: it is given
+    /// the local address instead, and not told to run `connect`.
+    fn approval_text(&self, url: &str, code: &str, typed: &str, to_terminal: bool) -> Vec<String> {
+        let connect = self.command("connect");
+        if self.connecting && !to_terminal {
+            let way_back = self.browser_opened.then(|| self.way_back()).flatten();
+            connect_log_lines(code, self.browser_opened, way_back.as_deref(), &connect)
+        } else {
+            approval_lines(url, code, typed, to_terminal, &connect)
+        }
+    }
+
+    /// Say how to approve this bridge, on stderr. On a machine with no display
+    /// (a server over SSH) `xdg-open` can start and exit having opened nothing,
+    /// so the address is shown as well, to a terminal only.
+    fn show_approval(&self, url: &str, code: &str, typed: &str) {
+        for line in self.approval_text(url, code, typed, std::io::stderr().is_terminal()) {
+            eprintln!("{line}");
+        }
+    }
+
     /// Make a new approval request and open the browser on it.
     fn request(&mut self) -> Result<String, String> {
         let client = Client::new(&self.state.server, None).map_err(|e| e.to_string())?;
@@ -488,14 +486,7 @@ impl Live {
         self.save()?;
         let url = self.approval_url(&fingerprint, &secret);
         self.browser_opened = (self.open)(&url);
-        show_approval(
-            &url,
-            &fingerprint,
-            &approval_code(&fingerprint, &secret),
-            self.connecting,
-            self.browser_opened,
-            &self.command("connect"),
-        );
+        self.show_approval(&url, &fingerprint, &approval_code(&fingerprint, &secret));
         // Only the five characters to type go in the tool result, never the
         // secret or the whole code: the agent, its provider and anything
         // steering it would see them, and anyone holding the whole code can
@@ -600,14 +591,7 @@ impl Live {
     /// to show the address on.
     fn show_pending(&self) -> Result<(), String> {
         if let Some((url, code, typed)) = self.pending_approval()? {
-            show_approval(
-                &url,
-                &code,
-                &typed,
-                self.connecting,
-                self.browser_opened,
-                &self.command("connect"),
-            );
+            self.show_approval(&url, &code, &typed);
         }
         Ok(())
     }
@@ -658,6 +642,7 @@ impl Live {
                         eprintln!("{line}");
                     }
                     self.disconnected = false;
+                    self.was_open = true;
                     let mut changed = false;
                     if self.state.account_id.is_none() {
                         self.state.account_id = Some(v.account_id().to_string());
@@ -685,9 +670,10 @@ impl Live {
                     }
                     // Revoked in the web app. Start again rather than retry
                     // forever: whatever made someone revoke this bridge may
-                    // have exposed the old key pair.
+                    // have exposed the old key pair. Asked again at once only
+                    // when that happened before this run started.
                     self.start_over()?;
-                    self.disconnected = true;
+                    self.disconnected = self.was_open;
                     Err(self.ask()?)
                 }
                 Err(VaultError::OtherAccount { .. }) => {
@@ -907,6 +893,7 @@ fn main() -> ExitCode {
         open: open_browser,
         browser_opened: has_display(|name| std::env::var_os(name)),
         disconnected: false,
+        was_open: false,
         refused: None,
         connecting: matches!(cli.command, Some(Command::Connect)),
         // The path only picks which update step the agent is told; a wrong
@@ -1105,6 +1092,7 @@ mod tests {
             open,
             browser_opened: true,
             disconnected: false,
+            was_open: false,
             refused: None,
             connecting: false,
             install: version::Install::Source,
@@ -1931,11 +1919,11 @@ mod tests {
                     &connect,
                 ),
                 (
-                    connect_log_lines(url, code, true, &connect).join("\n"),
+                    connect_log_lines(code, true, None, &connect).join("\n"),
                     &connect,
                 ),
                 (
-                    connect_log_lines(url, code, false, &connect).join("\n"),
+                    connect_log_lines(code, false, None, &connect).join("\n"),
                     &connect,
                 ),
                 (vault_message(&VaultError::OlderKey, &forget), &forget),
@@ -1977,58 +1965,70 @@ mod tests {
         assert!(shown.contains(url) && shown.contains(typed), "{shown}");
     }
 
-    /// Who runs the bridge and where its output goes pick what it says. An agent's
-    /// MCP client logging stderr gets the same lines as ever; `connect` in a log
-    /// names the page without the secret and does not send its reader in a circle,
-    /// and only names a window that opened when a browser could open.
+    /// Who runs the bridge and where its output goes pick what it says. A terminal
+    /// is shown the full address, and an agent's MCP log the same lines as ever.
+    /// `connect` with no terminal holds no secret in its output, yet still leads
+    /// to the page: its local address sends a browser here on to the approval
+    /// address. With no browser on this machine it sends the person to a terminal.
     #[test]
     fn the_lines_are_picked_by_the_run_and_where_they_go() {
-        let (url, code, typed) = (
-            "https://example.test/connect?code=AAAAA#s=SECRET",
-            "AAAAA-BBBBB",
-            "AAAAA-BBBBB-SECR-ET",
-        );
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::new("https://example.test");
+        state.pending = Some(PendingRequest {
+            request_id: "breq_1".into(),
+            poll_secret: "s".into(),
+            expires_at: "2099-01-01T00:00:00Z".into(),
+        });
+        let mut live = live(dir.path(), state);
+        let (url, code, typed) = live.pending_approval().unwrap().unwrap();
+        let five = to_type(&code).to_string();
+        let connect = live.command("connect");
+        let secret = live.state.approval_secret.clone().unwrap();
         for browser_opened in [true, false] {
+            live.browser_opened = browser_opened;
             for connecting in [true, false] {
+                live.connecting = connecting;
                 assert_eq!(
-                    lines_for(url, code, typed, connecting, true, browser_opened, CONNECT),
-                    approval_lines(url, code, typed, true, CONNECT),
+                    live.approval_text(&url, &code, &typed, true),
+                    approval_lines(&url, &code, &typed, true, &connect),
                     "a terminal is always shown the full address"
                 );
             }
+            live.connecting = false;
             assert_eq!(
-                lines_for(url, code, typed, false, false, browser_opened, CONNECT),
-                approval_lines(url, code, typed, false, CONNECT),
+                live.approval_text(&url, &code, &typed, false),
+                approval_lines(&url, &code, &typed, false, &connect),
                 "an MCP log is unchanged"
             );
-            let logged =
-                lines_for(url, code, typed, true, false, browser_opened, CONNECT).join("\n");
+            live.connecting = true;
+            let logged = live.approval_text(&url, &code, &typed, false).join("\n");
             assert!(
-                !logged.contains("SECR") && !logged.contains("#s="),
+                !logged.contains(&secret) && !logged.contains("#s="),
                 "{logged}"
             );
             assert!(
-                logged.contains("these five characters on ") && logged.contains(": BBBBB"),
+                logged.contains("these five characters on ")
+                    && logged.contains(&format!(": {five}")),
                 "{logged}"
             );
             assert!(
-                logged.contains("https://example.test/connect?code=AAAAA\n"),
-                "{logged}"
+                !logged.contains("/connect?code="),
+                "a page that refuses: {logged}"
             );
-            assert!(
-                logged.contains(&format!("run `{CONNECT}` in their own terminal")),
-                "{logged}"
-            );
-            assert!(
-                !logged.contains("in a terminal for the address"),
-                "{logged}"
-            );
+            if browser_opened {
+                // Where it leads is checked on the real program, in
+                // `tests/approval_output.rs`.
+                assert!(local_link(&logged).is_some(), "{logged}");
+                assert!(!logged.contains(&connect), "{logged}");
+            } else {
+                assert_eq!(local_link(&logged), None, "{logged}");
+                assert!(logged.contains("no browser could open"), "{logged}");
+                assert!(
+                    logged.contains(&format!("run `{connect}` in their own terminal")),
+                    "{logged}"
+                );
+            }
         }
-        let opened = lines_for(url, code, typed, true, false, true, CONNECT).join("\n");
-        assert!(opened.contains("browser window that opened"), "{opened}");
-        let none = lines_for(url, code, typed, true, false, false, CONNECT).join("\n");
-        assert!(!none.contains("that opened"), "{none}");
-        assert!(none.contains("no browser could open"), "{none}");
     }
 
     /// The link carries only the code's first five characters, and the page asks
@@ -2343,6 +2343,20 @@ mod tests {
         restarted.advance().unwrap_err();
         assert!(restarted.state.pending.is_some());
         assert_eq!(opened().len(), 1);
+
+        // Restarted before the old run noticed: the new run finds the token gone
+        // itself, and its first call asks, not a second restart.
+        let unnoticed = tempfile::tempdir().unwrap();
+        let mut stale = State::new("https://127.0.0.1:1");
+        stale.server =
+            revocable_server(&stale.key_pair().unwrap(), Arc::new(AtomicBool::new(true)));
+        stale.token = Some("pair_1.secret".into());
+        let mut fresh = live_opening(unnoticed.path(), stale, remember);
+        let first = call(&mut fresh, "list_notes", json!({}));
+        let text = first["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("not approved yet"), "{text}");
+        assert!(fresh.state.pending.is_some());
+        assert_eq!(opened().len(), 2);
 
         // `connect` in a terminal asks too.
         let other = tempfile::tempdir().unwrap();
