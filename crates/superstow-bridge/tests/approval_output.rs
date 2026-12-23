@@ -10,6 +10,12 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 
 const SECRET: &str = "TESTSECRET000000";
+
+/// Whether `output` holds the secret in any form: whole, in the dashed groups
+/// of the whole code, or as the first group that code would start it with.
+fn holds_secret(output: &str) -> bool {
+    output.replace('-', "").contains(SECRET) || output.contains(&SECRET[..4])
+}
 /// The command a bridge built from source names for `connect`, for its server.
 const CONNECT: &str = "superstow-bridge --server https://127.0.0.1:1 connect";
 
@@ -17,10 +23,10 @@ const CONNECT: &str = "superstow-bridge --server https://127.0.0.1:1 connect";
 /// `connect`'s output, in the address or in the whole code.
 #[test]
 fn a_log_never_gets_the_approval_secret() {
-    let output = connect_output_until(CONNECT, |_| ());
+    let output = connect_output_until("these five characters on", |_| ());
 
     assert!(output.contains("these five characters on"), "{output}");
-    assert!(!output.contains(SECRET), "{output}");
+    assert!(!holds_secret(&output), "{output}");
     assert!(!output.contains("#s="), "{output}");
 }
 
@@ -44,7 +50,7 @@ fn follow_the_local_address(output: &str) {
     assert_eq!(to_type.trim().len(), 5, "{output}");
     assert!(!output.contains("/connect?code="), "{output}");
     assert!(!output.contains(CONNECT), "{output}");
-    assert!(!output.contains(SECRET), "{output}");
+    assert!(!holds_secret(output), "{output}");
     assert!(!output.contains("#s="), "{output}");
 
     let link = output

@@ -347,6 +347,49 @@ const RENEWED: &str = "The last approval request ran out after ten minutes, so t
 made a new one. The address and the five characters stay the same and work again now: if the \
 page says no bridge is waiting, press Find there again.";
 
+/// Whether the token a run started with was already refused when it started:
+/// then it was disconnected before this run, and starting the agent is the
+/// person's go-ahead to ask again. A revoke found later, with the token good at
+/// the start, is a Disconnect during this run, which asks for nothing on its
+/// own. The vault opens only on the agent's first call, so this is checked
+/// once at the start, with the session call that opening makes anyway, on a
+/// thread so the MCP handshake does not wait on the network.
+enum StartCheck {
+    Running(std::thread::JoinHandle<bool>),
+    Done(bool),
+}
+
+impl StartCheck {
+    /// Start checking `state`'s token. No token: nothing to have been refused.
+    fn run(state: &State) -> Self {
+        let Some(token) = state.token.clone() else {
+            return Self::Done(false);
+        };
+        let server = state.server.clone();
+        let check = move || {
+            Client::new(&server, Some(token))
+                .is_ok_and(|c| matches!(c.session(), Err(ApiError::Unauthorised)))
+        };
+        // A check that cannot start, or a server that cannot be reached, counts
+        // as good: the cautious side, asking for nothing on its own.
+        std::thread::Builder::new()
+            .name("start-check".into())
+            .spawn(check)
+            .map_or(Self::Done(false), Self::Running)
+    }
+
+    /// Whether the token was refused at the start, waiting for the check if it
+    /// is still running.
+    fn revoked(&mut self) -> bool {
+        let done = match std::mem::replace(self, Self::Done(false)) {
+            Self::Running(check) => check.join().unwrap_or(false),
+            Self::Done(revoked) => revoked,
+        };
+        *self = Self::Done(done);
+        done
+    }
+}
+
 /// The bridge as an MCP backend: approved and opened, or on its way there.
 struct Live {
     dir: PathBuf,
@@ -363,10 +406,8 @@ struct Live {
     /// The user disconnected this bridge while it ran, and it has not been
     /// approved since.
     disconnected: bool,
-    /// This run has had the vault open. A token found revoked before then was
-    /// cut off before this run started, and a start is the person's go-ahead
-    /// to ask again; once open, a revoke is a Disconnect during this run.
-    was_open: bool,
+    /// Whether the token this run started with was already refused then.
+    start_check: StartCheck,
     /// Why superstow last refused to approve the request waiting now, in the
     /// approval page's words, if it did.
     refused: Option<&'static str>,
@@ -642,7 +683,8 @@ impl Live {
                         eprintln!("{line}");
                     }
                     self.disconnected = false;
-                    self.was_open = true;
+                    // Any later revoke is a Disconnect during this run.
+                    self.start_check = StartCheck::Done(false);
                     let mut changed = false;
                     if self.state.account_id.is_none() {
                         self.state.account_id = Some(v.account_id().to_string());
@@ -672,8 +714,9 @@ impl Live {
                     // forever: whatever made someone revoke this bridge may
                     // have exposed the old key pair. Asked again at once only
                     // when that happened before this run started.
+                    let before_start = self.start_check.revoked();
                     self.start_over()?;
-                    self.disconnected = self.was_open;
+                    self.disconnected = !before_start;
                     Err(self.ask()?)
                 }
                 Err(VaultError::OtherAccount { .. }) => {
@@ -884,6 +927,11 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // `connect` asks whatever happened before it: it is the person asking.
+    let start_check = match cli.command {
+        Some(Command::Stdio) | None => StartCheck::run(&state),
+        _ => StartCheck::Done(false),
+    };
     let mut live = Live {
         dir,
         state,
@@ -893,7 +941,7 @@ fn main() -> ExitCode {
         open: open_browser,
         browser_opened: has_display(|name| std::env::var_os(name)),
         disconnected: false,
-        was_open: false,
+        start_check,
         refused: None,
         connecting: matches!(cli.command, Some(Command::Connect)),
         // The path only picks which update step the agent is told; a wrong
@@ -1092,7 +1140,7 @@ mod tests {
             open,
             browser_opened: true,
             disconnected: false,
-            was_open: false,
+            start_check: StartCheck::Done(false),
             refused: None,
             connecting: false,
             install: version::Install::Source,
@@ -2002,8 +2050,11 @@ mod tests {
             );
             live.connecting = true;
             let logged = live.approval_text(&url, &code, &typed, false).join("\n");
+            // Whole, in the dashed groups of the whole code, or its first group.
             assert!(
-                !logged.contains(&secret) && !logged.contains("#s="),
+                !logged.replace('-', "").contains(&secret)
+                    && !logged.contains(&secret[..4])
+                    && !logged.contains("#s="),
                 "{logged}"
             );
             assert!(
@@ -2344,19 +2395,36 @@ mod tests {
         assert!(restarted.state.pending.is_some());
         assert_eq!(opened().len(), 1);
 
-        // Restarted before the old run noticed: the new run finds the token gone
-        // itself, and its first call asks, not a second restart.
-        let unnoticed = tempfile::tempdir().unwrap();
-        let mut stale = State::new("https://127.0.0.1:1");
-        stale.server =
-            revocable_server(&stale.key_pair().unwrap(), Arc::new(AtomicBool::new(true)));
-        stale.token = Some("pair_1.secret".into());
-        let mut fresh = live_opening(unnoticed.path(), stale, remember);
-        let first = call(&mut fresh, "list_notes", json!({}));
-        let text = first["content"][0]["text"].as_str().unwrap();
-        assert!(text.contains("not approved yet"), "{text}");
-        assert!(fresh.state.pending.is_some());
-        assert_eq!(opened().len(), 2);
+        // Whether a run asks on its first call turns on whether its token was
+        // already refused when it started, checked then: the vault opens only
+        // on that call, so not having opened it yet says nothing.
+        for (what, revoked_before_start, asks) in [
+            // Restarted before the old run noticed: not a second restart.
+            ("restarted after a Disconnect", true, true),
+            ("disconnected before the first call", false, false),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let mut state = State::new("https://127.0.0.1:1");
+            let revoked = Arc::new(AtomicBool::new(revoked_before_start));
+            state.server = revocable_server(&state.key_pair().unwrap(), Arc::clone(&revoked));
+            state.token = Some("pair_1.secret".into());
+            state.approval_secret = Some(vault::tests::APPROVED.into());
+            let mut started = StartCheck::run(&state);
+            started.revoked();
+            let mut fresh = live_opening(home.path(), state, remember);
+            fresh.start_check = started;
+            revoked.store(true, Ordering::SeqCst);
+            let before = opened().len();
+            let first = call(&mut fresh, "list_notes", json!({}));
+            let text = first["content"][0]["text"].as_str().unwrap();
+            assert_eq!(text.contains("not approved yet"), asks, "{what}: {text}");
+            assert_eq!(
+                text.contains("disconnected in superstow"),
+                !asks,
+                "{what}: {text}"
+            );
+            assert_eq!(opened().len() - before, usize::from(asks), "{what}");
+        }
 
         // `connect` in a terminal asks too.
         let other = tempfile::tempdir().unwrap();
