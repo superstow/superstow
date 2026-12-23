@@ -2,7 +2,9 @@
  * Connects real user interaction to the web idle lock, and locks when it fires.
  * Also closes the vault here when another tab of this browser closes it: a Lock,
  * Sign out or Forget this device there, heard at once, or the key kept on this
- * device found wiped, for a tab that heard nothing.
+ * device found wiped, for a tab that heard nothing. And tells the other tabs
+ * when a page here moves the shared key, so an Undo there that the new key
+ * would refuse goes.
  *
  * Mounted in the app layout, so it only exists while the vault is open.
  * Locking goes through the same path
@@ -15,6 +17,7 @@ import { onCleanup, onMount } from "solid-js";
 import { startIdleLock } from "@/lib/idle-lock";
 import { importHoldsIdleLock } from "@/lib/notes/import-run";
 import { flushOpenEditors } from "@/lib/notes/unsaved-edits";
+import { relayKeyMoves } from "@/lib/proposals/key-moved";
 import { sessionStore } from "@/lib/session";
 import { hearOtherTabs } from "@/lib/session/other-tabs";
 import { useSessionNav } from "@/lib/session-nav";
@@ -136,9 +139,14 @@ export function WebLockWatcher() {
       lockOnce("forgot", { othersTold: true }),
     );
 
+    // A disconnect or Re-secure on this page: an Undo another tab still offers
+    // for a proposal sealed under the old key goes there.
+    const stopRelaying = relayKeyMoves();
+
     onCleanup(() => {
       stopHearing();
       stopForgotten();
+      stopRelaying();
       clearInterval(looking);
       for (const type of events) document.removeEventListener(type, markActive, { capture: true });
       document.removeEventListener("visibilitychange", onVisible);

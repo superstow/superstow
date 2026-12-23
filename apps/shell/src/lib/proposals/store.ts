@@ -13,13 +13,16 @@ import "./declined";
  * shared by everything that shows them: the badge counts them, the queue,
  * the review editor and a note's own panel each open what they show. One list
  * read serves every mounted reader, and one more follows each proposal that
- * arrives or resolves while anything is mounted.
+ * arrives or resolves while anything is mounted. One more follows each time
+ * the page is shown again: a tab in the background may have missed another
+ * tab's accept or discard (its connection dropped, or the browser froze it),
+ * and would otherwise keep counting what is gone until the next event.
  */
 export const pendingProposals = createSharedQuery<ReadonlyArray<Proposal>>(
   () => transport.proposals.list("pending"),
   {
-    watch: (query) =>
-      realtime.subscribeToEvents((event) => {
+    watch: (query) => {
+      const stopEvents = realtime.subscribeToEvents((event) => {
         if (
           event.type === "proposal.created" ||
           event.type === "proposal.resolved" ||
@@ -27,7 +30,16 @@ export const pendingProposals = createSharedQuery<ReadonlyArray<Proposal>>(
         ) {
           query.invalidate();
         }
-      }),
+      });
+      const onVisible = () => {
+        if (document.visibilityState === "visible") query.invalidate();
+      };
+      document.addEventListener("visibilitychange", onVisible);
+      return () => {
+        stopEvents();
+        document.removeEventListener("visibilitychange", onVisible);
+      };
+    },
   },
 );
 

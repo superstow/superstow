@@ -41,4 +41,25 @@ describe("usePendingCount", () => {
     releases[1]?.([{} as Proposal]);
     await vi.waitFor(() => expect(reader.count?.()).toBe(1));
   });
+
+  /** A tab in the background may not have heard another tab settle what it
+   *  counts (its connection dropped, or the browser froze it): shown again, it
+   *  reads again rather than keep an old count. */
+  it("reads again when the page is shown again", async () => {
+    vi.spyOn(realtime, "subscribeToEvents").mockImplementation(() => () => {});
+    const list = vi
+      .spyOn(transport.proposals, "list")
+      .mockResolvedValueOnce([{} as Proposal, {} as Proposal])
+      .mockResolvedValueOnce([]);
+    const reader: { count?: () => number | null } = {};
+    render(() => {
+      reader.count = usePendingCount();
+      return null;
+    });
+    await vi.waitFor(() => expect(reader.count?.()).toBe(2));
+
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.waitFor(() => expect(reader.count?.()).toBe(0));
+    expect(list).toHaveBeenCalledTimes(2);
+  });
 });

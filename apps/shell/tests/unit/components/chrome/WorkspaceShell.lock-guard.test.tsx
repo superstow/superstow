@@ -96,6 +96,18 @@ describe("a reload", () => {
       says: "idle",
       returns: "/connect",
     },
+    {
+      // Back from the lock screen past a page of the site reaches the older
+      // app page as a fresh page load, which keeps nothing in memory.
+      name: "on a page that idle-locked, reached again by a page load",
+      before: async () => {
+        endSession({ keepImport: true, idle: true, reason: "idle", page: "/connect" });
+        store.kept = null;
+        reloadForTest();
+      },
+      says: "idle",
+      returns: "/connect",
+    },
   ])("$name asks for the passphrase, and says why", async ({ before, says, returns }) => {
     applyIdleLockMinutes(5);
     await unlockForTest();

@@ -22,7 +22,7 @@ import { useSessionNav } from "@/lib/session-nav";
 import { applyIdleLockMinutes } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 import type { Transport } from "@/lib/transport/types";
-import { SEED_ACCOUNT_ID, seed, store } from "../../../support/fake-transport";
+import { moveSharedKey, SEED_ACCOUNT_ID, seed, store } from "../../../support/fake-transport";
 import { renderRouted } from "../../../support/router";
 import { lockForTest, reloadForTest, unlockForTest } from "../../../support/unlock";
 
@@ -224,6 +224,24 @@ describe("WebLockWatcher", () => {
     mountAt("/notes/n1");
     await vi.advanceTimersByTimeAsync(MINUTE + 15_000);
     expect(transport.isUnlocked()).toBe(false);
+  });
+
+  /** A disconnect or Re-secure on any page of the app (Settings, with no queue
+   *  loaded) tells the other tabs the shared key moved, so an Undo already
+   *  showing there goes. The account and version only, never the key. */
+  it("tells the other tabs when a page here moves the shared key", async () => {
+    sessionStore.signIn(null, SEED_ACCOUNT_ID);
+    mountAt("/settings");
+    const heard: TabSignal[] = [];
+    otherTab().hear((signal) => heard.push(signal));
+    moveSharedKey();
+    await vi.waitFor(() =>
+      expect(heard).toContainEqual({
+        kind: "key-moved",
+        accountId: SEED_ACCOUNT_ID,
+        version: store.sharedKeyVersion,
+      }),
+    );
   });
 
   /// Forget this device in another tab locks this one at once, through the rail's

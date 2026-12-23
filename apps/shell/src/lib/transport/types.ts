@@ -691,12 +691,13 @@ export interface Transport {
     readonly reason?: LockReason | null;
     readonly page?: string | null;
   }): void;
-  /** Why this page locked, while it stays locked (see `resume`); null when it
-   *  did not lock, or was not told why. */
+  /** Why this tab locked, until it unlocks, in this page or one loaded in the
+   *  tab since; null when it did not lock, or was not told why. */
   lockReason(): LockReason | null;
-  /** The app page this page locked on, while it stays locked; null when it did
-   *  not lock, or was not told where. Back on the lock screen reaches older
-   *  pages, and an unlock goes back to this one, not to those. */
+  /** The app page this tab locked on, until it unlocks; null when it did not
+   *  lock, or was not told where. Back on the lock screen reaches older pages,
+   *  some as a fresh page load, and an unlock goes back to this one, not to
+   *  those. */
   lockedPage(): string | null;
   /** Reactive presence check for guards / resource sources. */
   isUnlocked(): boolean;

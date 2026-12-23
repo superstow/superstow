@@ -28,7 +28,7 @@
 
 import { createSignal } from "solid-js";
 import type { createApiClient } from "@/lib/api/client";
-import type { LockReason } from "@/lib/auth/lock-reason";
+import { forgetTabLock, keepTabLock, tabLock } from "@/lib/auth/tab-lock";
 import { resumeDecision } from "@/lib/idle-lock";
 import { createAccountActions } from "./account";
 import { createBridgesGateway } from "./bridges";
@@ -123,11 +123,9 @@ export function createHttpTransport({
   // Set by a lock here, cleared by an unlock here or one heard from another
   // tab. An idle lock leaves the key kept while another tab is in use, for a
   // reload; this page, which locked, stays locked until the person unlocks.
+  // Why and where it locked are kept for the tab (see `tab-lock`), so a page
+  // loaded again in it while locked says why and goes back there.
   let lockedHere = false;
-  // Why, for the lock screen when this page is opened again while locked.
-  let lockedBecause: LockReason | null = null;
-  // Where, for the unlock to go back to.
-  let lockedOn: string | null = null;
   // Whether this page kept the key, or opened the one kept: if it has gone
   // since, another tab locked the vault, or its lock time passed everywhere.
   let keptHere = false;
@@ -209,8 +207,7 @@ export function createHttpTransport({
   function lockNow(opts: Parameters<Transport["lock"]>[0] = {}): void {
     locks++;
     lockedHere = true;
-    lockedBecause = opts.reason ?? null;
-    lockedOn = opts.page ?? null;
+    keepTabLock({ reason: opts.reason ?? null, page: opts.page ?? null });
     keptHere = false;
     const accountId = keyAccountId;
     if (opts.ifIdleFor !== undefined && accountId) {
@@ -330,7 +327,7 @@ export function createHttpTransport({
       if (!(await takeKey(newKey, accountId))) throw new TransportLockedError();
       await vault.openRecord();
       lockedHere = false;
-      lockedBecause = null;
+      forgetTabLock();
       setUnlocked(true);
       lastTouch = now();
       await keepKey(newKey, accountId);
@@ -368,7 +365,7 @@ export function createHttpTransport({
       }
       if (key !== opened) return "none";
       lockedHere = false;
-      lockedBecause = null;
+      forgetTabLock();
       setUnlocked(true);
       keptHere = true;
       // Not touched: a reload is not activity, so the lock time runs on from
@@ -414,8 +411,8 @@ export function createHttpTransport({
       return () => keyMovedListeners.delete(listener);
     },
     lock: lockNow,
-    lockReason: () => (lockedHere ? lockedBecause : null),
-    lockedPage: () => (lockedHere ? lockedOn : null),
+    lockReason: () => (unlocked() ? null : (tabLock()?.reason ?? null)),
+    lockedPage: () => (unlocked() ? null : (tabLock()?.page ?? null)),
     isUnlocked(): boolean {
       return unlocked();
     },

@@ -155,6 +155,11 @@ export function Privacy() {
           tab.
         </p>
         <p>
+          When your vault locks, that tab keeps the address of the page it locked on (which can hold
+          a note's id) and why (in session storage), so unlocking goes back there, until it unlocks
+          or the tab is closed.
+        </p>
+        <p>
           Your key itself is kept encrypted (in IndexedDB), so that a reload does not ask for your
           passphrase, until you lock or sign out, or your lock time passes with Superstow not in
           use. Then an open Superstow page removes it soon after, or if none is open, the next one

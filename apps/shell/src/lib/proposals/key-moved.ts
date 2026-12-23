@@ -27,13 +27,23 @@ function heard(account: string, version: number): void {
 // another tab's move reaches this tab's own reads only later.
 transport.onSharedKeyMoved((version) => {
   const account = accountId();
-  if (account === null) return;
-  heard(account, version);
-  tellOtherTabs({ kind: "key-moved", accountId: account, version });
+  if (account !== null) heard(account, version);
 });
 hearOtherTabs((signal) => {
   if (signal.kind === "key-moved") heard(signal.accountId, signal.version);
 });
+
+/**
+ * Tell the other tabs each move this page makes. Started by the app layout,
+ * so it runs on every page that can move the key (Settings among them), not
+ * only on those that show an Undo. Returns the way to stop.
+ */
+export function relayKeyMoves(): () => void {
+  return transport.onSharedKeyMoved((version) => {
+    const account = accountId();
+    if (account !== null) tellOtherTabs({ kind: "key-moved", accountId: account, version });
+  });
+}
 
 /**
  * Why an Undo for a proposal sealed under `sealKey` will be refused since an
