@@ -17,6 +17,9 @@
  * - `VITE_HOSTING`: every provider that handles the service's traffic or data
  *   (servers and backups), and where, e.g. "Example Hosting GmbH (servers,
  *   Germany) and Example Storage, Inc. (backups, EU)".
+ * - `VITE_OFFLINE_BACKUP_COUNTRY`: the country where the operator keeps an
+ *   encrypted copy of the backups on a drive of their own, if they do. Each
+ *   copy must be deleted within 30 days, as the privacy page then says.
  * - `VITE_MAINTAINER_NAME`: the person who builds Superstow, for the about page.
  * - `VITE_MAINTAINER_URL`: where to find out more about them.
  * - `VITE_HELLO_URL`: where a note for the person who builds Superstow goes
@@ -58,6 +61,7 @@ export const SITE = {
         : null
       : `mailto:${SECURITY_EMAIL}`),
   hosting: opt(env.VITE_HOSTING),
+  offlineBackupCountry: opt(env.VITE_OFFLINE_BACKUP_COUNTRY),
   maintainer: opt(env.VITE_MAINTAINER_NAME),
   maintainerUrl: opt(env.VITE_MAINTAINER_URL),
   helloUrl: opt(env.VITE_HELLO_URL) ?? (SOURCE_PUBLIC ? null : `mailto:${HELLO_EMAIL}`),
