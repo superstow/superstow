@@ -189,7 +189,7 @@
      header, the demo's bars and the proposal's buttons need, so none of the
      buttons is cut off in the layout it starts with. */
   .story-preview {
-    height: max(calc(100svh - 3.5rem), 38.5rem);
+    height: max(calc(100svh - 3.5rem), 40rem);
     min-height: 0;
     padding: 0.625rem;
   }
