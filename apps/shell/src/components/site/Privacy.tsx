@@ -4,7 +4,7 @@ import { SITE } from "@/lib/site/config";
 import { Prose, Section } from "./Section";
 
 /** Bumped whenever this policy changes in substance. */
-export const PRIVACY_UPDATED = "23 December 2026";
+export const PRIVACY_UPDATED = "25 December 2026";
 
 export function Privacy() {
   return (
@@ -93,6 +93,14 @@ export function Privacy() {
                 Our servers, their traffic and their backups are hosted by{" "}
                 <strong>{hosting()}</strong>. They handle what we hold: encrypted data and the items
                 above.
+              </li>
+            )}
+          </Show>
+          <Show when={SITE.offlineBackupCountry}>
+            {(country) => (
+              <li>
+                We also keep an encrypted copy of the backups on an offline drive in {country()}.
+                Each copy is deleted within 30 days.
               </li>
             )}
           </Show>
