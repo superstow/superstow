@@ -105,16 +105,19 @@ describe("the footer", () => {
   });
 });
 
-describe("privacy", () => {
+describe("an offline backup", () => {
   it.each([
     [
+      "Privacy",
       "Exampleland",
       /encrypted copy of the backups on an offline drive in Exampleland\. Each copy is deleted within 30 days\./,
     ],
-    ["", null],
-  ] as const)("says where an offline backup is kept only when there is one (%o)", async (country, said) => {
+    ["Security", "Exampleland", /encrypted copy of the backups on an offline drive in Exampleland/],
+    ["Privacy", "", null],
+    ["Security", "", null],
+  ] as const)("%s says where it is kept only when there is one (%o)", async (page, country, said) => {
     vi.stubEnv("VITE_OFFLINE_BACKUP_COUNTRY", country);
-    await renderSite("Privacy");
+    await renderSite(page);
     if (said) expect(main()).toHaveTextContent(said);
     else expect(main()).not.toHaveTextContent(/offline drive/);
   });

@@ -213,7 +213,13 @@ export function Security() {
         <h2>Hosting and source</h2>
         <p>
           This service is run by {SITE.operator}
-          <Show when={SITE.hosting}>{(h) => <>, with servers and backups hosted by {h()}</>}</Show>.{" "}
+          <Show when={SITE.hosting}>{(h) => <>, with servers and backups hosted by {h()}</>}</Show>
+          <Show when={SITE.offlineBackupCountry}>
+            {(country) => (
+              <>, and an encrypted copy of the backups on an offline drive in {country()}</>
+            )}
+          </Show>
+          .{" "}
           <Show
             when={SOURCE_PUBLIC}
             fallback={<>The source will be published under the AGPL soon.</>}
