@@ -176,3 +176,15 @@ input.auth-field:focus:not([data-invalid]) {
   direction: ltr;
   text-align: left;
 }
+
+/* A <details> that draws its own arrow. Browsers add a triangle to a summary
+   (a ::marker, or Safari's ::-webkit-details-marker); hide both. */
+.disclosure > summary {
+  list-style: none;
+}
+.disclosure > summary::marker {
+  content: "";
+}
+.disclosure > summary::-webkit-details-marker {
+  display: none;
+}

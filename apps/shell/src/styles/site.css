@@ -189,7 +189,7 @@
      header, the demo's bars and the proposal's buttons need, so none of the
      buttons is cut off in the layout it starts with. */
   .story-preview {
-    height: max(calc(100svh - 3.5rem), 38.5rem);
+    height: max(calc(100svh - 3.5rem), 40rem);
     min-height: 0;
     padding: 0.625rem;
   }
@@ -248,17 +248,4 @@
   height: 1.1em;
   margin-bottom: 0.5em;
   white-space: nowrap;
-}
-
-/* Pricing questions: the arrow on the right is the only disclosure mark.
-   Browsers draw their own triangle on a summary (a ::marker, or Safari's
-   ::-webkit-details-marker); hide both. */
-.site-faq > summary {
-  list-style: none;
-}
-.site-faq > summary::marker {
-  content: "";
-}
-.site-faq > summary::-webkit-details-marker {
-  display: none;
 }
