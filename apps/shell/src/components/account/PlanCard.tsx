@@ -1,5 +1,6 @@
 import { createSignal, For, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
+import { Disclosure } from "@/components/primitives/Disclosure";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/primitives/Modal";
 import { UsageMeter } from "@/components/primitives/UsageMeter";
 import { errorText } from "@/lib/api/errors";
@@ -92,8 +93,7 @@ export function PlanCard() {
               limit={s().bridge_limit}
             />
             <Show when={s().payments.length > 0}>
-              <details class="font-sans text-caption text-fg-tertiary">
-                <summary class="cursor-pointer text-fg-secondary">Payments</summary>
+              <Disclosure label="Payments">
                 <ul class="list-none p-0 m-0 mt-2 flex flex-col gap-1">
                   <For each={s().payments}>
                     {(p) => (
@@ -108,7 +108,7 @@ export function PlanCard() {
                     )}
                   </For>
                 </ul>
-              </details>
+              </Disclosure>
             </Show>
             <AddTimeDialog
               open={open()}

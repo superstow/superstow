@@ -10,6 +10,7 @@ import {
   Switch,
 } from "solid-js";
 import { Button } from "@/components/primitives/Button";
+import { Disclosure } from "@/components/primitives/Disclosure";
 import { Toggle } from "@/components/primitives/Toggle";
 import type { PushStatus } from "@/lib/api/types";
 import {
@@ -272,12 +273,11 @@ function DevicePush() {
         {(o) => <SettingMessage tone={o().tone}>{o().text}</SettingMessage>}
       </Show>
       <Show when={status()?.available}>
-        <details class="font-sans text-caption text-fg-tertiary">
-          <summary class="cursor-pointer text-fg-secondary">Where notifications work</summary>
+        <Disclosure label="Where notifications work">
           <ul class="m-0 mt-2 pl-4 list-disc flex flex-col gap-1">
             <For each={WHERE_THEY_WORK}>{(line) => <li>{line}</li>}</For>
           </ul>
-        </details>
+        </Disclosure>
       </Show>
     </>
   );
