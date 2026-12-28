@@ -1,102 +1,102 @@
 /**
- * Keeps a click meant for one item in a list of items from landing on another
- * that moved into its place.
+ * Keeps a click meant for one thing from acting on an item that has just taken
+ * its place.
  *
  * Accepting a proposal takes its card away, and the next card's Accept can end
  * up under the pointer: the second click of a double-click would then accept a
- * proposal nobody read. So when what is under a resting pointer changes, clicks
- * at that spot do nothing for a moment. A click anywhere else, or from the
- * keyboard, acts at once.
+ * proposal nobody read. A toast or a dialog that closes uncovers a card the same
+ * way. So a click on an item (`data-item`) does nothing while something else was
+ * at that spot a moment ago, or earlier in the same run of clicks. A click
+ * anywhere else, or from the keyboard, acts at once.
  */
 
 import { onCleanup, onMount } from "solid-js";
 
 /** Longer than the usual double-click, shorter than reading a card. */
-export const SHIFT_GUARD_MS = 800;
-/** A hand resting on a mouse, or a second tap, stays within this. */
-const SAME_SPOT_PX = 24;
+const SETTLE_MS = 800;
+/** How far apart a finger's taps on one spot can land. */
+const SAME_SPOT_PX = 48;
 
-const CONTROL = "button, a, input";
+type Spot = { readonly x: number; readonly y: number; readonly item: string };
 
-type Point = { readonly x: number; readonly y: number };
+/** The item `target` is in, by its id: a list read again makes its elements
+ *  anew. Empty for anything else on the page. */
+const itemOf = (target: EventTarget | null): string =>
+  (target instanceof Element && target.closest("[data-item]")?.getAttribute("data-item")) || "";
 
-/** Names what a click at `target` would act on: the item (`data-item`) it
- *  is in, and which of that item's controls it is on. Not the element, which a
- *  list read again makes anew in the same place, nor the control's words, which
- *  can change on a press ("Confirm"). */
-function actsOn(target: Element | null | undefined): string {
-  const item = target?.closest("[data-item]");
-  const control = target?.closest(CONTROL);
-  const nth = item && control ? [...item.querySelectorAll(CONTROL)].indexOf(control) : -1;
-  return `${item?.getAttribute("data-item") ?? ""} ${nth}`;
-}
+const spotOf = (event: MouseEvent): Spot => ({
+  x: event.clientX,
+  y: event.clientY,
+  item: itemOf(event.target),
+});
 
-/**
- * Guards the controls inside `root`, whose items each carry `data-item`. Call
- * it as the component is set up; `root` is read once it has mounted.
- */
-export function createShiftGuard(root: () => HTMLElement | undefined): void {
-  /// Where the pointer was last seen, and what was under it there.
-  let pointer: Point | null = null;
-  let under = "";
-  /// The last time that changed with the pointer at rest. `at` is null when
-  /// the pointer had not been seen yet, as on a page a click just opened.
-  let shift: { readonly at: Point | null; readonly time: number } | null = null;
-  /// When the first click of the current run of clicks (a double-click) came.
-  let runStarted = 0;
+/** Guards every item on the page, for as long as its owner lives. */
+export function createShiftGuard(): void {
+  // Where the pointer is, and the item it was last seen over.
+  let pointer: Spot | null = null;
+  // The last thing clicked, or moved from under the pointer, and when.
+  let before: (Spot & { readonly time: number }) | null = null;
+
+  const leave = (spot: Spot) => {
+    before = { ...spot, time: performance.now() };
+  };
+  const lookAgain = (): Spot | null =>
+    pointer && {
+      ...pointer,
+      item: itemOf(document.elementFromPoint?.(pointer.x, pointer.y) ?? null),
+    };
 
   function onPointer(event: PointerEvent) {
-    pointer = { x: event.clientX, y: event.clientY };
-    under = actsOn(event.target instanceof Element ? event.target : null);
+    pointer = spotOf(event);
   }
 
-  const underPointer = () =>
-    pointer ? actsOn(document.elementFromPoint?.(pointer.x, pointer.y)) : "";
+  // The person scrolling moves the items too, and sees them move.
+  function onScroll() {
+    pointer = lookAgain();
+  }
 
-  function onListChange() {
-    const now = underPointer();
-    if (pointer && now === under) return;
-    under = now;
-    shift = { at: pointer, time: performance.now() };
+  function onPageChange() {
+    // Asked first: finding what is under the pointer lays the page out.
+    if (!pointer || (!pointer.item && !document.querySelector("[data-item]"))) return;
+    const now = lookAgain();
+    if (now?.item === pointer.item) return;
+    leave(pointer);
+    pointer = now;
   }
 
   function onClick(event: MouseEvent) {
     // No clicks counted: the keyboard, or a script. Not aimed at a spot.
     if (event.detail === 0) return;
-    const now = performance.now();
-    if (event.detail === 1) runStarted = now;
-    if (!(event.target instanceof Element) || !event.target.closest(CONTROL)) return;
-    if (shift === null) return;
-    const { at, time } = shift;
-    if (at && Math.hypot(event.clientX - at.x, event.clientY - at.y) > SAME_SPOT_PX) return;
-    // A slow double-click, where the system allows one, is still one.
-    const sameRun = event.detail > 1 && time >= runStarted;
-    if (!sameRun && now - time >= SHIFT_GUARD_MS) return;
+    const spot = spotOf(event);
+    const tookItsPlace =
+      spot.item !== "" &&
+      before !== null &&
+      before.item !== spot.item &&
+      Math.hypot(spot.x - before.x, spot.y - before.y) <= SAME_SPOT_PX &&
+      (event.detail > 1 || performance.now() - before.time < SETTLE_MS);
+    if (!tookItsPlace) {
+      leave(spot);
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
   }
 
   onMount(() => {
-    const el = root();
-    if (!el) return;
-    const observer = new MutationObserver(onListChange);
-    observer.observe(el, { childList: true, subtree: true });
-    // The person scrolling moves the list too, and sees it move.
-    const onScroll = () => {
-      under = underPointer();
-    };
+    const observer = new MutationObserver(onPageChange);
+    observer.observe(document.body, { childList: true, subtree: true });
     const passive = { capture: true, passive: true } as const;
     window.addEventListener("pointermove", onPointer, passive);
     window.addEventListener("pointerdown", onPointer, passive);
     window.addEventListener("scroll", onScroll, passive);
     // Before the page's own handlers, which are delegated to the document.
-    el.addEventListener("click", onClick, true);
+    window.addEventListener("click", onClick, true);
     onCleanup(() => {
       observer.disconnect();
       window.removeEventListener("pointermove", onPointer, passive);
       window.removeEventListener("pointerdown", onPointer, passive);
       window.removeEventListener("scroll", onScroll, passive);
-      el.removeEventListener("click", onClick, true);
+      window.removeEventListener("click", onClick, true);
     });
   });
 }

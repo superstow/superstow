@@ -12,7 +12,7 @@ import { ChangedLines } from "./ChangedLines";
  * proposals, and the landing page's demo feeds it a sample one.
  */
 export function ProposalPanelView(props: {
-  /** Which proposal this is, for a list that tells its panels apart. */
+  /** Which proposal this is, so a click meant for another never acts on it. */
   readonly id?: string;
   /** The agent's label, e.g. its bridge's name. */
   readonly agent: string;

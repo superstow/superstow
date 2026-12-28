@@ -9,6 +9,7 @@ import { type ExplorerActions, WorkspaceUiProvider } from "@/components/chrome/w
 import { isDialogOpen, matchesCombo } from "@/lib/keyboard/registry";
 import { applyInfoPanelOpen, applySidebarCollapsed, getUiPrefs } from "@/lib/theme";
 import { transport } from "@/lib/transport";
+import { createShiftGuard } from "@/lib/ui/shift-guard";
 import { createMediaQuery, createNarrowLayout, ONE_COLUMN_QUERY } from "@/lib/ui/workspace-layout";
 
 type Props = {
@@ -48,6 +49,9 @@ export function WorkspaceShell(props: Props) {
       </ResumeGate>
     );
   }
+
+  // A proposal that slides under the pointer is not accepted by the next click.
+  createShiftGuard();
 
   // Column state. Both start hidden; on a wide screen the person's last
   // choice is applied as the shell mounts and each time the window widens
