@@ -48,9 +48,7 @@ dark-canvas tones there.
 
 The brain sources are vector paths in a 220 x 200 viewBox: plain `<path>`
 elements with fills, no groups, transforms, filters or masks. The build reads
-them as they are, so keep them that way. The original concept art in
-`concept/` is the record of where the mark started; it is no longer a build
-input.
+them as they are, so keep them that way.
 
 ## Layout
 
