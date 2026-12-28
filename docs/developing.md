@@ -96,8 +96,8 @@ just test    # cargo nextest + vitest
 | `SIGNUPS_PER_HOUR` | `500` | The most accounts the server creates in an hour, across everyone. Each IPv4 address or IPv6 /64 is also held to 10 attempts an hour, and each IPv6 /48 to 30. Past any of these, sign-up answers 429 with `Retry-After`. Must be a positive whole number; anything else gives the default. |
 | `SIGNUP_INVITE_CODE` | unset | When set, sign-up asks for this code. Unset, anyone who can reach the server can sign up. |
 
-[`.env.example`](../.env.example) lists the rest, such as how long sessions and
-trashed notes last.
+[`.env.example`](../.env.example) lists every variable, with the rest: how long sessions
+and trashed notes last, notifications and payments.
 
 `superstow-server` reads these from its environment only. The admin CLI reads
 `DATABASE_URL` the same way, and also from a `.env` file in the working
@@ -129,9 +129,18 @@ applies no plan limits.
    the encryption the app uses only on a secure page.
 4. Connect agents with your own address as the bridge's `--server`.
 
-The public pages, such as the privacy page, name you as the operator only if
-you say so when you build: `apps/shell/src/lib/site/config.ts` lists the
-`VITE_` settings, which go in `apps/shell/.env.local`.
+The public pages, such as the privacy page, state your details only if you give
+them when you build. Put the settings in `apps/shell/.env.local`;
+`apps/shell/src/lib/site/config.ts` lists them all. The ones about contacts:
+
+| Setting | What it sets | Unset |
+|---|---|---|
+| `VITE_SUPPORT_EMAIL` | Where support questions go | No support address is shown |
+| `VITE_HELLO_URL` | The about page's "write in" link | The link is left out |
+| `VITE_SECURITY_URL` | Where to report a vulnerability | The advisory form of the repository in `VITE_SOURCE_URL`, which is Superstow's own unless you set it |
+
+If you run changed code, set `VITE_SOURCE_URL` to its repository: the AGPL has
+you offer your users that source.
 
 Back up the SQLite database: it is the only copy of the notes. To update, pull,
 repeat step 1 and restart the server.
