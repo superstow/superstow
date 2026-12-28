@@ -1,6 +1,6 @@
 # Name and logo
 
-The [AGPL](./LICENSE) covers the code in this repository. As its section 7(e) allows, it grants no rights to use the Superstow name, the brain logo or the wordmark (the files in [`brand/`](./brand)) as trade marks.
+The [AGPL](./LICENSE) covers the code in this repository, and you may copy the logo files (in [`brand/`](./brand)) with it under the same licence. As its section 7(e) allows, that grants no trade mark rights in the Superstow name, the brain logo or the wordmark.
 
 You may:
 

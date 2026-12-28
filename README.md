@@ -57,4 +57,4 @@ Please report vulnerabilities privately, not in a public issue: [`SECURITY.md`](
 
 Copyright (C) 2026 The Superstow contributors.
 
-The code is free software under the [AGPL-3.0-or-later](./LICENSE). The name and logo are not part of that: see [`TRADEMARKS.md`](./TRADEMARKS.md).
+The code is free software under the [AGPL-3.0-or-later](./LICENSE), and you may copy the logo files with it. That gives you no trade mark rights in the name or logo: see [`TRADEMARKS.md`](./TRADEMARKS.md).
