@@ -15,8 +15,21 @@ export const REQUIRED_FOR_PUBLIC_SITE = [
   "VITE_CONTACT",
   "VITE_SUPPORT_EMAIL",
   "VITE_HELLO_URL",
+  "VITE_SECURITY_URL",
   "VITE_HOSTING",
 ] as const;
+
+const EMAIL = "[^\\s@:]+@[^\\s@]+\\.[^\\s@]+";
+const LINK = {
+  form: new RegExp(`^(?:mailto:${EMAIL}|https://\\S+)$`),
+  rule: "must start with mailto: or https:",
+};
+/** Settings the pages build a link from, so the wrong form makes a dead one. */
+const FORMS: Readonly<Record<string, { readonly form: RegExp; readonly rule: string }>> = {
+  VITE_SUPPORT_EMAIL: { form: new RegExp(`^${EMAIL}$`), rule: "must be a bare email address" },
+  VITE_HELLO_URL: LINK,
+  VITE_SECURITY_URL: LINK,
+};
 
 /** Where the repository was before it moved to the organisation. A setting
  *  still naming it would send people looking for the source to the old
@@ -28,9 +41,12 @@ const FORMER_SOURCE = /github\.com\/dparksy\//i;
  *  values. */
 export function siteSettingProblems(env: Readonly<Record<string, string | undefined>>): string[] {
   if (env.SUPERSTOW_PUBLIC_SITE !== "1") return [];
-  const problems = REQUIRED_FOR_PUBLIC_SITE.filter((name) => !env[name]?.trim()).map(
-    (name) => `${name} is missing`,
-  );
+  const problems = REQUIRED_FOR_PUBLIC_SITE.flatMap((name) => {
+    const value = env[name]?.trim();
+    if (!value) return [`${name} is missing`];
+    const wanted = FORMS[name];
+    return wanted && !wanted.form.test(value) ? [`${name} ${wanted.rule}`] : [];
+  });
   if (FORMER_SOURCE.test(env.VITE_SOURCE_URL ?? "")) {
     problems.push("VITE_SOURCE_URL names the repository's old address; remove it");
   }

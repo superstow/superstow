@@ -224,18 +224,10 @@ describe("a self-hosted copy", () => {
 });
 
 describe("once the source is public", () => {
-  it("a security address set at build time still wins", async () => {
-    vi.stubEnv("VITE_SECURITY_URL", "https://example.com/report");
-    await renderSite("Security");
-    const report = screen
-      .getAllByRole("link")
-      .find((a) => a.getAttribute("href") === "https://example.com/report");
-    expect(report).toBeDefined();
-  });
-
   it.each([
     ["ours by default", "", "https://github.com/superstow/superstow"],
     ["the copy's own when set", `${SOURCE}/`, SOURCE],
+    ["the copy's own, as a clone address", `${SOURCE}.git/`, SOURCE],
   ])("links it and offers self-hosting: %s", async (_name, setting, url) => {
     vi.stubEnv("VITE_SOURCE_URL", setting);
     await renderSite("Landing");
@@ -245,13 +237,23 @@ describe("once the source is public", () => {
     expect(screen.getByText(/Open source, AGPL/)).toBeInTheDocument();
   });
 
-  it("security reports default to the repository's advisory form", async () => {
-    vi.stubEnv("VITE_SOURCE_URL", SOURCE);
+  const ADVISORY = "https://github.com/superstow/superstow/security/advisories/new";
+  it.each([
+    ["the advisory form when no address is set", "", [ADVISORY]],
+    ["both, given an email", "mailto:s@example.com", ["mailto:s@example.com", ADVISORY]],
+    [
+      "both, given a web address",
+      "https://example.com/report",
+      ["https://example.com/report", ADVISORY],
+    ],
+  ])("security reports go to %s", async (_name, setting, hrefs) => {
+    vi.stubEnv("VITE_SECURITY_URL", setting);
     await renderSite("Security");
-    expect(screen.getByRole("link", { name: "the advisory form" })).toHaveAttribute(
-      "href",
-      `${SOURCE}/security/advisories/new`,
-    );
+    const said = screen.getByText(/Report security issues privately/);
+    const links = within(said)
+      .getAllByRole("link")
+      .map((a) => a.getAttribute("href"));
+    expect(links).toEqual([...hrefs, "/privacy"]);
   });
 });
 

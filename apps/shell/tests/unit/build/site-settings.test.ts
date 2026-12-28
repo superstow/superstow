@@ -17,6 +17,9 @@ import {
 const complete = {
   SUPERSTOW_PUBLIC_SITE: "1",
   ...Object.fromEntries(REQUIRED_FOR_PUBLIC_SITE.map((name) => [name, "set"])),
+  VITE_SUPPORT_EMAIL: "help@example.com",
+  VITE_HELLO_URL: "https://example.com/hello",
+  VITE_SECURITY_URL: "mailto:security@example.com",
 };
 
 describe("siteSettingProblems", () => {
@@ -27,6 +30,28 @@ describe("siteSettingProblems", () => {
       "one blank and one missing",
       { ...complete, VITE_HOSTING: " ", VITE_CONTACT: undefined },
       ["VITE_CONTACT is missing", "VITE_HOSTING is missing"],
+    ],
+    [
+      "no security contact",
+      { ...complete, VITE_SECURITY_URL: undefined },
+      ["VITE_SECURITY_URL is missing"],
+    ],
+    [
+      "a support address written as a link",
+      { ...complete, VITE_SUPPORT_EMAIL: "mailto:help@example.com" },
+      ["VITE_SUPPORT_EMAIL must be a bare email address"],
+    ],
+    [
+      "links written as a bare address, or over plain http",
+      {
+        ...complete,
+        VITE_HELLO_URL: "hello@example.com",
+        VITE_SECURITY_URL: "http://example.com/report",
+      },
+      [
+        "VITE_HELLO_URL must start with mailto: or https:",
+        "VITE_SECURITY_URL must start with mailto: or https:",
+      ],
     ],
     [
       "a fork's own source address",

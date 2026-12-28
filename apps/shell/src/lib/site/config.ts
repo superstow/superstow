@@ -13,9 +13,9 @@
  * - `VITE_SOURCE_URL`: the repository of the source this copy runs; defaults to
  *   Superstow's own. A copy running changed code must set it (the AGPL has it
  *   offer its users that source). Ignored while `SOURCE_PUBLIC` is false.
- * - `VITE_SECURITY_URL`: where to report a vulnerability privately; defaults to
- *   the repository's advisory form once the source is public, and to
- *   `SECURITY_EMAIL` before.
+ * - `VITE_SECURITY_URL`: where to report a vulnerability privately (a `mailto:`
+ *   or an `https:` address), offered beside the repository's advisory form;
+ *   defaults to `SECURITY_EMAIL` while the source is private.
  * - `VITE_HOSTING`: every provider that handles the service's traffic or data
  *   (servers and backups), and where, e.g. "Example Hosting GmbH (servers,
  *   Germany) and Example Storage, Inc. (backups, EU)".
@@ -47,6 +47,9 @@ export const LICENCE_LINE = SOURCE_PUBLIC
 // Not even read while the source is private, so no page can link to it.
 const sourceUrl = SOURCE_PUBLIC ? sourceAddress(env.VITE_SOURCE_URL) : null;
 
+const isGitHub = (url: string | null): url is string =>
+  url?.startsWith("https://github.com/") ?? false;
+
 export const SITE = {
   name: "Superstow",
   operator: opt(env.VITE_OPERATOR_NAME) ?? "the operator of this instance",
@@ -54,13 +57,9 @@ export const SITE = {
   contactUrl: opt(env.VITE_CONTACT),
   supportEmail: opt(env.VITE_SUPPORT_EMAIL),
   sourceUrl,
-  securityUrl:
-    opt(env.VITE_SECURITY_URL) ??
-    (SOURCE_PUBLIC
-      ? sourceUrl
-        ? `${sourceUrl}/security/advisories/new`
-        : null
-      : `mailto:${SECURITY_EMAIL}`),
+  securityUrl: opt(env.VITE_SECURITY_URL) ?? (SOURCE_PUBLIC ? null : `mailto:${SECURITY_EMAIL}`),
+  /** The repository's private report form, which needs a GitHub account. */
+  advisoryUrl: isGitHub(sourceUrl) ? `${sourceUrl}/security/advisories/new` : null,
   hosting: opt(env.VITE_HOSTING),
   offlineBackupCountry: opt(env.VITE_OFFLINE_BACKUP_COUNTRY),
   maintainer: opt(env.VITE_MAINTAINER_NAME),
@@ -75,6 +74,6 @@ export const SITE = {
  */
 export function sourceAt(ref: string, file?: string): string | null {
   const url = SITE.sourceUrl;
-  if (!url?.startsWith("https://github.com/")) return url;
+  if (!isGitHub(url)) return url;
   return file ? `${url}/blob/${ref}/${file}` : `${url}/tree/${ref}`;
 }

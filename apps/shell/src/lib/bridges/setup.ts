@@ -79,7 +79,8 @@ export function agentSetup(origin: string): AgentSetup {
       {
         client: "opencode",
         label: "OpenCode",
-        where: IN_A_TERMINAL,
+        // Version 1 has no --global and refuses the line.
+        where: `${IN_A_TERMINAL} (OpenCode 2)`,
         snippet: `opencode mcp add superstow --global -- ${command}`,
       },
     ],
