@@ -145,10 +145,10 @@ export function ConnectAgentGuide(props: Props) {
             Needs Node.js 18 or later. AI chat in a web browser can't connect yet:{" "}
             <a href="/security#web-browser">why not</a>.
           </p>
-          <Disclosure label="No browser on that machine?">
+          <Disclosure label="Is your agent on another machine?">
             <p class="mt-2 mb-0">
-              Over SSH, say, your agent gives you a command to run in a terminal there. It prints
-              the address of the page to open.
+              On a server with no browser, for example, your agent gives you a command to run there.
+              It prints a link: open it in the browser on your own computer.
             </p>
           </Disclosure>
         </div>

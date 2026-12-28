@@ -9,7 +9,7 @@ describe("agentSetup", () => {
 
   it("the prompt names the local server, its whole command and the approval", () => {
     expect(prompt).toContain("local (stdio) MCP server called superstow");
-    expect(prompt.split("\n")[0]).toMatch(new RegExp(`: ${command.replace(/[.]/g, "\\.")}$`));
+    expect(prompt.split("\n")).toContain(`Command: ${command}`);
     expect(prompt).toMatch(/approve/);
   });
 
@@ -28,6 +28,23 @@ describe("agentSetup", () => {
     expect(JSON.parse(desktop?.snippet ?? "{}")).toEqual({
       mcpServers: { superstow: { command: npx, args } },
     });
+  });
+});
+
+describe("agentSetup on the server the bridge uses by default", () => {
+  it("leaves the address out of the prompt and every app's snippet", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const bridge = readFileSync(
+      resolve(process.cwd(), "../../crates/superstow-bridge/src/main.rs"),
+      "utf8",
+    );
+    const server = /^const DEFAULT_SERVER: &str = "(.+)";$/m.exec(bridge)?.[1] ?? "";
+    const { prompt, clients } = agentSetup(server);
+    for (const text of [prompt, ...clients.map((c) => c.snippet)]) {
+      expect(text).toContain("@superstow/bridge@");
+      expect(text).not.toContain("--server");
+    }
   });
 });
 

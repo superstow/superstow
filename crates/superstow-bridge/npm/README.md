@@ -10,22 +10,24 @@ you shared: your private notes never reach it.
 Ask your agent to do it. Paste this into any agent that can run commands:
 
 ```text
-Add Superstow as a local (stdio) MCP server called superstow, for all my projects. Its command is: npx -y @superstow/bridge@0.2.2 --server https://superstow.com
+Add Superstow as a local (stdio) MCP server called superstow, for all my projects.
+Command: npx -y @superstow/bridge@0.2.2
+About it: https://www.npmjs.com/package/@superstow/bridge
 Tell me if you need a restart to see it. Then use it once, so I can approve it.
 ```
 
 Or add it yourself. Your agent starts the bridge, with this command:
 
 ```sh
-npx -y @superstow/bridge@0.2.2 --server https://superstow.com
+npx -y @superstow/bridge@0.2.2
 ```
 
 | App | Where it goes |
 | --- | --- |
-| Claude Code | Run `claude mcp add --scope user superstow -- npx -y @superstow/bridge@0.2.2 --server https://superstow.com` |
-| Codex | Run `codex mcp add superstow -- npx -y @superstow/bridge@0.2.2 --server https://superstow.com` |
-| Grok Build | Run `grok mcp add superstow -- npx -y @superstow/bridge@0.2.2 --server https://superstow.com` |
-| OpenCode | Run `opencode mcp add superstow --global -- npx -y @superstow/bridge@0.2.2 --server https://superstow.com` |
+| Claude Code | Run `claude mcp add --scope user superstow -- npx -y @superstow/bridge@0.2.2` |
+| Codex | Run `codex mcp add superstow -- npx -y @superstow/bridge@0.2.2` |
+| Grok Build | Run `grok mcp add superstow -- npx -y @superstow/bridge@0.2.2` |
+| OpenCode | Run `opencode mcp add superstow --global -- npx -y @superstow/bridge@0.2.2` |
 | Claude Desktop | In Settings, Developer, Edit Config, add the block below to `claude_desktop_config.json`, then quit and reopen Claude |
 
 ```json
@@ -33,7 +35,7 @@ npx -y @superstow/bridge@0.2.2 --server https://superstow.com
   "mcpServers": {
     "superstow": {
       "command": "npx",
-      "args": ["-y", "@superstow/bridge@0.2.2", "--server", "https://superstow.com"]
+      "args": ["-y", "@superstow/bridge@0.2.2"]
     }
   }
 }
@@ -42,7 +44,7 @@ npx -y @superstow/bridge@0.2.2 --server https://superstow.com
 If that file already has other servers, add `superstow` beside them. Any other
 agent that can run a local (stdio) MCP server should work too: give it the
 command above, usually as `npx` plus a list of arguments. If you run your own
-superstow server, use its address as `--server`.
+superstow server, add `--server` and its address to the end of the command.
 
 **Keep the exact version.** The bridge holds the key to your shared notes, so it
 should change only when you say so. To update, change the number and restart the

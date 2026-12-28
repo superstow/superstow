@@ -22,7 +22,9 @@ keep running.
    commands:
 
    ```text
-   Add Superstow as a local (stdio) MCP server called superstow, for all my projects. Its command is: npx -y @superstow/bridge@0.2.2 --server https://superstow.com
+   Add Superstow as a local (stdio) MCP server called superstow, for all my projects.
+   Command: npx -y @superstow/bridge@0.2.2
+   About it: https://www.npmjs.com/package/@superstow/bridge
    Tell me if you need a restart to see it. Then use it once, so I can approve it.
    ```
 
@@ -30,13 +32,13 @@ keep running.
 
    ```sh
    # Claude Code
-   claude mcp add --scope user superstow -- npx -y @superstow/bridge@0.2.2 --server https://superstow.com
+   claude mcp add --scope user superstow -- npx -y @superstow/bridge@0.2.2
    # Codex
-   codex mcp add superstow -- npx -y @superstow/bridge@0.2.2 --server https://superstow.com
+   codex mcp add superstow -- npx -y @superstow/bridge@0.2.2
    # Grok Build
-   grok mcp add superstow -- npx -y @superstow/bridge@0.2.2 --server https://superstow.com
+   grok mcp add superstow -- npx -y @superstow/bridge@0.2.2
    # OpenCode
-   opencode mcp add superstow --global -- npx -y @superstow/bridge@0.2.2 --server https://superstow.com
+   opencode mcp add superstow --global -- npx -y @superstow/bridge@0.2.2
    ```
 
    Claude Desktop takes it as a config entry instead. In **Settings**,
@@ -48,7 +50,7 @@ keep running.
      "mcpServers": {
        "superstow": {
          "command": "npx",
-         "args": ["-y", "@superstow/bridge@0.2.2", "--server", "https://superstow.com"]
+         "args": ["-y", "@superstow/bridge@0.2.2"]
        }
      }
    }
@@ -57,9 +59,11 @@ keep running.
    Any other agent that can run a local (stdio) MCP server should work: give it
    the command that starts with `npx`, usually as `npx` plus a list of arguments.
 
-   It needs Node.js 18 or later. If you run your own server, use its address in
-   place of `https://superstow.com`, here and below. In the web app, **Settings**,
-   **Agents** has the same prompt and lines with your server's address filled in.
+   It needs Node.js 18 or later. The bridge connects to
+   `https://superstow.com`, or to the server it was last given. If you run your
+   own server, add `--server` and its address to the end of the command, here and
+   below. In the web app, **Settings**, **Agents** has the same prompt and lines
+   with your server's address filled in.
 2. The first time the agent uses superstow, the bridge opens your browser on
    **Approve a bridge** and prints an address to open and the characters to
    type there. Type them, check the page, then approve. If you did not start a
