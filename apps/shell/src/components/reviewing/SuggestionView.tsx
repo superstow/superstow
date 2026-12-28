@@ -192,12 +192,14 @@ export function SuggestionView(props: Props) {
       {
         keys: NEXT_KEY,
         description: "Next change",
+        repeats: true,
         group: "Navigation",
         handler: () => jumpByKey(1),
       },
       {
         keys: PREV_KEY,
         description: "Previous change",
+        repeats: true,
         group: "Navigation",
         handler: () => jumpByKey(-1),
       },

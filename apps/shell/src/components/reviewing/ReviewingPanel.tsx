@@ -584,6 +584,7 @@ export function ReviewingPanel(props: Props) {
     {
       keys: "j",
       description: "Move focus down",
+      repeats: true,
       group: "Navigation",
       handler: () => {
         if (isHistory()) return;
@@ -594,6 +595,7 @@ export function ReviewingPanel(props: Props) {
     {
       keys: "k",
       description: "Move focus up",
+      repeats: true,
       group: "Navigation",
       handler: () => {
         if (isHistory()) return;

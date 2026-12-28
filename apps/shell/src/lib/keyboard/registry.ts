@@ -43,6 +43,12 @@ export type ShortcutDef = {
    * passthrough wrapper) opt out.
    */
   readonly preventDefault?: boolean;
+  /**
+   * If true, holding the key down runs the handler again and again, as for
+   * moving through a list. Otherwise one press acts once: a held `a` must not
+   * accept proposal after proposal unread.
+   */
+  readonly repeats?: boolean;
   readonly handler: ShortcutHandler;
 };
 
@@ -125,7 +131,7 @@ function onKeydown(event: KeyboardEvent): void {
   for (const def of activeShortcuts()) {
     if (matchesCombo(def.keys, event)) {
       if (def.preventDefault !== false) event.preventDefault();
-      def.handler(event);
+      if (!event.repeat || def.repeats) def.handler(event);
       return;
     }
   }
