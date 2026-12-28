@@ -18,24 +18,48 @@ keep running.
 
 ### Connect an agent
 
-1. In the web app, open **Settings**, **Agents**, **Bridges**, and copy the line
-   for your client. For Claude Code it is:
+1. Ask your agent to set it up. Paste this into any agent that can run
+   commands:
 
-   ```sh
-   claude mcp add superstow -- npx -y @superstow/bridge@0.2.2 --server https://superstow.com
+   ```text
+   Add Superstow as a local (stdio) MCP server called superstow, for all my projects. Its command is: npx -y @superstow/bridge@0.2.2 --server https://superstow.com
+   Tell me if you need a restart to see it. Then use it once, so I can approve it.
    ```
 
-   Codex and Grok Build take the same line with `codex mcp add` and
-   `grok mcp add`. Claude Desktop and OpenCode take the same command as a JSON
-   entry. The page shows each one, and so does
-   [the npm package's page](../crates/superstow-bridge/npm/README.md).
+   Or add it yourself, with the line for your app, in a terminal:
 
-   If you run your own server, use its address in place of
-   `https://superstow.com`, here and below.
+   ```sh
+   # Claude Code
+   claude mcp add --scope user superstow -- npx -y @superstow/bridge@0.2.2 --server https://superstow.com
+   # Codex
+   codex mcp add superstow -- npx -y @superstow/bridge@0.2.2 --server https://superstow.com
+   # Grok Build
+   grok mcp add superstow -- npx -y @superstow/bridge@0.2.2 --server https://superstow.com
+   # OpenCode
+   opencode mcp add superstow --global -- npx -y @superstow/bridge@0.2.2 --server https://superstow.com
+   ```
 
-   An agent that is not listed works if it can start a local (stdio) MCP
-   server: give it the command `npx -y @superstow/bridge@0.2.2 --server
-   https://superstow.com`, usually as `npx` plus a list of arguments.
+   Claude Desktop takes it as a config entry instead. In **Settings**,
+   **Developer**, **Edit Config**, add this to `claude_desktop_config.json`, then
+   quit and reopen Claude:
+
+   ```json
+   {
+     "mcpServers": {
+       "superstow": {
+         "command": "npx",
+         "args": ["-y", "@superstow/bridge@0.2.2", "--server", "https://superstow.com"]
+       }
+     }
+   }
+   ```
+
+   Any other agent that can run a local (stdio) MCP server should work: give it
+   the command that starts with `npx`, usually as `npx` plus a list of arguments.
+
+   It needs Node.js 18 or later. If you run your own server, use its address in
+   place of `https://superstow.com`, here and below. In the web app, **Settings**,
+   **Agents** has the same prompt and lines with your server's address filled in.
 2. The first time the agent uses superstow, the bridge opens your browser on
    **Approve a bridge** and prints an address to open and the characters to
    type there. Type them, check the page, then approve. If you did not start a

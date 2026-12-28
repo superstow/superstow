@@ -10,13 +10,20 @@ Pre-1.0. The hosted service is open at [superstow.com](https://superstow.com). Y
 
 ## Connect an agent
 
-Works with Claude Code, Claude Desktop, Codex, Grok Build, OpenCode and any other agent that can run a local MCP server. For Claude Code:
+Works with Claude Code, Claude Desktop, Codex, Grok Build, OpenCode and any other agent that can run a local MCP server. Paste this into your agent:
 
-```sh
-claude mcp add superstow -- npx -y @superstow/bridge@0.2.2 --server https://superstow.com
+```text
+Add Superstow as a local (stdio) MCP server called superstow, for all my projects. Its command is: npx -y @superstow/bridge@0.2.2 --server https://superstow.com
+Tell me if you need a restart to see it. Then use it once, so I can approve it.
 ```
 
-Or tell your agent: "set up @superstow/bridge from npm". [Its page](./crates/superstow-bridge/npm/README.md) has the line for each app.
+Or add it yourself. For Claude Code:
+
+```sh
+claude mcp add --scope user superstow -- npx -y @superstow/bridge@0.2.2 --server https://superstow.com
+```
+
+The [package's page](./crates/superstow-bridge/npm/README.md) has the line for each of the others.
 
 This runs `superstow-bridge`, a small program on your own computer that decrypts the notes you shared. You approve it once in the web app by typing a short code. It never gets the key to your private notes, and the server never calls a model.
 
