@@ -16,6 +16,7 @@
 
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { zipSync } from "fflate";
+import { Suspense } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ImportCard } from "@/components/account/ImportCard";
 import { NetworkError } from "@/lib/api/client";
@@ -24,6 +25,7 @@ import { importRunning, resetImportRunForTest } from "@/lib/notes/import-run";
 import { endSession, sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { seed } from "../../../../tests/support/fake-transport";
+import { staysOnPage } from "../../../support/stays-on-page";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 const originalFetch = globalThis.fetch;
@@ -552,13 +554,18 @@ function currentStep(): string | null {
 }
 
 describe("ImportCard stages", () => {
-  it("marks the stage it is at: choose, review, then import", async () => {
+  it("marks the stage it is at, on a page that stays: choose, review, then import", async () => {
     const realCreate = transport.notes.createNote.bind(transport.notes);
     vi.spyOn(transport.notes, "createNote").mockImplementation(async (input) => {
       await new Promise((r) => setTimeout(r, 30));
       return realCreate(input);
     });
-    const { container } = render(() => <ImportCard />);
+    const { container } = render(() => (
+      <Suspense>
+        <ImportCard />
+      </Suspense>
+    ));
+    const stays = staysOnPage(screen.getByRole("heading", { name: "Import" }));
     expect(currentStep()).toMatch(/Choose folder/);
 
     await toPreview(container, 4);
@@ -570,6 +577,10 @@ describe("ImportCard stages", () => {
     await waitFor(() => expect(screen.getByText("Import complete")).toBeInTheDocument(), {
       timeout: 8000,
     });
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(currentStep()).toMatch(/Choose folder/);
+    // The Settings page stays put under it, with the person's place on it.
+    expect(stays()).toBe(true);
   }, 15000);
 
   it("has one primary button at each stage, the one that moves it on", async () => {

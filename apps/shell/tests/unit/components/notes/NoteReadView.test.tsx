@@ -5,6 +5,7 @@
 
 import { MemoryRouter, Route } from "@solidjs/router";
 import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
+import { Suspense } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
 import { NoteReadView } from "@/components/notes/NoteReadView";
@@ -15,6 +16,7 @@ import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { seed, store } from "../../../support/fake-transport";
 import { renderRouted } from "../../../support/router";
+import { staysOnPage } from "../../../support/stays-on-page";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 import { createWorkspaceUi, layoutParent, renderWithUi } from "../../../support/workspace-ui";
 
@@ -109,7 +111,11 @@ describe("NoteReadView", () => {
 
   it("shows a version written elsewhere, or asks when typing here is unsaved", async () => {
     await unlockForTest();
-    renderRouted(() => <NoteReadView noteId="note-002" />);
+    renderRouted(() => (
+      <Suspense>
+        <NoteReadView noteId="note-002" />
+      </Suspense>
+    ));
     const surface = await screen.findByTestId("note-editor-surface");
     await writeElsewhere("note-002", "Written elsewhere.");
     refetchNotes();
@@ -121,10 +127,12 @@ describe("NoteReadView", () => {
     refetchNotes();
     expect(await screen.findByText(/changed somewhere else/i)).toBeInTheDocument();
     expect(surface.textContent).toContain("Typed here.");
+    const stays = staysOnPage(surface);
     fireEvent.click(screen.getByRole("button", { name: "Compare" }));
     const compare = await screen.findByRole("region", { name: "Your version and theirs" });
     await waitFor(() => expect(compare.querySelector("ins")?.textContent).toContain("again"));
     expect(compare.querySelector("del")?.textContent).toContain("Typed here");
+    expect(stays()).toBe(true);
   });
 
   // A read of the head that was out while this page saved: what it read is

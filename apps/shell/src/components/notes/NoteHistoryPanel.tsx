@@ -409,7 +409,8 @@ function VersionView(props: {
     () => props.version.snapshotId,
     () => props.text(),
   );
-  const opened = () => (text.error ? undefined : text());
+  // Only once read: reading it sooner takes the whole page away until then.
+  const opened = () => (text.state === "ready" ? text() : undefined);
   // Read from the note now to this version: what restoring it would do.
   const parts = createMemo(() => {
     const t = opened();
