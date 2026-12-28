@@ -16,7 +16,7 @@ ignore = [
 
 [licenses]
 version = 2
-unused-allowed-license = "allow"
+unused-allowed-license = "warn"
 allow = [
   "AGPL-3.0",
   "AGPL-3.0-or-later",
@@ -32,7 +32,6 @@ allow = [
   "ISC",
   "MIT",
   "MPL-2.0",
-  "OpenSSL",
   "Unicode-3.0",
   "Unicode-DFS-2016",
   "Unlicense",

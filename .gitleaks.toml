@@ -1,0 +1,15 @@
+# gitleaks reads this file by itself when it scans the repository. The files
+# below are test vectors with fixed, made-up keys, shared by the Rust and
+# TypeScript suites. Only those exact files are allowed: anything a scan finds
+# elsewhere is worth a look.
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "test vectors with made-up keys"
+paths = [
+  '''^fixtures/bridge-wrap-auth-vectors\.json$''',
+  '''^fixtures/key-wrap-vectors\.json$''',
+  '''^fixtures/wire/key-wraps\.json$''',
+]
