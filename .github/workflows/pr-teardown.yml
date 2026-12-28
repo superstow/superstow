@@ -40,7 +40,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          next=$(gh pr list --repo "$REPO" --base develop --state open \
+          next=$(gh pr list --repo "$REPO" --base develop --state open --limit 1000 \
             --json number,isCrossRepository,author,updatedAt \
             --jq 'map(select((.isCrossRepository | not) and .author.login != "app/dependabot")) | sort_by(.updatedAt) | last | .number // empty')
           echo "number=$next" >> "$GITHUB_OUTPUT"
