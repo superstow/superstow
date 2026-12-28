@@ -603,6 +603,57 @@ async fn a_large_note_can_be_created_and_saved() {
     assert_eq!(status, StatusCode::OK);
 }
 
+/// The fields sent beside a sealed payload are stored but not counted towards
+/// storage, so each is held to a small size: a create with one too long is
+/// refused by name, and one at the limits is stored.
+#[tokio::test]
+async fn the_fields_beside_a_sealed_payload_are_small() {
+    let app = test_app().await;
+    let token = signup_with_door(&app).await.session;
+    let create = |path: &str, len: usize| {
+        let mut note = json!({
+            "initial_snapshot": {
+                "payload": "Ym9keQ==", "nonce": "n".repeat(64),
+                "associated_data": "a".repeat(1024), "op_count": 0
+            },
+            "initial_ops": [{
+                "kind": "k".repeat(64), "payload_ciphertext": "b3A=",
+                "nonce": "n".repeat(64), "associated_data": "a".repeat(1024)
+            }]
+        });
+        if !path.is_empty() {
+            *note.pointer_mut(path).unwrap() = json!("x".repeat(len));
+        }
+        request(
+            Method::POST,
+            "/api/v1/notes",
+            Auth::Session(&token),
+            Some(note),
+        )
+    };
+    let (status, body) = call(&app, create("", 0)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    for (path, len, named) in [
+        ("/initial_snapshot/nonce", 65, "initial_snapshot.nonce"),
+        (
+            "/initial_snapshot/associated_data",
+            1025,
+            "initial_snapshot.associated_data",
+        ),
+        ("/initial_ops/0/kind", 65, "initial_ops[0].kind"),
+        ("/initial_ops/0/nonce", 65, "initial_ops[0].nonce"),
+        (
+            "/initial_ops/0/associated_data",
+            1025,
+            "initial_ops[0].associated_data",
+        ),
+    ] {
+        let (status, body) = call(&app, create(path, len)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
+        assert!(body["message"].as_str().unwrap().contains(named), "{body}");
+    }
+}
+
 /// Each op a note save or create carries is held to the note body limit, as an
 /// accepted edit's ops are, so one past it is refused with a reason naming the
 /// op and the limit. An op at the limit is saved.

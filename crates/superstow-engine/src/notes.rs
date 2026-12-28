@@ -28,7 +28,7 @@ use superstow_db::{
 use crate::error::{EngineError, EngineResult};
 use crate::events::EventBatch;
 use crate::input::{NoteCreateInput, NotePatchInput};
-use crate::ops::{build_op_rows, validate_op_sizes, OpProvenance};
+use crate::ops::{build_op_rows, validate_beside_payload, validate_op_sizes, OpProvenance};
 use crate::{now_iso, validation, Engine};
 
 /// Whose rules a read of several heads follows.
@@ -107,6 +107,11 @@ impl Engine {
         if let Some(meta) = &input.meta {
             crate::sealed::validate_meta(meta)?;
         }
+        validate_beside_payload(
+            "initial_snapshot",
+            &input.initial_snapshot.nonce,
+            &input.initial_snapshot.associated_data,
+        )?;
         validate_op_sizes("initial_ops", &input.initial_ops)?;
 
         let now = now_iso();
@@ -243,6 +248,11 @@ impl Engine {
             return Err(EngineError::invalid_input("snapshot.payload is required"));
         }
         crate::sealed::validate_body("snapshot.payload", &input.snapshot.payload)?;
+        validate_beside_payload(
+            "snapshot",
+            &input.snapshot.nonce,
+            &input.snapshot.associated_data,
+        )?;
         validate_op_sizes("ops", &input.ops)?;
         if input.previous_snapshot_id.is_empty() {
             return Err(EngineError::invalid_input(
