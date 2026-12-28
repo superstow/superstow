@@ -86,8 +86,8 @@ export function Security() {
           </li>
           <li>
             While a bridge waits for your approval, the IP address its request came from, shown on
-            the approve page. It is erased when you approve or deny, or with the request after about
-            10 minutes.
+            the approve page. It is erased when you approve, or otherwise with the request, within
+            about 20 minutes.
           </li>
           <li>Which note an agent's proposal is for, and the model name its bridge reports.</li>
           <li>
