@@ -72,6 +72,14 @@ describe("the daily limit on saving", () => {
     expect(errorText(err, "Couldn't accept the proposal.")).toContain(`Try again ${when}.`);
   });
 
+  it.each([
+    ["daily_writes", /^Your account has reached its limit/],
+    ["shared_daily_writes", /^Free accounts together have reached the limit/],
+  ])("%s says who reached it", (limit, said) => {
+    const err = server(429, "rate_limited", "too much", { limit, retry_after_secs: 40 });
+    expect(errorText(err, "Couldn't save.")).toMatch(said);
+  });
+
   it("is not what another rate limit reads as", () => {
     const err = server(429, "rate_limited", "slow down", { retry_after_secs: 40 });
     expect(errorText(err, "Couldn't save.")).toBe("Couldn't save.");

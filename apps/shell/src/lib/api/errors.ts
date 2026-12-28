@@ -109,10 +109,21 @@ export const BRIDGE_LIMIT_MESSAGE = `The free plan connects one bridge, which ev
 /** What a person reads when a request could not reach the server at all. */
 export const NETWORK_MESSAGE = "Couldn't reach the server. Check your connection.";
 
-/** What a person reads when the account has sent as much as the server takes
- *  from it in a day, with when it takes more. Null for any other error. */
+/** Who reached a daily limit on saving, by the name the server gives the limit:
+ *  the account its own, or free accounts together the part they share. */
+const DAILY_LIMITS: ReadonlyMap<unknown, string> = new Map([
+  ["daily_writes", "Your account has reached its limit for saving in one day."],
+  [
+    "shared_daily_writes",
+    "Free accounts together have reached the limit for saving in one day, and yours has used the part that is its own.",
+  ],
+]);
+
+/** What a person reads when the server takes no more from the account today,
+ *  with when it does again. Null for any other error. */
 export function dailyLimitMessage(err: unknown): string | null {
-  if (apiDetail(err, "limit") !== "daily_writes") return null;
+  const reached = DAILY_LIMITS.get(apiDetail(err, "limit"));
+  if (reached === undefined) return null;
   const secs = apiDetail(err, "retry_after_secs");
   const minutes = typeof secs === "number" && secs > 0 ? Math.ceil(secs / 60) : null;
   const wait =
@@ -121,7 +132,7 @@ export function dailyLimitMessage(err: unknown): string | null {
       : minutes > 60
         ? `in about ${Math.ceil(minutes / 60)} hours`
         : `in about ${minutes === 1 ? "a minute" : `${minutes} minutes`}`;
-  return `Your account has reached its limit for saving in one day. Try again ${wait}.`;
+  return `${reached} Try again ${wait}.`;
 }
 
 /** What a person reads for `err`: `quota` for a plan limit (code

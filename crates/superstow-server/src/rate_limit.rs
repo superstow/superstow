@@ -31,6 +31,15 @@ struct Window {
     count: u64,
 }
 
+/// Where a key stands after [`RateLimiter::try_spend`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Spent {
+    /// Taken in this window, this time included.
+    pub total: u64,
+    /// Until the window ends.
+    pub left: Duration,
+}
+
 impl<K: Hash + Eq> RateLimiter<K> {
     pub fn new(max_per_window: u64, window: Duration) -> Self {
         Self {
@@ -51,12 +60,12 @@ impl<K: Hash + Eq> RateLimiter<K> {
     /// As [`check`](Self::check), with a refusal carrying the time left in the
     /// key's window, so the caller can say when to try again.
     pub fn try_acquire(&self, key: K) -> Result<(), Duration> {
-        self.try_spend(key, 1)
+        self.try_spend(key, 1).map(|_| ())
     }
 
     /// As [`try_acquire`](Self::try_acquire), taking `cost` of the budget at
     /// once: all of it, or none when it does not fit.
-    pub fn try_spend(&self, key: K, cost: u64) -> Result<(), Duration> {
+    pub fn try_spend(&self, key: K, cost: u64) -> Result<Spent, Duration> {
         let now = Instant::now();
         let mut map = self.inner.lock().expect("rate limiter mutex poisoned");
 
@@ -76,23 +85,29 @@ impl<K: Hash + Eq> RateLimiter<K> {
             entry.count = 0;
         }
         // Only what is let through counts, so a refund always frees a slot.
-        let spent = entry.count.saturating_add(cost);
-        if spent <= self.max_per_window {
-            entry.count = spent;
-            Ok(())
+        let left = self
+            .window
+            .saturating_sub(now.duration_since(entry.started));
+        let total = entry.count.saturating_add(cost);
+        if total <= self.max_per_window {
+            entry.count = total;
+            Ok(Spent { total, left })
         } else {
-            Err(self
-                .window
-                .saturating_sub(now.duration_since(entry.started)))
+            Err(left)
         }
     }
 
     /// Give back a slot [`try_acquire`](Self::try_acquire) took, for work that
     /// came to nothing.
     pub fn refund(&self, key: &K) {
+        self.refund_spent(key, 1);
+    }
+
+    /// Give back a `cost` [`try_spend`](Self::try_spend) took.
+    pub fn refund_spent(&self, key: &K, cost: u64) {
         let mut map = self.inner.lock().expect("rate limiter mutex poisoned");
         if let Some(entry) = map.get_mut(key) {
-            entry.count = entry.count.saturating_sub(1);
+            entry.count = entry.count.saturating_sub(cost);
         }
     }
 }
