@@ -4,16 +4,41 @@ For contributors building from source. To use superstow rather than build it, si
 
 ## Prerequisites
 
-- **Rust** — stable toolchain (`rustup update stable`)
-- **Bun** ≥ 1.1 — [bun.sh](https://bun.sh)
-- **just** — `cargo install just` or your OS package manager
-- **SQLite 3 CLI** — optional, useful for inspecting the database directly
+To build and run it:
+
+- **Rust** 1.88 or later, from [rustup](https://rustup.rs), with the WebAssembly
+  target: `rustup target add wasm32-unknown-unknown`
+- **A C compiler**, for the bundled SQLite: Xcode's command line tools on macOS,
+  `build-essential` or the like on Linux
+- **Bun** 1.3.13, the version `package.json` pins: [bun.sh](https://bun.sh)
+- **Node.js** 24, the version in `.node-version`: the web app's build tool runs
+  on it
+- **just**: `cargo install just`, or your system's package manager
+- **wasm-pack** and **wasm-bindgen**, at exactly the versions the build pins.
+  `scripts/build-crypto-wasm.sh --print-versions` prints them, and
+  `just build-crypto-wasm` prints the `cargo install` line for one that is
+  missing or at another version
+
+To run the tests, also:
+
+- **cargo-nextest**: `cargo install --locked cargo-nextest`
+
+To commit, also the tools the git hooks call:
+
+- **[lefthook](https://lefthook.dev)**, which runs the hooks: `lefthook install`
+  once per clone
+- **taplo**, **trufflehog**, **semgrep** and **cargo-deny**
+
+The SQLite 3 command line is optional, for looking inside the database.
 
 ## Quick start
 
 ```sh
-# 1. Install shell dependencies
-cd apps/shell && bun install && cd ../..
+git clone https://github.com/superstow/superstow
+cd superstow
+
+# 1. Install the web app's dependencies
+bun install
 
 # 2. Build the browser crypto package (once, and after changing superstow-crypto)
 just build-crypto-wasm
@@ -69,14 +94,51 @@ just test    # cargo nextest + vitest
 | `BIND_ADDR` | `127.0.0.1:3000` | Host and port to listen on. |
 | `PLAN_LIMITS` | unset | `on` applies the free and paid plans' limits even when the server takes no payments. Without it, plans apply only when payments are set up. |
 | `SIGNUPS_PER_HOUR` | `500` | The most accounts the server creates in an hour, across everyone. Each IPv4 address or IPv6 /64 is also held to 10 attempts an hour, and each IPv6 /48 to 30. Past any of these, sign-up answers 429 with `Retry-After`. Must be a positive whole number; anything else gives the default. |
+| `SIGNUP_INVITE_CODE` | unset | When set, sign-up asks for this code. Unset, anyone who can reach the server can sign up. |
+
+[`.env.example`](../.env.example) lists the rest, such as how long sessions and
+trashed notes last.
 
 `superstow-server` reads these from its environment only. The admin CLI reads
 `DATABASE_URL` the same way, and also from a `.env` file in the working
 directory.
 
+## Self-hosting
+
+You can run superstow on your own server from source. There is no installer,
+container image or ready-made proxy configuration yet, so this is for someone
+who already runs web services. With no payment provider set up, the server
+applies no plan limits.
+
+1. Install the tools under [Prerequisites](#prerequisites), then run
+   `bun install`, `just build-crypto-wasm` and `just build`. That leaves:
+   - `target/release/superstow-server`, the API server
+   - `apps/shell/.output/public/`, the web app, as static files
+2. Run `superstow-server` with `DATABASE_URL` pointing at a file in a folder
+   only its own user can read, and `BIND_ADDR` on a loopback address. It creates
+   the database and applies migrations when it starts. Set `SIGNUP_INVITE_CODE`
+   unless anyone may sign up.
+3. Put a reverse proxy in front, with everything on one HTTPS address:
+   - `/api/` goes to `superstow-server`, WebSocket upgrades included.
+   - Every other path is a file from `apps/shell/.output/public/`, or its
+     `index.html` when there is no such file.
+   - The proxy must replace any `X-Forwarded-For` a visitor sends with the
+     visitor's real address (Caddy does by default). The rate limits rely on it.
+
+   HTTPS is needed: the session cookie is marked `Secure`, and browsers offer
+   the encryption the app uses only on a secure page.
+4. Connect agents with your own address as the bridge's `--server`.
+
+The public pages, such as the privacy page, name you as the operator only if
+you say so when you build: `apps/shell/src/lib/site/config.ts` lists the
+`VITE_` settings, which go in `apps/shell/.env.local`.
+
+Back up the SQLite database: it is the only copy of the notes. To update, pull,
+repeat step 1 and restart the server.
+
 ## CLI reference
 
-All commands: `cargo run -p superstow-cli -- <command>` during development, or `./superstow-cli <command>` from a release binary.
+All commands: `cargo run -p superstow-cli -- <command>` during development, or `target/release/superstow-cli <command>` after `just build`.
 
 ### `migrate`
 

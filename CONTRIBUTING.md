@@ -8,33 +8,31 @@ Canonical repository: [github.com/superstow/superstow](https://github.com/supers
 
 For anything beyond a typo fix or a docs tweak, please open an issue first to discuss the change.
 
-## Local checks
+## Set up
+
+[`docs/developing.md`](./docs/developing.md) lists the tools to install and how to run the app. In short, on a fresh clone:
 
 ```sh
 bun install
-just build-crypto-wasm    # once on a fresh clone (and after any crypto change)
-just check                # cargo fmt + clippy + biome ci + tsc
-just test                 # cargo nextest + vitest
+just build-crypto-wasm    # and again after any crypto change
+lefthook install          # the git hooks
 ```
 
 The web app's crypto is one Rust crate (`superstow-crypto`) compiled to wasm.
 The compiled output under `packages/crypto-wasm/pkg` is generated, not
-committed, so the shipped binary is always verifiable from source — run
-`just build-crypto-wasm` once on a fresh clone before building or testing the
-web app. It needs the `wasm32` Rust target, and `wasm-pack` and the
-`wasm-bindgen` CLI at the versions it pins (it downloads nothing, and prints
-the `cargo install` line for a missing or different version). CI builds it the
-same way.
+committed, so the shipped binary is always verifiable from source. CI builds
+it the same way.
 
-`just check` and `just test` mirror what CI runs. If they pass locally, the CI run will pass too.
-
-Git hooks are managed by [lefthook](https://lefthook.dev). Install once after cloning:
+## Local checks
 
 ```sh
-lefthook install
+just check                # cargo fmt + clippy + workflow lint + biome + tsc
+just test                 # cargo nextest + vitest
 ```
 
-Pre-commit runs fast file-targeted checks (fmt, clippy, biome, tsc, taplo, trufflehog, semgrep). Pre-push runs the slower suite (tests, cargo-deny, which also checks Rust advisories, and the lockfile guard).
+These cover most of what CI runs. CI also checks licences and advisories, scans for secrets, runs semgrep and makes a production build of the web app.
+
+Git hooks are managed by [lefthook](https://lefthook.dev). Pre-commit runs fast file-targeted checks (fmt, clippy, biome, tsc, taplo, trufflehog, semgrep). Pre-push runs the slower suite (tests, cargo-deny, which also checks Rust advisories, and the lockfile guard).
 
 ## Commit messages
 
