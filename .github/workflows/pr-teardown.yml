@@ -57,11 +57,13 @@ jobs:
           gh workflow run pr-staging.yml --repo "$REPO" --ref develop -f pr="$NEXT"
           echo "Staging moves to #$NEXT." >> "$GITHUB_STEP_SUMMARY"
 
-      # Only for the join-box action; nothing from the pull request runs.
+      # Only for the join-box action, and from the base branch: by default this
+      # would check out the pull request's own tree when it closed unmerged.
       - name: checkout the workflow actions
         if: steps.next.outputs.number == ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.base.ref }}
           sparse-checkout: .github
           persist-credentials: false
 
