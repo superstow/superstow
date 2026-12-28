@@ -187,6 +187,9 @@ jobs:
       - name: branch guard tests
         run: scripts/tests/branch-guard.test.sh
 
+      - name: leak guard tests
+        run: scripts/tests/leak-guard.test.sh
+
   trufflehog:
     name: security (trufflehog)
     runs-on: ubuntu-latest
