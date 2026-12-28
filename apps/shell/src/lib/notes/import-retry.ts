@@ -11,7 +11,7 @@
  */
 
 import { NetworkError, RequestTimeoutError } from "@/lib/api/client";
-import { ApiErrorResponse } from "@/lib/api/errors";
+import { ApiErrorResponse, dailyLimitMessage } from "@/lib/api/errors";
 
 /** Seconds between tries: doubling, then every 15 s for as long as it takes. */
 const BACKOFF_SECONDS = [1, 2, 4, 8, 15] as const;
@@ -63,6 +63,9 @@ export function retryDelayMs(
   // No answer at all. A bare TypeError is not taken for one: that is a bug.
   if (err instanceof NetworkError || err instanceof RequestTimeoutError) return backoffMs(tries);
   if (!(err instanceof ApiErrorResponse)) return null;
+  // The account's limit for the day: hours away, so the note fails and says so
+  // rather than hold the run at "waiting for the network".
+  if (dailyLimitMessage(err) !== null) return null;
   if (err.status === 429) {
     // The server says how long, in whole seconds (and in `Retry-After`).
     const secs = err.details?.retry_after_secs;

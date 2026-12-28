@@ -109,8 +109,24 @@ export const BRIDGE_LIMIT_MESSAGE = `The free plan connects one bridge, which ev
 /** What a person reads when a request could not reach the server at all. */
 export const NETWORK_MESSAGE = "Couldn't reach the server. Check your connection.";
 
+/** What a person reads when the account has sent as much as the server takes
+ *  from it in a day, with when it takes more. Null for any other error. */
+export function dailyLimitMessage(err: unknown): string | null {
+  if (apiDetail(err, "limit") !== "daily_writes") return null;
+  const secs = apiDetail(err, "retry_after_secs");
+  const minutes = typeof secs === "number" && secs > 0 ? Math.ceil(secs / 60) : null;
+  const wait =
+    minutes === null
+      ? "later"
+      : minutes > 60
+        ? `in about ${Math.ceil(minutes / 60)} hours`
+        : `in about ${minutes === 1 ? "a minute" : `${minutes} minutes`}`;
+  return `Your account has reached its limit for saving in one day. Try again ${wait}.`;
+}
+
 /** What a person reads for `err`: `quota` for a plan limit (code
- *  quota_exceeded; the storage limit unless the caller says otherwise), an
+ *  quota_exceeded; the storage limit unless the caller says otherwise), the
+ *  daily limit on saving in words of this app's own, an
  *  answer's message only when this app wrote it for them (a server's own words
  *  never show), an error's message, or `fallback` when neither says anything. */
 export function errorText(
@@ -120,7 +136,7 @@ export function errorText(
 ): string {
   if (err instanceof ApiErrorResponse) {
     if (err.code === "quota_exceeded") return quota;
-    return (err.forPerson && err.message) || fallback;
+    return dailyLimitMessage(err) ?? ((err.forPerson && err.message) || fallback);
   }
   // A request that never reached the server rejects with a TypeError carrying
   // the browser's own words ("Failed to fetch", "Load failed"), wrapped or not

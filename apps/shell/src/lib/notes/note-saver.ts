@@ -1,7 +1,7 @@
 import type { Node } from "prosemirror-model";
 import { createEffect, createSignal, on, onCleanup } from "solid-js";
 import { NetworkError, RequestTimeoutError } from "@/lib/api/client";
-import { apiDetail, isConflict } from "@/lib/api/errors";
+import { apiDetail, dailyLimitMessage, isConflict } from "@/lib/api/errors";
 import { loadMarkdown, type SourceMap, spliceMarkdown } from "@/lib/editor/splice";
 import { createNoteDraftKeeper } from "@/lib/notes/note-draft";
 import { type KeptEdit, registerEditorFlush, unsavedEditKeeper } from "@/lib/notes/unsaved-edits";
@@ -394,7 +394,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
       if (err instanceof ApiErrorResponse && err.code === "invalid_input" && err.forPerson) {
         setRefusal(err.message);
         setTypingShares(typedOn === undefined && apiDetail(err, "typed_private") === true);
-      }
+      } else setRefusal(dailyLimitMessage(err));
       setState("error");
       return false;
     }
