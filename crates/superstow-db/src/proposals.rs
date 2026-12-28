@@ -92,7 +92,7 @@ pub async fn count_pending_for_pairing(
 /// trusted-folder proposals fall back to the pending queue instead of being
 /// committed unreviewed, so an unbounded agent stream can't flood the vault.
 pub async fn count_auto_accepted_since(
-    pool: &DbPool,
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
     pairing_id: &str,
     since: &str,
 ) -> Result<i64, DbError> {
@@ -102,7 +102,7 @@ pub async fn count_auto_accepted_since(
     )
     .bind(pairing_id)
     .bind(since)
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await?;
     Ok(count)
 }
