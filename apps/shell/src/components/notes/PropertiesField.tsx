@@ -154,9 +154,15 @@ function PropertyList(props: {
   // only what the person changed from these, over the properties as they are
   // now, so what another device or an agent changed meanwhile stays.
   let drawn = new Map<number, Row>();
+  // The names saves have written or removed since then. The properties say
+  // what those saves said while the rows drawn do not, so these names are as
+  // the rows now have them, or gone: a property added then removed, a value
+  // changed then changed back.
+  let written = new Set<string>();
   function draw(fm: Frontmatter) {
     const next = rowsOf(fm) ?? [];
     drawn = new Map(next.map((row) => [row.id, row]));
+    written = new Set();
     setRows(next);
   }
   draw(props.frontmatter);
@@ -183,16 +189,20 @@ function PropertyList(props: {
   function overlaid(next: ReadonlyArray<Row>, said: Frontmatter): Frontmatter {
     const changed = (row: Row, was: Row | undefined) =>
       was === undefined || row.key.trim() !== was.key || row.text !== was.text;
-    const out: Record<string, FrontmatterValue> = { ...props.frontmatter };
     const kept = new Map(next.map((row) => [row.id, row]));
     for (const [id, was] of drawn) {
       const row = kept.get(id);
-      if (row === undefined || changed(row, was)) delete out[was.key];
+      if (row === undefined || changed(row, was)) written.add(was.key);
     }
     for (const row of next) {
       const key = row.key.trim();
-      const value = said[key];
-      if (key !== "" && value !== undefined && changed(row, drawn.get(row.id))) out[key] = value;
+      if (key !== "" && changed(row, drawn.get(row.id))) written.add(key);
+    }
+    const out: Record<string, FrontmatterValue> = { ...props.frontmatter };
+    for (const key of written) {
+      const value = Object.hasOwn(said, key) ? said[key] : undefined;
+      if (value === undefined) delete out[key];
+      else out[key] = value;
     }
     return { ...out };
   }

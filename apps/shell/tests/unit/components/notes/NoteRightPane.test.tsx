@@ -36,9 +36,11 @@ describe("NoteRightPane (properties as a list)", () => {
   /** The note's properties as they are now; a test sets them as another
    *  device or an agent would. */
   let setShown: (next: Frontmatter) => void = () => {};
+  let shownNow: () => Frontmatter = () => ({});
   function renderList(frontmatter: Frontmatter, onChange: (next: Frontmatter) => unknown) {
     const [shown, set] = createSignal(frontmatter);
     setShown = set;
+    shownNow = shown;
     renderRouted(() => <NoteRightPane frontmatter={shown()} onChange={onChange} />);
   }
   /** Types `text` into the box named `name` and leaves it, as a person would. */
@@ -150,6 +152,92 @@ describe("NoteRightPane (properties as a list)", () => {
     renderList({ status: "draft", ...kept }, onChange);
     act();
     expect(onChange).toHaveBeenLastCalledWith(saved);
+  });
+
+  // Each edit shows in the note at once, before its save lands, and the caret
+  // stays in the list: Return, or a click from one box to the next.
+  const type = (name: string, text: string) => {
+    const box = screen.getByRole("textbox", { name });
+    fireEvent.focusIn(box);
+    fireEvent.input(box, { target: { value: text } });
+    fireEvent.change(box);
+  };
+  const press = (name: string) => {
+    const button = screen.getByRole("button", { name });
+    fireEvent.focusIn(button);
+    fireEvent.click(button);
+  };
+  const addOwner = () => {
+    press("Add property");
+    type("Property name 3", "owner");
+    type("Value of owner", "Sam");
+  };
+  it.each<{ name: string; act: () => void; left: Frontmatter }>([
+    {
+      name: "a property added, then removed",
+      act: () => {
+        addOwner();
+        press("Remove owner");
+      },
+      left: { status: "draft", n: "2" },
+    },
+    {
+      name: "a property added, renamed, then removed",
+      act: () => {
+        addOwner();
+        type("Property name 3", "lead");
+        press("Remove lead");
+      },
+      left: { status: "draft", n: "2" },
+    },
+    {
+      name: "a property removed, then added again",
+      act: () => {
+        press("Remove status");
+        press("Add property");
+        type("Property name 2", "status");
+        type("Value of status", "draft");
+      },
+      left: { status: "draft", n: "2" },
+    },
+    {
+      name: "a value changed, then changed back",
+      act: () => {
+        type("Value of status", "done");
+        type("Value of status", "draft");
+      },
+      left: { status: "draft", n: "2" },
+    },
+    {
+      name: "a property renamed twice",
+      act: () => {
+        type("Property name 1", "state");
+        type("Property name 1", "stage");
+      },
+      left: { stage: "draft", n: "2" },
+    },
+    {
+      name: "a property renamed, then renamed back",
+      act: () => {
+        type("Property name 1", "state");
+        type("Property name 1", "status");
+      },
+      left: { status: "draft", n: "2" },
+    },
+    {
+      // Only what was edited here is this list's to say.
+      name: "a value changed back, beside one another device changed meanwhile",
+      act: () => {
+        type("Value of status", "done");
+        setShown({ status: "done", n: "9" });
+        type("Value of status", "draft");
+      },
+      left: { status: "draft", n: "9" },
+    },
+  ])("leaves the note as the list last showed it: $name", ({ act, left }) => {
+    renderList({ status: "draft", n: "2" }, (next) => setShown(next));
+    act();
+    expect(shownNow()).toEqual(left);
   });
 
   it.each<{ name: string; act: () => void; text: string; says: RegExp }>([
