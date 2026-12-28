@@ -14,8 +14,8 @@ export type LandingStep = {
   /** The section label. */
   readonly label: string;
   readonly copy: string;
-  /** Show the one line that connects an agent under the copy. */
-  readonly command?: boolean;
+  /** Where to read on, under the copy. */
+  readonly link?: { readonly href: string; readonly label: string };
 };
 
 export const LANDING_STEPS: ReadonlyArray<LandingStep> = [
@@ -31,8 +31,8 @@ export const LANDING_STEPS: ReadonlyArray<LandingStep> = [
     num: "02",
     short: "Shared",
     label: "Shared on purpose",
-    copy: "Pick a folder and share it. Connect Claude, Codex, Grok Build, OpenCode or Cursor, confirm the code it shows, and approve. A small bridge on your computer decrypts what you shared, and nothing else.",
-    command: true,
+    copy: "Pick a folder and share it. Connect your agent, type the five characters it shows you, and approve. A small bridge on your computer decrypts what you shared, and nothing else.",
+    link: { href: "#agents", label: "Connect your agent" },
   },
   {
     scene: "proposed",
@@ -47,6 +47,7 @@ export const LANDING_STEPS: ReadonlyArray<LandingStep> = [
     short: "Trusted",
     label: "Trusted, where you say so",
     copy: `Some folders don't need you in the loop: an agent's scratch space, benchmark runs, a weekly digest. Mark one trusted and agents write straight in, with every note stamped with the agent and model that wrote it. ${SOURCE_PUBLIC ? "Trusted needs paid time or self-hosting." : "Trusted needs paid time."}`,
+    link: { href: "/security", label: "What the server can and cannot see" },
   },
 ];
 

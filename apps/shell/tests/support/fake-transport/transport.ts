@@ -943,6 +943,10 @@ export function createFakeTransport(): Transport {
       },
     },
 
+    server: {
+      commit: async () => null,
+    },
+
     account: {
       async get() {
         if (!store.account) return notFound("no account");

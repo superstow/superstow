@@ -1,6 +1,6 @@
 /**
  * The public site: anyone can sign up for the free plan, paid plans open
- * later, the source is not published yet and the bridge is public on npm.
+ * later, and the source and the bridge are public.
  * Nothing on the site may offer what a visitor cannot have today, and every
  * page a payment reviewer looks for is one click from the footer.
  *
@@ -10,7 +10,7 @@
 
 import { render, screen, within } from "@solidjs/testing-library";
 import type { Component } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const SOURCE = "https://example.com/superstow";
 
@@ -21,6 +21,12 @@ afterEach(() => {
 });
 
 type PageName = "Landing" | "Pricing" | "About" | "Security" | "Terms" | "Privacy" | "Refunds";
+
+/** The site as it is while the source is private. */
+async function sourcePrivate() {
+  const real = await vi.importActual<typeof import("@/lib/site/source")>("@/lib/site/source");
+  vi.doMock("@/lib/site/source", () => ({ ...real, SOURCE_PUBLIC: false }));
+}
 
 /** Loads the router and the site fresh (after any env stub or mock), then
  *  renders `page` inside the site's frame. */
@@ -86,13 +92,14 @@ describe("signing up", () => {
 
 describe("the footer", () => {
   it("links every page a careful reader or a payment reviewer looks for", async () => {
+    vi.stubEnv("VITE_SUPPORT_EMAIL", "help@example.com");
     await renderSite(null);
     for (const [name, href] of [
       ["Pricing", "/pricing"],
       ["Terms", "/terms"],
       ["Privacy", "/privacy"],
       ["Refunds", "/refunds"],
-      ["Contact", "mailto:support@superstow.com"],
+      ["Contact", "mailto:help@example.com"],
       ["Licences", "/licenses.txt"],
     ]) {
       expect(within(footer()).getByRole("link", { name })).toHaveAttribute("href", href);
@@ -125,15 +132,16 @@ describe("an offline backup", () => {
 
 describe("refunds", () => {
   it("the route states the policy", async () => {
+    vi.stubEnv("VITE_SUPPORT_EMAIL", "help@example.com");
     await renderSite("Refunds");
     const page = main();
     expect(
       within(page).getByRole("heading", { name: "Refund and cancellation policy" }),
     ).toBeInTheDocument();
     expect(page).toHaveTextContent(/within 14 days of buying it/);
-    expect(within(page).getAllByRole("link", { name: "support@superstow.com" })[0]).toHaveAttribute(
+    expect(within(page).getAllByRole("link", { name: "help@example.com" })[0]).toHaveAttribute(
       "href",
-      "mailto:support@superstow.com",
+      "mailto:help@example.com",
     );
     expect(page).toHaveTextContent(/Dodo Payments, the merchant of record/);
     expect(page).toHaveTextContent(/3 to 15 business days/);
@@ -153,6 +161,8 @@ describe("refunds", () => {
 });
 
 describe("while the source is private", () => {
+  beforeEach(sourcePrivate);
+
   it("never links to it, even when the build names it", async () => {
     vi.stubEnv("VITE_SOURCE_URL", SOURCE);
     await renderSite("Landing");
@@ -196,51 +206,64 @@ describe("while the source is private", () => {
       "mailto:security@superstow.com",
     );
   });
+});
 
-  it("a security address set at build time still wins", async () => {
-    vi.stubEnv("VITE_SECURITY_URL", "https://example.com/report");
-    await renderSite("Security");
-    const report = screen
-      .getAllByRole("link")
-      .find((a) => a.getAttribute("href") === "https://example.com/report");
-    expect(report).toBeDefined();
+describe("a self-hosted copy", () => {
+  it.each([
+    "Landing",
+    "About",
+    "Security",
+    "Terms",
+    "Privacy",
+    "Refunds",
+  ] as const)("%s never gives the hosted service's addresses as its own", async (page) => {
+    await renderSite(page);
+    expect(document.body.innerHTML).not.toMatch(/@superstow\.com/);
+    expect(within(footer()).queryByRole("link", { name: "Contact" })).toBeNull();
   });
 });
 
 describe("once the source is public", () => {
-  it("links it, offers self-hosting and the advisory form", async () => {
-    vi.doMock("@/lib/site/source", () => ({ SOURCE_PUBLIC: true }));
-    vi.stubEnv("VITE_SOURCE_URL", SOURCE);
+  it.each([
+    ["ours by default", "", "https://github.com/superstow/superstow"],
+    ["the copy's own when set", `${SOURCE}/`, SOURCE],
+    ["the copy's own, as a clone address", `${SOURCE}.git/`, SOURCE],
+  ])("links it and offers self-hosting: %s", async (_name, setting, url) => {
+    vi.stubEnv("VITE_SOURCE_URL", setting);
     await renderSite("Landing");
-    expect(within(footer()).getByRole("link", { name: "Source" })).toHaveAttribute("href", SOURCE);
-    expect(screen.getByRole("link", { name: "Read the source" })).toHaveAttribute("href", SOURCE);
+    expect(within(footer()).getByRole("link", { name: "Source" })).toHaveAttribute("href", url);
+    expect(screen.getByRole("link", { name: "Read the source" })).toHaveAttribute("href", url);
     expect(screen.getAllByText(/Self-hosted/).length).toBeGreaterThan(0);
     expect(screen.getByText(/Open source, AGPL/)).toBeInTheDocument();
   });
 
-  it("security reports default to the repository's advisory form", async () => {
-    vi.doMock("@/lib/site/source", () => ({ SOURCE_PUBLIC: true }));
-    vi.stubEnv("VITE_SOURCE_URL", SOURCE);
+  const ADVISORY = "https://github.com/superstow/superstow/security/advisories/new";
+  it.each([
+    ["the advisory form when no address is set", "", [ADVISORY]],
+    ["both, given an email", "mailto:s@example.com", ["mailto:s@example.com", ADVISORY]],
+    [
+      "both, given a web address",
+      "https://example.com/report",
+      ["https://example.com/report", ADVISORY],
+    ],
+  ])("security reports go to %s", async (_name, setting, hrefs) => {
+    vi.stubEnv("VITE_SECURITY_URL", setting);
     await renderSite("Security");
-    expect(screen.getByRole("link", { name: "the advisory form" })).toHaveAttribute(
-      "href",
-      `${SOURCE}/security/advisories/new`,
-    );
+    const said = screen.getByText(/Report security issues privately/);
+    const links = within(said)
+      .getAllByRole("link")
+      .map((a) => a.getAttribute("href"));
+    expect(links).toEqual([...hrefs, "/privacy"]);
   });
 });
 
 describe("connecting an agent", () => {
-  it("the landing says to sign up for the setup, and shows it with the one line", async () => {
+  it("the landing says to sign up, and gives the prompt and the setup", async () => {
     await renderSite("Landing");
-    const agents = screen.getByRole("region", { name: "Connect the app you already use." });
-    const steps = within(agents).getAllByRole("list")[0] as HTMLElement;
-    expect(steps).toHaveTextContent(/Sign up, then Settings shows the setup for your app\./);
-    expect(steps).not.toHaveTextContent(/invite/i);
-    expect(screen.getAllByText(/claude mcp add superstow/).length).toBeGreaterThan(0);
-    expect(screen.getByTestId("connect-agent-snippet")).toBeInTheDocument();
-    const works = screen.getByTestId("works-with");
-    expect(works).toHaveTextContent(/One line in a terminal/);
-    expect(works).toHaveTextContent(/one-click Claude Desktop extension is planned\./);
-    expect(works).not.toHaveTextContent(/in progress/);
+    const agents = screen.getByRole("region", { name: "Connect the agent you already use." });
+    expect(agents).toHaveTextContent(/Sign up/);
+    expect(agents).not.toHaveTextContent(/invite/i);
+    expect(within(agents).getByTestId("connect-agent-prompt")).toBeInTheDocument();
+    expect(within(agents).getByTestId("connect-agent-snippet")).toBeInTheDocument();
   });
 });

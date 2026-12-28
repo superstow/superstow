@@ -149,7 +149,7 @@ export function Security() {
         </h2>
         <p>
           The bridge that unlocks what you share runs on your own computer, started by an agent app
-          that also runs there, such as Claude Desktop, Cursor or Codex. A website can't start
+          that also runs there, such as Claude Desktop, Claude Code or Codex. A website can't start
           programs on your computer, so a chat app in a web browser, such as Claude or ChatGPT on
           the web, has no way to reach it.
         </p>
@@ -271,28 +271,36 @@ export function Security() {
 
         <h2>Reporting a problem</h2>
         <p>
-          <Show
-            when={SITE.securityUrl}
-            fallback={<>Report security issues privately to {SITE.operator}. </>}
-          >
+          Report security issues privately{" "}
+          <Show when={SITE.securityUrl}>
             {(url) =>
               url().startsWith("mailto:") ? (
                 <>
-                  Report security issues privately by email to{" "}
-                  <a href={url()}>{url().slice("mailto:".length)}</a>.{" "}
+                  by email to <a href={url()}>{url().slice("mailto:".length)}</a>
                 </>
               ) : (
                 <>
-                  Report security issues privately through{" "}
+                  through{" "}
                   <a href={url()} rel="noopener noreferrer">
-                    the advisory form
+                    the report page
                   </a>
-                  .{" "}
                 </>
               )
             }
           </Show>
-          See also the <A href="/privacy">privacy policy</A>.
+          {SITE.securityUrl && SITE.advisoryUrl ? ", or " : ""}
+          <Show when={SITE.advisoryUrl}>
+            {(url) => (
+              <>
+                through{" "}
+                <a href={url()} rel="noopener noreferrer">
+                  the advisory form on GitHub
+                </a>
+              </>
+            )}
+          </Show>
+          {SITE.securityUrl || SITE.advisoryUrl ? "" : `to ${SITE.operator}`}. See also the{" "}
+          <A href="/privacy">privacy policy</A>.
         </p>
       </Prose>
     </Section>

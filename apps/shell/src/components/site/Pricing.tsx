@@ -144,7 +144,8 @@ const SELF_HOSTING_FAQ: ReadonlyArray<{ readonly q: string; readonly a: () => JS
     a: () => (
       <>
         Yes. Superstow is open source under the AGPL and runs on your own server. A self-hosted copy
-        has every feature and no limits: no plans and no payments. See the{" "}
+        has every feature and no limits: no plans and no payments. There is no ready-made installer
+        yet, so you build it from the source and put it behind a web server of your own. See the{" "}
         <A href="/security" class="text-fg">
           security page
         </A>{" "}
