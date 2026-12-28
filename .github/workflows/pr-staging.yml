@@ -36,12 +36,6 @@ on:
         description: "Number of an open pull request into develop"
         required: true
 
-# One staging switch at a time, shared with pr-teardown.yml. A deploy is
-# never cancelled halfway; a newer queued run replaces an older queued one.
-concurrency:
-  group: staging
-  cancel-in-progress: false
-
 permissions:
   contents: read
   pull-requests: read
@@ -55,6 +49,13 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.user.login != 'dependabot[bot]')
+    # One staging switch at a time, shared with pr-teardown.yml. A deploy is
+    # never cancelled halfway; a newer queued job replaces an older queued one.
+    # On the job, not the workflow: a run the `if` above skips (a fork's, or
+    # Dependabot's) must not take the group and push out a queued deploy.
+    concurrency:
+      group: staging
+      cancel-in-progress: false
     steps:
       # Resolve the PR again rather than trust the event: a dispatch only
       # names a number, and either way staging should get the PR's newest
