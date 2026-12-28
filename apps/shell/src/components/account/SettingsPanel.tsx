@@ -12,6 +12,7 @@ import { IdleLockCard } from "./IdleLockCard";
 import { ImportCard } from "./ImportCard";
 import { NotificationsCard } from "./NotificationsCard";
 import { PlanCard } from "./PlanCard";
+import { SourceLine } from "./SourceLine";
 
 /**
  * The single Settings surface — appearance/preferences and account on one
@@ -67,6 +68,8 @@ export function SettingsPanel() {
       <SettingsSection id="account" label="Account">
         <AccountPanel />
       </SettingsSection>
+
+      <SourceLine />
     </div>
   );
 }

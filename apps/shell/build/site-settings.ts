@@ -8,30 +8,33 @@
  */
 
 import { loadEnv } from "vite";
-import { SOURCE_PUBLIC } from "../src/lib/site/source";
 
 export const REQUIRED_FOR_PUBLIC_SITE = [
   "VITE_OPERATOR_NAME",
   "VITE_OPERATOR_COUNTRY",
   "VITE_CONTACT",
+  "VITE_SUPPORT_EMAIL",
+  "VITE_HELLO_URL",
   "VITE_HOSTING",
 ] as const;
 
-/** The source repository's address: required too once the source is public
- *  (the AGPL has the site offer it), and ignored by the pages before. */
-export const SOURCE_SETTING = "VITE_SOURCE_URL";
+/** Where the repository was before it moved to the organisation. A setting
+ *  still naming it would send people looking for the source to the old
+ *  address. */
+const FORMER_SOURCE = /github\.com\/dparksy\//i;
 
-/** The required settings that are missing or blank; empty for a build that
- *  is not the public site. */
-export function missingSiteSettings(
-  env: Readonly<Record<string, string | undefined>>,
-  sourcePublic: boolean = SOURCE_PUBLIC,
-): string[] {
+/** What stops a public site's build, one line each; empty when nothing does,
+ *  and for a build that is not the public site. Names settings, never their
+ *  values. */
+export function siteSettingProblems(env: Readonly<Record<string, string | undefined>>): string[] {
   if (env.SUPERSTOW_PUBLIC_SITE !== "1") return [];
-  const required: ReadonlyArray<string> = sourcePublic
-    ? [...REQUIRED_FOR_PUBLIC_SITE, SOURCE_SETTING]
-    : REQUIRED_FOR_PUBLIC_SITE;
-  return required.filter((name) => !env[name]?.trim());
+  const problems = REQUIRED_FOR_PUBLIC_SITE.filter((name) => !env[name]?.trim()).map(
+    (name) => `${name} is missing`,
+  );
+  if (FORMER_SOURCE.test(env.VITE_SOURCE_URL ?? "")) {
+    problems.push("VITE_SOURCE_URL names the repository's old address; remove it");
+  }
+  return problems;
 }
 
 /** The settings a production build sees: Vite's env files in `dir` for the

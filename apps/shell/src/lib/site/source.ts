@@ -1,15 +1,17 @@
 /**
- * Whether Superstow's source is published yet. Until it is, the site offers no
+ * Whether Superstow's source is published. While it is not, the site offers no
  * link to it, makes no open-source or self-hosting claim, and says the source
- * will be published under the AGPL soon. Flip with the first
- * public release of the repository.
+ * will be published under the AGPL soon.
  *
- * Before flipping it: `SUPPORT_EMAIL`, `SECURITY_EMAIL` and the refunds page
- * are this service's own, so make them build settings (or hide them) for a
- * self-hosted copy, which must state its own. And set `VITE_HELLO_URL` on the
- * hosted build, or the about page drops its write-in line.
- *
- * Its own module, with no `import.meta.env`, so the build guard
- * (`build/site-settings.ts`) can read it under Node too.
+ * Its own module, with no `import.meta.env`, so the build
+ * (`build/site-settings.ts`, `build/licences.ts`) can read it under Node too.
  */
-export const SOURCE_PUBLIC = false;
+export const SOURCE_PUBLIC = true;
+
+/** Where the source is, unless a copy running changed code names its own. */
+const DEFAULT_SOURCE_URL = "https://github.com/superstow/superstow";
+
+/** The repository to offer: the `VITE_SOURCE_URL` setting, or ours if unset. */
+export function sourceAddress(setting: string | undefined): string {
+  return setting?.trim().replace(/\/+$/, "") || DEFAULT_SOURCE_URL;
+}

@@ -8,7 +8,7 @@ import { writePagePolicy } from "./build/csp";
 import { noteBundledPackages, writeLicences } from "./build/licences";
 import { refuseLocalPaths, relativeRouteFiles } from "./build/local-paths";
 import { stampServiceWorker } from "./build/service-worker";
-import { missingSiteSettings, productionEnv } from "./build/site-settings";
+import { productionEnv, siteSettingProblems } from "./build/site-settings";
 
 // The web app talks to the Rust API server, which runs separately in dev
 // (`just dev-web`). The dev server proxies /api to it, so the browser sees one
@@ -37,9 +37,9 @@ const app = defineConfig({
 // The public site must say who runs it and where the data lives; refuse to
 // build it without that, rather than ship pages that leave it out.
 app.hooks.hook("app:build:start", () => {
-  const missing = missingSiteSettings(productionEnv(process.cwd(), process.env));
-  if (missing.length > 0) {
-    throw new Error(`SUPERSTOW_PUBLIC_SITE build is missing: ${missing.join(", ")}`);
+  const problems = siteSettingProblems(productionEnv(process.cwd(), process.env));
+  if (problems.length > 0) {
+    throw new Error(`SUPERSTOW_PUBLIC_SITE build stopped: ${problems.join("; ")}`);
   }
 });
 

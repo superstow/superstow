@@ -228,13 +228,15 @@ describe("public pages", () => {
     // No name is set in the test build, so none is invented.
     expect(screen.getByText(/built and run by one person\./)).toBeInTheDocument();
     expect(screen.getByText(/one person's pace/)).toBeInTheDocument();
-    expect(screen.getByText(/You can export every\s+note as markdown/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/you can export every\s+note as markdown at any time, and anyone/),
+    ).toBeInTheDocument();
   });
 
   it("the layout carries the navigation and the footer links a careful reader looks for", () => {
     renderPage(() => null);
-    // "Source" appears only once the source is public and its address is set.
-    for (const name of ["Pricing", "Security", "About", "Privacy", "Terms", "Refunds", "Contact"]) {
+    // "Contact" appears only when the build sets an address.
+    for (const name of ["Pricing", "Security", "About", "Privacy", "Terms", "Refunds", "Source"]) {
       expect(screen.getAllByRole("link", { name }).length).toBeGreaterThan(0);
     }
     expect(screen.getByRole("link", { name: "Skip to content" })).toBeInTheDocument();

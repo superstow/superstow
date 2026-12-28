@@ -4,7 +4,7 @@ import { BrandLockup } from "@/components/primitives/BrandLockup";
 import { LinkButton } from "@/components/primitives/Button";
 import { iconButton } from "@/components/primitives/icon-button";
 import { WORKSPACE_HOME } from "@/lib/routes";
-import { LICENCE_LINE, SITE, SUPPORT_EMAIL } from "@/lib/site/config";
+import { LICENCE_LINE, SITE } from "@/lib/site/config";
 import { vaultIsOpen } from "@/lib/transport/open-flag";
 import { revealHash } from "@/lib/ui/reveal-hash";
 import { SITE_CONTAINER, SITE_HEADER_ROW } from "./layout";
@@ -18,6 +18,9 @@ const NAV: ReadonlyArray<{ readonly href: string; readonly label: string }> = [
   { href: "/about", label: "About" },
 ];
 
+/** Where "Contact" goes; left out when this copy gives nowhere. */
+const CONTACT = SITE.supportEmail ? `mailto:${SITE.supportEmail}` : SITE.contactUrl;
+
 const FOOTER: ReadonlyArray<{
   readonly href: string;
   readonly label: string;
@@ -29,7 +32,7 @@ const FOOTER: ReadonlyArray<{
   { href: "/privacy", label: "Privacy" },
   { href: "/terms", label: "Terms" },
   { href: "/refunds", label: "Refunds" },
-  { href: `mailto:${SUPPORT_EMAIL}`, label: "Contact", external: true },
+  ...(CONTACT ? [{ href: CONTACT, label: "Contact", external: true }] : []),
   // A plain file the build writes (build/licences.ts), not a page of the app.
   { href: "/licenses.txt", label: "Licences", external: true },
   // Null until the source is public (see `SOURCE_PUBLIC`).

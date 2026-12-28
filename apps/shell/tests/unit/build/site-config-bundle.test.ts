@@ -43,6 +43,16 @@ it("leaves the source address out of the bundle while the source is private", as
     logLevel: "silent",
     envDir,
     mode: "production",
+    // The build as it is while the source is private.
+    plugins: [
+      {
+        name: "source-private",
+        transform: (code: string, id: string) =>
+          id.endsWith("/site/source.ts")
+            ? code.replace("SOURCE_PUBLIC = true", "SOURCE_PUBLIC = false")
+            : undefined,
+      },
+    ],
     build: {
       write: false,
       minify: true,
@@ -61,4 +71,5 @@ it("leaves the source address out of the bundle while the source is private", as
   expect(code).toContain(CONTACT);
   expect(code).not.toContain(SOURCE);
   expect(code).not.toContain("VITE_SOURCE_URL");
+  expect(code).not.toContain("superstow/superstow");
 });
