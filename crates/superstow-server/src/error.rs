@@ -211,7 +211,7 @@ impl IntoResponse for ApiError {
                 None,
             ),
         };
-        // TODO: hook a real logger in 9.E so 5xx errors don't disappear silently.
+        // TODO: use a real logger. Until then stderr is the only trace of a 5xx.
         if status.is_server_error() {
             eprintln!("server error: {self}");
         }

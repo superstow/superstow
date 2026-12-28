@@ -1,6 +1,5 @@
-# Put a pull request into develop on https://staging.superstow.com
-# (vault spec staging-and-pr-previews, step S9). The latest push to any open
-# PR wins. A different PR number starts staging's database empty; pushes to
+# Put a pull request into develop on https://staging.superstow.com. The latest
+# push to any open PR wins. A different PR number starts staging's database empty; pushes to
 # the same PR keep it. pr-teardown.yml switches staging off, or over to
 # another open PR, when one closes.
 #
@@ -9,11 +8,11 @@
 # Tailscale secret), and the tailnet policy lets tag:ci reach only the box's
 # SSH port. It signs the build with STAGING_SIGNING_KEY, which only staging
 # trusts: production refuses it. STAGING_DEPLOY_KEY can only upload to
-# staging and switch it (modules/superstow-staging.nix in superstow-vps-nix).
+# staging and switch it: the box ties the key to that one command.
 #
 # This job runs the pull request's own code with those secrets in reach, so
-# it refuses pull requests from forks. While the repository is private only
-# I can open one; keep the refusal when it goes public.
+# it refuses pull requests from forks: anyone can open one of those. Only
+# people with write access can open one from a branch here.
 #
 # Dependabot's pull requests are skipped: GitHub runs them without these
 # secrets, and a dependency bump needs CI, not a staging preview.

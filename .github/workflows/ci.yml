@@ -38,11 +38,10 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Only this repository's `develop` merges into `main`. GitHub Free has no
-  # branch protection on a private repository, so nothing enforces it yet: a
-  # red check is the signal, and a local pre-push hook refuses direct pushes
-  # to `main` (scripts/branch-guard.sh). Make this a required check once the
-  # repository is public.
+  # Only this repository's `develop` merges into `main`. This check says so on
+  # the pull request; it blocks the merge only where branch protection makes it
+  # a required check. A local pre-push hook refuses direct pushes to `main`
+  # (scripts/branch-guard.sh).
   source-branch:
     name: source branch
     if: github.event_name == 'pull_request' && github.base_ref == 'main'

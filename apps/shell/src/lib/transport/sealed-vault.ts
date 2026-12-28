@@ -1219,7 +1219,7 @@ export function createSealedVault({
           levels.delete(record.note_id);
           continue;
         }
-        // Spec 175: only a rotation or a take-back moves one filed behind, so it stays flagged.
+        // Only a rotation or a take-back moves one filed behind, so it stays flagged.
         if (want !== 0 && !rotating && filedBehind(note)) {
           levels.delete(record.note_id);
           continue;
@@ -1328,7 +1328,7 @@ export function createSealedVault({
     const resealed = await resealHeads();
 
     /**
-     * Spec 166. Every proposal waiting when the key moves is named to the server, which
+     * Every proposal waiting when the key moves is named to the server, which
      * refuses the rotation if one under its current key is left out, so none filed in
      * the meantime can be missed. The sealed list takes only those that were not behind
      * already, and that open under the key listed, which one read of the queue could
@@ -1663,7 +1663,7 @@ export function createSealedVault({
   const heldOverNow = (proposalId: string) => bridgesDoc.value.heldOver?.has(proposalId) === true;
 
   /**
-   * Spec 175, for a note as `keptBehind` is for a proposal: one a bridge filed, still
+   * For a note, what `keptBehind` is for a proposal: one a bridge filed, still
    * waiting, under an older shared key than this device knows is current. A rotation
    * moves every live shared note, waiting ones too, and the server refuses one that
    * leaves any behind, so this one was filed after the key moved, by a bridge the
@@ -2282,7 +2282,7 @@ export function createSealedVault({
     resecureChoices,
 
     /**
-     * Spec 166: sealed under an older shared key than this device knows is current,
+     * Sealed under an older shared key than this device knows is current,
      * and not one that was already waiting when the key moved. An honest server refuses
      * a proposal under any key but its current one, so the bridge has been kept on the
      * old key, where a bridge disconnected since can read what it proposes. A proposal

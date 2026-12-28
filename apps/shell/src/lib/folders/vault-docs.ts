@@ -192,7 +192,7 @@ export type BridgesDoc = {
   readonly sharedKeyVersion: number;
   readonly pins: ReadonlyArray<BridgePin>;
   /** Proposals already waiting under an older key when the key last moved: nothing
-   *  else may be under one, on an honest server (spec 166). */
+   *  else may be under one, on an honest server. */
   readonly heldOver?: ReadonlySet<string>;
 };
 
