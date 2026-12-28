@@ -23,7 +23,7 @@ keep running.
 
    ```text
    Add Superstow as a local (stdio) MCP server called superstow, for all my projects.
-   Command: npx -y @superstow/bridge@0.2.2
+   Command: npx -y @superstow/bridge@0.2.3
    About it: https://www.npmjs.com/package/@superstow/bridge
    Tell me if you need a restart to see it. Then use it once, so I can approve it.
    ```
@@ -32,13 +32,13 @@ keep running.
 
    ```sh
    # Claude Code
-   claude mcp add --scope user superstow -- npx -y @superstow/bridge@0.2.2
+   claude mcp add --scope user superstow -- npx -y @superstow/bridge@0.2.3
    # Codex
-   codex mcp add superstow -- npx -y @superstow/bridge@0.2.2
+   codex mcp add superstow -- npx -y @superstow/bridge@0.2.3
    # Grok Build
-   grok mcp add superstow -- npx -y @superstow/bridge@0.2.2
+   grok mcp add superstow -- npx -y @superstow/bridge@0.2.3
    # OpenCode
-   opencode mcp add superstow --global -- npx -y @superstow/bridge@0.2.2
+   opencode mcp add superstow --global -- npx -y @superstow/bridge@0.2.3
    ```
 
    Claude Desktop takes it as a config entry instead. In **Settings**,
@@ -50,7 +50,7 @@ keep running.
      "mcpServers": {
        "superstow": {
          "command": "npx",
-         "args": ["-y", "@superstow/bridge@0.2.2"]
+         "args": ["-y", "@superstow/bridge@0.2.3"]
        }
      }
    }
@@ -99,7 +99,7 @@ command.
 
 ### Updating the bridge
 
-The connect line pins an exact version (`@superstow/bridge@0.2.2`), on
+The connect line pins an exact version (`@superstow/bridge@0.2.3`), on
 purpose: the bridge holds your shared key, so it never changes under you
 without your say. That also means it never updates by itself.
 
