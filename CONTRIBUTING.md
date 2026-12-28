@@ -52,16 +52,17 @@ Rules: lowercase type and description, imperative mood, no period at end, keep d
 
 ## Signing commits
 
-Commits are SSH-signed, not DCO sign-off'd. Sign with `-S` (the repo is
-configured with a signing key); do **not** use `git commit -s` — the
-`Signed-off-by` trailer is noise on a single-maintainer repo and GitHub
-verifies authorship through the SSH signature instead.
+Sign your commits with your own key, and add its public half to your GitHub account as a **signing key** (an authentication key alone does not count). With SSH, using the path of your own key:
 
 ```sh
-git commit -S -m "feat: add foo"
+git config gpg.format ssh
+git config user.signingkey ~/.ssh/id_ed25519.pub
+git config commit.gpgsign true
 ```
 
-Unsigned commits are rejected on review, so set `commit.gpgsign` locally and let every commit sign itself rather than remembering the flag each time.
+Every commit in this clone is then signed. Unsigned commits are sent back in review.
+
+Do **not** use `git commit -s`. That adds a `Signed-off-by` trailer, which this project does not use.
 
 ## Licence
 
