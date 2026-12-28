@@ -1,7 +1,7 @@
 /**
  * A move whose answer never arrives leaves the old place to vouch.
  *
- * Spec 202's decision: a note's last private place comes only from this device's own
+ * The rule: a note's last private place comes only from this device's own
  * writes. But `gate.wrote` runs only once the batch has answered. A batch can land
  * with no answer (the server drops it, or the client's 120 s locked-write timeout
  * fires: `LOCKED_WRITE_TIMEOUT_MS` says "Abandoned, it may still land"). Then the

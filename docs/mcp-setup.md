@@ -1,8 +1,9 @@
 # Connecting agents (MCP)
 
-superstow speaks the Model Context Protocol (MCP), so Claude Code, Codex,
-OpenCode, Cursor or any other MCP client can read notes you have shared and propose changes for you to
-review. This page says what works today and what is coming.
+superstow speaks the Model Context Protocol (MCP), so Claude Code, Claude
+Desktop, Codex, Grok Build, OpenCode and any other agent that can run a local
+MCP server can read the notes you have shared and propose changes for you to
+review.
 
 The folder check for a new note happens in the bridge and in your browser,
 not on the server: the server cannot read paths, so it files the note at the
@@ -17,19 +18,48 @@ keep running.
 
 ### Connect an agent
 
-1. In the web app, open **Settings**, **Agents**, **Bridges**, and copy the line
-   for your client. For Claude Code it is:
+1. Ask your agent to set it up. Paste this into any agent that can run
+   commands:
 
-   ```sh
-   claude mcp add superstow -- npx -y @superstow/bridge@0.2.2 --server https://your-superstow-address
+   ```text
+   Add Superstow as a local (stdio) MCP server called superstow, for all my projects. Its command is: npx -y @superstow/bridge@0.2.2 --server https://superstow.com
+   Tell me if you need a restart to see it. Then use it once, so I can approve it.
    ```
 
-   Codex takes the same line with `codex mcp add`. OpenCode, Cursor and Claude
-   Desktop take the same command as a JSON entry; the page shows each one.
+   Or add it yourself, with the line for your app, in a terminal:
 
-   An agent that is not listed works if it can start a local (stdio) MCP
-   server: give it the command `npx -y @superstow/bridge@0.2.2 --server
-   https://your-superstow-address`, usually as `npx` plus a list of arguments.
+   ```sh
+   # Claude Code
+   claude mcp add --scope user superstow -- npx -y @superstow/bridge@0.2.2 --server https://superstow.com
+   # Codex
+   codex mcp add superstow -- npx -y @superstow/bridge@0.2.2 --server https://superstow.com
+   # Grok Build
+   grok mcp add superstow -- npx -y @superstow/bridge@0.2.2 --server https://superstow.com
+   # OpenCode
+   opencode mcp add superstow --global -- npx -y @superstow/bridge@0.2.2 --server https://superstow.com
+   ```
+
+   Claude Desktop takes it as a config entry instead. In **Settings**,
+   **Developer**, **Edit Config**, add this to `claude_desktop_config.json`, then
+   quit and reopen Claude:
+
+   ```json
+   {
+     "mcpServers": {
+       "superstow": {
+         "command": "npx",
+         "args": ["-y", "@superstow/bridge@0.2.2", "--server", "https://superstow.com"]
+       }
+     }
+   }
+   ```
+
+   Any other agent that can run a local (stdio) MCP server should work: give it
+   the command that starts with `npx`, usually as `npx` plus a list of arguments.
+
+   It needs Node.js 18 or later. If you run your own server, use its address in
+   place of `https://superstow.com`, here and below. In the web app, **Settings**,
+   **Agents** has the same prompt and lines with your server's address filled in.
 2. The first time the agent uses superstow, the bridge opens your browser on
    **Approve a bridge** and prints an address to open and the characters to
    type there. Type them, check the page, then approve. If you did not start a
@@ -59,7 +89,7 @@ bridge of its own too.
 
 You can also build the bridge from source:
 `cargo build --release -p superstow-bridge`, then use
-`target/release/superstow-bridge --server https://your-superstow-address` as the
+`target/release/superstow-bridge --server https://superstow.com` as the
 command.
 
 ### Updating the bridge
@@ -135,9 +165,3 @@ and connect it again: it refuses an approval from any account but the one it
 first connected to.
 Stop running agents before `forget`: one saving at that moment can put the
 file straight back.
-
-## Older instructions
-
-Earlier versions of this page described pairing a client against a hosted
-server at `/mcp` on port 3000. That endpoint, and the hosted relay it belonged
-to, have been removed. Ignore any copy of those instructions you find.

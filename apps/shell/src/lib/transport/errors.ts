@@ -42,7 +42,7 @@ export const UNDO_REFUSED =
  *  anywhere else. They differ only for a bridge whose name is not known. */
 export type BridgeNaming = { readonly inline: string; readonly opening: string };
 
-/** What a person is told about a bridge kept on an old key (spec 166). */
+/** What a person is told about a bridge kept on an old key. */
 export const keptBehindMessage = (
   bridge: string | BridgeNaming,
   what: "proposal" | "note" = "proposal",

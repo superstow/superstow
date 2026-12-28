@@ -103,7 +103,12 @@ copyFileSync(
   join(launcher, "bin/superstow-bridge.js"),
 );
 chmodSync(join(launcher, "bin/superstow-bridge.js"), 0o755);
-copyFileSync(join(launcherSrc, "README.md"), join(launcher, "README.md"));
+// Its set-up lines pin an exact version: this one, whatever the source says.
+const readme = readFileSync(join(launcherSrc, "README.md"), "utf8");
+writeFileSync(
+  join(launcher, "README.md"),
+  readme.replaceAll(/@superstow\/bridge@\d+\.\d+\.\d+(-[\w.]+)?/g, `@superstow/bridge@${version}`),
+);
 // Only our own script: each binary comes in its own package, with its notices.
 addLicences(launcher, "@superstow/bridge", []);
 const manifest = JSON.parse(readFileSync(join(launcherSrc, "package.json"), "utf8"));

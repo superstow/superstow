@@ -23,6 +23,5 @@ What went wrong, from your perspective.
 ## Environment
 
 - OS:
-- stow:
 - superstow version/commit:
 - Command run:

@@ -1,4 +1,4 @@
-//! Integration tests for the auth + sessions slice (6.5.C).
+//! Integration tests for the auth + sessions.
 //!
 //! Each test builds a fresh in-memory db + router and drives it via
 //! `tower::ServiceExt::oneshot`. No TCP socket is opened.
@@ -465,7 +465,7 @@ async fn a_signed_in_device_unlocks_while_the_account_is_locked() {
     assert_eq!(status, StatusCode::OK);
 }
 
-/// Spec 58: a device whose session has lapsed, or that signed out, still
+/// A device whose session has lapsed, or that signed out, still
 /// signs in while someone who knows only the account number keeps the
 /// account's budget spent. The device cookie it was given at signup (or any
 /// right sign-in) gives its guesses their own budget. A device that never

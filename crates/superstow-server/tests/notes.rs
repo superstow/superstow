@@ -1,4 +1,4 @@
-//! Integration tests for the notes slice (6.5.D).
+//! Integration tests for the notes.
 //!
 //! Each test builds a fresh in-memory db + router and drives it via
 //! `tower::ServiceExt::oneshot`. No TCP socket is opened.
