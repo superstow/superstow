@@ -28,7 +28,7 @@ use superstow_db::{
 use crate::error::{EngineError, EngineResult};
 use crate::events::EventBatch;
 use crate::input::{NoteCreateInput, NotePatchInput};
-use crate::ops::{build_op_rows, validate_beside_payload, validate_op_sizes, OpProvenance};
+use crate::ops::{build_op_rows, validate_beside_payload, validate_ops, OpProvenance};
 use crate::{now_iso, validation, Engine};
 
 /// Whose rules a read of several heads follows.
@@ -112,7 +112,7 @@ impl Engine {
             &input.initial_snapshot.nonce,
             &input.initial_snapshot.associated_data,
         )?;
-        validate_op_sizes("initial_ops", &input.initial_ops)?;
+        validate_ops("initial_ops", &input.initial_ops)?;
 
         let now = now_iso();
 
@@ -253,7 +253,7 @@ impl Engine {
             &input.snapshot.nonce,
             &input.snapshot.associated_data,
         )?;
-        validate_op_sizes("ops", &input.ops)?;
+        validate_ops("ops", &input.ops)?;
         if input.previous_snapshot_id.is_empty() {
             return Err(EngineError::invalid_input(
                 "previous_snapshot_id is required",
