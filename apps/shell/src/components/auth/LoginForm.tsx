@@ -10,6 +10,8 @@ import { NO_KEY_WRAP_COPY, unlockErrorCode } from "@/lib/auth/unlock-error";
 import { createLoginState } from "@/lib/login/state";
 
 type Props = {
+  /** The session here was ended while the vault was open: say so. */
+  sessionEnded?: boolean;
   /** Called after a successful sign-in. The route owns navigation. */
   onSuccess: () => void;
 };
@@ -89,6 +91,12 @@ export function LoginForm(props: Props) {
 
   return (
     <form class="flex flex-col gap-7" onSubmit={onSubmit} noValidate aria-label="Sign in">
+      <Show when={props.sessionEnded}>
+        <p class="font-sans text-caption text-fg-secondary" role="status">
+          This session was ended. Sign in again.
+        </p>
+      </Show>
+
       <div class="flex flex-col gap-2.5">
         <Input
           filled

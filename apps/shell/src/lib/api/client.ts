@@ -6,6 +6,7 @@
  */
 
 import { clientIdStore } from "@/lib/client-id";
+import { doubtSession } from "@/lib/session/doubt";
 import { getBearer } from "@/lib/session/store";
 import { type ApiError, ApiErrorResponse } from "./errors";
 import type {
@@ -191,6 +192,8 @@ export function createApiClient() {
           if (deadline?.signal.aborted) throw new RequestTimeoutError(path);
           payload = { code: "server_error", message: `HTTP ${res.status}` };
         }
+        // By the server's own code: a proxy in front answers 401 without it.
+        if (payload.code === "not_authenticated") doubtSession();
         throw new ApiErrorResponse(res.status, payload);
       }
 
@@ -238,7 +241,17 @@ export function createApiClient() {
     },
 
     account: {
-      get: () => request<Account>("GET", "/account"),
+      /** `as`: the session to ask as, null for the cookie's. */
+      get: (as?: { readonly bearer: string | null }) =>
+        request<Account>(
+          "GET",
+          "/account",
+          undefined,
+          undefined,
+          false,
+          undefined,
+          as ? as.bearer : getBearer(),
+        ),
       keyWraps: () => request<ReadonlyArray<KeyWrap>>("GET", "/account/key-wraps"),
       createPassphraseWrap: (body: CreateKeyWrapRequest) =>
         request<void>("PUT", "/account/key-wraps/passphrase", body),

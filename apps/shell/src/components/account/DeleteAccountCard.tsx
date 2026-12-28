@@ -5,6 +5,7 @@ import { Input } from "@/components/primitives/Input";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { SITE_HOME } from "@/lib/routes";
 import { endSession } from "@/lib/session";
+import { expectSessionEnd } from "@/lib/session/doubt";
 import { forgetAccountPrefs, openPrefsSlot } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 import { SettingField, SettingMessage, SettingsCard } from "./SettingsCard";
@@ -30,6 +31,7 @@ export function DeleteAccountCard() {
     if (!ready()) return;
     setBusy(true);
     setError(null);
+    const answered = expectSessionEnd();
     try {
       // Read before the delete locks it away.
       const prefsSlot = openPrefsSlot();
@@ -49,6 +51,8 @@ export function DeleteAccountCard() {
                 "No answer from the server. Reload: if you are signed out, the account is gone; if not, try again.",
       );
       setBusy(false);
+    } finally {
+      answered();
     }
   }
 

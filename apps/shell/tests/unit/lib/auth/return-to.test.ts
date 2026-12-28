@@ -76,6 +76,7 @@ describe("signinUrlReturningTo", () => {
     expect(signinUrlReturningTo("//evil.example")).toBe("/signin");
     expect(signinUrlReturningTo(undefined)).toBe("/signin");
     expect(signinUrlReturningTo("/unlock")).toBe("/signin");
+    expect(signinUrlReturningTo("/unlock", { ended: true })).toBe("/signin?reason=ended");
   });
 });
 

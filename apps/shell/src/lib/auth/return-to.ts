@@ -80,9 +80,17 @@ export function unlockUrlReturningTo(here: string, reason?: LockReason): string 
  * The sign-in URL that carries a `?return=` on, for an unlock that found no
  * server session. Without it a deep link survived the lock screen and was
  * dropped at sign-in. The value is re-validated here rather than forwarded
- * raw, so an unsafe one never appears in a URL the app builds itself.
+ * raw, so an unsafe one never appears in a URL the app builds itself. `ended`:
+ * the session ended while the vault was open, which the screen then says.
  */
-export function signinUrlReturningTo(raw: unknown): string {
+export function signinUrlReturningTo(
+  raw: unknown,
+  opts: { readonly ended?: boolean } = {},
+): string {
   const target = safeReturnTo(raw);
-  return target === DEFAULT_RETURN_TO ? "/signin" : `/signin?return=${encodeURIComponent(target)}`;
+  const params = [
+    ...(target === DEFAULT_RETURN_TO ? [] : [`return=${encodeURIComponent(target)}`]),
+    ...(opts.ended ? ["reason=ended"] : []),
+  ];
+  return params.length === 0 ? "/signin" : `/signin?${params.join("&")}`;
 }

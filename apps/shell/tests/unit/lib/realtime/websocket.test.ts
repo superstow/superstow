@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WsEvent } from "@/lib/api/types";
 import { clientIdStore } from "@/lib/client-id";
 import { vaultChangesHeard, wsBackend } from "@/lib/realtime/websocket";
+import { onSessionDoubted } from "@/lib/session/doubt";
 import { installPushBrowser, removePushBrowser, SERVER_KEY } from "../../../support/push-browser";
 
 class FakeSocket {
@@ -127,6 +128,28 @@ describe("websocket replay cursor", () => {
     unsubscribe?.();
     subscribe();
     expect(latest().hello().since_event_id).toBe(0);
+  });
+});
+
+describe("a closed connection", () => {
+  /** A browser is not told why an upgrade was refused, so a refusal is a
+   *  reason to ask whether the session is still there, and so is the code the
+   *  server closes with when it is not. A connection that merely drops is not.
+   *  All of them reconnect: the session may be there after all. */
+  it.each([
+    { name: "refused before it opened", opened: false, code: 1006, doubted: true },
+    { name: "closed because its session ended", opened: true, code: 4401, doubted: true },
+    { name: "dropped", opened: true, code: 1006, doubted: false },
+  ])("$name puts the session in doubt: $doubted, and reconnects", ({ opened, code, doubted }) => {
+    const doubt = vi.fn();
+    const stop = onSessionDoubted(doubt);
+    unsubscribe = wsBackend(() => undefined);
+    if (opened) latest().fire("open");
+    latest().fire("close", { code });
+    expect(doubt).toHaveBeenCalledTimes(doubted ? 1 : 0);
+    vi.advanceTimersByTime(2000);
+    expect(FakeSocket.all).toHaveLength(2);
+    stop();
   });
 });
 

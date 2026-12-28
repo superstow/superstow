@@ -575,7 +575,8 @@ export interface SessionsGateway {
 }
 
 export interface AccountGateway {
-  get(): Promise<Account>;
+  /** `as`: the session to ask as, null for the cookie's. Default: the tab's. */
+  get(as?: { readonly bearer: string | null }): Promise<Account>;
 }
 
 /** The server this app is talking to. */
