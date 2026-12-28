@@ -32,6 +32,7 @@ import { pendingProposals, useOpenedPending } from "@/lib/proposals/store";
 import { realtime } from "@/lib/realtime";
 import { ApiErrorResponse, type LeftNote, transport } from "@/lib/transport";
 import { heldLatest } from "@/lib/ui/held-latest";
+import { createShiftGuard } from "@/lib/ui/shift-guard";
 import { BulkActionBar } from "./BulkActionBar";
 import { ConflictDialog } from "./ConflictDialog";
 import { EmptyQueue, FilterHidden } from "./EmptyQueue";
@@ -728,6 +729,10 @@ export function ReviewingPanel(props: Props) {
     if (loadError() === "unauthorized") props.onUnauthorized?.();
   });
 
+  // A card that goes takes the next one's buttons under the pointer.
+  let cards: HTMLDivElement | undefined;
+  createShiftGuard(() => cards);
+
   return (
     <div class="mx-auto w-full max-w-3xl px-8 py-12 flex flex-col gap-8">
       <PageHeader
@@ -776,101 +781,105 @@ export function ReviewingPanel(props: Props) {
         />
       </Show>
 
-      <Show when={!isHistory() && landedItems().length > 0}>
-        <ul class="flex flex-col gap-4 list-none pl-0" data-testid="landed-outside-queue">
-          <For each={landedItems()}>
-            {(note) => (
-              <li class="list-none">
-                <LandedOutsideCard
-                  note={note}
-                  pairingLabel={filedBy(note) ?? UNKNOWN_BRIDGE}
-                  bridgeUnknown={filedBy(note) === null}
-                  busy={busy[note.note_id]}
-                  onKeep={onKeepLanded}
-                  onRemove={() => onRemoveLanded(note)}
-                />
-              </li>
-            )}
-          </For>
-        </ul>
-      </Show>
-
-      <Switch>
-        <Match when={loading()}>
-          <p class="font-sans text-caption text-fg-tertiary">Loading…</p>
-        </Match>
-
-        <Match when={loadError() === "network" && proposals() === undefined}>
-          <Card elevation="flat" tone="danger" padding="md">
-            <h2 class="font-serif text-h3 text-fg">Couldn't load proposals.</h2>
-            <p class="font-sans text-body text-fg-secondary mt-2">
-              Check your connection and refresh the page.
-            </p>
-          </Card>
-        </Match>
-
-        <Match when={proposals() !== undefined}>
-          <Show
-            when={visibleItems().length > 0}
-            fallback={
-              <Switch>
-                <Match when={!isHistory() && hiddenByFilter() > 0}>
-                  <FilterHidden
-                    count={hiddenByFilter()}
-                    onClear={() => setReviewFilter(DEFAULT_FILTER_STATE)}
+      {/* No box of its own, so the page lays the lists out as before. */}
+      <div class="contents" ref={cards}>
+        <Show when={!isHistory() && landedItems().length > 0}>
+          <ul class="flex flex-col gap-4 list-none pl-0" data-testid="landed-outside-queue">
+            <For each={landedItems()}>
+              {(note) => (
+                <li class="list-none" data-item={note.note_id}>
+                  <LandedOutsideCard
+                    note={note}
+                    pairingLabel={filedBy(note) ?? UNKNOWN_BRIDGE}
+                    bridgeUnknown={filedBy(note) === null}
+                    busy={busy[note.note_id]}
+                    onKeep={onKeepLanded}
+                    onRemove={() => onRemoveLanded(note)}
                   />
-                </Match>
-                {/* Not "nothing to review" while a landed note above waits. */}
-                <Match when={isHistory() || landedItems().length === 0}>
-                  <EmptyQueue variant={view()} />
-                </Match>
-              </Switch>
-            }
-          >
-            <ul class="flex flex-col gap-4 list-none pl-0" data-testid="proposal-queue">
-              <For each={visibleItems()}>
-                {(item, index) => {
-                  const isFocused = () => !isHistory() && index() === clampedFocusedIndex();
-                  return (
-                    <li
-                      ref={(el) => {
-                        liRefs.set(index(), el);
-                      }}
-                      tabindex={isHistory() ? undefined : -1}
-                      data-focused={isFocused() ? "true" : undefined}
-                      data-selected={selected[item.proposal.proposal_id] ? "true" : undefined}
-                      class="rounded-md focus:outline-none list-none"
-                      classList={{
-                        "ring-2 ring-accent-ink ring-offset-2 ring-offset-page list-none":
-                          isFocused(),
-                      }}
-                    >
-                      <ProposalCard
-                        item={item}
-                        mode={isHistory() ? "readonly" : "actionable"}
-                        onAccept={isHistory() ? undefined : onAccept}
-                        onDiscard={isHistory() ? undefined : onDiscard}
-                        onOpen={isHistory() ? undefined : onOpen}
-                        onUndo={isHistory() ? (id) => void undoAction(id) : undefined}
-                        onShiftSelect={isHistory() ? undefined : toggleSelected}
-                        onToggleSelect={!isHistory() && selecting() ? toggleSelected : undefined}
-                        selected={selected[item.proposal.proposal_id]}
-                        busy={busy[item.proposal.proposal_id]}
-                      />
-                    </li>
-                  );
-                }}
-              </For>
-            </ul>
-          </Show>
-          <Show when={isHistory() && (proposals()?.length ?? 0) >= HISTORY_LIMIT}>
-            <p class="font-sans text-caption text-fg-tertiary" data-testid="history-limit">
-              History shows the newest {HISTORY_LIMIT} resolved proposals. Older ones are not
-              listed, so they cannot be undone from here.
-            </p>
-          </Show>
-        </Match>
-      </Switch>
+                </li>
+              )}
+            </For>
+          </ul>
+        </Show>
+
+        <Switch>
+          <Match when={loading()}>
+            <p class="font-sans text-caption text-fg-tertiary">Loading…</p>
+          </Match>
+
+          <Match when={loadError() === "network" && proposals() === undefined}>
+            <Card elevation="flat" tone="danger" padding="md">
+              <h2 class="font-serif text-h3 text-fg">Couldn't load proposals.</h2>
+              <p class="font-sans text-body text-fg-secondary mt-2">
+                Check your connection and refresh the page.
+              </p>
+            </Card>
+          </Match>
+
+          <Match when={proposals() !== undefined}>
+            <Show
+              when={visibleItems().length > 0}
+              fallback={
+                <Switch>
+                  <Match when={!isHistory() && hiddenByFilter() > 0}>
+                    <FilterHidden
+                      count={hiddenByFilter()}
+                      onClear={() => setReviewFilter(DEFAULT_FILTER_STATE)}
+                    />
+                  </Match>
+                  {/* Not "nothing to review" while a landed note above waits. */}
+                  <Match when={isHistory() || landedItems().length === 0}>
+                    <EmptyQueue variant={view()} />
+                  </Match>
+                </Switch>
+              }
+            >
+              <ul class="flex flex-col gap-4 list-none pl-0" data-testid="proposal-queue">
+                <For each={visibleItems()}>
+                  {(item, index) => {
+                    const isFocused = () => !isHistory() && index() === clampedFocusedIndex();
+                    return (
+                      <li
+                        ref={(el) => {
+                          liRefs.set(index(), el);
+                        }}
+                        tabindex={isHistory() ? undefined : -1}
+                        data-item={item.proposal.proposal_id}
+                        data-focused={isFocused() ? "true" : undefined}
+                        data-selected={selected[item.proposal.proposal_id] ? "true" : undefined}
+                        class="rounded-md focus:outline-none list-none"
+                        classList={{
+                          "ring-2 ring-accent-ink ring-offset-2 ring-offset-page list-none":
+                            isFocused(),
+                        }}
+                      >
+                        <ProposalCard
+                          item={item}
+                          mode={isHistory() ? "readonly" : "actionable"}
+                          onAccept={isHistory() ? undefined : onAccept}
+                          onDiscard={isHistory() ? undefined : onDiscard}
+                          onOpen={isHistory() ? undefined : onOpen}
+                          onUndo={isHistory() ? (id) => void undoAction(id) : undefined}
+                          onShiftSelect={isHistory() ? undefined : toggleSelected}
+                          onToggleSelect={!isHistory() && selecting() ? toggleSelected : undefined}
+                          selected={selected[item.proposal.proposal_id]}
+                          busy={busy[item.proposal.proposal_id]}
+                        />
+                      </li>
+                    );
+                  }}
+                </For>
+              </ul>
+            </Show>
+            <Show when={isHistory() && (proposals()?.length ?? 0) >= HISTORY_LIMIT}>
+              <p class="font-sans text-caption text-fg-tertiary" data-testid="history-limit">
+                History shows the newest {HISTORY_LIMIT} resolved proposals. Older ones are not
+                listed, so they cannot be undone from here.
+              </p>
+            </Show>
+          </Match>
+        </Switch>
+      </div>
 
       <ConflictDialog
         open={conflict() !== null}

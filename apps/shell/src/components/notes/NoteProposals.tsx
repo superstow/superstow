@@ -12,6 +12,7 @@ import { type DecryptedProposal, projectProposals } from "@/lib/proposals/propos
 import { pendingProposals, useOpenedPending } from "@/lib/proposals/store";
 import { transport } from "@/lib/transport";
 import { NO_UNDO_AHEAD } from "@/lib/transport/errors";
+import { createShiftGuard } from "@/lib/ui/shift-guard";
 
 type Props = {
   readonly noteId: string;
@@ -208,8 +209,12 @@ export function NoteProposals(props: Props) {
     }
   }
 
+  // A proposal that goes takes the next one's buttons under the pointer.
+  let panels: HTMLDivElement | undefined;
+  createShiftGuard(() => panels);
+
   return (
-    <div class="flex flex-col gap-3 empty:hidden" data-testid="note-proposals">
+    <div ref={panels} class="flex flex-col gap-3 empty:hidden" data-testid="note-proposals">
       <Show when={outcome()}>
         {(o) => {
           const cannotUndo = () => o().cannotUndo ?? undoLostSince(o().sealKey);
@@ -273,6 +278,7 @@ function ProposalBlock(props: {
         <KeptBehindNotice item={props.item} />
       </Show>
       <ProposalPanelView
+        id={p().proposal_id}
         agent={props.item.pairingLabel}
         agentOpening={props.item.bridgeUnknown ? UNKNOWN_BRIDGE_OPENING : undefined}
         model={p().model}

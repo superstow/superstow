@@ -566,6 +566,54 @@ describe("ReviewingPanel — action loop", () => {
     expect(within(toast).getByRole("button", { name: "Undo" })).toBeInTheDocument();
   });
 
+  // The card that goes takes the next one's buttons under the pointer. A click
+  // there was aimed at the card that went, unless the person had time to look,
+  // moved to it, or used the keyboard (which a click counts as none).
+  it.each([
+    { button: "Accept", next: "the second click of a double-click", detail: 2, acts: false },
+    { button: "Discard", next: "the second click of a double-click", detail: 2, acts: false },
+    { button: "Accept", next: "another click at once", acts: false },
+    { button: "Accept", next: "a slow double-click", detail: 2, after: 1500, acts: false },
+    { button: "Accept", next: "a click there once it has settled", after: 1500, acts: true },
+    { button: "Accept", next: "a quick click further down", x: 60, y: 300, acts: true },
+    { button: "Accept", next: "the keyboard, at once", detail: 0, acts: true },
+  ])("$button, then $next: acts on the next card: $acts", async ({
+    button,
+    detail = 1,
+    after = 100,
+    x = 60,
+    y = 60,
+    acts,
+  }) => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+      Reflect.deleteProperty(document, "elementFromPoint");
+    });
+    await unlockForTest();
+    render(() => <ReviewingPanel />);
+    const cards = () => screen.queryAllByTestId("proposal-card").length;
+    await waitFor(() => expect(cards()).toBe(3));
+    // jsdom lays nothing out: the first card's button is always at one spot.
+    const first = () => screen.getAllByRole("button", { name: button })[0] as HTMLElement;
+    Object.defineProperty(document, "elementFromPoint", { value: first, configurable: true });
+    const press = (at: { clientX: number; clientY: number }, clicks: number) => {
+      const target = first();
+      fireEvent(target, new MouseEvent("pointerdown", { bubbles: true, ...at }));
+      fireEvent(
+        target,
+        new MouseEvent("click", { bubbles: true, cancelable: true, detail: clicks, ...at }),
+      );
+    };
+    vi.advanceTimersByTime(5000);
+    press({ clientX: 60, clientY: 60 }, 1);
+    await waitFor(() => expect(cards()).toBe(2));
+    vi.advanceTimersByTime(after);
+    press({ clientX: x, clientY: y }, detail);
+    await screen.findAllByTestId("toast");
+    expect(cards()).toBe(acts ? 1 : 2);
+  });
+
   // The server does not send a tab the events for its own writes; clearing the
   // fake's bus once the explorer has listed stops its echo, as the server would.
   it("a new note accepted from the queue shows in the explorer in its folder", async () => {
