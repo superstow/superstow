@@ -7,7 +7,7 @@ import {
   type Package,
   packageWithLicence,
 } from "../../../scripts/third-party-notices.mjs";
-import { SOURCE_PUBLIC } from "../src/lib/site/source";
+import { SOURCE_PUBLIC, sourceAddress } from "../src/lib/site/source";
 
 /**
  * The web app's `/licenses.txt`: the notices of every third-party package a
@@ -116,7 +116,7 @@ export function writeLicences(
     join(publicDir, "licenses.txt"),
     noticesText({
       title: "Superstow web app",
-      sourceUrl: SOURCE_PUBLIC ? env.VITE_SOURCE_URL : null,
+      sourceUrl: SOURCE_PUBLIC ? sourceAddress(env.VITE_SOURCE_URL) : null,
       packages: [
         ...bundled,
         packageWithLicence(iconoir, kept, kept),

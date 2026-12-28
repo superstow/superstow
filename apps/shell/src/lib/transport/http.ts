@@ -309,6 +309,7 @@ export function createHttpTransport({
     push: api.push,
     sessions: api.sessions,
     account: api.account,
+    server: api.server,
     auth: api.auth,
 
     async unlock(secret: UnlockSecret): Promise<void> {

@@ -249,6 +249,11 @@ export function createApiClient() {
         request<void>("DELETE", "/account", { passphrase_hash: passphraseHash }),
     },
 
+    server: {
+      commit: async () =>
+        (await request<{ readonly commit: string | null }>("GET", "/health")).commit,
+    },
+
     sessions: {
       list: () => request<ReadonlyArray<Session>>("GET", "/sessions"),
       revoke: (sessionId: string) => request<void>("DELETE", `/sessions/${sessionId}`),

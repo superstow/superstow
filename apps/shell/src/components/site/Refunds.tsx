@@ -1,5 +1,6 @@
 import { A } from "@solidjs/router";
-import { SUPPORT_EMAIL } from "@/lib/site/config";
+import { Show } from "solid-js";
+import { SITE } from "@/lib/site/config";
 import { Prose, Section } from "./Section";
 
 /** Bumped whenever this policy changes in substance. */
@@ -12,7 +13,12 @@ export const REFUNDS_UPDATED = "28 November 2026";
  * the payment provider reports the refund.
  */
 export function Refunds() {
-  const mail = `mailto:${SUPPORT_EMAIL}`;
+  // A self-hosted copy that sets no address names its operator instead.
+  const Support = () => (
+    <Show when={SITE.supportEmail} fallback={SITE.operator}>
+      {(email) => <a href={`mailto:${email()}`}>{email()}</a>}
+    </Show>
+  );
   return (
     <Section eyebrow="Refunds" title="Refund and cancellation policy" width="prose">
       <Prose>
@@ -20,9 +26,9 @@ export function Refunds() {
 
         <h2>Refunds</h2>
         <p>
-          You can have a full refund of any purchase within 14 days of buying it. Email{" "}
-          <a href={mail}>{SUPPORT_EMAIL}</a> from the email address you used at checkout, or include
-          the order number from your receipt, and say you would like a refund.
+          You can have a full refund of any purchase within 14 days of buying it. Write to{" "}
+          <Support /> from the email address you used at checkout, or include the order number from
+          your receipt, and say you would like a refund.
         </p>
         <p>
           Refunds are made through Dodo Payments, the merchant of record, to the original payment
@@ -43,7 +49,7 @@ export function Refunds() {
 
         <h2>Questions</h2>
         <p>
-          Write to <a href={mail}>{SUPPORT_EMAIL}</a>. See also the <A href="/terms">terms</A>.
+          Write to <Support />. See also the <A href="/terms">terms</A>.
         </p>
       </Prose>
     </Section>

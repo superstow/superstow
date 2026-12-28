@@ -1,58 +1,50 @@
 import { describe, expect, it } from "vitest";
-import { clientSetups } from "@/lib/bridges/setup";
+import { type AgentClient, agentSetup } from "@/lib/bridges/setup";
 
-describe("clientSetups", () => {
-  it("fills in this server, once, without a trailing slash", () => {
-    const setups = clientSetups("https://notes.example/");
-    const claude = setups.find((s) => s.client === "claude-code");
-    expect(claude?.snippet).toBe(
-      "claude mcp add superstow -- npx -y @superstow/bridge@0.2.2 --server https://notes.example",
-    );
-    const cursor = setups.find((s) => s.client === "cursor");
-    expect(JSON.parse(cursor?.snippet ?? "{}").mcpServers.superstow.args).toEqual([
-      "-y",
-      "@superstow/bridge@0.2.2",
-      "--server",
-      "https://notes.example",
-    ]);
+describe("agentSetup", () => {
+  // The trailing slash must not reach the command.
+  const { prompt, clients } = agentSetup("https://notes.example/");
+  const command = "npx -y @superstow/bridge@0.2.2 --server https://notes.example";
+  const [npx, ...args] = command.split(" ");
+
+  it("the prompt names the local server, its whole command and the approval", () => {
+    expect(prompt).toContain("local (stdio) MCP server called superstow");
+    expect(prompt.split("\n")).toContain(`Command: ${command}`);
+    expect(prompt).toMatch(/approve/);
+  });
+
+  // Claude Code and OpenCode add to the current project only unless told.
+  it.each<[AgentClient, string]>([
+    ["claude-code", `claude mcp add --scope user superstow -- ${command}`],
+    ["codex", `codex mcp add superstow -- ${command}`],
+    ["grok-build", `grok mcp add superstow -- ${command}`],
+    ["opencode", `opencode mcp add superstow --global -- ${command}`],
+  ])("%s adds the same command from a terminal, for every project", (client, line) => {
+    expect(clients.find((s) => s.client === client)?.snippet).toBe(line);
+  });
+
+  it("Claude Desktop takes the same command in its config file", () => {
+    const desktop = clients.find((s) => s.client === "claude-desktop");
+    expect(JSON.parse(desktop?.snippet ?? "{}")).toEqual({
+      mcpServers: { superstow: { command: npx, args } },
+    });
   });
 });
 
-describe("every client runs the same bridge command", () => {
-  const server = "https://notes.example";
-  const setups = clientSetups(server);
-  const command = ["npx", "-y", "@superstow/bridge@0.2.2", "--server", server];
-
-  it("Codex adds it from the terminal", () => {
-    expect(setups.find((s) => s.client === "codex")?.snippet).toBe(
-      `codex mcp add superstow -- ${command.join(" ")}`,
+describe("agentSetup on the server the bridge uses by default", () => {
+  it("leaves the address out of the prompt and every app's snippet", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const bridge = readFileSync(
+      resolve(process.cwd(), "../../crates/superstow-bridge/src/main.rs"),
+      "utf8",
     );
-  });
-
-  it("Grok Build adds it from the terminal, the server command after --", () => {
-    expect(setups.find((s) => s.client === "grok-build")?.snippet).toBe(
-      `grok mcp add superstow -- ${command.join(" ")}`,
-    );
-  });
-
-  it("OpenCode takes it as a local server with the command as one array", () => {
-    const config = JSON.parse(setups.find((s) => s.client === "opencode")?.snippet ?? "{}");
-    expect(config.mcp.superstow).toEqual({ type: "local", command, enabled: true });
-  });
-
-  it("an unlisted agent gets the bare command", () => {
-    expect(setups.find((s) => s.client === "other")?.snippet).toBe(command.join(" "));
-  });
-
-  it("lists Claude Desktop first, and every client in one group", () => {
-    expect(setups[0]?.client).toBe("claude-desktop");
-    expect(setups.find((s) => s.client === "claude-desktop")?.group).toBe("chat");
-    expect(setups.find((s) => s.client === "other")?.group).toBe("other");
-  });
-
-  it("each client appears once", () => {
-    const ids = setups.map((s) => s.client);
-    expect(new Set(ids).size).toBe(ids.length);
+    const server = /^const DEFAULT_SERVER: &str = "(.+)";$/m.exec(bridge)?.[1] ?? "";
+    const { prompt, clients } = agentSetup(server);
+    for (const text of [prompt, ...clients.map((c) => c.snippet)]) {
+      expect(text).toContain("@superstow/bridge@");
+      expect(text).not.toContain("--server");
+    }
   });
 });
 

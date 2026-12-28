@@ -578,6 +578,12 @@ export interface AccountGateway {
   get(): Promise<Account>;
 }
 
+/** The server this app is talking to. */
+export interface ServerGateway {
+  /** The git commit it was built from; null when the build did not say. */
+  commit(): Promise<string | null>;
+}
+
 /** The plan and paying for time. */
 export interface BillingGateway {
   summary(): Promise<BillingSummary>;
@@ -620,6 +626,7 @@ export interface Transport {
   readonly billing: BillingGateway;
   readonly push: PushGateway;
   readonly account: AccountGateway;
+  readonly server: ServerGateway;
   readonly auth: AuthGateway;
 
   /** Unlock the vault: derive the key from the passphrase and open the

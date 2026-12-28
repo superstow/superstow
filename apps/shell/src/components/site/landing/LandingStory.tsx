@@ -1,7 +1,5 @@
-import { A } from "@solidjs/router";
 import { createSignal, For, lazy, onCleanup, onMount, Show, Suspense } from "solid-js";
 import { createDemoVault, type DemoVault } from "@/components/site/demo/demo-store";
-import { clientSetups } from "@/lib/bridges/setup";
 import { SOURCE_PUBLIC } from "@/lib/site/source";
 import { SignUpFree } from "../SignUp";
 import { HeroDrum } from "./HeroDrum";
@@ -97,7 +95,7 @@ export function LandingStory() {
                 class="story-screen story-text"
                 aria-label={step.label}
               >
-                <StepCopy step={step} last={i() === LANDING_STEPS.length - 1} />
+                <StepCopy step={step} />
               </section>
             </>
           )}
@@ -161,8 +159,8 @@ function Hero() {
   );
 }
 
-/** A step's words. The last one carries the way on, to the security page. */
-function StepCopy(props: { readonly step: LandingStep; readonly last: boolean }) {
+/** A step's words, and where to read on. */
+function StepCopy(props: { readonly step: LandingStep }) {
   return (
     <div class="flex flex-col justify-center flex-1">
       <p class="eyebrow-label flex gap-3 m-0 mb-4">
@@ -172,40 +170,15 @@ function StepCopy(props: { readonly step: LandingStep; readonly last: boolean })
       <p class="font-sans text-h3 md:text-[1.3125rem] leading-[1.5] text-fg m-0 max-w-[36rem]">
         {props.step.copy}
       </p>
-      <Show when={props.step.command}>
-        <ConnectLine />
+      <Show when={props.step.link}>
+        {(link) => (
+          <p class="mt-10 mb-0">
+            <a href={link().href} class="font-sans text-ui text-fg-secondary">
+              {link().label}
+            </a>
+          </p>
+        )}
       </Show>
-      <Show when={props.last}>
-        <div class="flex flex-wrap items-center gap-x-6 gap-y-3 mt-10">
-          <A href="/security" class="font-sans text-ui text-fg-secondary">
-            What the server can and cannot see
-          </A>
-        </div>
-      </Show>
-    </div>
-  );
-}
-
-/** The one line that connects Claude Code, as the setup guide gives it,
- *  labelled as the developer's route, with the way to every other app. */
-function ConnectLine() {
-  const origin = typeof window === "undefined" ? "" : window.location.origin;
-  const line = clientSetups(origin).find((s) => s.client === "claude-code")?.snippet ?? "";
-  return (
-    <div class="mt-6 max-w-[36rem]">
-      <p class="m-0 mb-2 font-sans text-caption text-fg-tertiary">
-        In Claude Code, it's one line. For Claude Desktop and others,{" "}
-        <a href="#agents" class="text-fg-secondary">
-          see the setup
-        </a>
-        .
-      </p>
-      <p class="m-0 overflow-x-auto whitespace-nowrap rounded-md border border-hairline-2 bg-ink-04 px-3.5 py-3 font-mono text-[12px] text-fg-secondary">
-        <span class="text-accent-ink" aria-hidden="true">
-          ${" "}
-        </span>
-        {line}
-      </p>
     </div>
   );
 }
