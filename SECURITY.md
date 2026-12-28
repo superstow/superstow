@@ -6,7 +6,10 @@
 | ------- | --------- |
 | latest  | ✅        |
 
-superstow is pre-1.0 and follows a rolling-latest support window. Older builds are unsupported.
+superstow is pre-1.0 and supports only the newest version of each part. Older builds get no fixes.
+
+- **The web app and server:** the newest release tagged `release-<commit>`, where `<commit>` is the first 12 characters of the commit it was built from. superstow.com runs these; <https://superstow.com/api/v1/health> names the commit it is running.
+- **The bridge:** the newest release tagged `bridge-v<version>`, which is `@superstow/bridge` on npm.
 
 ## Threat model
 
@@ -16,7 +19,7 @@ What the server can read today: note ids, how many notes there are, the size of 
 
 With notifications on, the server sends each such device a notification through its browser's push service (Google, Mozilla, Apple or Microsoft). The push service sees when each one is sent and how often, its urgency and how long it may hold it (both of which differ between a proposal waiting and a change saved), and an opaque tag derived from the bridge, not its name, that lets a newer notification replace an older one. Every notification is padded to one size and encrypted for the device, so the push service cannot read it; inside, it holds only the bridge's name and a count, never anything from a note.
 
-A web app runs whatever code its server sends, so a compromised or compelled operator could ship code that leaks keys. Publishing the source and reproducible builds are the intended mitigation, and neither is in place yet; it is the same trade-off every end-to-end encrypted web app makes. Everything below assumes the server sends honest code and is only tampering with your data.
+A web app runs whatever code its server sends, so a compromised or compelled operator could ship code that leaks keys. The source is public and releases can be rebuilt byte for byte, which makes such a change easier to find but does not prevent it: nothing in your browser checks what it was served (see [What the release check covers](#what-the-release-check-covers)). It is the same trade-off every end-to-end encrypted web app makes. Everything below assumes the server sends honest code and is only tampering with your data.
 
 The server never serves notes to agents. Agents connect through a bridge you run yourself, which can read only what you share with it. A connected bridge holds a shared key, so it reads everything you share with it, by design.
 
@@ -56,11 +59,25 @@ Every seal under a shared key and every wrap for a bridge goes through one modul
 | A Disconnect holds whatever the server answers | `revoke` in `http.ts`, rule W5 in `seal-gate.ts` | `bridges.test.ts`, `device-record.test.ts` |
 | Forget leaves nothing, and a tab that had read the record does not put it back | `forgetRecord` and `syncRecord` in `sealed-vault.ts`, the record's `epoch` | `device-record-store.test.ts`, "Forget this device"; `device-record.test.ts`, "forgetting this device" |
 
-**superstow does not accept security reports by email.** No email channel exists anywhere in v1.
+## What the release check covers
+
+GitHub Actions builds each web app and server release from `main`, in a container image whose tools are all pinned, and leaves it as a draft. Before it ships, `scripts/release-approve.sh` rebuilds the same commit in the same image on the maintainer's own machine. It signs the release only if the two lists of file checksums (`SHA256SUMS`) are identical, and the production server refuses a release without that signature.
+
+**It covers** the build machine: a GitHub runner that slipped something into the files would produce different checksums, and the release would not be signed.
+
+**It does not cover:**
+
+- **What your browser was served.** The check ends when the release reaches the server. Someone in control of the server could send one visitor different code, and neither the app nor your browser would tell you.
+- **The source and what it depends on.** Both builds start from the same commit, the same image and the same pinned dependencies, so a flaw or a backdoor in any of those is in both.
+- **The bridge.** Its binaries are built by GitHub Actions and are not rebuilt elsewhere. Its GitHub release lists their checksums, and npm provenance, on the versions that show it, names the commit and the workflow run a package came from.
+
+You can repeat the rebuild. A published release holds `SHA256SUMS`, its signature and `BUILD-INFO`, which records the commit, the image, the tool versions and the settings. Put those settings in `apps/shell/.env.local`, check out that commit, run `just release-build` and compare `release/SHA256SUMS`.
 
 ## Reporting a vulnerability
 
-Report privately through GitHub's private vulnerability reporting on the canonical repository — the **Security** tab, then **Report a vulnerability**. That opens a draft advisory visible only to you and the maintainer, so a report never sits in a public issue while a fix is being written.
+Report privately on GitHub: open the repository's **Security** tab and choose **Report a vulnerability**, or go straight to [the form](https://github.com/superstow/superstow/security/advisories/new). That opens a draft advisory visible only to you and the maintainer, so a report never sits in a public issue while a fix is being written.
+
+If you cannot use GitHub, write to [security@superstow.com](mailto:security@superstow.com). Email is not end-to-end encrypted, so say only that you have a report and which part it affects, and we will agree on how to send the rest.
 
 Please include what you did, what you observed, and what you expected. A proof of concept helps but is not required.
 
@@ -68,4 +85,4 @@ Do not open a public issue for anything that affects confidentiality or integrit
 
 ## Maintenance posture
 
-Critical vulnerabilities (anything that breaks confidentiality, integrity, or availability for users) get patched as a priority release. Sub-critical issues are batched into the next regular release. CalVer (`YYYY.M.PATCH`) means dates are visible at a glance; the latest tag on GitHub is always the supported build.
+Critical vulnerabilities (anything that breaks confidentiality, integrity, or availability for users) get patched as a priority release. Sub-critical issues are batched into the next regular release. Both go out as the tags listed under [Supported versions](#supported-versions).
