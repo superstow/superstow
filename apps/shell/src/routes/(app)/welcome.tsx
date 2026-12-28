@@ -27,7 +27,7 @@ const STEPS: ReadonlyArray<Step> = [
   },
   {
     title: "Connect an agent",
-    desc: "Add Superstow to Claude Code, Cursor or any MCP client. It runs a small bridge on your computer that holds only the key to what you shared.",
+    desc: "Ask your agent to set it up, or paste one line. It runs a small bridge on your computer that holds only the key to what you shared.",
     action: { label: "Set up an agent", href: "/settings#agents" },
   },
   {

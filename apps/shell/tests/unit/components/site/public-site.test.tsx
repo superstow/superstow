@@ -256,17 +256,12 @@ describe("once the source is public", () => {
 });
 
 describe("connecting an agent", () => {
-  it("the landing says to sign up for the setup, and shows it with the one line", async () => {
+  it("the landing says to sign up, and gives the prompt and the setup", async () => {
     await renderSite("Landing");
-    const agents = screen.getByRole("region", { name: "Connect the app you already use." });
-    const steps = within(agents).getAllByRole("list")[0] as HTMLElement;
-    expect(steps).toHaveTextContent(/Sign up, then Settings shows the setup for your app\./);
-    expect(steps).not.toHaveTextContent(/invite/i);
-    expect(screen.getAllByText(/claude mcp add superstow/).length).toBeGreaterThan(0);
-    expect(screen.getByTestId("connect-agent-snippet")).toBeInTheDocument();
-    const works = screen.getByTestId("works-with");
-    expect(works).toHaveTextContent(/One line in a terminal/);
-    expect(works).toHaveTextContent(/one-click Claude Desktop extension is planned\./);
-    expect(works).not.toHaveTextContent(/in progress/);
+    const agents = screen.getByRole("region", { name: "Connect the agent you already use." });
+    expect(agents).toHaveTextContent(/Sign up/);
+    expect(agents).not.toHaveTextContent(/invite/i);
+    expect(within(agents).getByTestId("connect-agent-prompt")).toBeInTheDocument();
+    expect(within(agents).getByTestId("connect-agent-snippet")).toBeInTheDocument();
   });
 });

@@ -120,19 +120,6 @@ describe("public pages", () => {
     expect(trusted).toHaveTextContent(/write to it directly/);
   });
 
-  it("the landing says what works today, by kind of app, and what doesn't yet", () => {
-    renderPage(Landing);
-    const works = screen.getByTestId("works-with");
-    expect(works).toHaveTextContent(/Chat apps\s*Claude Desktop\./);
-    expect(works).toHaveTextContent(/Claude Code, Codex, Grok Build, OpenCode, and Cursor\./);
-    expect(works).toHaveTextContent(/one-click Claude Desktop extension is planned\./);
-    expect(works).not.toHaveTextContent(/in progress/);
-    expect(within(works).getByRole("link", { name: "why not" })).toHaveAttribute(
-      "href",
-      "/security#web-browser",
-    );
-  });
-
   it("security explains why AI chat in a web browser can't connect", () => {
     renderPage(Security);
     const heading = screen.getByRole("heading", {

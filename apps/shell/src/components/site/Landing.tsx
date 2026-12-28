@@ -8,25 +8,9 @@ import { SOURCE_PUBLIC } from "@/lib/site/source";
 import { LandingStory } from "./landing/LandingStory";
 import { PointGrid, Section } from "./Section";
 import { SignUpFree } from "./SignUp";
-import { WorksWith } from "./WorksWith";
 
 /** The plans beside each other; self-hosting only once the source is out. */
 const PLAN_CARDS = SOURCE_PUBLIC ? [PLANS.free, PLANS.paid, SELF_HOSTED] : [PLANS.free, PLANS.paid];
-
-const STEPS = [
-  {
-    title: "1. Add Superstow to your app",
-    body: "Sign up, then Settings shows the setup for your app. In Claude Desktop, paste a short setup into its settings. In a coding agent, paste one line. Either way, it starts a small bridge on your computer.",
-  },
-  {
-    title: "2. Approve the code",
-    body: "The bridge opens Superstow and prints the characters to type there. Then approve. Nothing is shared until you do.",
-  },
-  {
-    title: "3. It reads what you shared",
-    body: "The bridge decrypts only your shared notes, on your machine. Revoke it whenever you like, and the key it held stops working.",
-  },
-] as const;
 
 const SIMPLE = [
   {
@@ -56,14 +40,10 @@ export function Landing() {
       <Section
         id="agents"
         eyebrow="Connecting an agent"
-        title="Connect the app you already use."
-        lead="Agents reach your notes through a small bridge that runs on your own computer, started by the agent app itself. The server never decrypts your notes for anyone, agents included."
+        title="Connect the agent you already use."
+        lead="Sign up, then it takes three short steps."
       >
-        <PointGrid items={STEPS} />
-        <WorksWith />
-        <div class="mt-12">
-          <ConnectAgentGuide layout="split" />
-        </div>
+        <ConnectAgentGuide layout="split" />
       </Section>
 
       <Section

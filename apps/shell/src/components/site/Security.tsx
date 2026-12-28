@@ -149,7 +149,7 @@ export function Security() {
         </h2>
         <p>
           The bridge that unlocks what you share runs on your own computer, started by an agent app
-          that also runs there, such as Claude Desktop, Cursor or Codex. A website can't start
+          that also runs there, such as Claude Desktop, Claude Code or Codex. A website can't start
           programs on your computer, so a chat app in a web browser, such as Claude or ChatGPT on
           the web, has no way to reach it.
         </p>
