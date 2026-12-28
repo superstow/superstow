@@ -8,6 +8,8 @@ Canonical repository: [github.com/superstow/superstow](https://github.com/supers
 
 For anything beyond a typo fix or a docs tweak, please open an issue first to discuss the change.
 
+Branch from `develop` and open your pull request into it.
+
 ## Set up
 
 [`docs/developing.md`](./docs/developing.md) lists the tools to install and how to run the app. In short, on a fresh clone:
