@@ -69,10 +69,7 @@ pre-commit:
       run: taplo format --check {staged_files}
 
     secrets-trufflehog:
-      # trufflehog clones the repository to scan it. git runs this hook with
-      # GIT_INDEX_FILE set, and with that inherited the clone's checkout wrote
-      # over the index being committed: the commit came out empty.
-      run: env -u GIT_INDEX_FILE trufflehog git file://. --since-commit HEAD --only-verified --fail
+      run: scripts/secret-scan.sh
 
     lockfile-guard:
       # Scan bun.lock for non-registry dependency sources and for known-bad

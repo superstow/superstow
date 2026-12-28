@@ -190,6 +190,9 @@ jobs:
       - name: leak guard tests
         run: scripts/tests/leak-guard.test.sh
 
+      - name: secret scan hook tests
+        run: scripts/tests/secret-scan.test.sh
+
   trufflehog:
     name: security (trufflehog)
     runs-on: ubuntu-latest
