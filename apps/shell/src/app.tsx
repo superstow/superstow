@@ -8,7 +8,6 @@ import { registerServiceWorker } from "@/lib/pwa";
 import { SITE_HOME } from "@/lib/routes";
 import { getIdleLockMs, getThemePreference, resolveTheme, watchSystemTheme } from "@/lib/theme";
 import { defaultKeptKeyStore, watchKeptExpiry } from "@/lib/transport/kept-key";
-import { listenForLoadFailures } from "@/lib/ui/load-failures";
 import "virtual:uno.css";
 import "./styles/reset.css";
 import "./styles/tokens-primitive.css";
@@ -46,20 +45,6 @@ export default function App() {
     // The key kept for a reload goes once its lock time passes, whichever page
     // is open: the lock screen, a public page, one opened offline.
     onCleanup(watchKeptExpiry({ store: defaultKeptKeyStore(), periodMs: getIdleLockMs }));
-    // A page whose code could not be fetched would otherwise leave its link
-    // doing nothing. One notice at a time, however many chunks failed.
-    onCleanup(
-      listenForLoadFailures(() => {
-        notices.dismiss("load-failed");
-        notices.push({
-          id: "load-failed",
-          message: "Couldn't load that page.",
-          action: { label: "Reload", onAct: () => window.location.reload() },
-          tone: "warning",
-          durationMs: Number.POSITIVE_INFINITY,
-        });
-      }),
-    );
   });
 
   return (
