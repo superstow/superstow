@@ -1,4 +1,4 @@
-//! Integration tests for the auth + sessions slice (6.5.C).
+//! Integration tests for the auth + sessions.
 //!
 //! Each test builds a fresh in-memory db + router and drives it via
 //! `tower::ServiceExt::oneshot`. No TCP socket is opened.
