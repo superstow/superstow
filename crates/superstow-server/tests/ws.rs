@@ -436,6 +436,149 @@ async fn ws_presence_frames_say_whether_the_device_is_looking() {
     until(|| !looking() && !state.presence.is_looking(&device)).await;
 }
 
+/// Every way a session ends closes its open sockets at once, with the code
+/// that says so, and no one else's: not the account's other sessions, except
+/// where they end too, and not another account's.
+#[tokio::test]
+async fn ws_closes_as_soon_as_its_session_ends() {
+    enum Ends {
+        Revoked,
+        SignedOut,
+        PassphraseChanged,
+        AccountDeleted,
+    }
+    for (name, ends) in [
+        ("ended from Settings", Ends::Revoked),
+        ("signed out", Ends::SignedOut),
+        ("passphrase changed", Ends::PassphraseChanged),
+        ("account deleted", Ends::AccountDeleted),
+    ] {
+        let (state, pool, addr, owner) = ws_test_server().await;
+        let app = build_router(state);
+        let ended = sign_in_token(&app, &owner.account).await;
+        let stranger = signup(&app).await;
+
+        let mut ended_ws = streaming(addr, &pool, &owner.account, &ended).await;
+        let mut owner_ws = streaming(addr, &pool, &owner.account, &owner.session).await;
+        let mut stranger_ws = streaming(addr, &pool, &stranger.account, &stranger.session).await;
+
+        let auth = Auth::Session(&owner.session);
+        let (status, body) = match ends {
+            Ends::Revoked => {
+                let id = superstow_crypto::session_id_for(&ended);
+                let uri = format!("/api/v1/sessions/{id}");
+                send(&app, Method::DELETE, &uri, auth, None).await
+            }
+            Ends::SignedOut => {
+                let uri = "/api/v1/auth/sign-out";
+                send(&app, Method::POST, uri, Auth::Session(&ended), None).await
+            }
+            Ends::PassphraseChanged => {
+                let change = json!({
+                    "current_passphrase_hash": FAKE_HASH,
+                    "new_passphrase_hash": "2".repeat(64),
+                    "new_kdf_params": kdf_params(),
+                    "new_wrapped_key": "dGVzdC13cmFw",
+                });
+                let uri = "/api/v1/account/passphrase";
+                send(&app, Method::POST, uri, auth, Some(change)).await
+            }
+            Ends::AccountDeleted => {
+                let proof = json!({ "passphrase_hash": FAKE_HASH });
+                send(&app, Method::DELETE, "/api/v1/account", auth, Some(proof)).await
+            }
+        };
+        assert!(status.is_success(), "{name}: {status} {body}");
+
+        assert_eq!(next_close(&mut ended_ws).await, 4401, "{name}");
+        if matches!(ends, Ends::AccountDeleted) {
+            assert_eq!(next_close(&mut owner_ws).await, 4401, "{name}");
+        } else {
+            assert_still_open(&mut owner_ws, name).await;
+        }
+        assert_still_open(&mut stranger_ws, name).await;
+    }
+}
+
+/// What no signal reaches is still caught: a session that expires, by the
+/// check on the ping timer, and one that ended after its socket was let in
+/// but before it was listening, before it is sent anything.
+#[tokio::test]
+async fn ws_closes_on_a_session_that_ended_unannounced() {
+    for (name, before_hello) in [("expired while open", false), ("ended on the way in", true)] {
+        let pool = test_pool().await;
+        let state = AppState {
+            ws_ping_interval: std::time::Duration::from_millis(100),
+            ..AppState::for_tests(pool.clone())
+        };
+        let (addr, owner) = serve_with_account(state).await;
+        let expire = sqlx::query(
+            "UPDATE sessions SET expires_at = '2020-01-01T00:00:00Z' WHERE account_id = ?",
+        )
+        .bind(&owner.account);
+
+        let mut ws = if before_hello {
+            insert_note_event(&pool, &owner.account, "note_unsent").await;
+            let mut ws = ws_connect(addr, &owner.session).await;
+            expire.execute(&pool).await.unwrap();
+            say_hello(&mut ws).await;
+            ws
+        } else {
+            let ws = streaming(addr, &pool, &owner.account, &owner.session).await;
+            expire.execute(&pool).await.unwrap();
+            ws
+        };
+        assert_eq!(next_close(&mut ws).await, 4401, "{name}");
+    }
+}
+
+async fn say_hello(ws: &mut TestWs) {
+    use futures_util::SinkExt;
+    let hello = r#"{"type":"hello","since_event_id":0}"#.to_string();
+    ws.send(tokio_tungstenite::tungstenite::Message::Text(hello))
+        .await
+        .unwrap();
+}
+
+/// A connection past its hello and listening: the server subscribes before it
+/// replays, so once a replayed event is here it hears what comes next.
+async fn streaming(
+    addr: SocketAddr,
+    pool: &superstow_db::DbPool,
+    account: &str,
+    token: &str,
+) -> TestWs {
+    let event_id = insert_note_event(pool, account, "note_ready").await;
+    let mut ws = ws_connect(addr, token).await;
+    say_hello(&mut ws).await;
+    while next_json(&mut ws).await["event_id"] != event_id {}
+    ws
+}
+
+/// The code of the close frame that must be the next thing but pings.
+async fn next_close(ws: &mut TestWs) -> u16 {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            match ws.next().await {
+                Some(Ok(WsMsg::Ping(_))) => {}
+                Some(Ok(WsMsg::Close(Some(frame)))) => return frame.code.into(),
+                other => panic!("expected a close frame, got {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("the socket stayed open")
+}
+
+async fn assert_still_open(ws: &mut TestWs, name: &str) {
+    use futures_util::StreamExt;
+    let heard = tokio::time::timeout(std::time::Duration::from_millis(200), ws.next()).await;
+    assert!(heard.is_err(), "{name}: expected silence, got {heard:?}");
+}
+
 /// Wait, up to two seconds, for `condition` to hold.
 async fn until(condition: impl Fn() -> bool) {
     for _ in 0..200 {
