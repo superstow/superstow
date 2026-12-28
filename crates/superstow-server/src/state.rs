@@ -16,6 +16,7 @@ use crate::push::{
     SystemClock,
 };
 use crate::rate_limit::{IpRateLimiter, RateLimiter};
+use crate::write_allowance::WriteAllowance;
 
 /// Resolve the engine's [`AuthPolicy`], applying deployment overrides here at
 /// the composition root so the engine stays configuration-agnostic. `SESSION_DURATION_DAYS`
@@ -142,6 +143,9 @@ pub struct AppState {
     pub bridge_approve_limiter: Arc<RateLimiter<String>>,
     /// Calls per bridge (keyed by its pairing id), whatever its source.
     pub bridge_limiter: Arc<RateLimiter<String>>,
+    /// Bytes of content each account may send in a day, on a server with
+    /// plans.
+    pub write_allowance: Arc<WriteAllowance>,
     /// Dodo Payments, when this server takes payments (see `billing.rs`).
     pub dodo: Option<Arc<DodoConfig>>,
     /// Outbound HTTP, to the payment provider.
@@ -214,7 +218,7 @@ impl AppState {
             signup_limiter: Arc::new(IpRateLimiter::new(10, Duration::from_secs(3600))),
             signup_network_limiter: Arc::new(IpRateLimiter::new(30, Duration::from_secs(3600))),
             signup_ceiling: Arc::new(RateLimiter::new(
-                signups_per_hour_from(std::env::var("SIGNUPS_PER_HOUR").ok().as_deref()),
+                signups_per_hour_from(std::env::var("SIGNUPS_PER_HOUR").ok().as_deref()).into(),
                 Duration::from_secs(3600),
             )),
             signup_invite_code: invite_code_from_env(),
@@ -223,6 +227,7 @@ impl AppState {
             bridge_poll_limiter: Arc::new(IpRateLimiter::new(60, Duration::from_secs(60))),
             bridge_find_limiter: Arc::new(RateLimiter::new(30, Duration::from_secs(60))),
             bridge_approve_limiter: Arc::new(RateLimiter::new(10, Duration::from_secs(3600))),
+            write_allowance: Arc::new(WriteAllowance::default()),
             dodo,
             http: reqwest::Client::new(),
             checkout_limiter: Arc::new(RateLimiter::new(10, Duration::from_secs(3600))),
@@ -254,6 +259,7 @@ impl AppState {
             bridge_poll_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
             bridge_find_limiter: Arc::new(RateLimiter::new(10_000, Duration::from_secs(60))),
             bridge_approve_limiter: Arc::new(RateLimiter::new(10_000, Duration::from_secs(60))),
+            write_allowance: Arc::new(WriteAllowance::default()),
             dodo: None,
             http: reqwest::Client::new(),
             checkout_limiter: Arc::new(RateLimiter::new(10_000, Duration::from_secs(60))),

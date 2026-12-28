@@ -12,6 +12,7 @@ use crate::auth::AuthContext;
 use crate::error::ApiResult;
 use crate::state::AppState;
 use crate::wire::{BatchDocResult, BatchNoteResult, BatchResponse, VaultDoc};
+use crate::write_allowance::MeteredJson;
 
 use super::notes::client_origin;
 
@@ -42,7 +43,7 @@ pub async fn batch(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
     headers: HeaderMap,
-    Json(input): Json<BatchInput>,
+    MeteredJson(input): MeteredJson<BatchInput>,
 ) -> ApiResult<Json<BatchResponse>> {
     state.engine.require_key_wrap(&ctx.account_id).await?;
     let result = state

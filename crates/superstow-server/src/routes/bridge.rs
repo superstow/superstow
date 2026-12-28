@@ -42,6 +42,7 @@ use crate::wire::{
     BridgePollRequest, BridgeProposalResult, BridgeRenameRequest, BridgeRequestView, BridgeSession,
     SharedDoc, SharedHeads, SharedNote, SharedSnapshot,
 };
+use crate::write_allowance::MeteredJson;
 
 /// The newest bridge release, announced to bridges in their session so an
 /// older one can tell its agent. Kept equal to the bridge crate's version (a
@@ -261,7 +262,7 @@ pub async fn rules(
 pub async fn propose(
     State(state): State<AppState>,
     Extension(ctx): Extension<BridgeContext>,
-    Json(input): Json<BridgeProposalInput>,
+    MeteredJson(input): MeteredJson<BridgeProposalInput>,
 ) -> ApiResult<(StatusCode, Json<BridgeProposalResult>)> {
     let outcome = state
         .engine

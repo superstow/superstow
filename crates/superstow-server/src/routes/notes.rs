@@ -27,6 +27,7 @@ use crate::wire::{
     NoteListQuery, NoteOpsQuery, NoteRecord, NoteSnapshot, NoteVersion, NoteVersions,
     NoteVersionsQuery, Op,
 };
+use crate::write_allowance::MeteredJson;
 
 /// The originating client id from the `x-client-id` request header, if any.
 /// Passed to the engine so the emitted `note.updated` event carries an `origin`
@@ -57,7 +58,7 @@ pub async fn list(
 pub async fn create(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
-    Json(input): Json<NoteCreateInput>,
+    MeteredJson(input): MeteredJson<NoteCreateInput>,
 ) -> ApiResult<(StatusCode, Json<NoteRecord>)> {
     state.engine.require_key_wrap(&ctx.account_id).await?;
     let row = state.engine.create_note(&ctx.account_id, input).await?;
@@ -150,7 +151,7 @@ pub async fn patch(
     Extension(ctx): Extension<AuthContext>,
     Path(note_id): Path<String>,
     headers: HeaderMap,
-    Json(input): Json<NotePatchInput>,
+    MeteredJson(input): MeteredJson<NotePatchInput>,
 ) -> ApiResult<Json<NoteSnapshot>> {
     state.engine.require_key_wrap(&ctx.account_id).await?;
     let origin = client_origin(&headers);

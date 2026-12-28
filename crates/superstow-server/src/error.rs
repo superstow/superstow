@@ -71,6 +71,14 @@ impl ApiError {
         self
     }
 
+    /// Add one field to the details, keeping what is there.
+    pub fn with_detail(mut self, key: &str, value: impl Into<serde_json::Value>) -> Self {
+        if let ApiError::Api { details, .. } = &mut self {
+            details.get_or_insert_with(|| serde_json::json!({}))[key] = value.into();
+        }
+        self
+    }
+
     pub fn not_authenticated(message: impl Into<String>) -> Self {
         Self::new(
             StatusCode::UNAUTHORIZED,

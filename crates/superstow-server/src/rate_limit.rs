@@ -21,18 +21,18 @@ pub type IpRateLimiter = RateLimiter<IpAddr>;
 #[derive(Debug)]
 pub struct RateLimiter<K> {
     inner: Mutex<HashMap<K, Window>>,
-    max_per_window: u32,
+    max_per_window: u64,
     window: Duration,
 }
 
 #[derive(Debug)]
 struct Window {
     started: Instant,
-    count: u32,
+    count: u64,
 }
 
 impl<K: Hash + Eq> RateLimiter<K> {
-    pub fn new(max_per_window: u32, window: Duration) -> Self {
+    pub fn new(max_per_window: u64, window: Duration) -> Self {
         Self {
             inner: Mutex::new(HashMap::new()),
             max_per_window,
@@ -51,6 +51,12 @@ impl<K: Hash + Eq> RateLimiter<K> {
     /// As [`check`](Self::check), with a refusal carrying the time left in the
     /// key's window, so the caller can say when to try again.
     pub fn try_acquire(&self, key: K) -> Result<(), Duration> {
+        self.try_spend(key, 1)
+    }
+
+    /// As [`try_acquire`](Self::try_acquire), taking `cost` of the budget at
+    /// once: all of it, or none when it does not fit.
+    pub fn try_spend(&self, key: K, cost: u64) -> Result<(), Duration> {
         let now = Instant::now();
         let mut map = self.inner.lock().expect("rate limiter mutex poisoned");
 
@@ -70,8 +76,9 @@ impl<K: Hash + Eq> RateLimiter<K> {
             entry.count = 0;
         }
         // Only what is let through counts, so a refund always frees a slot.
-        if entry.count < self.max_per_window {
-            entry.count += 1;
+        let spent = entry.count.saturating_add(cost);
+        if spent <= self.max_per_window {
+            entry.count = spent;
             Ok(())
         } else {
             Err(self

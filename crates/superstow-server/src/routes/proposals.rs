@@ -19,6 +19,7 @@ use crate::auth::AuthContext;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::wire::{Proposal, ProposalHint, ProposalListQuery, ProposalRejectRequest};
+use crate::write_allowance::MeteredJson;
 
 fn proposal_with_hints(item: &ProposalWithTarget) -> Proposal {
     let row = &item.proposal;
@@ -92,7 +93,7 @@ pub async fn accept(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
     Path(proposal_id): Path<String>,
-    Json(input): Json<ProposalAcceptInput>,
+    MeteredJson(input): MeteredJson<ProposalAcceptInput>,
 ) -> ApiResult<Json<Proposal>> {
     state.engine.require_key_wrap(&ctx.account_id).await?;
     let updated = state
@@ -106,7 +107,7 @@ pub async fn reject(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
     Path(proposal_id): Path<String>,
-    Json(req): Json<ProposalRejectRequest>,
+    MeteredJson(req): MeteredJson<ProposalRejectRequest>,
 ) -> ApiResult<Json<Proposal>> {
     let updated = state
         .engine

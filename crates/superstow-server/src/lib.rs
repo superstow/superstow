@@ -17,6 +17,7 @@ pub mod rate_limit;
 pub mod routes;
 pub mod state;
 pub mod wire;
+pub mod write_allowance;
 pub mod ws;
 
 use axum::{
