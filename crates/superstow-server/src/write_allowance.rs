@@ -41,6 +41,7 @@ use crate::state::AppState;
 use crate::wire::ProposalRejectRequest;
 use crate::{BATCH_BODY_LIMIT, NOTE_BODY_LIMIT};
 
+const HOUR: Duration = Duration::from_secs(60 * 60);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
@@ -176,6 +177,9 @@ pub struct WriteAllowance {
     vault: Allowance,
     proposals: Allowance,
     pool: RateLimiter<()>,
+    /// One log line an hour while the pool is empty: it is the sign that
+    /// someone is filling the disk with free accounts.
+    pool_alarm: RateLimiter<()>,
 }
 
 impl WriteAllowance {
@@ -195,6 +199,7 @@ impl WriteAllowance {
             vault: allowance(Purpose::Vault),
             proposals: allowance(Purpose::Proposal),
             pool: RateLimiter::new(pool, DAY),
+            pool_alarm: RateLimiter::new(1, HOUR),
         }
     }
 
@@ -230,6 +235,9 @@ impl WriteAllowance {
         }
         self.pool.try_spend((), shared).map(|_| ()).map_err(|wait| {
             allowance.free.refund_spent(&account, cost);
+            if self.pool_alarm.try_acquire(()).is_ok() {
+                eprintln!("write allowance: free accounts have used up their shared pool");
+            }
             // Whichever comes first: the pool fills again, or the account's
             // own day starts again.
             Refused::Pool(wait.min(spent.left))
