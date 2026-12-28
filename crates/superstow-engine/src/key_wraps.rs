@@ -170,6 +170,9 @@ impl Engine {
         let keep = crate::auth::presented_device_hash(account_id, device);
         superstow_db::devices::forget_account(&mut *tx, account_id, keep.as_deref()).await?;
         tx.commit().await.map_err(DbError::from)?;
+        if revoked > 0 {
+            self.sink.sessions_ended(account_id);
+        }
         Ok(revoked)
     }
 }

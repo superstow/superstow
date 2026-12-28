@@ -2,9 +2,10 @@
  * Connects real user interaction to the web idle lock, and locks when it fires.
  * Also closes the vault here when another tab of this browser closes it: a Lock,
  * Sign out or Forget this device there, heard at once, or the key kept on this
- * device found wiped, for a tab that heard nothing. And tells the other tabs
- * when a page here moves the shared key, so an Undo there that the new key
- * would refuse goes.
+ * device found wiped, for a tab that heard nothing. So does the server saying
+ * that this tab's session has ended (from Settings on another device, say): then
+ * the person signs in again. And tells the other tabs when a page here moves the
+ * shared key, so an Undo there that the new key would refuse goes.
  *
  * Mounted in the app layout, so it only exists while the vault is open.
  * Locking goes through the same path
@@ -18,7 +19,8 @@ import { startIdleLock } from "@/lib/idle-lock";
 import { importHoldsIdleLock } from "@/lib/notes/import-run";
 import { flushOpenEditors } from "@/lib/notes/unsaved-edits";
 import { relayKeyMoves } from "@/lib/proposals/key-moved";
-import { sessionStore } from "@/lib/session";
+import { checkSession, sessionStore } from "@/lib/session";
+import { doubtSession, onSessionDoubted } from "@/lib/session/doubt";
 import { hearOtherTabs } from "@/lib/session/other-tabs";
 import { useSessionNav } from "@/lib/session-nav";
 import { getIdleLockMs } from "@/lib/theme";
@@ -35,7 +37,7 @@ function isOtherAccount(accountId: string | undefined): boolean {
 }
 
 export function WebLockWatcher() {
-  const { lockVault, signOut } = useSessionNav();
+  const { here, leaveEnded, lockVault, signOut } = useSessionNav();
 
   onMount(() => {
     // One close at a time: a lock heard from another tab and this tab's own
@@ -60,6 +62,27 @@ export function WebLockWatcher() {
       closing = "sign-out";
       void signOut({ othersTold: true });
     };
+
+    // A refused request or connection is only a reason to ask. The answer is
+    // acted on even if a page has moved on to the lock screen meanwhile, as an
+    // open note does when it is refused: the key is still in memory then. A
+    // doubt raised during the check is dropped; the connection keeps retrying,
+    // and raises another each time it is refused.
+    let checking = false;
+    const leaving = () => closing === "sign-out";
+    const check = async () => {
+      if (checking || leaving()) return;
+      checking = true;
+      const page = here();
+      const ended = await checkSession();
+      checking = false;
+      if (!ended || leaving()) return;
+      closing = "sign-out";
+      await leaveEnded(ended, page);
+    };
+    const stopDoubting = onSessionDoubted(() => void check());
+    // Back online, ask at once: the connection may be waiting to try again.
+    window.addEventListener("online", doubtSession);
 
     const lock = startIdleLock({
       timeoutMs: getIdleLockMs,
@@ -144,6 +167,8 @@ export function WebLockWatcher() {
     const stopRelaying = relayKeyMoves();
 
     onCleanup(() => {
+      stopDoubting();
+      window.removeEventListener("online", doubtSession);
       stopHearing();
       stopForgotten();
       stopRelaying();

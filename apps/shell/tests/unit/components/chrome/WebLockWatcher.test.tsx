@@ -8,6 +8,7 @@ import { fireEvent } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { WebLockWatcher } from "@/components/chrome/WebLockWatcher";
 import { NetworkError } from "@/lib/api/client";
+import { ApiErrorResponse } from "@/lib/api/errors";
 import {
   finishedImport,
   importRunning,
@@ -17,6 +18,7 @@ import {
 import { buildImportPlan } from "@/lib/notes/markdown-import";
 import { registerEditorFlush } from "@/lib/notes/unsaved-edits";
 import { sessionStore } from "@/lib/session";
+import { doubtSession } from "@/lib/session/doubt";
 import { createTabChannel, type TabSignal } from "@/lib/session/other-tabs";
 import { useSessionNav } from "@/lib/session-nav";
 import { applyIdleLockMinutes } from "@/lib/theme";
@@ -170,6 +172,91 @@ describe("WebLockWatcher", () => {
     await vi.waitFor(() => expect(transport.isUnlocked()).toBe(false));
     expect(sessionStore.getStatus()).toBe("anonymous");
     await vi.waitFor(() => expect(history.get()).toMatch(lands));
+  });
+
+  /** A session ended elsewhere closes the vault here, as signing out does, but
+   *  only once the server says it is gone: anything else that can go wrong
+   *  leaves the person signed in. A tab whose own session ended, in a browser
+   *  that still has another, goes alone and leaves the key kept there. */
+  const GONE = new ApiErrorResponse(401, { code: "not_authenticated", message: "invalid session" });
+  it.each<{
+    readonly name: string;
+    /** What the server says of this tab's bearer, and of the cookie. */
+    readonly bearer?: Error | "live";
+    readonly cookie: Error | "live";
+    readonly open: boolean;
+    readonly kept: boolean;
+  }>([
+    { name: "the session is gone", cookie: GONE, open: false, kept: false },
+    {
+      name: "the tab's own session and the browser's are gone",
+      bearer: GONE,
+      cookie: GONE,
+      open: false,
+      kept: false,
+    },
+    {
+      name: "only the tab's own session is gone",
+      bearer: GONE,
+      cookie: "live",
+      open: false,
+      kept: true,
+    },
+    {
+      name: "the tab's own session is gone and the browser's cannot be told",
+      bearer: GONE,
+      cookie: new NetworkError("/account", new TypeError("Failed to fetch")),
+      open: false,
+      kept: false,
+    },
+    { name: "the session is there", cookie: "live", open: true, kept: true },
+    {
+      name: "only the browser's other session is gone",
+      bearer: "live",
+      cookie: GONE,
+      open: true,
+      kept: true,
+    },
+    {
+      name: "a proxy asks for its own password",
+      cookie: new ApiErrorResponse(401, { code: "server_error", message: "HTTP 401" }),
+      open: true,
+      kept: true,
+    },
+    {
+      name: "the server is failing",
+      cookie: new ApiErrorResponse(503, { code: "server_error", message: "HTTP 503" }),
+      open: true,
+      kept: true,
+    },
+    {
+      name: "there is no answer",
+      cookie: new NetworkError("/account", new TypeError("Failed to fetch")),
+      open: true,
+      kept: true,
+    },
+  ])("in doubt, when $name, the vault stays open: $open", async ({
+    bearer,
+    cookie,
+    open,
+    kept,
+  }) => {
+    sessionStore.signIn(bearer ? "bearer-a" : null, SEED_ACCOUNT_ID);
+    const account = await transport.account.get();
+    vi.spyOn(transport.account, "get").mockImplementation(async (as) => {
+      const named = as ? as.bearer : sessionStore.getBearer();
+      const answer = named && bearer ? bearer : cookie;
+      if (answer !== "live") throw answer;
+      return account;
+    });
+    const history = mountAt("/notes/n1");
+    doubtSession();
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(transport.isUnlocked()).toBe(open);
+    expect(sessionStore.getStatus()).toBe(open ? "authenticated" : "anonymous");
+    expect(store.kept !== null).toBe(kept);
+    expect(history.get()).toBe(open ? "/notes/n1" : "/signin?return=%2Fnotes%2Fn1&reason=ended");
   });
 
   /** A tab that heard nothing (frozen in the background, or a browser with no

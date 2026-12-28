@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { DeleteAccountCard } from "@/components/account/DeleteAccountCard";
 import { ForgetDeviceCard } from "@/components/account/ForgetDeviceCard";
 import { endSession, signOutOfServer } from "@/lib/session";
+import { doubtSession, onSessionDoubted } from "@/lib/session/doubt";
 import {
   applyBookmarks,
   applyExpandedFolders,
@@ -218,7 +219,13 @@ describe("forgetting this device", () => {
 
 describe("deleting the account", () => {
   it("removes the account's folders, bookmarks and tabs, and keeps the theme", async () => {
-    const erase = vi.spyOn(transport, "deleteAccount").mockResolvedValue();
+    // The server closes this page's connection before it answers. That is
+    // the deletion, not a session someone else ended.
+    const doubt = vi.fn();
+    onTestFinished(onSessionDoubted(doubt));
+    const erase = vi
+      .spyOn(transport, "deleteAccount")
+      .mockImplementation(async () => doubtSession());
     onTestFinished(() => erase.mockRestore());
     renderRouted(DeleteAccountCard);
     fireEvent.input(screen.getByLabelText("Your passphrase"), { target: { value: "pass" } });
@@ -230,6 +237,7 @@ describe("deleting the account", () => {
     expect(getBookmarks()).toEqual([]);
     expect(getOpenTabs()).toEqual([]);
     expect(getThemePreference()).toBe("superstow-light");
+    expect(doubt).not.toHaveBeenCalled();
   });
 });
 

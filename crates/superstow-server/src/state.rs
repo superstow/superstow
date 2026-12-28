@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use superstow_db::DbPool;
-use superstow_engine::{AuthPolicy, Engine, FnEventSink};
+use superstow_engine::{AuthPolicy, Engine, EventSink};
 
 use tokio::sync::mpsc;
 
@@ -75,31 +75,41 @@ type PushQueue = mpsc::Sender<(String, Arc<String>)>;
 
 /// Build an [`Engine`] whose live event fan-out is bound to `event_bus`, so a
 /// write committed through the engine reaches the same subscribers the WS layer
-/// serves. `EventBus::publish` and `EventSink::emit` share the
-/// `(&str, Arc<String>)` shape, so the sink is a one-line forward.
+/// serves.
+fn engine_for(db: DbPool, event_bus: &Arc<EventBus>, push: Option<PushQueue>) -> Engine {
+    let bus = event_bus.clone();
+    Engine::new(db, Arc::new(LiveSink { bus, push }), auth_policy())
+}
+
+/// What the engine announces, handed to the open sockets.
 ///
 /// With push on, an event that names a bridge is also handed to the push
 /// dispatcher, without waiting: a full queue drops it rather than hold up a
 /// write.
-fn engine_for(db: DbPool, event_bus: &Arc<EventBus>, push: Option<PushQueue>) -> Engine {
-    let bus = event_bus.clone();
-    let sink = Arc::new(FnEventSink(
-        move |account_id: &str, payload: Arc<String>| {
-            if let Some(push) = &push {
-                if payload.contains("\"bridge_id\"") {
-                    if let Err(err) = push.try_send((account_id.to_string(), payload.clone())) {
-                        let why = match err {
-                            mpsc::error::TrySendError::Full(_) => "its queue is full",
-                            mpsc::error::TrySendError::Closed(_) => "it has stopped",
-                        };
-                        eprintln!("push: an event did not reach the dispatcher, {why}");
-                    }
+struct LiveSink {
+    bus: Arc<EventBus>,
+    push: Option<PushQueue>,
+}
+
+impl EventSink for LiveSink {
+    fn emit(&self, account_id: &str, payload: Arc<String>) {
+        if let Some(push) = &self.push {
+            if payload.contains("\"bridge_id\"") {
+                if let Err(err) = push.try_send((account_id.to_string(), payload.clone())) {
+                    let why = match err {
+                        mpsc::error::TrySendError::Full(_) => "its queue is full",
+                        mpsc::error::TrySendError::Closed(_) => "it has stopped",
+                    };
+                    eprintln!("push: an event did not reach the dispatcher, {why}");
                 }
             }
-            bus.publish(account_id, payload)
-        },
-    ));
-    Engine::new(db, sink, auth_policy())
+        }
+        self.bus.publish(account_id, payload)
+    }
+
+    fn sessions_ended(&self, account_id: &str) {
+        self.bus.sessions_ended(account_id)
+    }
 }
 
 #[derive(Clone)]

@@ -31,7 +31,7 @@ pub mod validation;
 
 pub use auth::DEVICE_LIFETIME_DAYS;
 pub use error::{EngineError, EngineResult};
-pub use events::{EventSink, FnEventSink, NullEventSink};
+pub use events::{EventSink, NullEventSink};
 pub use input::{
     ChangePassphraseInput, KdfParams, KeyWrapInput, LoginInput, NoteCreateInput, NotePatchInput,
     ProposalAcceptInput, ProposalUndoInput, SignupInput,

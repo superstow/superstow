@@ -7,6 +7,7 @@ import {
   SIGN_OUT_TIMEOUT_MS,
 } from "@/lib/api/client";
 import { clientIdStore } from "@/lib/client-id";
+import { onSessionDoubted } from "@/lib/session/doubt";
 
 describe("api client — x-client-id header", () => {
   afterEach(() => vi.restoreAllMocks());
@@ -179,6 +180,26 @@ describe("api client - no answer", () => {
     await expect(create).rejects.toBeInstanceOf(TypeError);
     await expect(create).rejects.not.toBeInstanceOf(NetworkError);
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("api client - a refused request", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    {
+      name: "the server's own 401",
+      body: JSON.stringify({ code: "not_authenticated", message: "invalid session" }),
+      doubted: true,
+    },
+    { name: "a proxy's 401", body: "<h1>Unauthorized</h1>", doubted: false },
+  ])("$name puts the session in doubt: $doubted", async ({ body, doubted }) => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(body, { status: 401 }));
+    const doubt = vi.fn();
+    const stop = onSessionDoubted(doubt);
+    await expect(api.notes.list()).rejects.toMatchObject({ status: 401 });
+    expect(doubt).toHaveBeenCalledTimes(doubted ? 1 : 0);
+    stop();
   });
 });
 

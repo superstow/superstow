@@ -15,9 +15,20 @@ use tokio::sync::broadcast;
 
 const CHANNEL_CAPACITY: usize = 256;
 
+/// What an account's sockets are told.
+#[derive(Debug, Clone)]
+pub enum BusMessage {
+    /// An event to deliver.
+    Event(Arc<String>),
+    /// Some of the account's sessions have ended: each socket is to check its
+    /// own. On the same channel as events, so nothing published after a
+    /// session ended can reach its socket first.
+    SessionsEnded,
+}
+
 #[derive(Default)]
 pub struct EventBus {
-    channels: DashMap<String, broadcast::Sender<Arc<String>>>,
+    channels: DashMap<String, broadcast::Sender<BusMessage>>,
 }
 
 impl EventBus {
@@ -27,7 +38,7 @@ impl EventBus {
 
     /// Subscribe to live events for `account_id`. Call this *before* draining
     /// the DB ring-buffer so no events are missed in the gap.
-    pub fn subscribe(&self, account_id: &str) -> broadcast::Receiver<Arc<String>> {
+    pub fn subscribe(&self, account_id: &str) -> broadcast::Receiver<BusMessage> {
         self.channels
             .entry(account_id.to_string())
             .or_insert_with(|| broadcast::channel(CHANNEL_CAPACITY).0)
@@ -37,8 +48,17 @@ impl EventBus {
     /// Broadcast `payload` to all current subscribers for `account_id`.
     /// If there are no subscribers the payload is silently dropped.
     pub fn publish(&self, account_id: &str, payload: Arc<String>) {
+        self.send(account_id, BusMessage::Event(payload));
+    }
+
+    /// Have every socket of `account_id` check that its session is still there.
+    pub fn sessions_ended(&self, account_id: &str) {
+        self.send(account_id, BusMessage::SessionsEnded);
+    }
+
+    fn send(&self, account_id: &str, message: BusMessage) {
         if let Some(tx) = self.channels.get(account_id) {
-            let _ = tx.send(payload);
+            let _ = tx.send(message);
         }
     }
 
@@ -75,7 +95,8 @@ mod tests {
         let mut back = bus.subscribe("gone");
         for (account, rx) in [("open", &mut open), ("gone", &mut back)] {
             bus.publish(account, Arc::new(account.to_string()));
-            assert_eq!(*rx.try_recv().unwrap(), account);
+            let heard = rx.try_recv().unwrap();
+            assert!(matches!(heard, BusMessage::Event(payload) if *payload == account));
         }
     }
 

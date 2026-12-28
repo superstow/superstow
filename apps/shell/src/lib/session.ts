@@ -15,7 +15,7 @@
 import { dropSessionToasts } from "@/components/primitives/toast-store";
 import { forgetCarried } from "@/components/reviewing/left-note";
 import { resetReviewFilter } from "@/components/reviewing/review-filter";
-import { ApiErrorResponse } from "./api/errors";
+import { ApiErrorResponse, isApiStatus } from "./api/errors";
 import type { LockReason } from "./auth/lock-reason";
 import { resetBillingSummary } from "./billing/use-billing-summary";
 import { resetBridgeDirectory } from "./bridges/directory";
@@ -129,6 +129,45 @@ export async function resumeSession(
     .catch((): ResumeDecision => "none");
   if (decision === "resume") beginSession(null, accountId);
   return decision;
+}
+
+/** What the server says of a session. Its own answer only: no answer, a
+ *  failing server or a proxy's 401 is `"unclear"`. */
+async function askAbout(bearer: string | null): Promise<"live" | "gone" | "unclear"> {
+  try {
+    await transport.account.get({ bearer });
+    return "live";
+  } catch (err) {
+    return isApiStatus(err, 401) && err.code === "not_authenticated" ? "gone" : "unclear";
+  }
+}
+
+/**
+ * Ask the server whether this tab's session has ended. `"tab"`: the one its
+ * own bearer names has, and the browser's cookie still carries another that is
+ * live. `"browser"`: it has, and the cookie's is not known to be live. Null: it
+ * has not, or there was no clear answer, or the tab has signed in or out
+ * meanwhile.
+ */
+export async function checkSession(): Promise<"browser" | "tab" | null> {
+  const accountId = sessionStore.accountId();
+  const bearer = sessionStore.getBearer();
+  if (!accountId || (await askAbout(bearer)) !== "gone") return null;
+  const ended = bearer !== null && (await askAbout(null)) === "live" ? "tab" : "browser";
+  const same = sessionStore.accountId() === accountId && sessionStore.getBearer() === bearer;
+  return same ? ended : null;
+}
+
+/**
+ * The server says this tab's session has ended: drop what a sign-out drops.
+ * Nothing is sent, since there is no session left to end, and notifications
+ * stay chosen for this account's next sign-in here. Where only this tab's
+ * session ended, what the browser's other tabs share is left to them, as an
+ * idle lock leaves it.
+ */
+export function dropEndedSession(ended: "browser" | "tab"): void {
+  endSession({ idle: ended === "tab" });
+  if (ended === "browser") forgetSignedInPrefs();
 }
 
 /**
