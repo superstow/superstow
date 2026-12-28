@@ -56,8 +56,9 @@ pub(crate) fn validate_beside_payload(
     )
 }
 
-/// Refuse a list of more than [`MAX_OPS`] ops, and hold each op's sealed payload to the note body limit: an op never carries
-/// more than the body it changes. Length only; the payload stays opaque.
+/// Refuse a list of more than [`MAX_OPS`] ops, and hold each op's sealed
+/// payload to the note body limit: an op never carries more than the body it
+/// changes. Length only; the payload stays opaque.
 /// The fields beside it have their own, small limits. `field` names the list in
 /// the refusal, which also names the op and the limit.
 pub(crate) fn validate_ops(field: &str, inputs: &[OpInput]) -> EngineResult<()> {
