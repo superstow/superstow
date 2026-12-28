@@ -3,9 +3,12 @@
 # truth. It holds only general classes, since this file is public:
 #   - decision-record identifiers, including the bare acronym: prose that says
 #     "what the decision record says" is the signal, not the number after it.
-#   - numbered top-level folder names, as a notes collection has. Anchored on
-#     a word boundary, so digits in the middle of a token do not match.
+#   - numbered top-level folder names, as a notes collection has: a leading
+#     zero before a small letter, or any two digits before a capital, so "64-bit"
+#     is not one. Anchored on a word boundary, so digits in the middle of a
+#     token do not match.
 #   - personal absolute paths under a home directory, on Linux and macOS.
+# It is matched with its case, so an API path such as /users/42/ is not one.
 # Words that would give something away by being listed here go, one regular
 # expression per line, in info/leak-patterns in the shared git folder, which is
 # never committed. scripts/leak-guard.sh reads it and does both scans.
@@ -26,7 +29,7 @@
 min_version: 1.10.8
 
 templates:
-  leak-pattern: &leak-pattern '(\bADR\b|\b[0-9]{2}-[A-Z][a-zA-Z]+|/(home|Users)/[a-zA-Z0-9._-]+/)' # leak-guard: allow
+  leak-pattern: &leak-pattern '(\b[Aa][Dd][Rr]\b|\b(0[0-9]-[a-z]|[0-9]{2}-[A-Z])[a-zA-Z]+|/(home|Users)/[a-zA-Z0-9._-]+/)' # leak-guard: allow
 
 commit-msg:
   commands:

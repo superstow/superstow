@@ -15,7 +15,7 @@ LEAK_PATTERN="$(sed -n "s/^  leak-pattern: &leak-pattern '\(.*\)' #.*/\1/p" "$RO
 [ -n "$LEAK_PATTERN" ] || { echo "FAIL: no leak-pattern in lefthook.yml"; exit 1; }
 export LEAK_PATTERN
 
-git init -q "$WORK/main"
+git init -q --template= "$WORK/main"
 cd "$WORK/main"
 git config user.email test@example.com
 git config user.name test
@@ -23,7 +23,7 @@ git config commit.gpgsign false
 git commit -q --allow-empty -m base
 git worktree add -q "$WORK/linked"
 LOCAL="$WORK/main/.git/info/leak-patterns"
-mkdir -p "$(dirname "$LOCAL")" # not every git template has it
+mkdir -p "$(dirname "$LOCAL")"
 cd "$WORK/linked"
 
 check() {
@@ -52,6 +52,7 @@ both() {
 # Put together here, so that this file does not itself match the pattern.
 record="AD""R-012"
 folder="01-""notes/today"
+lower="ad""r"
 linux="/ho""me/someone/code"
 mac="/Us""ers/someone/code"
 
@@ -71,6 +72,10 @@ for where in "no local file" "a local file"; do
   both "$where, a Linux home path" 1 "from $linux"
   both "$where, a macOS home path" 1 "from $mac"
   both "$where, a line starting with a plus sign" 1 "+ $record"
+  both "$where, the acronym in lower case" 1 "see the $lower for why"
+  both "$where, a match on a line that is not valid UTF-8" 1 $'\xff\xfe '"$record"
+  both "$where, a number and a word" 0 "a 64-bit value kept for 30-day trials"
+  both "$where, a users path in an API" 0 "GET /api/users/42/notes"
   both "$where, brackets in shell and links" 0 'if [[ -n $x ]]; then echo "[[A note]]"; fi'
 done
 
@@ -79,6 +84,51 @@ printf 'see %s # leak-guard: allow\n' "$record" > file.txt
 git add file.txt
 "$GUARD" staged 2>/dev/null || got=$?
 check "staged: the allow marker lets a line through" 0 "$got"
+
+# With no local file the check says that it looked for less.
+notice() { "$GUARD" message "$WORK/message" 2>&1 | grep -c leak-patterns || true; }
+printf 'fix: a thing\n' > "$WORK/message"
+check "no notice while there is a local file" 0 "$(notice)"
+mv "$LOCAL" "$WORK/kept"
+check "one line of notice without one" 1 "$(notice)"
+mv "$WORK/kept" "$LOCAL"
+
+# Through git itself, which tells the hook whether an editor was opened. What
+# git strips from an edited message is not looked at; what it keeps is.
+mkdir -p "$WORK/hooks"
+printf '#!/bin/sh\nexec "%s" message "$1"\n' "$GUARD" > "$WORK/hooks/commit-msg"
+chmod +x "$WORK/hooks/commit-msg"
+git config core.hooksPath "$WORK/hooks"
+git reset -q
+through_git() {
+  local name="$1" want="$2" got=0
+  shift 2
+  git commit -q --allow-empty "$@" 2>/dev/null || got=$?
+  check "git commit: $name" "$want" "$got"
+}
+scissors="# ------------------------ >8 ------------------------"
+# edited <text>: an editor that leaves this text as the message.
+edited() {
+  printf '%s\n' "$1" > "$WORK/text"
+  printf '#!/bin/sh\ncp "%s" "$1"\n' "$WORK/text" > "$WORK/editor"
+  chmod +x "$WORK/editor"
+  export GIT_EDITOR="$WORK/editor"
+}
+edited "fix: a thing
+# On branch $record"
+through_git "a comment line git drops" 0
+edited "fix: a thing
+$scissors
++see $record"
+through_git "the diff under the scissors line" 0 --verbose
+edited "fix: a thing for $record"
+through_git "an edited message" 1
+through_git "a # line that -m keeps" 1 -m "fix: a thing" -m "# see $record"
+edited "fix: a thing
+# see $record"
+git config core.commentChar ";"
+through_git "a # line that is not a comment" 1
+git config --unset core.commentChar
 
 # A check that cannot run must refuse, not pass.
 printf 'broken(\n' > "$LOCAL"
