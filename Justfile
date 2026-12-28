@@ -194,6 +194,3 @@ release-sign out="release" key="":
 [doc("Rebuild, compare, sign and publish a release CI built from main (deploys it)")]
 release-approve commit key="":
     scripts/release-approve.sh "{{commit}}" "{{key}}"
-
-release version:
-    @echo "TBC release {{ version }}: cargo build --release; cosign sign; cargo cyclonedx; git tag; git push --tags"
