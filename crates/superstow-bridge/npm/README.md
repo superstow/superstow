@@ -44,7 +44,8 @@ npx -y @superstow/bridge@0.2.2
 If that file already has other servers, add `superstow` beside them. Any other
 agent that can run a local (stdio) MCP server should work too: give it the
 command above, usually as `npx` plus a list of arguments. If you run your own
-superstow server, add `--server` and its address to the end of the command.
+superstow server, add `--server` and its address to the end of the command. The
+bridge remembers that address: to move back, add `--server https://superstow.com`.
 
 **Keep the exact version.** The bridge holds the key to your shared notes, so it
 should change only when you say so. To update, change the number and restart the

@@ -18,7 +18,7 @@ export const BRIDGE_VERSION = "0.2.2";
 /** The package's page, for an app that is not listed. */
 export const BRIDGE_PAGE = `https://www.npmjs.com/package/${BRIDGE_PACKAGE}`;
 
-/** The server the bridge uses when it is given none. */
+/** The server the bridge uses when it is given none and has none saved. */
 const BRIDGE_DEFAULT_SERVER = "https://superstow.com";
 
 export type AgentClient = "claude-code" | "claude-desktop" | "codex" | "grok-build" | "opencode";

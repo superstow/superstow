@@ -60,9 +60,9 @@ keep running.
    the command that starts with `npx`, usually as `npx` plus a list of arguments.
 
    It needs Node.js 18 or later. The bridge connects to
-   `https://superstow.com`, or to the server it was last given. If you run your
-   own server, add `--server` and its address to the end of the command, here and
-   below. In the web app, **Settings**, **Agents** has the same prompt and lines
+   `https://superstow.com`. If you run your own server, add `--server` and its
+   address to the end of the command, here and below. The bridge remembers that
+   address: to move back, add `--server https://superstow.com`. In the web app, **Settings**, **Agents** has the same prompt and lines
    with your server's address filled in.
 2. The first time the agent uses superstow, the bridge opens your browser on
    **Approve a bridge** and prints an address to open and the characters to
