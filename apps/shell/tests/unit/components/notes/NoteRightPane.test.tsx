@@ -234,9 +234,66 @@ describe("NoteRightPane (properties as a list)", () => {
       },
       left: { status: "draft", n: "9" },
     },
+    {
+      name: "a value changed back, then set by another device before the next edit",
+      act: () => {
+        type("Value of status", "done");
+        type("Value of status", "draft");
+        setShown({ status: "final", n: "2" });
+        type("Value of n", "3");
+      },
+      left: { status: "final", n: 3 },
+    },
+    {
+      name: "a property removed, then added by another device before the next edit",
+      act: () => {
+        addOwner();
+        press("Remove owner");
+        setShown({ status: "draft", n: "2", owner: "Kim" });
+        type("Value of n", "3");
+      },
+      left: { status: "draft", n: 3, owner: "Kim" },
+    },
   ])("leaves the note as the list last showed it: $name", ({ act, left }) => {
     renderList({ status: "draft", n: "2" }, (next) => setShown(next));
     act();
+    expect(shownNow()).toEqual(left);
+  });
+
+  // The failure can take the properties back past the saves before it, or not.
+  it.each<{
+    name: string;
+    before: () => void;
+    failing: () => void;
+    shownAfter: Frontmatter;
+    left: Frontmatter;
+  }>([
+    {
+      name: "a value set before it",
+      before: () => type("Value of status", "done"),
+      failing: () => type("Value of n", "3"),
+      shownAfter: { status: "draft", n: "2" },
+      left: { status: "done", n: 4 },
+    },
+    {
+      name: "the removal that failed",
+      before: addOwner,
+      failing: () => press("Remove owner"),
+      shownAfter: { status: "draft", n: "2", owner: "Sam" },
+      left: { status: "draft", n: 4 },
+    },
+  ])("says again after a failed save: $name", async ({ before, failing, shownAfter, left }) => {
+    let fails = false;
+    renderList({ status: "draft", n: "2" }, async (next) => {
+      setShown(fails ? shownAfter : next);
+      if (fails) throw new Error("offline");
+    });
+    before();
+    fails = true;
+    failing();
+    await screen.findByRole("alert");
+    fails = false;
+    type("Value of n", "4");
     expect(shownNow()).toEqual(left);
   });
 
