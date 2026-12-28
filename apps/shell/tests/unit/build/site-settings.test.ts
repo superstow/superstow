@@ -32,6 +32,11 @@ describe("siteSettingProblems", () => {
       ["VITE_CONTACT is missing", "VITE_HOSTING is missing"],
     ],
     [
+      "no word on where emails sent to us are kept",
+      { ...complete, VITE_EMAIL_HOSTING: undefined },
+      ["VITE_EMAIL_HOSTING is missing"],
+    ],
+    [
       "no security contact",
       { ...complete, VITE_SECURITY_URL: undefined },
       ["VITE_SECURITY_URL is missing"],
