@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Pre-push guard for the two long-lived branches, standing in for GitHub's
-# branch protection, which a private repository on GitHub Free doesn't get.
+# Pre-push guard for the two long-lived branches: it refuses a mistaken push
+# here, before GitHub's branch protection, where that is set, has to.
 #
 #   main     takes no pushes at all: it changes only by merging a pull request
 #            from develop on GitHub.

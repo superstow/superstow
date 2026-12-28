@@ -1482,7 +1482,7 @@ async fn approve_pair(
     .await
 }
 
-/// Spec 75, server half: while a revoked bridge holds the current shared key,
+/// While a revoked bridge holds the current shared key,
 /// a save under that key is refused, the same as a batch or a create. A save
 /// that leaves out the key is refused by the note's own. A private note is not
 /// touched by any of this.
@@ -1563,7 +1563,7 @@ async fn a_save_under_a_shared_key_waits_for_an_owed_rotation() {
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 
-/// Spec 75, server half: an accept seals the proposal's text under the note's
+/// An accept seals the proposal's text under the note's
 /// key, so it waits for an owed rotation too, and the proposal stays pending.
 #[tokio::test]
 async fn an_accept_under_a_shared_key_waits_for_an_owed_rotation() {
@@ -1724,7 +1724,7 @@ async fn a_bridge_proposal_waits_for_an_owed_rotation() {
     assert_eq!(listed, json!([]), "nothing was filed");
 }
 
-/// Spec 80: one key, one active row. A second approve of a key already connected
+/// One key, one active row. A second approve of a key already connected
 /// is refused, and nothing is recorded; once the first is disconnected, that key
 /// can connect again.
 #[tokio::test]
@@ -2263,7 +2263,7 @@ async fn a_bridge_never_collected_owes_no_rotation_when_it_expires() {
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 
-/// Spec 148: metadata on a row that stays on a shared key, and the rules bridges
+/// Metadata on a row that stays on a shared key, and the rules bridges
 /// read, are sealed under a key the revoked bridge holds. They wait for the
 /// rotation like a body does, and a private row and the other documents do not.
 /// What takes sharing away runs: an un-share has to, while one is owed.

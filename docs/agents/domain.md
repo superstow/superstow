@@ -1,51 +1,22 @@
-# Domain Docs
+# Domain docs
 
-How the engineering skills should consume this repo's domain documentation when exploring the codebase.
+Where coding agents find this repo's domain language and past decisions, and how to use them. Skills that explore the codebase read this file.
 
-## Before exploring, read these
+## Before exploring
 
-- **`CONTEXT.md`** at the repo root, or
-- **`CONTEXT-MAP.md`** at the repo root if it exists — it points at one `CONTEXT.md` per context. Read each one relevant to the topic.
-- **`docs/adr/`** — read ADRs that touch the area you're about to work in. In multi-context repos, also check `src/<context>/docs/adr/` for context-scoped decisions. <!-- leak-guard: allow -->
+This is a single-context repo:
 
-If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill (reached via `/grill-with-docs` and `/improve-codebase-architecture`) creates them lazily when terms or decisions actually get resolved.
+- **`docs/adr/`** holds the architecture decision records. Read the ones that touch the area you are about to work in. <!-- leak-guard: allow -->
+- **`CONTEXT.md`** at the root, if there is one, is the glossary. There is none yet, and that is fine: carry on without it. Create one only when a term has been settled.
 
-## File structure
+## Use the project's words
 
-Single-context repo (this repo):
+When you name a domain concept (in an issue title, a refactor proposal, a test name), use the word the code, the docs and the decision records already use. Do not drift to a synonym.
 
-```
-/
-├── CONTEXT.md
-├── docs/adr/ <!-- leak-guard: allow -->
-│   ├── 0001-example-decision.md
-│   └── 0002-another-decision.md
-└── src/
-```
+If there is no word for it yet, either you are inventing language the project does not use, or there is a real gap. Say which you think it is.
 
-Multi-context repo (presence of `CONTEXT-MAP.md` at the root):
+## Say when you disagree with a decision
 
-```
-/
-├── CONTEXT-MAP.md
-├── docs/adr/                          ← system-wide decisions <!-- leak-guard: allow -->
-└── src/
-    ├── ordering/
-    │   ├── CONTEXT.md
-    │   └── docs/adr/                  ← context-specific decisions <!-- leak-guard: allow -->
-    └── billing/
-        ├── CONTEXT.md
-        └── docs/adr/ <!-- leak-guard: allow -->
-```
+If what you propose contradicts a decision record, say so plainly rather than overriding it quietly:
 
-## Use the glossary's vocabulary
-
-When your output names a domain concept (in an issue title, a refactor proposal, a hypothesis, a test name), use the term as defined in `CONTEXT.md`. Don't drift to synonyms the glossary explicitly avoids.
-
-If the concept you need isn't in the glossary yet, that's a signal — either you're inventing language the project doesn't use (reconsider) or there's a real gap (note it for `/domain-modeling`).
-
-## Flag ADR conflicts <!-- leak-guard: allow -->
-
-If your output contradicts an existing ADR, surface it explicitly rather than silently overriding: <!-- leak-guard: allow -->
-
-> _Contradicts ADR-0007 (event-sourced orders) — but worth reopening because…_ <!-- leak-guard: allow -->
+> _Contradicts record 0002 (unfiled notes stay private), but worth reopening because..._

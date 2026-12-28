@@ -32,6 +32,7 @@ apps/shell/dist/
 # Agent instructions (contains personal identity config — kept local only)
 CLAUDE.md
 AGENTS.md
+/.claude/
 
 # Local env / secrets
 .env

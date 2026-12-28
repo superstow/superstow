@@ -7,7 +7,7 @@
   "license": "AGPL-3.0-or-later",
   "repository": {
     "type": "git",
-    "url": "https://github.com/dparksy/superstow"
+    "url": "https://github.com/superstow/superstow"
   },
   "main": "pkg/superstow_crypto.js",
   "types": "pkg/superstow_crypto.d.ts",

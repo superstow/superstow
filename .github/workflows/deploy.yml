@@ -1,16 +1,15 @@
-# Ship a published release to production (vault spec
-# staging-and-pr-previews, step E4). `just release-approve` publishes a
+# Ship a published release to production. `just release-approve` publishes a
 # release only after rebuilding it locally and signing it; this uploads it to
 # the box and runs `activate`, which refuses anything not signed by a key in
-# the box's own releaseSigners, then checks /api/v1/health reports the
+# the box's own list of release signers, then checks /api/v1/health reports the
 # commit. If the new release does not come up healthy, activate switches back
 # to the previous one and this job fails.
 #
 # Joins the tailnet as tag:ci (see the join-box action). PROD_DEPLOY_KEY can
 # only upload into the box's incoming/ and run `activate <commit>`.
 #
-# Rollback: `ssh superstow superstow-activate <older commit>` by hand (box
-# README), or re-run this workflow for an older release.
+# Rollback: run `activate` with an older commit on the box by hand, or re-run
+# this workflow for an older release.
 #
 # Secrets: SUPERSTOW_BOX, TS_OAUTH_CLIENT_ID, TS_AUDIENCE, PROD_DEPLOY_KEY,
 # SUPERSTOW_KNOWN_HOSTS.

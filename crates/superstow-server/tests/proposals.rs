@@ -1,4 +1,4 @@
-//! Integration tests for the proposals slice (6.5.E).
+//! Integration tests for the proposals.
 //!
 //! Tests use `tower::ServiceExt::oneshot` (no TCP). The WebSocket tests are
 //! in `ws.rs`.
