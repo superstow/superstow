@@ -19,6 +19,8 @@
  * - `VITE_HOSTING`: every provider that handles the service's traffic or data
  *   (servers and backups), and where, e.g. "Example Hosting GmbH (servers,
  *   Germany) and Example Storage, Inc. (backups, EU)".
+ * - `VITE_EMAIL_HOSTING`: who hosts the mailbox the addresses above go to, and
+ *   where, e.g. "Example Mail AG (Switzerland)".
  * - `VITE_OFFLINE_BACKUP_COUNTRY`: the country where the operator keeps an
  *   encrypted copy of the backups on a drive of their own, if they do. Each
  *   copy must be deleted within 30 days, as the privacy page then says.
@@ -61,6 +63,7 @@ export const SITE = {
   /** The repository's private report form, which needs a GitHub account. */
   advisoryUrl: isGitHub(sourceUrl) ? `${sourceUrl}/security/advisories/new` : null,
   hosting: opt(env.VITE_HOSTING),
+  emailHosting: opt(env.VITE_EMAIL_HOSTING),
   offlineBackupCountry: opt(env.VITE_OFFLINE_BACKUP_COUNTRY),
   maintainer: opt(env.VITE_MAINTAINER_NAME),
   maintainerUrl: opt(env.VITE_MAINTAINER_URL),
