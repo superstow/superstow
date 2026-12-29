@@ -143,7 +143,8 @@ updated yet, you will not see the notice.
   approved again: run `superstow-bridge connect` if you want it back. The next
   time the agent starts, it opens a page asking again. If you do not want it
   back, ignore that page and remove the bridge from the agent's settings.
-- **The server cannot read any of it.** It relays sealed keys and sealed notes.
+- **The server cannot read your notes or what agents write.** It relays sealed
+  keys and sealed notes.
   The code you compare is computed from the bridge's own key on both sides, so
   a server that tried to slip in a key of its own would show a different code.
 

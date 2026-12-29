@@ -36,12 +36,13 @@ export function Security() {
           your passphrase. It is kept in IndexedDB, sealed with AES-GCM under a key your browser
           will not let any script export, but which is stored in the same browser profile. It stays
           until you lock or sign out, or until no Superstow tab here has been used for the lock time
-          you chose. Locking or signing out in one tab closes your vault in every tab here.
-          Forgetting this device or changing your passphrase wipes it too. Once that time passes,
-          any Superstow page open on this device, the lock screen included, removes it within about
-          a minute, longer if the browser holds back a hidden tab. If none is open, the key stays
-          until Superstow next opens here, which removes it. Anyone with a copy of this browser's
-          profile before then could reach it, so lock or sign out when you leave a shared computer.
+          you chose (never, if you chose Never). Locking or signing out in one tab closes your vault
+          in every tab here. Forgetting this device or changing your passphrase wipes it too. Once
+          that time passes, any Superstow page open on this device, the lock screen included,
+          removes it within about a minute, longer if the browser holds back a hidden tab. If none
+          is open, the key stays until Superstow next opens here, which removes it. Anyone with a
+          copy of this browser's profile before then could reach it, so lock or sign out when you
+          leave a shared computer.
         </p>
         <p>
           Signing in sends a hash of your passphrase, made with a separate derivation, and the
@@ -72,7 +73,8 @@ export function Security() {
           </li>
           <li>
             A hash of each signed-in browser's device cookie, so a browser you use gets its own
-            allowance of sign-in attempts.
+            allowance of sign-in attempts, and recent failed sign-ins, with the account number
+            tried.
           </li>
           <li>How many notes you have, how big each sealed record is, and when they change.</li>
           <li>The shape of your edit history: when versions were saved, not what they say.</li>
@@ -81,15 +83,18 @@ export function Security() {
             decide it are encrypted.
           </li>
           <li>
-            The agents you connected, by the name their bridge gave itself, and the version each
-            bridge reports.
+            The agents you connected: the name their bridge gave itself (which can include your
+            computer's name), its public key, when it was last used, and the version it reports.
           </li>
           <li>
             While a bridge waits for your approval, the IP address its request came from, shown on
             the approve page. It is erased when you approve, or otherwise with the request, within
             about 20 minutes.
           </li>
-          <li>Which note an agent's proposal is for, and the model name its bridge reports.</li>
+          <li>
+            Which note an agent's proposal is for, and the model name and session id its bridge
+            reports with each proposal or edit.
+          </li>
           <li>
             Your plan, the date your paid time ends, what each order cost, and the payment
             provider's id for it.
@@ -124,7 +129,9 @@ export function Security() {
           </li>
           <li>
             Your browser seals the shared key to the bridge. The server relays it and cannot open
-            it. Your private notes stay under the content key, which no bridge ever holds.
+            it. Your private notes stay under the content key, which no bridge ever holds. If you
+            make something private inside a shared folder, your bridges are told its path, so they
+            can keep agents out of it.
           </li>
           <li>
             Disconnecting a bridge moves every shared note to a new shared key, given only to the
