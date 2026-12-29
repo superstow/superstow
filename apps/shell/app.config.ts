@@ -7,6 +7,7 @@ import wasm from "vite-plugin-wasm";
 import { writePagePolicy } from "./build/csp";
 import { noteBundledPackages, writeLicences } from "./build/licences";
 import { refuseLocalPaths, relativeRouteFiles } from "./build/local-paths";
+import { writeRoutePages } from "./build/route-pages";
 import { stampServiceWorker } from "./build/service-worker";
 import { productionEnv, siteSettingProblems } from "./build/site-settings";
 
@@ -46,9 +47,10 @@ app.hooks.hook("app:build:start", () => {
 // Once the static output is complete, add the licence notices. Then refuse the
 // output if it names a folder on the build machine (the home folder or the
 // checkout), since it is served to every visitor. Then write the page's
-// Content-Security-Policy (it hashes the page's inline scripts), then give the
-// service worker this build's id, so a deploy reaches browsers that already
-// have the app installed. In that order: the id hashes the finished page.
+// Content-Security-Policy (it hashes the page's inline scripts), then copy the
+// page to every fixed address, then give the service worker this build's id, so
+// a deploy reaches browsers that already have the app installed. In that order:
+// the copies carry the policy, and the id hashes the finished pages.
 app.hooks.hook(
   "app:build:nitro:prerender:end",
   async ({ nitro }: { nitro: { options: { output: { publicDir: string } } } }) => {
@@ -57,6 +59,7 @@ app.hooks.hook(
     writeLicences(publicDir, process.cwd(), env);
     await refuseLocalPaths(publicDir, [homedir(), resolve(process.cwd(), "../..")]);
     await writePagePolicy(publicDir, env.VITE_SUPERSTOW_WS_ORIGIN);
+    await writeRoutePages(publicDir, await app.getRouter("client").internals.routes.getRoutes());
     await stampServiceWorker(publicDir);
   },
 );
