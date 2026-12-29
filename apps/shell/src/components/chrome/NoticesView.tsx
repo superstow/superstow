@@ -29,6 +29,11 @@ type Props<N extends Listable> = {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly onClear: () => void;
+  /** Shown above the list, and not cleared with it. Given a way to put focus
+   *  back on the bell, for when what held it goes. */
+  readonly pinned?: (focusBell: () => void) => JSX.Element;
+  /** Nothing is listed but what is pinned, so an empty list says nothing. */
+  readonly pinnedOnly?: boolean;
   /** Said after "Nothing new" in an empty list: where to find what was before. */
   readonly empty?: (close: (refocus: boolean) => void) => JSX.Element;
   /** What the lines' ages are counted from; the clock unless given. */
@@ -104,13 +109,16 @@ export function NoticesView<N extends Listable>(props: Props<N>) {
               </button>
             </Show>
           </div>
+          {props.pinned?.(focusBell)}
           <Show
             when={props.notices.length > 0}
             fallback={
-              <p class="notices-panel__empty">
-                Nothing new from your agents.
-                <Show when={props.empty}>{(empty) => <> {empty()(close)}</>}</Show>
-              </p>
+              <Show when={!props.pinnedOnly}>
+                <p class="notices-panel__empty">
+                  Nothing new from your agents.
+                  <Show when={props.empty}>{(empty) => <> {empty()(close)}</>}</Show>
+                </p>
+              </Show>
             }
           >
             <ul class="notices-panel__list" aria-label="Notifications">
