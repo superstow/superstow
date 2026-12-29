@@ -148,13 +148,13 @@ export function Security() {
         <p>
           Marking a note or folder Trusted takes paid time
           {SOURCE_PUBLIC ? " or a self-hosted server" : ""}. An agent's edit there lands without
-          review. It is recorded, and you can undo it from History for up to 30 days, unless the
-          note's text, its sharing or your shared key has changed since. A new note an agent adds
-          there can be deleted instead. At most 240 of a bridge's writes land this way in any hour;
-          past that, they wait for your review. If paid time runs out, the mark stays and edits come
-          to you for review like any other until you add more. That trust is enforced by the server
-          for edits; for a new note placed in a trusted folder it rests on the bridge, because the
-          server cannot see your folders. A bridge can never delete.
+          review. It is recorded, and you can undo it from History on the review page for up to 30
+          days, unless the note's text, its sharing or your shared key has changed since. A new note
+          an agent adds there can be deleted instead. At most 240 of a bridge's writes land this way
+          in any hour; past that, they wait for your review. If paid time runs out, the mark stays
+          and edits come to you for review like any other until you add more. That trust is enforced
+          by the server for edits; for a new note placed in a trusted folder it rests on the bridge,
+          because the server cannot see your folders. A bridge can never delete.
         </p>
 
         <h2 id="web-browser" class="scroll-mt-20">

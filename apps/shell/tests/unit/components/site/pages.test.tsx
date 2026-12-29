@@ -191,13 +191,13 @@ describe("public pages", () => {
       ),
     ).toBeInTheDocument();
     renderPage(Privacy);
-    expect(
-      screen.getByText(
-        words(
-          "earlier versions of a note are kept for 7 days; paid time keeps them for 90 days, and that rule lasts 30 days after paid time ends. Every version from the last 24 hours is kept; older ones are kept one per editing session, and with paid time, after 30 days, one per day. Two kinds are kept longer: a version that a proposal waiting for your review, or an undo, still needs, and the text an agent's edit replaced, for as long as only agents' edits have been written since and the note's sharing and shared key are the same. A removed version can stay in backups, which expire on their own schedule, within 30 days.",
-        ),
-      ),
-    ).toBeInTheDocument();
+    for (const rule of [
+      "earlier versions of a note are kept for 7 days; paid time keeps them for 90 days, and that rule lasts 30 days after paid time ends. Every version from the last 24 hours is kept; older ones are kept one per editing session, and with paid time, after 30 days, one per day.",
+      "Two kinds of earlier version are kept longer: a version that a proposal waiting for your review, or an undo, still needs, and the text an agent's edit replaced, for as long as only agents' edits have been written since and the note's sharing and shared key are the same.",
+      "A removed version can stay in backups, which expire on their own schedule, within 30 days.",
+    ]) {
+      expect(screen.getByText(words(rule))).toBeInTheDocument();
+    }
   });
 
   it("privacy says the device cookie lasts 400 days from the browser's last sign-in", () => {

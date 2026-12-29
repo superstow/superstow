@@ -113,15 +113,26 @@ let shared: {
   readonly list: Promise<ReadonlyArray<NoteMetadata>>;
 } | null = null;
 
-const listedListeners = new Set<(notes: ReadonlyArray<NoteMetadata>) => void>();
+/** Every note in a list that landed, the trash included, and whether one the
+ *  list before it held is gone. */
+type NotesListedListener = (listed: ReadonlySet<string>, gone: boolean) => void;
+const listedListeners = new Set<NotesListedListener>();
+let lastListed: ReadonlySet<string> = new Set();
 
-/** Hear each notes list that lands, the trash included: once for each read,
- *  however many stores show it. Returns the stop. */
-export function onNotesListed(listener: (notes: ReadonlyArray<NoteMetadata>) => void): () => void {
+/** Hear each notes list that lands: once for each read, however many stores
+ *  show it. Returns the stop. */
+export function onNotesListed(listener: NotesListedListener): () => void {
   listedListeners.add(listener);
   return () => {
     listedListeners.delete(listener);
   };
+}
+
+function tellListed(notes: ReadonlyArray<NoteMetadata>): void {
+  const listed = new Set(notes.map((n) => n.note_id));
+  const gone = [...lastListed].some((id) => !listed.has(id));
+  lastListed = listed;
+  for (const listener of listedListeners) listener(listed, gone);
 }
 
 function listForGeneration(generation: number): Promise<ReadonlyArray<NoteMetadata>> {
@@ -134,7 +145,7 @@ function listForGeneration(generation: number): Promise<ReadonlyArray<NoteMetada
     (notes) => {
       migrateIdLinks(notes);
       repairSharedPaths(notes);
-      for (const listener of listedListeners) listener(notes);
+      tellListed(notes);
     },
     () => {
       if (shared === entry) shared = null;
@@ -412,6 +423,7 @@ export function refetchNotes(): void {
  */
 export function resetNotesStore(): void {
   shared = null;
+  lastListed = new Set();
   idLinks.reset();
   sharedPaths.reset();
   setEnabled(false);

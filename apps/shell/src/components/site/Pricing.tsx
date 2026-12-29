@@ -51,7 +51,7 @@ const LEVEL_ROWS: ReadonlyArray<{
   },
   {
     label: levelInfo("trusted").label,
-    can: "Read it and write to it directly. Every write records the agent and model behind it. You can undo an edit from History for up to 30 days, unless the note's text, its sharing or your shared key has changed since. A new note can be deleted instead.",
+    can: "Read it and write to it directly. Every write records the agent and model behind it. You can undo an edit from History on the review page for up to 30 days, unless the note's text, its sharing or your shared key has changed since. A new note can be deleted instead.",
     free: "Needs paid time",
     paid: "Yes",
     self: "Yes",

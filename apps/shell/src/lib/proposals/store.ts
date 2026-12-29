@@ -35,10 +35,8 @@ export const pendingProposals = createSharedQuery<ReadonlyArray<Proposal>>(
           query.invalidate();
         }
       });
-      const stopNotes = onNotesListed((notes) => {
+      const stopNotes = onNotesListed((listed) => {
         const targets = (query.value() ?? []).flatMap((p) => p.target_note_id ?? []);
-        if (targets.length === 0) return;
-        const listed = new Set(notes.map((n) => n.note_id));
         if (targets.some((id) => !listed.has(id))) query.invalidate();
       });
       const onVisible = () => {
