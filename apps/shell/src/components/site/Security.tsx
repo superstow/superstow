@@ -101,11 +101,12 @@ export function Security() {
           </li>
         </ul>
         <p>
-          Because every record is sealed with your key, the server can't change your notes or make
-          up new ones: your browser would refuse to open them. What it could do is show you an older
-          version you really saved (an old title, say), or fail to store a change. Encryption keeps
-          your notes secret and tamper-proof; it can't force a server to keep them, or to always
-          give you the newest copy.
+          Because every record is sealed with a key the server does not hold, it can't change your
+          notes or make up new ones by itself: your browser would refuse to open them. It would need
+          the help of a bridge that holds your shared key, which could make a copy of a note that
+          your browser opens. By itself, the server could still show you an older version you really
+          saved (an old title, say), or fail to store a change. Encryption can't force a server to
+          keep your notes, or to always give you the newest copy.
         </p>
 
         <h2>Sharing with agents</h2>
@@ -127,7 +128,10 @@ export function Security() {
           </li>
           <li>
             Disconnecting a bridge moves every shared note to a new shared key, given only to the
-            bridges you still have. A disconnected bridge cannot read anything written after.
+            bridges you still have. If the server is honest, a disconnected bridge cannot read
+            anything written after. A dishonest server could help it read some of it, such as what
+            another bridge proposes after the server hid the new key from it. Your browser checks
+            for this when a proposal comes to you for review, but it cannot catch every case.
           </li>
           <li>
             The bridge decrypts on your computer. The server never decrypts for an agent, and never

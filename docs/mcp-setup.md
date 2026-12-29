@@ -134,8 +134,10 @@ updated yet, you will not see the notice.
   it, and stays undoable from history.
 - **It never deletes.**
 - **Disconnecting a bridge rotates the shared key.** Your shared notes move to
-  a new key, wrapped only for the bridges you still have, so the disconnected
-  one cannot read anything written after. Until the browser has moved them,
+  a new key, wrapped only for the bridges you still have, so with an honest
+  server the disconnected one cannot read anything written after.
+  [SECURITY.md](../SECURITY.md#what-the-server-can-do-and-what-we-accept) says
+  what a dishonest server could help it read. Until the browser has moved them,
   the server refuses proposals from the bridges you kept, and the agent is told
   to try again. While the agent keeps running, the bridge does not ask to be
   approved again: run `superstow-bridge connect` if you want it back. The next
