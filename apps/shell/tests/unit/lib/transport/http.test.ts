@@ -477,22 +477,42 @@ describe("HttpTransport", () => {
     key.fill(0);
   });
 
-  it("an undo of a proposal the server has deleted says it is gone", async () => {
+  // The server answers not_found for a proposal it has deleted, and also for a
+  // note an accept names. Only the first is said to be a proposal that is gone.
+  it.each([
+    { act: "undo", on: "new note", waiting: false, says: /no longer kept/ },
+    { act: "accept", on: "edit", waiting: false, says: /no longer there/ },
+    { act: "accept", on: "new note", waiting: false, says: /no longer there/ },
+    { act: "dismiss", on: "new note", waiting: false, says: /no longer there/ },
+    { act: "accept", on: "edit", waiting: true, says: null },
+    { act: "accept", on: "new note", waiting: true, says: null },
+  ] as const)("$act of $on answered not_found, still waiting: $waiting", async (c) => {
+    const key = await contentKeyFromServer();
+    const target = await transport.notes.createNote({ body: "before" });
+    const p = proposal(c.on === "edit" ? { target_note_id: target.note_id } : {}, "after", key);
+    if (c.waiting) server.waiting.push(p as never);
     // The fake server's own fetch: a second spy would wrap itself.
     const fetchSpy = vi.mocked(globalThis.fetch);
     const real = fetchSpy.getMockImplementation() as typeof fetch;
     fetchSpy.mockImplementation(async (input, init) =>
-      String(input).endsWith("/proposals/prop_old/undo")
-        ? new Response(JSON.stringify({ code: "not_found", message: "proposal not found" }), {
+      /\/proposals\/prop_1(\/\w+)?$/.test(String(input))
+        ? new Response(JSON.stringify({ code: "not_found", message: "not found" }), {
             status: 404,
           })
         : real(input, init),
     );
-    const undo = transport.proposals.undo("prop_old");
-    await expect(undo).rejects.toMatchObject({
-      forPerson: true,
-      message: expect.stringMatching(/no longer kept/),
-    });
+    const tried =
+      c.act === "accept"
+        ? transport.proposals.accept({ proposal: p, body: "after" } as never)
+        : transport.proposals[c.act]("prop_1");
+    await expect(tried).rejects.toMatchObject(
+      c.says
+        ? { forPerson: true, message: expect.stringMatching(c.says) }
+        : { forPerson: false, code: "not_found" },
+    );
+    // A new note's accept takes back the note it made.
+    expect([...server.notes.keys()]).toEqual([target.note_id]);
+    key.fill(0);
   });
 
   it("an undo of an edit's accept names no note", async () => {

@@ -26,6 +26,7 @@ import type { ApiClient, KeySession, NoteChanges, SealedVault, SessionState } fr
 import {
   ALREADY_SETTLED,
   keptBehindMessage,
+  PROPOSAL_GONE,
   UNDO_GONE,
   UNDO_OLDER_KEY,
   UNDO_REFUSED,
@@ -91,6 +92,14 @@ export function createProposalsGateway({
   async function isWaiting(proposalId: string): Promise<boolean | null> {
     const waiting = await listed("pending");
     return waiting?.some((p) => p.proposal_id === proposalId) ?? null;
+  }
+
+  /** What to say of a refused accept or dismiss. A not_found can be the
+   *  proposal's or that of a note the accept needs: the queue tells which. Any
+   *  other refusal, or one the queue cannot settle, stays as it is. */
+  async function saidIfGone(err: unknown, proposalId: string): Promise<unknown> {
+    if (!(err instanceof ApiErrorResponse) || err.code !== "not_found") return err;
+    return (await isWaiting(proposalId)) === false ? personRefusal(PROPOSAL_GONE) : err;
   }
 
   /** Never landed, whichever surface asks. Its text goes no further than the screen. */
@@ -492,7 +501,11 @@ export function createProposalsGateway({
       return row;
     },
     dismiss: async (proposalId: string) => {
-      await api.proposals.dismiss(proposalId);
+      try {
+        await api.proposals.dismiss(proposalId);
+      } catch (err) {
+        throw await saidIfGone(err, proposalId);
+      }
       return dropUnansweredTry(proposalId);
     },
     undo: async (proposalId: string) => {
@@ -606,22 +619,26 @@ export function createProposalsGateway({
               "accept",
             );
             sent = sealKey;
-            await api.proposals.accept(proposal.proposal_id, {
-              ...(opts?.base ? { base_snapshot_id: opts.base } : {}),
-              edited_ops: [
-                {
-                  kind: "replace_body",
-                  payload_ciphertext: opCiphertext,
-                  nonce: "",
-                  associated_data: "",
+            try {
+              await api.proposals.accept(proposal.proposal_id, {
+                ...(opts?.base ? { base_snapshot_id: opts.base } : {}),
+                edited_ops: [
+                  {
+                    kind: "replace_body",
+                    payload_ciphertext: opCiphertext,
+                    nonce: "",
+                    associated_data: "",
+                  },
+                ],
+                materialized_snapshot: {
+                  snapshot_id: snapshotId,
+                  payload: ciphertext,
+                  seal_key: sealKey,
                 },
-              ],
-              materialized_snapshot: {
-                snapshot_id: snapshotId,
-                payload: ciphertext,
-                seal_key: sealKey,
-              },
-            });
+              });
+            } catch (err) {
+              throw await saidIfGone(err, proposal.proposal_id);
+            }
             return { snapshotId, sealKey };
           }, wasResealed);
           // This tab wrote the new head. Its body is read fresh next time (the
@@ -739,7 +756,7 @@ export function createProposalsGateway({
           if (made && (settled === false || (settled && (await settledWithoutNote(id))))) {
             await dropUntouched(w, noteId).catch(() => undefined);
           }
-          if (!settled) throw err;
+          if (!settled) throw await saidIfGone(err, id);
           throw acceptRefused(ALREADY_SETTLED);
         }
         // Made where no rule covers it, it takes the default level, as any new note.

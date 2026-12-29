@@ -38,6 +38,11 @@ export const NO_UNDO_AHEAD =
 export const UNDO_REFUSED =
   "It can't be undone any more: the note changed since, or the time to undo has passed. Edit the note instead.";
 
+/** Why a proposal the server no longer has cannot be accepted or discarded.
+ *  Only a settled one is deleted in time; one waiting goes with its note. */
+export const PROPOSAL_GONE =
+  "This proposal is no longer there: it was accepted or discarded a while ago, or its note was erased. Nothing was changed.";
+
 /** Why a proposal the server no longer has cannot be undone. */
 export const UNDO_GONE =
   "It can't be undone any more: this proposal is no longer kept. One goes when its note is erased, and about 30 days after it is accepted or discarded.";

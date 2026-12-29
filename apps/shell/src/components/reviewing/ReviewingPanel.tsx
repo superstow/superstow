@@ -437,10 +437,13 @@ export function ReviewingPanel(props: Props) {
     }
   });
 
-  // O(1) per-read once derived. Recomputes only when `selected`
-  // mutates, not on every Card render. Used by JSX (BulkActionBar's
-  // `count={...}`) + the Shift+D + Escape handlers.
-  const selectedIds = createMemo(() => Object.keys(selected).filter((id) => selected[id]));
+  // O(1) per-read once derived. Recomputes only when `selected` or the shown
+  // cards change, not on every Card render. Used by JSX (BulkActionBar's
+  // `count={...}`) + the Shift+D + Escape handlers. From the cards shown: one
+  // that left the list is neither counted nor sent by a bulk action.
+  const selectedIds = createMemo(() =>
+    visibleItems().flatMap(({ proposal: { proposal_id: id } }) => (selected[id] ? [id] : [])),
+  );
 
   // Set to true while a bulk action is in flight so the BulkActionBar
   // can disable its buttons. Distinct from per-proposal `busy[id]`

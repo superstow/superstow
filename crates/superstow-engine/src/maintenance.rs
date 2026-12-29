@@ -26,7 +26,7 @@ use crate::Engine;
 const SETTLED_PROPOSAL_DAYS: i64 = 30;
 /// How many rows one delete of the clean-up takes, each its own statement, so
 /// other writes get in between. Every row can hold a whole note's text.
-const BATCH: u32 = 200;
+const BATCH: u32 = 20;
 
 impl Engine {
     /// Whether the database answers. `false` rather than an error: a health

@@ -2,9 +2,9 @@
 //!
 //! The storage limit counts each note's current body only. Its earlier
 //! versions (all kept for a day), the ops behind them and settled proposals
-//! (kept for 30) are not counted, so saves of the same size over and over would fill the
-//! disk without ever passing it. This bounds the bytes written instead,
-//! whatever they become.
+//! (kept for 30 days) are not counted, so saves of the same size over and over
+//! would fill the disk without ever passing it. This bounds the bytes written
+//! instead, whatever they become.
 //!
 //! What a request is for ([`Purpose`]) has an allowance of its own, so that
 //! nothing a bridge sends, and no run of saves, can stop the person taking

@@ -19,6 +19,7 @@ import { _resetShortcutRegistryForTests } from "@/lib/keyboard/registry";
 import { _resetNotesStoreForTests, createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
 import { _resetKeyMovesForTests } from "@/lib/proposals/key-moved";
 import { projectProposals } from "@/lib/proposals/proposal-data";
+import { pendingProposals } from "@/lib/proposals/store";
 import { _resetMockBusForTests, publish } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
 import { createTabChannel } from "@/lib/session/other-tabs";
@@ -1080,8 +1081,9 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     expect(within(screen.getByTestId("bulk-action-bar")).getByText(more)).toBeInTheDocument();
   });
 
-  it("bulk discard from the action bar hides all selected cards and toasts once", async () => {
+  it("bulk discard takes the selected cards still listed, and toasts once", async () => {
     await unlockForTest();
+    const dismissed = vi.spyOn(transport.proposals, "dismiss");
     render(() => <ReviewingPanel />);
     const first = await waitFor(
       () =>
@@ -1096,8 +1098,17 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     fireEvent.click(within(first).getByTestId("proposal-card"), { shiftKey: true });
     fireEvent.click(within(second).getByTestId("proposal-card"), { shiftKey: true });
 
+    const third = screen
+      .getAllByTestId("proposal-card")
+      .find((c) => !first.contains(c) && !second.contains(c)) as HTMLElement;
+    fireEvent.click(third, { shiftKey: true });
+
     const bar = screen.getByTestId("bulk-action-bar");
-    expect(bar).toHaveTextContent("2 selected");
+    expect(bar).toHaveTextContent("3 selected");
+    // The third one's proposal goes, as when its note is erased.
+    store.proposals.delete("prop-003");
+    await pendingProposals.refresh();
+    await waitFor(() => expect(bar).toHaveTextContent("2 selected"));
     fireEvent.click(within(bar).getByRole("button", { name: /^Discard$/ }));
 
     await waitFor(() =>
@@ -1105,6 +1116,7 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     );
     expect(screen.queryByText(/Proposed new note: error handling spec/)).not.toBeInTheDocument();
     expect(await screen.findByTestId("toast")).toHaveTextContent("Discarded 2.");
+    expect(dismissed).toHaveBeenCalledTimes(2);
   });
 
   it("244: a bulk discard names a note one of them left", async () => {
