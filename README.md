@@ -45,9 +45,9 @@ just dev-web        # the web app, at http://localhost:3007
 
 To keep real notes on your own server, see [Self-hosting](./docs/developing.md#self-hosting). There is no installer or container image: you build it and put it behind your own HTTPS proxy.
 
-## Contribute
+## Report a bug
 
-Bug reports and pull requests are welcome. For anything beyond a small fix, open an issue first. [`CONTRIBUTING.md`](./CONTRIBUTING.md) has the workflow and the checks to run.
+Bug reports are welcome: please [open an issue](https://github.com/superstow/superstow/issues/new/choose). This project does not take outside pull requests. [`CONTRIBUTING.md`](./CONTRIBUTING.md) says what helps in a report, and how to build and check your own copy.
 
 ## Security
 

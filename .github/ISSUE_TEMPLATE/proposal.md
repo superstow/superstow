@@ -1,6 +1,6 @@
 ---
 name: Proposal
-about: Suggest a change before you build it
+about: Suggest a change or a new feature
 title: ''
 labels: needs-triage
 ---

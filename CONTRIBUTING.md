@@ -1,14 +1,14 @@
 # Contributing to superstow
 
-Thanks for considering a contribution. superstow is solo-founder maintained today, so the workflow is small and explicit.
+Bug reports are welcome. This project does not take outside pull requests: one person maintains it, and only collaborators can open them. The code is public so that you can read it, check it and run your own copy.
 
 Canonical repository: [github.com/superstow/superstow](https://github.com/superstow/superstow).
 
-## Before you start
+## Report a bug or suggest a change
 
-For anything beyond a typo fix or a docs tweak, please open an issue first to discuss the change.
+[Open an issue](https://github.com/superstow/superstow/issues/new/choose) and pick a template. For a bug, the steps to reproduce it and what you expected to see help the most. Never put note contents, passphrases or keys in an issue.
 
-Branch from `develop` and open your pull request into it.
+Report a security problem privately instead: [`SECURITY.md`](./SECURITY.md) says how.
 
 ## Set up
 
@@ -36,36 +36,6 @@ These cover most of what CI runs. CI also checks licences and advisories, scans 
 
 Git hooks are managed by [lefthook](https://lefthook.dev). Pre-commit runs fast file-targeted checks (fmt, clippy, biome, tsc, taplo, trufflehog, semgrep). Pre-push runs the slower suite (tests, cargo-deny, which also checks Rust advisories, and the lockfile guard).
 
-## Commit messages
-
-[Conventional Commits](https://www.conventionalcommits.org/):
-
-```
-<type>: <description>
-
-[optional body]
-
-[optional footer(s)]
-```
-
-Allowed types: `feat`, `fix`, `docs`, `style`, `refactor`, `test`, `chore`, `perf`, `build`, `ci`, `revert`.
-
-Rules: lowercase type and description, imperative mood, no period at end, keep description under 72 characters.
-
-## Signing commits
-
-Sign your commits with your own key, and add its public half to your GitHub account as a **signing key** (an authentication key alone does not count). With SSH, using the path of your own key:
-
-```sh
-git config gpg.format ssh
-git config user.signingkey ~/.ssh/id_ed25519.pub
-git config commit.gpgsign true
-```
-
-Every commit in this clone is then signed. Unsigned commits are sent back in review.
-
-Do **not** use `git commit -s`. That adds a `Signed-off-by` trailer, which this project does not use.
-
 ## Licence
 
-By contributing, you agree that your contributions are licensed under the [AGPL-3.0-or-later](./LICENSE) (the licence the rest of the project ships under).
+The code is under the [AGPL-3.0-or-later](./LICENSE). You may fork it and change it under those terms.
