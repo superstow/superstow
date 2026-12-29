@@ -178,7 +178,9 @@ export function Privacy() {
           <li>
             Encrypted drafts of agents' proposals you edit while reviewing them, in IndexedDB, with
             the proposal's id unencrypted. Each stays until you accept or discard that proposal on
-            its review page in this browser, or delete the account from this browser.
+            its review page in this browser, or delete the account from this browser. If the
+            proposal is settled somewhere else or erased first, the draft stays until you delete the
+            account from this browser.
           </li>
           <li>
             Encrypted copies of text in your notes that is not saved yet, in IndexedDB. Each stays
@@ -223,14 +225,18 @@ export function Privacy() {
           last 24 hours is kept; older ones are kept one per editing session, and with paid time,
           after 30 days, one per day. Two kinds are kept longer: a version that a proposal waiting
           for your review, or an undo, still needs, and the text an agent's edit replaced, for as
-          long as nothing newer is written over that edit. A removed version can stay in backups,
-          which expire on their own schedule, within 30 days. The same goes for anything else we
-          erase. What an agent proposed, including the note text it sent, is kept encrypted in your
-          account while it waits for your review, and for 30 days after it is accepted or discarded;
-          it is erased within a day after that. If you erase the note it belongs to, or the trash
-          does, it is erased with the note. Deleting your account (Settings, Account, Delete
-          account) erases everything in it at once; backups holding it expire on their own schedule,
-          within 30 days.
+          long as only agents' edits have been written since and the note's sharing and shared key
+          are the same. A removed version can stay in backups, which expire on their own schedule,
+          within 30 days. The same goes for anything else we erase. What an agent proposed,
+          including the note text it sent, is kept encrypted in your account while it waits for your
+          review, and for 30 days after it is accepted or discarded; it is erased within a day after
+          that. If you erase the note it belongs to, or the trash does, it is erased with the note.
+          Some new notes accepted before this rule began have no link to their proposal, so that
+          proposal goes by the 30 days and not with the note. Erasing a proposal does not touch text
+          you accepted: that stays in your note, and the note or the version it made keeps a record
+          of the bridge that wrote it and the model it named. Deleting your account (Settings,
+          Account, Delete account) erases everything in it at once; backups holding it expire on
+          their own schedule, within 30 days.
         </p>
 
         <h2>Your rights</h2>
