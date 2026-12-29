@@ -14,8 +14,9 @@ import { WORKSPACE_HOME } from "@/lib/routes";
  * The bar across the top of the workspace, above the explorer and the page.
  * Left to right: the wordmark and the explorer toggle (in a slot as wide as
  * the explorer while it is open), the open-note tabs and a new-note button,
- * then the command palette's box, the notices, the review queue entry, the note's save status
- * (portalled in by the editor) and the frontmatter toggle.
+ * then the command palette's box, the notices, the review history, the review
+ * queue entry, the note's save status (portalled in by the editor) and the
+ * frontmatter toggle.
  */
 export function TopBar(props: {
   /** Receives the node the editor portals its save status into. */
@@ -79,6 +80,15 @@ export function TopBar(props: {
             <PaletteBoxFace />
           </button>
           <NoticesButton focusBeside={() => palette?.focus()} />
+          {/* Beside the queue's entry, which leads nowhere while nothing waits. */}
+          <A
+            href="/reviewing/history"
+            class={`topbar-history ${BAR_BUTTON}`}
+            aria-label="Review history"
+            title="Review history"
+          >
+            <span aria-hidden="true" class="i-iconoir-archive icon-md" />
+          </A>
           {/* Always here once the count is known, so the queue has a steady
               place: a link while notes wait, a disabled button when none do. */}
           <Show when={pending() !== null}>

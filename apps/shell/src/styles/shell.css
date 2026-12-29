@@ -641,6 +641,11 @@
   .topbar-chip--empty {
     display: none;
   }
+  /* While notes wait, the queue's own link to its history stands in for this
+     one, which would leave the save status no room. */
+  .topbar-history:has(~ .topbar-chip--accent) {
+    display: none;
+  }
 }
 
 /* The open note's icon takes the accent, unless its access is inherited:

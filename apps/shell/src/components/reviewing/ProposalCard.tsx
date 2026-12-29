@@ -32,8 +32,8 @@ type Props = {
    *  keyboard: the queue's Select mode. */
   onToggleSelect?: (id: string) => void;
   /**
-   * Reverse an auto-accepted proposal from the History view. When provided
-   * and the item was auto-accepted, a readonly card shows an Undo button.
+   * Reverse an auto-accepted edit from the History view. When provided
+   * and the item is one, a readonly card shows an Undo button.
    */
   onUndo?: (id: string) => void;
   /** When true, this card's action handlers are mid-flight. */
@@ -324,12 +324,14 @@ export function ProposalCard(props: Props) {
         </div>
       </Show>
 
-      {/* History affordance: an auto-accepted proposal bypassed review, so it
-          keeps an Undo here (the op-log reversal is the safety net). */}
+      {/* History affordance: an auto-accepted edit bypassed review, so it keeps
+          an Undo here (the op-log reversal is the safety net). A new note does
+          not: it is removed by deleting it, and the server refuses an undo. */}
       <Show
         when={
           (props.mode ?? "actionable") === "readonly" &&
           props.item.proposal.auto_accepted &&
+          props.item.proposal.target_note_id !== null &&
           props.onUndo
         }
       >
