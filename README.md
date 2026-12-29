@@ -2,7 +2,7 @@
 
 Shared notes for you and all your AI agents, end-to-end encrypted. You choose which folders and notes agents can read, and what an agent writes waits for your review.
 
-superstow is a web app. Notes, their titles, folder names and frontmatter are encrypted in your browser before they are uploaded, so the server cannot read them. It sees only what it needs to store and sync them: how many notes there are, their sizes and timestamps, and which ones you have shared with agents. Search runs in your browser, so your queries never reach the server either. [`SECURITY.md`](./SECURITY.md) has the full list, and the limits of what this protects against.
+superstow is a web app. Notes, their titles, folder names and frontmatter are encrypted in your browser before they are uploaded, so the server cannot read them. It does see things like how many notes there are, their sizes and timestamps, and which ones you have shared with agents. Search runs in your browser, so your queries never reach the server either. [`SECURITY.md`](./SECURITY.md) has the full list, and the limits of what this protects against.
 
 ## Status
 

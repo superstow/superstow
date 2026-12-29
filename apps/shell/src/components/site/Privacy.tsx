@@ -4,7 +4,7 @@ import { SITE } from "@/lib/site/config";
 import { Prose, Section } from "./Section";
 
 /** Bumped whenever this policy changes in substance. */
-export const PRIVACY_UPDATED = "28 December 2026";
+export const PRIVACY_UPDATED = "29 December 2026";
 
 export function Privacy() {
   return (
@@ -48,18 +48,24 @@ export function Privacy() {
           </li>
           <li>
             <strong>Metadata we cannot avoid</strong>: when records were made and changed, their
-            sizes, each note's agent access level, and the names, use and reported versions of the
-            agents' bridges you connected. While a bridge waits for your approval, we also hold the
-            IP address its request came from, to show it on the approve page; it is erased when you
-            approve, or otherwise with the request, within about 20 minutes. Lawful basis: the
-            contract.
+            sizes, each note's agent access level, the model name an agent's bridge reports with
+            what it writes, and the names, public keys, use and reported versions of the agents'
+            bridges you connected. A bridge's name can include your computer's name, and the entry
+            stays after you disconnect it, until you delete your account. While a bridge waits for
+            your approval, we also hold the IP address its request came from, to show it on the
+            approve page; it is erased when you approve, or otherwise with the request, within about
+            20 minutes. Lawful basis: the contract.
           </li>
           <li>
             <strong>Sessions and devices</strong>: when each device signed in and last used
             Superstow, and the full user-agent string its browser sent (which names the browser and
             system), so you can see and sign out devices. We also keep a hash of each signed-in
             browser's device cookie, so a browser you use gets its own allowance of sign-in
-            attempts. Lawful basis: the contract, and our legitimate interest in a secure service.
+            attempts. A session ends when you sign out, or after 90 days (one day if you did not
+            choose to stay signed in). A device's hash goes after 400 days without a sign-in. Failed
+            sign-ins are recorded with the account number tried, to limit guessing, and erased soon
+            after they stop counting. Lawful basis: the contract, and our legitimate interest in a
+            secure service.
           </li>
           <li>
             <strong>Push notifications</strong>, if you turn them on for a device (not the bell in
@@ -166,17 +172,22 @@ export function Privacy() {
           <li>
             For each account that signs in here, its open folders, bookmarks and the note it last
             had open (encrypted under its key), and its open tabs (note ids), in local storage.
-            These stay through sign-out and Forget this device, until you delete the account.
+            These stay through sign-out and Forget this device, until you delete the account from
+            this browser.
           </li>
           <li>
             Encrypted drafts of agents' proposals you edit while reviewing them, in IndexedDB, with
             the proposal's id unencrypted. Each stays until you accept or discard that proposal on
-            its review page in this browser, or delete the account.
+            its review page in this browser, or delete the account from this browser.
           </li>
-          <li>Encrypted copies of text in your notes that is not saved yet, in IndexedDB.</li>
+          <li>
+            Encrypted copies of text in your notes that is not saved yet, in IndexedDB. Each stays
+            until that text is saved or discarded, or you delete the account from this browser.
+          </li>
           <li>
             A record of what this device has seen of your sharing, in IndexedDB, encrypted under
-            your key. It can hold the paths of your notes.
+            your key. It can hold the paths of your notes. It stays through sign-out, until you
+            choose Forget this device or delete the account from this browser.
           </li>
           <li>
             When a bridge sends you here to approve it, the first half of the bridge's code and its
@@ -199,8 +210,9 @@ export function Privacy() {
         <p>
           Your key itself is kept encrypted (in IndexedDB), so that a reload does not ask for your
           passphrase, until you lock or sign out, or your lock time passes with Superstow not in
-          use. Then an open Superstow page removes it soon after, or if none is open, the next one
-          to open does. Anyone with a copy of this browser's profile before then could reach it.
+          use. When it passes, an open Superstow page removes the key soon after, or if none is
+          open, the next one to open does. If you set the lock time to Never, it stays until you
+          lock or sign out. Anyone with a copy of this browser's profile before then could reach it.
         </p>
 
         <h2>How long we keep it</h2>
@@ -211,9 +223,11 @@ export function Privacy() {
           last 24 hours is kept; older ones are kept one per editing session, and with paid time,
           after 30 days, one per day. A version that a proposal waiting for your review, or an undo,
           still needs is kept until that is settled. A removed version can stay in backups, which
-          expire on their own schedule, within 30 days. Deleting your account (Settings, Account,
-          Delete account) erases everything in it at once; backups holding it expire on their own
-          schedule, within 30 days.
+          expire on their own schedule, within 30 days. The same goes for anything else we erase.
+          What an agent proposed, including the note text it sent, stays encrypted in your account
+          after you accept or discard it, even if you delete the note, until you delete your
+          account. Deleting your account (Settings, Account, Delete account) erases everything in it
+          at once; backups holding it expire on their own schedule, within 30 days.
         </p>
 
         <h2>Your rights</h2>

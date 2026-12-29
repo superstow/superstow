@@ -79,8 +79,7 @@ export function About() {
           </Show>
           <li>
             Notes are end-to-end encrypted, sealed in your browser before they reach the server. The{" "}
-            <A href="/security">security page</A> lists exactly what the server can see, and the
-            limits.
+            <A href="/security">security page</A> says what the server can see, and the limits.
           </li>
           <li>
             <Show

@@ -57,7 +57,7 @@ export function Landing() {
       <Section
         eyebrow="Honest about the limits"
         title="What the server can and cannot see."
-        lead="Your notes are encrypted in your browser before they reach the server, so it cannot read what is in them: not the text, the titles or the folder names. It can see that you have an account, how much you store, when things change, and which notes you share with agents. The security page lists it all."
+        lead="Your notes are encrypted in your browser before they reach the server, so it cannot read what is in them: not the text, the titles or the folder names. It can see that you have an account, how much you store, when things change, and which notes you share with agents. The security page has the details."
       >
         <LinkButton href="/security" variant="secondary">
           Read the security page
