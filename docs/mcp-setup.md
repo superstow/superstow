@@ -131,7 +131,7 @@ updated yet, you will not see the notice.
 - **What it writes is a proposal** in **To review**, unless it is a note or
   folder you marked **Trusted** and you have paid time or run your own server:
   then an edit lands at once, if nobody changed the note since the agent read
-  it, and stays undoable from history.
+  it. You can undo it from history for 30 days, until the note changes again.
 - **It never deletes.**
 - **Disconnecting a bridge rotates the shared key.** Your shared notes move to
   a new key, wrapped only for the bridges you still have, so with an honest

@@ -194,7 +194,7 @@ describe("public pages", () => {
     expect(
       screen.getByText(
         words(
-          "earlier versions of a note are kept for 7 days; paid time keeps them for 90 days, and that rule lasts 30 days after paid time ends. Every version from the last 24 hours is kept; older ones are kept one per editing session, and with paid time, after 30 days, one per day. A version that a proposal waiting for your review, or an undo, still needs is kept until that is settled. A removed version can stay in backups, which expire on their own schedule, within 30 days.",
+          "earlier versions of a note are kept for 7 days; paid time keeps them for 90 days, and that rule lasts 30 days after paid time ends. Every version from the last 24 hours is kept; older ones are kept one per editing session, and with paid time, after 30 days, one per day. Two kinds are kept longer: a version that a proposal waiting for your review, or an undo, still needs, and the text an agent's edit replaced, for as long as nothing newer is written over that edit. A removed version can stay in backups, which expire on their own schedule, within 30 days.",
         ),
       ),
     ).toBeInTheDocument();

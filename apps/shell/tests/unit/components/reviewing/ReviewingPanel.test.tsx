@@ -461,7 +461,7 @@ describe("ReviewingPanel — history", () => {
     await waitFor(() => expect(screen.getByTestId("empty-queue")).toBeInTheDocument(), {
       timeout: 5000,
     });
-    expect(screen.getByText(/Nothing resolved yet/)).toBeInTheDocument();
+    expect(screen.getByText(/Nothing here now/)).toBeInTheDocument();
   });
 
   it("shows a hint only on the card whose proposal read text the note no longer holds", async () => {

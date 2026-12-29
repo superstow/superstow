@@ -55,7 +55,7 @@ export function ShareFolderDialog(props: Props) {
         <p class="font-sans text-caption text-fg-secondary">
           {props.directWrites === false
             ? `Your paid time ended, so their changes here come to you for review${onceTimeOnSale(" until you add time")}.`
-            : "Their changes here land straight away, with a record you can undo. Deletes always come to you for review."}
+            : "Their changes here land straight away. Each is recorded, and you can undo it for 30 days, until the note changes again. Deletes always come to you for review."}
         </p>
       ) : (
         <p class="font-sans text-caption text-fg-secondary">

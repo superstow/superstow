@@ -70,7 +70,8 @@ function proposalName(item: { proposal: { path?: string | null } } | undefined):
 }
 
 /** How many resolved proposals the server returns for History: the most
- *  recently resolved. Older ones are not listed, so cannot be undone from here. */
+ *  recently resolved of those it still keeps (30 days). Older ones are not
+ *  listed, so cannot be undone from here. */
 export const HISTORY_LIMIT = 200;
 
 /** The resolved proposals History lists, opened and named. The bridges are
@@ -103,7 +104,7 @@ export function ReviewingPanel(props: Props) {
   const heading = createMemo(() => (isHistory() ? "History" : "Pending review"));
   const subtitle = createMemo(() =>
     isHistory()
-      ? "Proposals you've accepted or discarded, and new notes declined because their folder is private."
+      ? "Proposals accepted or discarded in the last 30 days, and new notes declined because their folder is private. A proposal goes sooner if its note is erased."
       : "Changes your agents proposed, waiting for you.",
   );
 
@@ -868,8 +869,8 @@ export function ReviewingPanel(props: Props) {
           </Show>
           <Show when={isHistory() && (proposals()?.length ?? 0) >= HISTORY_LIMIT}>
             <p class="font-sans text-caption text-fg-tertiary" data-testid="history-limit">
-              History shows the newest {HISTORY_LIMIT} resolved proposals. Older ones are not
-              listed, so they cannot be undone from here.
+              History shows the newest {HISTORY_LIMIT} proposals settled in the last 30 days. Older
+              ones are not listed, so they cannot be undone from here.
             </p>
           </Show>
         </Match>

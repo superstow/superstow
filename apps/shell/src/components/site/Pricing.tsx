@@ -51,7 +51,7 @@ const LEVEL_ROWS: ReadonlyArray<{
   },
   {
     label: levelInfo("trusted").label,
-    can: "Read it and write to it directly. Every write records the agent and model behind it, and can be undone.",
+    can: "Read it and write to it directly. Every write records the agent and model behind it, and can be undone for 30 days, until the note changes again.",
     free: "Needs paid time",
     paid: "Yes",
     self: "Yes",
