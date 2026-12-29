@@ -174,11 +174,15 @@ describe("ProposalCard", () => {
     );
   });
 
-  it("offers Undo for an auto-accepted item in the read-only history view", () => {
+  it("offers Undo for an auto-accepted edit in the read-only history view", () => {
     const undone: string[] = [];
     const item = makeItem({
       badge: "auto-accepted",
-      proposal: makeProposal({ proposal_id: "prop-auto-9", auto_accepted: true }),
+      proposal: makeProposal({
+        proposal_id: "prop-auto-9",
+        target_note_id: "note-002",
+        auto_accepted: true,
+      }),
     });
     render(() => <ProposalCard item={item} mode="readonly" onUndo={(id) => undone.push(id)} />);
     const undo = screen.getByRole("button", { name: /undo/i });
@@ -186,10 +190,29 @@ describe("ProposalCard", () => {
     expect(undone).toEqual(["prop-auto-9"]);
   });
 
-  it("does not offer Undo for a normally-resolved history item", () => {
-    const item = makeItem({
+  // The server refuses both: one had its ten seconds, and the other is a note
+  // of the person's own now, removed by deleting it.
+  it.each([
+    {
+      what: "an edit the person accepted",
       badge: "edit",
-      proposal: makeProposal({ status: "accepted", auto_accepted: false }),
+      target_note_id: "note-002",
+      auto_accepted: false,
+    },
+    {
+      what: "a new note filed without review",
+      badge: "auto-accepted",
+      target_note_id: null,
+      auto_accepted: true,
+    },
+  ] as const)("does not offer Undo in history for $what", ({
+    badge,
+    target_note_id,
+    auto_accepted,
+  }) => {
+    const item = makeItem({
+      badge,
+      proposal: makeProposal({ status: "accepted", target_note_id, auto_accepted }),
     });
     render(() => <ProposalCard item={item} mode="readonly" onUndo={() => {}} />);
     expect(screen.queryByRole("button", { name: /undo/i })).toBeNull();

@@ -82,7 +82,12 @@ describe("TopBar", () => {
     const chip = await screen.findByRole("button", { name: "Nothing to review" });
     expect(chip).toHaveAttribute("aria-disabled", "true");
     expect(chip).toHaveAttribute("title", "The review queue is empty");
-    expect(screen.queryByRole("link", { name: /review/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: /to review/ })).toBeNull();
+    // What was reviewed before is still a press away.
+    expect(screen.getByRole("link", { name: "Review history" })).toHaveAttribute(
+      "href",
+      "/reviewing/history",
+    );
   });
 
   it("keeps the empty entry's name when a narrow screen shows only its icon", async () => {

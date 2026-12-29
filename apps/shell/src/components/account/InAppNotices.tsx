@@ -6,9 +6,10 @@ import { SettingRow } from "./SettingsCard";
 
 /**
  * Settings, Notifications, the in-app part: one switch, for this browser (see
- * `UiPrefs`). The bell in the top bar and its list go while it is off. While it
- * is on and this device could have notifications but has none, a line points at
- * the part below, which turns them on.
+ * `UiPrefs`). The bell in the top bar and its list go while it is off, unless
+ * there is an announcement to show. While it is on and this device could have
+ * notifications but has none, a line points at the part below, which turns
+ * them on.
  */
 export function InAppNotices() {
   return (
