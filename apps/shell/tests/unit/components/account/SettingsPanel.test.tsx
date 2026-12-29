@@ -32,7 +32,7 @@ describe("SettingsPanel", () => {
     renderRouted(() => <SettingsPanel />);
     await waitFor(() => expect(screen.getByTestId("connect-agent-guide")).toBeInTheDocument());
     expect(screen.getAllByText("Agent access").length).toBeGreaterThan(0);
-    expect(screen.getByTestId("connect-agent-snippet").textContent).toContain("@superstow/bridge");
+    expect(screen.getByTestId("connect-agent-snippet").textContent).toContain("superstow-bridge");
   });
 
   const COMMIT = "0123456789abcdef0123456789abcdef01234567";

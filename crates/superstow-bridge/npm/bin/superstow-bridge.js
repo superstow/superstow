@@ -3,7 +3,7 @@
 // straight through: an MCP client speaks to the binary, not to this script.
 //
 // The binary ships in one optional dependency per platform
-// (@superstow/bridge-<os>-<cpu>); npm installs only the one that matches. This
+// (superstow-bridge-<os>-<cpu>); npm installs only the one that matches. This
 // file holds no logic beyond finding it, so what runs is exactly the binary
 // the release built from the tagged source.
 
@@ -11,10 +11,10 @@ const { spawn } = require("node:child_process");
 const path = require("node:path");
 
 const PLATFORMS = {
-  "linux-x64": "@superstow/bridge-linux-x64",
-  "linux-arm64": "@superstow/bridge-linux-arm64",
-  "darwin-arm64": "@superstow/bridge-darwin-arm64",
-  "win32-x64": "@superstow/bridge-win32-x64",
+  "linux-x64": "superstow-bridge-linux-x64",
+  "linux-arm64": "superstow-bridge-linux-arm64",
+  "darwin-arm64": "superstow-bridge-darwin-arm64",
+  "win32-x64": "superstow-bridge-win32-x64",
 };
 
 const key = `${process.platform}-${process.arch}`;

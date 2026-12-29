@@ -73,8 +73,8 @@ pub fn update_notice(latest: Option<&str>, this: &str, install: Install) -> Opti
     let latest = latest.filter(|l| is_newer(l, this))?;
     let step = match install {
         Install::Npx => format!(
-            "in this agent's MCP config, change @superstow/bridge@{this} to \
-             @superstow/bridge@{latest}, then restart the agent."
+            "in this agent's MCP config, change superstow-bridge@{this} to \
+             superstow-bridge@{latest}, then restart the agent."
         ),
         Install::Source => "pull the latest Superstow source, run cargo build --release -p \
                             superstow-bridge, then restart the agent."
@@ -126,7 +126,7 @@ mod tests {
     #[test]
     fn an_npm_install_runs_from_node_modules() {
         let npx =
-            Path::new("/u/.npm/_npx/abc/node_modules/@superstow/bridge-linux-x64/superstow-bridge");
+            Path::new("/u/.npm/_npx/abc/node_modules/superstow-bridge-linux-x64/superstow-bridge");
         assert_eq!(install_of(Some(npx)), Install::Npx);
         let built = Path::new("/u/src/superstow/target/release/superstow-bridge");
         assert_eq!(install_of(Some(built)), Install::Source);
@@ -142,8 +142,8 @@ mod tests {
             update_notice(Some("0.2.0"), "0.1.0", Install::Npx).as_deref(),
             Some(
                 "A newer Superstow bridge is available: 0.2.0 (this one is 0.1.0). Tell the \
-                 user: in this agent's MCP config, change @superstow/bridge@0.1.0 to \
-                 @superstow/bridge@0.2.0, then restart the agent."
+                 user: in this agent's MCP config, change superstow-bridge@0.1.0 to \
+                 superstow-bridge@0.2.0, then restart the agent."
             )
         );
         assert_eq!(

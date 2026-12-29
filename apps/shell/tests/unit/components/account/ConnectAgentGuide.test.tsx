@@ -30,7 +30,7 @@ describe("ConnectAgentGuide", () => {
     fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
     expect(writeText).toHaveBeenLastCalledWith(
       expect.stringMatching(
-        /^Add Superstow as a local [\s\S]*@superstow\/bridge@\d+\.\d+\.\d+ --server /,
+        /^Add Superstow as a local [\s\S]*superstow-bridge@\d+\.\d+\.\d+ --server /,
       ),
     );
 

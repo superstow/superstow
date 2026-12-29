@@ -1,6 +1,6 @@
 # Release superstow-bridge: build a binary per platform from the tagged source,
 # attach them to a GitHub release, and publish the npm packages that
-# `npx @superstow/bridge` installs.
+# `npx superstow-bridge` installs.
 #
 # Runs on a tag `bridge-v<version>`, which must match the crate's version and
 # `BRIDGE_VERSION` in apps/shell/src/lib/bridges/setup.ts (the app pins it).

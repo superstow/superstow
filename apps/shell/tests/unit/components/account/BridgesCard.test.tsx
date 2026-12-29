@@ -139,7 +139,7 @@ describe("BridgesCard", () => {
     const line = await screen.findByTestId("bridge-update");
     expect(line.textContent).toBe(
       `Bridge 0.0.9. ${BRIDGE_VERSION} is available: change the version in your agent's MCP ` +
-        `config to @superstow/bridge@${BRIDGE_VERSION} (or rebuild from source), then restart ` +
+        `config to superstow-bridge@${BRIDGE_VERSION} (or rebuild from source), then restart ` +
         "the agent.",
     );
   });

@@ -4,7 +4,7 @@ import { type AgentClient, agentSetup } from "@/lib/bridges/setup";
 describe("agentSetup", () => {
   // The trailing slash must not reach the command.
   const { prompt, clients } = agentSetup("https://notes.example/");
-  const command = "npx -y @superstow/bridge@0.2.3 --server https://notes.example";
+  const command = "npx -y superstow-bridge@0.2.3 --server https://notes.example";
   const [npx, ...args] = command.split(" ");
 
   it("the prompt names the local server, its whole command and the approval", () => {
@@ -42,7 +42,7 @@ describe("agentSetup on the server the bridge uses by default", () => {
     const server = /^const DEFAULT_SERVER: &str = "(.+)";$/m.exec(bridge)?.[1] ?? "";
     const { prompt, clients } = agentSetup(server);
     for (const text of [prompt, ...clients.map((c) => c.snippet)]) {
-      expect(text).toContain("@superstow/bridge@");
+      expect(text).toContain("superstow-bridge@");
       expect(text).not.toContain("--server");
     }
   });
