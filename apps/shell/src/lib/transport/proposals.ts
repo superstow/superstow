@@ -23,7 +23,13 @@ import {
 } from "@/lib/proposals/frontmatter-changes";
 import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import type { ApiClient, KeySession, NoteChanges, SealedVault, SessionState } from "./context";
-import { ALREADY_SETTLED, keptBehindMessage, UNDO_OLDER_KEY, UNDO_REFUSED } from "./errors";
+import {
+  ALREADY_SETTLED,
+  keptBehindMessage,
+  UNDO_GONE,
+  UNDO_OLDER_KEY,
+  UNDO_REFUSED,
+} from "./errors";
 import { type NoteBodies, sealedHead, wasResealed } from "./note-bodies";
 import { liveNoteIn, type NoteWrites } from "./note-writes";
 import { OLDER_KEY_MESSAGE, type Writer } from "./sealed-vault";
@@ -187,7 +193,8 @@ export function createProposalsGateway({
   }
 
   /** How History lists a settled proposal, or undefined when it is not listed
-   *  or the list did not load. */
+   *  (it is not settled, or was long enough ago to be deleted) or the list did
+   *  not load. */
   async function settledAs(proposalId: string): Promise<Proposal["status"] | undefined> {
     const resolved = await listed("resolved");
     return resolved?.find((p) => p.proposal_id === proposalId)?.status;
@@ -503,7 +510,9 @@ export function createProposalsGateway({
         await api.proposals.undo(proposalId, made ? { note_id: made } : undefined);
       } catch (err) {
         // The server's words are not the person's: say why in theirs.
-        if (!(err instanceof ApiErrorResponse) || err.code !== "invalid_input") throw err;
+        if (!(err instanceof ApiErrorResponse)) throw err;
+        if (err.code === "not_found") throw personRefusal(UNDO_GONE);
+        if (err.code !== "invalid_input") throw err;
         throw personRefusal(row && proposals.cannotUndo(row) ? UNDO_OLDER_KEY : UNDO_REFUSED);
       }
       // The head went back to an earlier snapshot this tab has no id for.
@@ -702,9 +711,12 @@ export function createProposalsGateway({
         // purge: a bridge can then file its own note under it. Refused before the
         // accept, which could not be taken back. An earlier try's accept that
         // landed with no answer has given the note an origin too, its agent's:
-        // that proposal is settled, and is said to be.
+        // that proposal is settled, and is said to be. So is one in neither
+        // list: the server deletes a settled one in time.
         if (kept?.origin) {
-          if ((await settledAs(proposal.proposal_id)) === "accepted") {
+          const id = proposal.proposal_id;
+          const status = await settledAs(id);
+          if (status === "accepted" || (!status && (await isWaiting(id)) === false)) {
             throw acceptRefused(ALREADY_SETTLED);
           }
           throw acceptRefused(

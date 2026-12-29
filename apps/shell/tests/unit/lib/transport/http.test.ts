@@ -477,6 +477,24 @@ describe("HttpTransport", () => {
     key.fill(0);
   });
 
+  it("an undo of a proposal the server has deleted says it is gone", async () => {
+    // The fake server's own fetch: a second spy would wrap itself.
+    const fetchSpy = vi.mocked(globalThis.fetch);
+    const real = fetchSpy.getMockImplementation() as typeof fetch;
+    fetchSpy.mockImplementation(async (input, init) =>
+      String(input).endsWith("/proposals/prop_old/undo")
+        ? new Response(JSON.stringify({ code: "not_found", message: "proposal not found" }), {
+            status: 404,
+          })
+        : real(input, init),
+    );
+    const undo = transport.proposals.undo("prop_old");
+    await expect(undo).rejects.toMatchObject({
+      forPerson: true,
+      message: expect.stringMatching(/no longer kept/),
+    });
+  });
+
   it("an undo of an edit's accept names no note", async () => {
     const key = await contentKeyFromServer();
     const target = await transport.notes.createNote({ body: "before" });

@@ -7,6 +7,7 @@
 
 import { screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NoteTabs } from "@/components/chrome/NoteTabs";
 import { TopBar } from "@/components/chrome/TopBar";
 import { WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
 import { NoteProposals } from "@/components/notes/NoteProposals";
@@ -119,6 +120,26 @@ describe("the shared pending proposals", () => {
     // The card and the note's panel both name it once the list is read again.
     await waitFor(() => expect(screen.getAllByText("dev-vps").length).toBeGreaterThanOrEqual(2));
     expect(bridges).toHaveBeenCalledTimes(1);
+  });
+
+  // No event names the proposals a purge erased, so the list of notes tells.
+  it("drops a purged note's proposals, and reads nothing more for any other change", async () => {
+    renderEverySurface();
+    // The notes list is read only where something shows it.
+    renderRouted(() => <NoteTabs />, "/welcome");
+    await screen.findByTestId("note-proposal", undefined, { timeout: 5000 });
+    const lists = vi.spyOn(transport.proposals, "list");
+    const notes = vi.spyOn(transport.notes, "list");
+
+    await transport.notes.delete("note-002");
+    await waitFor(() => expect(notes).toHaveBeenCalledTimes(1));
+    await notes.mock.results[0]?.value;
+    expect(lists).not.toHaveBeenCalled();
+
+    await transport.notes.purge("note-002");
+    await waitFor(() => expect(screen.queryByTestId("note-proposal")).toBeNull());
+    expect(screen.getAllByTestId("proposal-card")).toHaveLength(2);
+    expect(lists).toHaveBeenCalledTimes(1);
   });
 
   it("opening one proposal reads the list once and opens only that one", async () => {

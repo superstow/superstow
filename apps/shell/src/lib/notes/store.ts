@@ -113,6 +113,17 @@ let shared: {
   readonly list: Promise<ReadonlyArray<NoteMetadata>>;
 } | null = null;
 
+const listedListeners = new Set<(notes: ReadonlyArray<NoteMetadata>) => void>();
+
+/** Hear each notes list that lands, the trash included: once for each read,
+ *  however many stores show it. Returns the stop. */
+export function onNotesListed(listener: (notes: ReadonlyArray<NoteMetadata>) => void): () => void {
+  listedListeners.add(listener);
+  return () => {
+    listedListeners.delete(listener);
+  };
+}
+
 function listForGeneration(generation: number): Promise<ReadonlyArray<NoteMetadata>> {
   if (shared?.generation === generation) return shared.list;
   const list = transport.notes.list({ include_deleted: true });
@@ -123,6 +134,7 @@ function listForGeneration(generation: number): Promise<ReadonlyArray<NoteMetada
     (notes) => {
       migrateIdLinks(notes);
       repairSharedPaths(notes);
+      for (const listener of listedListeners) listener(notes);
     },
     () => {
       if (shared === entry) shared = null;

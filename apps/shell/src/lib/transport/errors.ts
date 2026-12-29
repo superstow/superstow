@@ -38,6 +38,10 @@ export const NO_UNDO_AHEAD =
 export const UNDO_REFUSED =
   "It can't be undone any more: the note changed since, or the time to undo has passed. Edit the note instead.";
 
+/** Why a proposal the server no longer has cannot be undone. */
+export const UNDO_GONE =
+  "It can't be undone any more: this proposal is no longer kept. One goes when its note is erased, and about 30 days after it is accepted or discarded.";
+
 /** A bridge's name in a sentence: `opening` where it starts one, `inline`
  *  anywhere else. They differ only for a bridge whose name is not known. */
 export type BridgeNaming = { readonly inline: string; readonly opening: string };
