@@ -170,10 +170,10 @@ export function Privacy() {
             storage, until you sign out.
           </li>
           <li>
-            For each account that signs in here, its open folders, bookmarks and the note it last
-            had open (encrypted under its key), and its open tabs (note ids), in local storage.
-            These stay through sign-out and Forget this device, until you delete the account from
-            this browser.
+            For each account that signs in here, its open folders, bookmarks, the note it last had
+            open and the announcement it last dismissed (encrypted under its key), and its open tabs
+            (note ids), in local storage. These stay through sign-out and Forget this device, until
+            you delete the account from this browser.
           </li>
           <li>
             Encrypted drafts of agents' proposals you edit while reviewing them, in IndexedDB, with
