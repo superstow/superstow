@@ -46,7 +46,7 @@ export function Terms() {
           <li>
             The free plan has the limits shown on the <A href="/pricing">pricing page</A>. Paid time
             is bought up front, adds more room and agents on more computers, and does not renew by
-            itself.
+            itself. The pricing page says whether paid plans are open yet.
           </li>
           <li>
             Payments are taken by Dodo Payments, our merchant of record, under their terms. You can

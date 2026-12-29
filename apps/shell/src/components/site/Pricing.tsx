@@ -37,7 +37,7 @@ const LEVEL_ROWS: ReadonlyArray<{
 }> = [
   {
     label: levelInfo("private").label,
-    can: "Nothing. They can't see the note, or tell that it exists.",
+    can: "Nothing. They can't see or read the note.",
     free: "Yes",
     paid: "Yes",
     self: "Yes",
@@ -106,7 +106,7 @@ const FAQ: ReadonlyArray<{ readonly q: string; readonly a: () => JSX.Element }> 
   {
     q: "What happens when my time runs out?",
     a: () =>
-      "Your account goes back to the free limits. Your notes stay. For 30 days after your time runs out, the paid plan's rule for earlier versions still applies (up to 90 days back). After that the free plan's applies: earlier versions of a note older than 7 days are removed, and each note's latest version is always kept. Every version from the last 24 hours is kept; older ones are kept one per editing session, and with paid time, after 30 days, one per day. Agents' writes to folders you trusted wait for your review until you add time. If you store more than the free plan holds, you can still read, move, share, shorten, export and delete; anything that adds text waits until there is room or you add time.",
+      "Your account goes back to the free limits. Your notes stay. For 30 days after your time runs out, the paid plan's rule for earlier versions still applies (up to 90 days back). After that the free plan's applies: earlier versions of a note older than 7 days are removed, and each note's latest version is always kept. Every version from the last 24 hours is kept; older ones are kept one per editing session, and with paid time, after 30 days, one per day. Agents' writes to folders you trusted wait for your review until you add time. If you store more than the free plan holds, you can still read, share, shorten, export and delete, and usually move notes; anything that takes more room waits until there is room or you add time.",
   },
   {
     q: "Is it a subscription?",
