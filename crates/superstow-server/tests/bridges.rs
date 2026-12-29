@@ -812,6 +812,39 @@ async fn a_body_under_the_wrong_key_and_sharing_before_a_rotation_are_refused() 
     assert_eq!(body["details"]["rotation_owed"], json!(true));
 }
 
+/// Of a bridge's writes to trusted places, only as many land in an hour as its
+/// cap allows, however many arrive at once. The rest wait for review.
+#[tokio::test]
+async fn writes_sent_together_do_not_pass_the_hourly_cap() {
+    let (app, db) = test_app_and_db().await;
+    let Signup { session, account } = signup_with_door(&app).await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    sqlx::query("UPDATE mcp_pairings SET auto_accept_hourly_cap = 3")
+        .execute(&db)
+        .await
+        .unwrap();
+    let mut writes = tokio::task::JoinSet::new();
+    for n in 0..8 {
+        let (app, token) = (app.clone(), token.clone());
+        writes.spawn(async move {
+            let body = json!({
+                "proposal_id": format!("prop_together{n}"), "body": "Ym9keQ", "meta": "bWV0YQ", "seal_key": 1,
+                "apply": {
+                    "snapshot_id": format!("snap_together{n}"), "payload": "bmV3",
+                    "note_id": format!("note_together{n}"), "note_meta": "bWV0YQ"
+                }
+            });
+            let uri = "/api/v1/bridge/proposals";
+            let (status, res) =
+                send(&app, Method::POST, uri, Auth::Bridge(&token), Some(body)).await;
+            assert_eq!(status, StatusCode::CREATED, "{res}");
+            res["status"] == json!("applied")
+        });
+    }
+    let landed = writes.join_all().await.into_iter().filter(|l| *l).count();
+    assert_eq!(landed, 3);
+}
+
 /// Direct writes need paid time. Without it a trusted write waits for review
 /// like a shared one, and nothing about the note or its level changes. A
 /// server without plans has them for everyone: see the test above that runs

@@ -14,7 +14,7 @@ Works with Claude Code, Claude Desktop, Codex, Grok Build, OpenCode and any othe
 
 ```text
 Add Superstow as a local (stdio) MCP server called superstow, for all my projects.
-Command: npx -y @superstow/bridge@0.2.2
+Command: npx -y @superstow/bridge@0.2.3
 About it: https://www.npmjs.com/package/@superstow/bridge
 Tell me if you need a restart to see it. Then use it once, so I can approve it.
 ```
@@ -22,7 +22,7 @@ Tell me if you need a restart to see it. Then use it once, so I can approve it.
 Or add it yourself. For Claude Code:
 
 ```sh
-claude mcp add --scope user superstow -- npx -y @superstow/bridge@0.2.2
+claude mcp add --scope user superstow -- npx -y @superstow/bridge@0.2.3
 ```
 
 The [package's page](./crates/superstow-bridge/npm/README.md) has the line for each of the others.
@@ -45,9 +45,9 @@ just dev-web        # the web app, at http://localhost:3007
 
 To keep real notes on your own server, see [Self-hosting](./docs/developing.md#self-hosting). There is no installer or container image: you build it and put it behind your own HTTPS proxy.
 
-## Contribute
+## Report a bug
 
-Bug reports and pull requests are welcome. For anything beyond a small fix, open an issue first. [`CONTRIBUTING.md`](./CONTRIBUTING.md) has the workflow and the checks to run.
+Bug reports are welcome: please [open an issue](https://github.com/superstow/superstow/issues/new/choose). This project does not take outside pull requests. [`CONTRIBUTING.md`](./CONTRIBUTING.md) says what helps in a report, and how to build and check your own copy.
 
 ## Security
 
@@ -57,4 +57,4 @@ Please report vulnerabilities privately, not in a public issue: [`SECURITY.md`](
 
 Copyright (C) 2026 The Superstow contributors.
 
-The code is free software under the [AGPL-3.0-or-later](./LICENSE). The name and logo are not part of that: see [`TRADEMARKS.md`](./TRADEMARKS.md).
+The code is free software under the [AGPL-3.0-or-later](./LICENSE), and you may copy the logo files with it. That gives you no trade mark rights in the name or logo: see [`TRADEMARKS.md`](./TRADEMARKS.md).

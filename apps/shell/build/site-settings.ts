@@ -17,6 +17,7 @@ export const REQUIRED_FOR_PUBLIC_SITE = [
   "VITE_HELLO_URL",
   "VITE_SECURITY_URL",
   "VITE_HOSTING",
+  "VITE_EMAIL_HOSTING",
 ] as const;
 
 const EMAIL = "[^\\s@:]+@[^\\s@]+\\.[^\\s@]+";

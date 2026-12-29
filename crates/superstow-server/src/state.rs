@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use superstow_db::DbPool;
-use superstow_engine::{AuthPolicy, Engine, FnEventSink};
+use superstow_engine::{AuthPolicy, Engine, EventSink};
 
 use tokio::sync::mpsc;
 
@@ -16,6 +16,7 @@ use crate::push::{
     SystemClock,
 };
 use crate::rate_limit::{IpRateLimiter, RateLimiter};
+use crate::write_allowance::WriteAllowance;
 
 /// Resolve the engine's [`AuthPolicy`], applying deployment overrides here at
 /// the composition root so the engine stays configuration-agnostic. `SESSION_DURATION_DAYS`
@@ -74,31 +75,41 @@ type PushQueue = mpsc::Sender<(String, Arc<String>)>;
 
 /// Build an [`Engine`] whose live event fan-out is bound to `event_bus`, so a
 /// write committed through the engine reaches the same subscribers the WS layer
-/// serves. `EventBus::publish` and `EventSink::emit` share the
-/// `(&str, Arc<String>)` shape, so the sink is a one-line forward.
+/// serves.
+fn engine_for(db: DbPool, event_bus: &Arc<EventBus>, push: Option<PushQueue>) -> Engine {
+    let bus = event_bus.clone();
+    Engine::new(db, Arc::new(LiveSink { bus, push }), auth_policy())
+}
+
+/// What the engine announces, handed to the open sockets.
 ///
 /// With push on, an event that names a bridge is also handed to the push
 /// dispatcher, without waiting: a full queue drops it rather than hold up a
 /// write.
-fn engine_for(db: DbPool, event_bus: &Arc<EventBus>, push: Option<PushQueue>) -> Engine {
-    let bus = event_bus.clone();
-    let sink = Arc::new(FnEventSink(
-        move |account_id: &str, payload: Arc<String>| {
-            if let Some(push) = &push {
-                if payload.contains("\"bridge_id\"") {
-                    if let Err(err) = push.try_send((account_id.to_string(), payload.clone())) {
-                        let why = match err {
-                            mpsc::error::TrySendError::Full(_) => "its queue is full",
-                            mpsc::error::TrySendError::Closed(_) => "it has stopped",
-                        };
-                        eprintln!("push: an event did not reach the dispatcher, {why}");
-                    }
+struct LiveSink {
+    bus: Arc<EventBus>,
+    push: Option<PushQueue>,
+}
+
+impl EventSink for LiveSink {
+    fn emit(&self, account_id: &str, payload: Arc<String>) {
+        if let Some(push) = &self.push {
+            if payload.contains("\"bridge_id\"") {
+                if let Err(err) = push.try_send((account_id.to_string(), payload.clone())) {
+                    let why = match err {
+                        mpsc::error::TrySendError::Full(_) => "its queue is full",
+                        mpsc::error::TrySendError::Closed(_) => "it has stopped",
+                    };
+                    eprintln!("push: an event did not reach the dispatcher, {why}");
                 }
             }
-            bus.publish(account_id, payload)
-        },
-    ));
-    Engine::new(db, sink, auth_policy())
+        }
+        self.bus.publish(account_id, payload)
+    }
+
+    fn sessions_ended(&self, account_id: &str) {
+        self.bus.sessions_ended(account_id)
+    }
 }
 
 #[derive(Clone)]
@@ -142,6 +153,9 @@ pub struct AppState {
     pub bridge_approve_limiter: Arc<RateLimiter<String>>,
     /// Calls per bridge (keyed by its pairing id), whatever its source.
     pub bridge_limiter: Arc<RateLimiter<String>>,
+    /// Bytes of content each account may send in a day, on a server with
+    /// plans.
+    pub write_allowance: Arc<WriteAllowance>,
     /// Dodo Payments, when this server takes payments (see `billing.rs`).
     pub dodo: Option<Arc<DodoConfig>>,
     /// Outbound HTTP, to the payment provider.
@@ -214,7 +228,7 @@ impl AppState {
             signup_limiter: Arc::new(IpRateLimiter::new(10, Duration::from_secs(3600))),
             signup_network_limiter: Arc::new(IpRateLimiter::new(30, Duration::from_secs(3600))),
             signup_ceiling: Arc::new(RateLimiter::new(
-                signups_per_hour_from(std::env::var("SIGNUPS_PER_HOUR").ok().as_deref()),
+                signups_per_hour_from(std::env::var("SIGNUPS_PER_HOUR").ok().as_deref()).into(),
                 Duration::from_secs(3600),
             )),
             signup_invite_code: invite_code_from_env(),
@@ -223,6 +237,7 @@ impl AppState {
             bridge_poll_limiter: Arc::new(IpRateLimiter::new(60, Duration::from_secs(60))),
             bridge_find_limiter: Arc::new(RateLimiter::new(30, Duration::from_secs(60))),
             bridge_approve_limiter: Arc::new(RateLimiter::new(10, Duration::from_secs(3600))),
+            write_allowance: Arc::new(WriteAllowance::default()),
             dodo,
             http: reqwest::Client::new(),
             checkout_limiter: Arc::new(RateLimiter::new(10, Duration::from_secs(3600))),
@@ -254,6 +269,7 @@ impl AppState {
             bridge_poll_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
             bridge_find_limiter: Arc::new(RateLimiter::new(10_000, Duration::from_secs(60))),
             bridge_approve_limiter: Arc::new(RateLimiter::new(10_000, Duration::from_secs(60))),
+            write_allowance: Arc::new(WriteAllowance::default()),
             dodo: None,
             http: reqwest::Client::new(),
             checkout_limiter: Arc::new(RateLimiter::new(10_000, Duration::from_secs(60))),

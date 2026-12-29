@@ -1855,6 +1855,33 @@ describe("bridges in the web transport", () => {
       expect(server.sharedKeyVersion()).toBe(2);
       expect(wrappedFor).not.toContain(keyOf(0x3b));
     });
+
+    it("past the day's limit on writes: it is sent anyway, and the pin comes off with the key's move once there is room", async () => {
+      await shared();
+      const x = await approve(0x3c, "breq_x");
+      const full = answers(isBatch, () =>
+        json(429, {
+          code: "rate_limited",
+          message: "too much",
+          details: { limit: "daily_writes", retry_after_secs: 7200 },
+        }),
+      );
+
+      await expect(transport.bridges.revoke(x.bridge_id)).rejects.toThrow(
+        /^Disconnected\. .*limit for saving in one day.*2 hours/,
+      );
+      expect(row(x.bridge_id).revoked_at).not.toBeNull();
+      // Nothing new is shared under the key it holds.
+      await expect(createShared()).rejects.toThrow();
+      expect(sealedUnderOne()).toHaveLength(1);
+
+      full.stop();
+      wrappedFor.length = 0;
+      await createShared();
+      expect(server.sharedKeyVersion()).toBe(2);
+      expect(wrappedFor).not.toContain(keyOf(0x3c));
+      expect(await pinnedKeys()).toEqual([]);
+    });
   });
 
   describe("a Disconnect not seen to land stays pending until the person's next try lands", () => {

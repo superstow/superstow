@@ -92,7 +92,7 @@ just test    # cargo nextest + vitest
 |---|---|---|
 | `DATABASE_URL` | `sqlite://./data/superstow.db` | SQLite path. File is created on first run; parent directory must exist. |
 | `BIND_ADDR` | `127.0.0.1:3000` | Host and port to listen on. |
-| `PLAN_LIMITS` | unset | `on` applies the free and paid plans' limits even when the server takes no payments. Without it, plans apply only when payments are set up. |
+| `PLAN_LIMITS` | unset | `on` applies the free and paid plans' limits, the daily limit on bytes saved included, even when the server takes no payments. Without it, plans apply only when payments are set up. |
 | `SIGNUPS_PER_HOUR` | `500` | The most accounts the server creates in an hour, across everyone. Each IPv4 address or IPv6 /64 is also held to 10 attempts an hour, and each IPv6 /48 to 30. Past any of these, sign-up answers 429 with `Retry-After`. Must be a positive whole number; anything else gives the default. |
 | `SIGNUP_INVITE_CODE` | unset | When set, sign-up asks for this code. Unset, anyone who can reach the server can sign up. |
 
@@ -124,6 +124,17 @@ applies no plan limits.
      `index.html` when there is no such file.
    - The proxy must replace any `X-Forwarded-For` a visitor sends with the
      visitor's real address (Caddy does by default). The rate limits rely on it.
+   - Send these two headers with every response:
+
+     ```text
+     Content-Security-Policy: frame-ancestors 'none'
+     Strict-Transport-Security: max-age=31536000
+     ```
+
+     The first stops another site showing the app inside its own page. Put
+     nothing else in it: the page carries the rest of its policy itself, made
+     for that build, and a browser applies both. The second keeps browsers on
+     HTTPS for a year, so send it only once HTTPS works.
 
    HTTPS is needed: the session cookie is marked `Secure`, and browsers offer
    the encryption the app uses only on a secure page.
@@ -142,8 +153,15 @@ them when you build. Put the settings in `apps/shell/.env.local`;
 If you run changed code, set `VITE_SOURCE_URL` to its repository: the AGPL has
 you offer your users that source.
 
-Back up the SQLite database: it is the only copy of the notes. To update, pull,
-repeat step 1 and restart the server.
+Back up the SQLite database: it is the only copy of the notes. It runs in WAL
+mode, so recent writes can be in a second file beside it, and copying only the
+`.db` file can lose them. Do one of these instead:
+
+- While the server runs: `sqlite3 superstow.db ".backup 'superstow-backup.db'"`.
+- Stop the server, then copy `superstow.db` together with `superstow.db-wal` and
+  `superstow.db-shm`, if they are there.
+
+To update, pull, repeat step 1 and restart the server.
 
 ## CLI reference
 

@@ -583,6 +583,7 @@ export function ReviewingPanel(props: Props) {
     {
       keys: "j",
       description: "Move focus down",
+      repeats: true,
       group: "Navigation",
       handler: () => {
         if (isHistory()) return;
@@ -593,6 +594,7 @@ export function ReviewingPanel(props: Props) {
     {
       keys: "k",
       description: "Move focus up",
+      repeats: true,
       group: "Navigation",
       handler: () => {
         if (isHistory()) return;
@@ -780,7 +782,7 @@ export function ReviewingPanel(props: Props) {
         <ul class="flex flex-col gap-4 list-none pl-0" data-testid="landed-outside-queue">
           <For each={landedItems()}>
             {(note) => (
-              <li class="list-none">
+              <li class="list-none" data-item={note.note_id}>
                 <LandedOutsideCard
                   note={note}
                   pairingLabel={filedBy(note) ?? UNKNOWN_BRIDGE}
@@ -837,6 +839,7 @@ export function ReviewingPanel(props: Props) {
                         liRefs.set(index(), el);
                       }}
                       tabindex={isHistory() ? undefined : -1}
+                      data-item={item.proposal.proposal_id}
                       data-focused={isFocused() ? "true" : undefined}
                       data-selected={selected[item.proposal.proposal_id] ? "true" : undefined}
                       class="rounded-md focus:outline-none list-none"

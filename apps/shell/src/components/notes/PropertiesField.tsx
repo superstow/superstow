@@ -150,13 +150,17 @@ function PropertyList(props: {
   onUnsaved: (unsaved: boolean) => void;
 }) {
   const [rows, setRows] = createSignal<Row[]>([]);
-  // The rows as drawn from the note's properties, by row id: a save writes
-  // only what the person changed from these, over the properties as they are
-  // now, so what another device or an agent changed meanwhile stays.
-  let drawn = new Map<number, Row>();
+  // The rows as drawn from the note's properties or last saved, by row id: a
+  // save writes only what the person changed from these, over the properties as
+  // they are now, so what another device or an agent changed meanwhile stays.
+  let base = new Map<number, Row>();
+  // The same as last drawn. A failed save goes back to these: the properties
+  // may then be without earlier saves too, so the next one says it all again.
+  let drawn = base;
   function draw(fm: Frontmatter) {
     const next = rowsOf(fm) ?? [];
     drawn = new Map(next.map((row) => [row.id, row]));
+    base = drawn;
     setRows(next);
   }
   draw(props.frontmatter);
@@ -179,20 +183,20 @@ function PropertyList(props: {
   );
 
   /** The properties as they are now, with the person's changes to the rows
-   *  drawn (`said` is what all the rows say) laid over them. */
+   *  in `base` (`said` is what all the rows say) laid over them. */
   function overlaid(next: ReadonlyArray<Row>, said: Frontmatter): Frontmatter {
     const changed = (row: Row, was: Row | undefined) =>
       was === undefined || row.key.trim() !== was.key || row.text !== was.text;
     const out: Record<string, FrontmatterValue> = { ...props.frontmatter };
     const kept = new Map(next.map((row) => [row.id, row]));
-    for (const [id, was] of drawn) {
+    for (const [id, was] of base) {
       const row = kept.get(id);
       if (row === undefined || changed(row, was)) delete out[was.key];
     }
     for (const row of next) {
       const key = row.key.trim();
       const value = said[key];
-      if (key !== "" && value !== undefined && changed(row, drawn.get(row.id))) out[key] = value;
+      if (key !== "" && value !== undefined && changed(row, base.get(row.id))) out[key] = value;
     }
     return { ...out };
   }
@@ -206,12 +210,19 @@ function PropertyList(props: {
     }
     setError(null);
     const frontmatter = overlaid(next, built.frontmatter);
+    const before = base;
+    // From here, not once it lands: the properties show it at once, and an edit
+    // made while it is on its way is a change from it.
+    base = new Map(next.map((row) => [row.id, { ...row, key: row.key.trim() }]));
     if (sameFrontmatter(frontmatter, props.frontmatter)) return undefined;
     const saving = props.onChange(frontmatter);
     if (!(saving instanceof Promise)) return undefined;
     return saving.then(
       () => {},
       (e: unknown) => {
+        // With any row it was to remove, which may not be among those drawn.
+        const gone = [...before].filter(([id]) => !next.some((row) => row.id === id));
+        base = new Map([...gone, ...drawn]);
         // The store has reverted by now; put the person's rows back with why.
         setRows(next);
         setError(`Couldn't save: ${errorText(e, "the server refused it.")}`);

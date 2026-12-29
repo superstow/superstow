@@ -273,6 +273,7 @@ function ProposalBlock(props: {
         <KeptBehindNotice item={props.item} />
       </Show>
       <ProposalPanelView
+        id={p().proposal_id}
         agent={props.item.pairingLabel}
         agentOpening={props.item.bridgeUnknown ? UNKNOWN_BRIDGE_OPENING : undefined}
         model={p().model}

@@ -478,11 +478,15 @@ function PreviewState(props: {
     },
     (asked) =>
       asked === "running"
-        ? sharedByPlan.get(props.plan)
+        ? (sharedByPlan.get(props.plan) ?? null)
         : readShared(
             props.plan,
             props.plan.notes.filter((n) => !present().has(n.sourcePath)).map((n) => n.path),
           ),
+    // The preview arrives on a page already up. Without a value to start from,
+    // the first read would take the whole page away until it landed, and bring
+    // it back scrolled to the top.
+    { initialValue: null },
   );
   const shares = loadedLatest(read);
   const refTargets = (note: ImportPlan["notes"][number]) => frontmatterLinks(note.frontmatter);

@@ -22,7 +22,7 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use crate::error::{EngineError, EngineResult};
 use crate::events::EventBatch;
 use crate::input::{ProposalAcceptInput, ProposalUndoInput};
-use crate::ops::{build_op_rows, validate_op_sizes, OpProvenance};
+use crate::ops::{build_op_rows, validate_ops, OpProvenance};
 use crate::{now_iso, Engine};
 
 /// Move a proposal to `to` with `proposals::update_status`, guarded on `from`,
@@ -342,7 +342,7 @@ impl Engine {
                 crate::sealed::validate_body("materialized_snapshot.payload", &snap.payload)?;
             }
             if let Some(ops_input) = &input.edited_ops {
-                validate_op_sizes("edited_ops", ops_input)?;
+                validate_ops("edited_ops", ops_input)?;
             }
         } else if input.edited_ops.as_ref().is_some_and(|v| !v.is_empty()) {
             return Err(EngineError::invalid_input(

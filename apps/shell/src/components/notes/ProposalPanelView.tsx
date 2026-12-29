@@ -12,6 +12,8 @@ import { ChangedLines } from "./ChangedLines";
  * proposals, and the landing page's demo feeds it a sample one.
  */
 export function ProposalPanelView(props: {
+  /** Which proposal this is, so a click meant for another never acts on it. */
+  readonly id?: string;
   /** The agent's label, e.g. its bridge's name. */
   readonly agent: string;
   /** `agent` as it opens the head, when that differs (a bridge whose name is
@@ -59,6 +61,7 @@ export function ProposalPanelView(props: {
       class="note-proposal"
       aria-label={`Proposal from ${props.agent}`}
       data-testid="note-proposal"
+      data-item={props.id}
     >
       <header class="note-proposal__head">
         <span class="w-1.5 h-1.5 bg-accent shrink-0" aria-hidden="true" />

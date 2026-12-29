@@ -16,6 +16,7 @@ export default function SigninRoute() {
     <RouteErrorBoundary home={SITE_HOME}>
       <AuthFrame>
         <LoginForm
+          sessionEnded={params.reason === "ended"}
           onSuccess={() =>
             void landingFor(params.return).then((to) => navigate(to, { replace: true }))
           }

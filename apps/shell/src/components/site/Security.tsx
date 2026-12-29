@@ -86,8 +86,8 @@ export function Security() {
           </li>
           <li>
             While a bridge waits for your approval, the IP address its request came from, shown on
-            the approve page. It is erased when you approve or deny, or with the request after about
-            10 minutes.
+            the approve page. It is erased when you approve, or otherwise with the request, within
+            about 20 minutes.
           </li>
           <li>Which note an agent's proposal is for, and the model name its bridge reports.</li>
           <li>
@@ -156,8 +156,8 @@ export function Security() {
         <p>
           Making it work would mean something online unlocking your shared notes for it. Either the
           server does that, which would mean trusting it with them, or your own computer does, kept
-          on and reachable from the internet. The aim is to support it, but only in a way that keeps
-          the server unable to read your notes, and that isn't built yet.
+          on and reachable from the internet. We're still researching it, and it will only happen in
+          a way that keeps the server unable to read your notes.
         </p>
 
         <h2>What encryption does not protect</h2>

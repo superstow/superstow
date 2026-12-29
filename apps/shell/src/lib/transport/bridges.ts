@@ -191,8 +191,9 @@ export function createBridgesGateway({ api, vault, state }: BridgesContext): Bri
           async (w) => {
             // The pin comes off first, rather than trusting the server to stop
             // listing the bridge: the key on the pin is the one this page approved,
-            // and a row with no pin never had one. Pins that will not open do not
-            // stop the DELETE; the rotation waits for them instead.
+            // and a row with no pin never had one. Pins that will not open, or
+            // that the day's limit keeps from being written, do not stop the DELETE;
+            // the rotation waits for them instead.
             await w.beginRevoke();
             try {
               await api.bridges.revoke(bridgeId);

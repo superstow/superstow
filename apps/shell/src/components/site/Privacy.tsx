@@ -4,7 +4,7 @@ import { SITE } from "@/lib/site/config";
 import { Prose, Section } from "./Section";
 
 /** Bumped whenever this policy changes in substance. */
-export const PRIVACY_UPDATED = "25 December 2026";
+export const PRIVACY_UPDATED = "28 December 2026";
 
 export function Privacy() {
   return (
@@ -51,7 +51,8 @@ export function Privacy() {
             sizes, each note's agent access level, and the names, use and reported versions of the
             agents' bridges you connected. While a bridge waits for your approval, we also hold the
             IP address its request came from, to show it on the approve page; it is erased when you
-            approve or deny, or with the request after about 10 minutes. Lawful basis: the contract.
+            approve, or otherwise with the request, within about 20 minutes. Lawful basis: the
+            contract.
           </li>
           <li>
             <strong>Sessions and devices</strong>: when each device signed in and last used
@@ -83,6 +84,16 @@ export function Privacy() {
             contract. Dodo Payments, as the seller, keeps the records tax law requires; ours go when
             you delete your account.
           </li>
+          <Show when={SITE.contactUrl ?? SITE.supportEmail}>
+            <li>
+              <strong>Emails you send us</strong>: if you write to us, we keep your message and your
+              address, to answer you
+              <Show when={SITE.emailHosting}>
+                {(host) => <>, in a mailbox hosted by {host()}</>}
+              </Show>
+              . Lawful basis: our legitimate interest in answering you.
+            </li>
+          </Show>
         </ul>
 
         <h2>Who else is involved</h2>
@@ -126,7 +137,10 @@ export function Privacy() {
             and never anything from a note.
           </li>
         </ul>
-        <p>We do not sell or share your data with anyone else.</p>
+        <p>
+          We do not sell your data, and we share it with no one but those this page names, for the
+          reasons it gives.
+        </p>
 
         <h2>In your browser</h2>
         <p>We set two cookies, both strictly necessary, and none for tracking:</p>

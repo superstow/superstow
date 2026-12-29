@@ -285,7 +285,9 @@ export function NoteHistoryPanel(props: Props) {
               {(days) => (
                 <p class="note-history__line">
                   {`The free plan keeps ${days()} days of earlier versions. ${onceTimeOnSale("Add time to keep them longer.", "Paid plans, which keep them longer, open soon.")} `}
-                  <A href="/settings#plan" class="text-fg">
+                  {/* On one line: split over two, its middle is plain text,
+                      and a click there does nothing. */}
+                  <A href="/settings#plan" class="text-fg whitespace-nowrap">
                     See your plan
                   </A>
                 </p>
@@ -407,7 +409,8 @@ function VersionView(props: {
     () => props.version.snapshotId,
     () => props.text(),
   );
-  const opened = () => (text.error ? undefined : text());
+  // Only once read: reading it sooner takes the whole page away until then.
+  const opened = () => (text.state === "ready" ? text() : undefined);
   // Read from the note now to this version: what restoring it would do.
   const parts = createMemo(() => {
     const t = opened();

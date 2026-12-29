@@ -36,9 +36,11 @@ describe("NoteRightPane (properties as a list)", () => {
   /** The note's properties as they are now; a test sets them as another
    *  device or an agent would. */
   let setShown: (next: Frontmatter) => void = () => {};
+  let shownNow: () => Frontmatter = () => ({});
   function renderList(frontmatter: Frontmatter, onChange: (next: Frontmatter) => unknown) {
     const [shown, set] = createSignal(frontmatter);
     setShown = set;
+    shownNow = shown;
     renderRouted(() => <NoteRightPane frontmatter={shown()} onChange={onChange} />);
   }
   /** Types `text` into the box named `name` and leaves it, as a person would. */
@@ -150,6 +152,149 @@ describe("NoteRightPane (properties as a list)", () => {
     renderList({ status: "draft", ...kept }, onChange);
     act();
     expect(onChange).toHaveBeenLastCalledWith(saved);
+  });
+
+  // Each edit shows in the note at once, before its save lands, and the caret
+  // stays in the list: Return, or a click from one box to the next.
+  const type = (name: string, text: string) => {
+    const box = screen.getByRole("textbox", { name });
+    fireEvent.focusIn(box);
+    fireEvent.input(box, { target: { value: text } });
+    fireEvent.change(box);
+  };
+  const press = (name: string) => {
+    const button = screen.getByRole("button", { name });
+    fireEvent.focusIn(button);
+    fireEvent.click(button);
+  };
+  const addOwner = () => {
+    press("Add property");
+    type("Property name 3", "owner");
+    type("Value of owner", "Sam");
+  };
+  it.each<{ name: string; act: () => void; left: Frontmatter }>([
+    {
+      name: "a property added, then removed",
+      act: () => {
+        addOwner();
+        press("Remove owner");
+      },
+      left: { status: "draft", n: "2" },
+    },
+    {
+      name: "a property added, renamed, then removed",
+      act: () => {
+        addOwner();
+        type("Property name 3", "lead");
+        press("Remove lead");
+      },
+      left: { status: "draft", n: "2" },
+    },
+    {
+      name: "a property removed, then added again",
+      act: () => {
+        press("Remove status");
+        press("Add property");
+        type("Property name 2", "status");
+        type("Value of status", "draft");
+      },
+      left: { status: "draft", n: "2" },
+    },
+    {
+      name: "a value changed, then changed back",
+      act: () => {
+        type("Value of status", "done");
+        type("Value of status", "draft");
+      },
+      left: { status: "draft", n: "2" },
+    },
+    {
+      name: "a property renamed twice",
+      act: () => {
+        type("Property name 1", "state");
+        type("Property name 1", "stage");
+      },
+      left: { stage: "draft", n: "2" },
+    },
+    {
+      name: "a property renamed, then renamed back",
+      act: () => {
+        type("Property name 1", "state");
+        type("Property name 1", "status");
+      },
+      left: { status: "draft", n: "2" },
+    },
+    {
+      // Only what was edited here is this list's to say.
+      name: "a value changed back, beside one another device changed meanwhile",
+      act: () => {
+        type("Value of status", "done");
+        setShown({ status: "done", n: "9" });
+        type("Value of status", "draft");
+      },
+      left: { status: "draft", n: "9" },
+    },
+    {
+      name: "a value changed back, then set by another device before the next edit",
+      act: () => {
+        type("Value of status", "done");
+        type("Value of status", "draft");
+        setShown({ status: "final", n: "2" });
+        type("Value of n", "3");
+      },
+      left: { status: "final", n: 3 },
+    },
+    {
+      name: "a property removed, then added by another device before the next edit",
+      act: () => {
+        addOwner();
+        press("Remove owner");
+        setShown({ status: "draft", n: "2", owner: "Kim" });
+        type("Value of n", "3");
+      },
+      left: { status: "draft", n: 3, owner: "Kim" },
+    },
+  ])("leaves the note as the list last showed it: $name", ({ act, left }) => {
+    renderList({ status: "draft", n: "2" }, (next) => setShown(next));
+    act();
+    expect(shownNow()).toEqual(left);
+  });
+
+  // The failure can take the properties back past the saves before it, or not.
+  it.each<{
+    name: string;
+    before: () => void;
+    failing: () => void;
+    shownAfter: Frontmatter;
+    left: Frontmatter;
+  }>([
+    {
+      name: "a value set before it",
+      before: () => type("Value of status", "done"),
+      failing: () => type("Value of n", "3"),
+      shownAfter: { status: "draft", n: "2" },
+      left: { status: "done", n: 4 },
+    },
+    {
+      name: "the removal that failed",
+      before: addOwner,
+      failing: () => press("Remove owner"),
+      shownAfter: { status: "draft", n: "2", owner: "Sam" },
+      left: { status: "draft", n: 4 },
+    },
+  ])("says again after a failed save: $name", async ({ before, failing, shownAfter, left }) => {
+    let fails = false;
+    renderList({ status: "draft", n: "2" }, async (next) => {
+      setShown(fails ? shownAfter : next);
+      if (fails) throw new Error("offline");
+    });
+    before();
+    fails = true;
+    failing();
+    await screen.findByRole("alert");
+    fails = false;
+    type("Value of n", "4");
+    expect(shownNow()).toEqual(left);
   });
 
   it.each<{ name: string; act: () => void; text: string; says: RegExp }>([

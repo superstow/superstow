@@ -42,6 +42,7 @@ use crate::wire::{
     BridgePollRequest, BridgeProposalResult, BridgeRenameRequest, BridgeRequestView, BridgeSession,
     SharedDoc, SharedHeads, SharedNote, SharedSnapshot,
 };
+use crate::write_allowance::MeteredJson;
 
 /// The newest bridge release, announced to bridges in their session so an
 /// older one can tell its agent. Kept equal to the bridge crate's version (a
@@ -49,7 +50,7 @@ use crate::wire::{
 /// announces it. Push the `bridge-v<version>` tag and confirm the package is
 /// on npm before that server is released: a bridge told to move to a version
 /// npm does not have yet cannot follow the advice.
-pub const LATEST_BRIDGE_VERSION: &str = "0.2.2";
+pub const LATEST_BRIDGE_VERSION: &str = "0.2.3";
 
 /// The longest `User-Agent` read for a version; anything longer is ignored.
 const MAX_BRIDGE_USER_AGENT: usize = 40;
@@ -261,7 +262,7 @@ pub async fn rules(
 pub async fn propose(
     State(state): State<AppState>,
     Extension(ctx): Extension<BridgeContext>,
-    Json(input): Json<BridgeProposalInput>,
+    MeteredJson(input): MeteredJson<BridgeProposalInput>,
 ) -> ApiResult<(StatusCode, Json<BridgeProposalResult>)> {
     let outcome = state
         .engine

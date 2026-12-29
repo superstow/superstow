@@ -130,6 +130,25 @@ describe("an offline backup", () => {
   });
 });
 
+describe("emails to the operator", () => {
+  it.each([
+    [
+      "mailto:help@example.com",
+      "Example Mail (Exampleland)",
+      /hosted by Example Mail \(Exampleland\)\./,
+    ],
+    ["mailto:help@example.com", "", /your address, to answer you\./],
+    ["", "Example Mail (Exampleland)", null],
+  ])("contact %o, mailbox %o: says only what is so", async (contact, host, said) => {
+    vi.stubEnv("VITE_CONTACT", contact);
+    vi.stubEnv("VITE_SUPPORT_EMAIL", "");
+    vi.stubEnv("VITE_EMAIL_HOSTING", host);
+    await renderSite("Privacy");
+    if (said) expect(main()).toHaveTextContent(said);
+    else expect(main()).not.toHaveTextContent(/Emails you send us|Example Mail/);
+  });
+});
+
 describe("refunds", () => {
   it("the route states the policy", async () => {
     vi.stubEnv("VITE_SUPPORT_EMAIL", "help@example.com");

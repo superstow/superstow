@@ -29,6 +29,7 @@ import type { createApiClient } from "@/lib/api/client";
 import {
   ApiErrorResponse,
   apiDetail,
+  dailyLimitMessage,
   isApiStatus,
   personConflict,
   personRefusal,
@@ -351,7 +352,8 @@ export interface Writer {
   wrap(pin: BridgePin): { wrapped: string; version: number };
   /** Take every pin revoked here off the stored list, before the DELETE. The
    *  revoke itself was recorded before the documents were read (`granted`). Pins
-   *  that will not open are left as they are, and nothing is refused. */
+   *  that will not open are left as they are, as are all of them past the day's
+   *  limit on writes, and neither refuses the disconnect. */
   beginRevoke(): Promise<void>;
   /** The DELETE landed: a rotation is owed until one lands. */
   revokeLanded(bridgeId: string): void;
@@ -1988,7 +1990,15 @@ export function createSealedVault({
         // written; the one revoked here is left out of every wrap all the same, and
         // the rotation owed waits for them to open.
         const { pins } = unreadable.has("bridges") ? EMPTY_BRIDGES : bridgesDoc.value;
-        if (pins.some((p) => gate.isRevoked(p.bridge_id))) await writePins(held);
+        if (pins.some((p) => gate.isRevoked(p.bridge_id))) {
+          // Nor by the day's limit on writes, hours from its end: the DELETE costs
+          // nothing, and until it lands the bridge can read. The device record
+          // already keeps this bridge out of every wrap made here, and the pin comes
+          // off with the rotation owed, before anything new is shared.
+          await writePins(held).catch((err: unknown) => {
+            if (dailyLimitMessage(err) === null) throw err;
+          });
+        }
         // The next account's unlock must not send this account's DELETE. A lock
         // leaves it pending, and the next shared write says so.
         still();

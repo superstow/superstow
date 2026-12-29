@@ -60,24 +60,33 @@ describe("Modal", () => {
     expect(screen.getByTestId("trigger")).toHaveFocus();
   });
 
-  it("closes on backdrop pointerdown by default", () => {
-    harness();
+  // The press alone must leave it up: a tap's click comes after, and would land
+  // on what the backdrop covered.
+  it("closes on a click on the backdrop, not on the press, giving focus back", async () => {
+    const user = userEvent.setup();
+    harness(false);
+    await user.click(screen.getByTestId("trigger"));
     const backdrop = screen.getByTestId("modal-backdrop");
     fireEvent.pointerDown(backdrop);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    fireEvent.click(backdrop);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByTestId("trigger")).toHaveFocus();
   });
 
   it("ignores ESC and backdrop when dismissible=false", () => {
     harness(true, false);
     fireEvent.keyDown(document, { key: "Escape" });
     fireEvent.pointerDown(screen.getByTestId("modal-backdrop"));
+    fireEvent.click(screen.getByTestId("modal-backdrop"));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 
-  it("does not close on pointerdown inside the dialog", () => {
+  // The browser gives the click of a drag to what holds both of its ends.
+  it("does not close on a drag from inside the dialog out to the backdrop", () => {
     harness();
-    const dialog = screen.getByRole("dialog");
-    fireEvent.pointerDown(dialog);
+    fireEvent.pointerDown(screen.getByText("Body text"));
+    fireEvent.click(screen.getByTestId("modal-backdrop"));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 

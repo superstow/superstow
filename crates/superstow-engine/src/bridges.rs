@@ -551,18 +551,21 @@ impl Engine {
             }
         }
 
-        // Counted before the transaction opens: it reads through the pool.
+        // Read before the transaction opens: it goes through the pool.
+        let direct_writes = self.plan(account_id).await?.direct_writes;
+
+        let mut tx = self.begin().await?;
+        // Timed and counted under the write lock, so writes that arrive
+        // together are counted one after another and cannot pass the cap.
+        let now = now_iso();
         let cap = bridge
             .auto_accept_hourly_cap
             .unwrap_or(DEFAULT_AUTO_ACCEPT_HOURLY_CAP);
         let hour_ago = crate::iso_in(-Duration::hours(1));
-        let may_land = self.plan(account_id).await?.direct_writes
-            && proposals::count_auto_accepted_since(&self.db, &bridge.pairing_id, &hour_ago)
+        let may_land = direct_writes
+            && proposals::count_auto_accepted_since(&mut *tx, &bridge.pairing_id, &hour_ago)
                 .await?
                 < cap;
-
-        let now = now_iso();
-        let mut tx = self.begin().await?;
         let incoming = (input.body.len()
             + input.meta.len()
             + input.apply.as_ref().map_or(0, |a| {

@@ -8,6 +8,8 @@ import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-lib
 import { createRoot } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
+import { WorkspaceShell } from "@/components/chrome/WorkspaceShell";
+import { createToastStack } from "@/components/primitives/Toast";
 import { DEFAULT_FILTER_STATE } from "@/components/reviewing/FilterBar";
 import { carryToQueue } from "@/components/reviewing/left-note";
 import { HISTORY_LIMIT, ReviewingPanel } from "@/components/reviewing/ReviewingPanel";
@@ -28,6 +30,7 @@ import {
   seed,
   store,
 } from "../../../support/fake-transport";
+import { renderRouted } from "../../../support/router";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 /**
@@ -564,6 +567,71 @@ describe("ReviewingPanel — action loop", () => {
     const toast = await screen.findByTestId("toast");
     expect(toast).toHaveTextContent("Accepted.");
     expect(within(toast).getByRole("button", { name: "Undo" })).toBeInTheDocument();
+  });
+
+  // The card that goes takes the next one's buttons under the pointer, and a
+  // toast that goes uncovers one. A click there was aimed at what went, unless
+  // the person had time to look, moved to it, or used the keyboard (which a
+  // click counts as none).
+  const ACCEPT = { x: 60, y: 60 };
+  it.each([
+    { first: "Accept", next: "the second click of a double-click", detail: 2, acts: false },
+    { first: "Discard", next: "the second click of a double-click", detail: 2, acts: false },
+    { first: "Accept", next: "another click at once", acts: false },
+    { first: "Accept", next: "a slow double-click", detail: 2, after: 1500, acts: false },
+    { first: "Accept", next: "a second tap, a finger's width off", x: 92, acts: false },
+    { first: "Accept", next: "a click there once it has settled", after: 1500, acts: true },
+    { first: "Accept", next: "a quick click further down", y: 300, acts: true },
+    { first: "Accept", next: "the keyboard, at once", detail: 0, acts: true },
+    { first: "Dismiss", next: "the second click of a double-click", detail: 2, acts: false },
+    { first: null, next: "a first tap as the list arrives", after: 0, acts: true },
+  ])("$first, then $next: acts on the card there: $acts", async ({
+    first,
+    detail = 1,
+    after = 100,
+    x = ACCEPT.x,
+    y = ACCEPT.y,
+    acts,
+  }) => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+      Reflect.deleteProperty(document, "elementFromPoint");
+    });
+    await unlockForTest();
+    renderRouted(() => (
+      <WorkspaceShell>
+        <ReviewingPanel />
+      </WorkspaceShell>
+    ));
+    const cards = () => screen.queryAllByTestId("proposal-card").length;
+    await waitFor(() => expect(cards()).toBe(3));
+    // jsdom lays nothing out: the first card's button is always at one spot.
+    const onTop = (name: string) => screen.getAllByRole("button", { name })[0] as HTMLElement;
+    const under = first === "Discard" ? "Discard" : "Accept";
+    Object.defineProperty(document, "elementFromPoint", {
+      value: () => onTop(under),
+      configurable: true,
+    });
+    const press = (target: HTMLElement, at: { x: number; y: number }, clicks: number) => {
+      const init = { bubbles: true, cancelable: true, clientX: at.x, clientY: at.y };
+      fireEvent(target, new MouseEvent("pointerdown", init));
+      fireEvent(target, new MouseEvent("click", { ...init, detail: clicks }));
+    };
+    if (first === "Dismiss") {
+      createToastStack().push({ message: "Over the card." });
+      await screen.findByText("Over the card.");
+    }
+    if (first) {
+      vi.advanceTimersByTime(5000);
+      press(onTop(first), ACCEPT, 1);
+    }
+    const left = first === "Accept" || first === "Discard" ? 2 : 3;
+    await waitFor(() => expect(cards()).toBe(left));
+    vi.advanceTimersByTime(after);
+    press(onTop(under), { x, y }, detail);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(cards()).toBe(acts ? left - 1 : left);
   });
 
   // The server does not send a tab the events for its own writes; clearing the

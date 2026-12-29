@@ -1,9 +1,10 @@
 import { useLocation, useNavigate } from "@solidjs/router";
 import type { LockReason } from "./auth/lock-reason";
-import { unlockUrlReturningTo } from "./auth/return-to";
+import { signinUrlReturningTo, unlockUrlReturningTo } from "./auth/return-to";
+import { withoutApprovalSecret } from "./bridge-approval";
 import { flushOpenEditors } from "./notes/unsaved-edits";
 import { SITE_HOME } from "./routes";
-import { endSession, signOutOfServer } from "./session";
+import { dropEndedSession, endSession, signOutOfServer } from "./session";
 import { tellOtherTabs } from "./session/other-tabs";
 import { transport } from "./transport";
 
@@ -31,6 +32,8 @@ export function useSessionNav() {
     navigate(unlockUrlReturningTo(here(), reason), { replace: true });
 
   return {
+    /** The app page the person is on, for a way back to it. */
+    here,
     /**
      * Lock the vault now, in this tab and every other. Drops the key, from
      * memory and as kept on this device for a reload; the server session is
@@ -76,6 +79,21 @@ export function useSessionNav() {
       const ending = signOutOfServer();
       navigate(SITE_HOME, { replace: true });
       await ending;
+    },
+    /**
+     * The session was ended from elsewhere (see `checkSession`): close the
+     * vault as a sign-out does, and ask for a full sign-in, which goes back to
+     * `page`. Open editors are flushed first, as there: their saves are now
+     * refused, but the sealed copy each keeps on this device needs the key.
+     * The other tabs are not told, since each finds out for itself.
+     */
+    async leaveEnded(ended: "browser" | "tab", page: string) {
+      if (ended === "browser") transport.forgetKept();
+      await flushOpenEditors();
+      dropEndedSession(ended);
+      navigate(signinUrlReturningTo(withoutApprovalSecret(page), { ended: true }), {
+        replace: true,
+      });
     },
     /** A surface discovered the key was already gone. Same destination. */
     onUnauthorized() {

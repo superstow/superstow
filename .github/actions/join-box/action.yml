@@ -50,6 +50,9 @@ runs:
         audience: ${{ inputs.audience }}
         tags: tag:ci
         ping: ${{ inputs.box }}
+        # The action checks the download's hash, but not a cached copy's, and
+        # any job on the same branch can write the cache.
+        use-cache: false
 
     - name: set up ssh box
       shell: bash

@@ -220,12 +220,28 @@ describe("NoteEditor", () => {
     expect(screen.queryByText("Save failed")).toBeNull();
   });
 
-  it("says why a save was refused when the refusal tells the person what to do", async () => {
-    const why =
-      'A disconnect did not finish, so the bridge "laptop" (ABCDE-FGHIJ) may still be connected. Disconnect it again in Settings, Agents.';
-    patchSpy.mockRejectedValue(
-      new ApiErrorResponse(400, { code: "invalid_input", message: why }, true),
-    );
+  const unfinished =
+    'A disconnect did not finish, so the bridge "laptop" (ABCDE-FGHIJ) may still be connected. Disconnect it again in Settings, Agents.';
+  it.each([
+    {
+      refusal: "this app's own words",
+      error: new ApiErrorResponse(400, { code: "invalid_input", message: unfinished }, true),
+      why: unfinished,
+    },
+    {
+      refusal: "the account's limit for the day",
+      error: new ApiErrorResponse(429, {
+        code: "rate_limited",
+        message: "too much today",
+        details: { limit: "daily_writes", retry_after_secs: 7200 },
+      }),
+      why: "Try again in about 2 hours.",
+    },
+  ])("says why a save was refused when the refusal tells the person what to do: $refusal", async ({
+    error,
+    why,
+  }) => {
+    patchSpy.mockRejectedValue(error);
 
     render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} />);
 

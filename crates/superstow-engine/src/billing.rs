@@ -372,6 +372,7 @@ impl Engine {
         }
         billing::delete_account(&mut tx, account_id).await?;
         tx.commit().await.map_err(DbError::from)?;
+        self.sink.sessions_ended(account_id);
         Ok(())
     }
 }

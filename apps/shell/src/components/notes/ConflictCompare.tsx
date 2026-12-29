@@ -16,7 +16,8 @@ export function ConflictCompare(props: {
 }) {
   const [texts] = createResource(() => props.versions());
   const parts = createMemo(() => {
-    const t = texts.error ? undefined : texts();
+    // Only once read: reading it sooner takes the whole page away until then.
+    const t = texts.state === "ready" ? texts() : undefined;
     return t ? compactDiff(diffInline(t.mine, t.theirs), DIFF_CONTEXT) : [];
   });
   return (
