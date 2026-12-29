@@ -51,10 +51,10 @@ mkdir -p "$out/web"
 cp "$CARGO_TARGET_DIR/$target/release/superstow-server" "$out/superstow-server"
 # -L: the brand icons are symlinks in the build output; the box refuses any.
 cp -RL apps/shell/.output/public/. "$out/web/"
-# The server's licence and notices. In web/, so that they are in the release
-# archive, which is packed as BUILD-INFO, superstow-server and web/ only.
-# The file names the commit, so it must come after the web build, which has
+# The licence beside the binary, and the server's third-party notices in web/.
+# The notices name the commit, so they must come after the web build, which has
 # stamped the service worker with a hash of everything in its output.
+cp LICENSE "$out/LICENSE"
 node scripts/third-party-notices.mjs superstow-server "$target" "$out/web/licenses-server.txt" "$commit"
 if [ -n "$(find "$out" ! -type f ! -type d -print -quit)" ]; then
   echo "release holds something that is not a plain file:" >&2
@@ -75,7 +75,7 @@ fi
   echo "settings (apps/shell/.env.local):"
   grep -E '^(SUPERSTOW_PUBLIC_SITE|VITE_[A-Z_]+)=' apps/shell/.env.local | sed 's/^/  /'
 } > "$out/BUILD-INFO"
-(cd "$out" && find BUILD-INFO superstow-server web -type f -print0 | LC_ALL=C sort -z \
+(cd "$out" && find BUILD-INFO LICENSE superstow-server web -type f -print0 | LC_ALL=C sort -z \
   | xargs -0 sha256sum > SHA256SUMS)
 
 tar -C "$out" -cf - . >&3

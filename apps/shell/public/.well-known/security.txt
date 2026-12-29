@@ -1,0 +1,6 @@
+# How to report a security problem in Superstow. See SECURITY.md for the policy.
+Contact: https://github.com/superstow/superstow/security/advisories/new
+Contact: mailto:security@superstow.com
+Expires: 2027-12-01T00:00:00.000Z
+Preferred-Languages: en
+Policy: https://github.com/superstow/superstow/blob/main/SECURITY.md

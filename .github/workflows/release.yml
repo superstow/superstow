@@ -48,7 +48,7 @@ jobs:
         run: |
           grep -qx "commit $SHA" release/BUILD-INFO
           mkdir dist
-          tar -C release -czf "dist/superstow-$SHA.tar.gz" BUILD-INFO superstow-server web
+          tar -C release -czf "dist/superstow-$SHA.tar.gz" BUILD-INFO LICENSE superstow-server web
           cp release/SHA256SUMS release/BUILD-INFO dist/
 
       # A re-run replaces the files of a draft, and drops any signature that

@@ -19,10 +19,6 @@ on:
   release:
     types: [published]
 
-concurrency:
-  group: production
-  cancel-in-progress: false
-
 permissions:
   contents: read
   id-token: write # Tailscale workload identity federation
@@ -32,6 +28,11 @@ jobs:
     name: deploy to production
     runs-on: ubuntu-24.04
     if: startsWith(github.event.release.tag_name, 'release-')
+    # On the job, not the workflow: a skipped run (a release that is not a
+    # release-* tag) must not take the group and push out a queued deploy.
+    concurrency:
+      group: production
+      cancel-in-progress: false
     steps:
       # The tag must name a commit on main, and match its release name.
       - name: which commit
