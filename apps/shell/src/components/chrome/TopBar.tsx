@@ -28,6 +28,8 @@ export function TopBar(props: {
   const explorerOpen = () => !(ui?.collapsed() ?? true);
   const frontmatterOpen = () => (ui?.infoOpen() ?? false) && (ui?.hasFrontmatter() ?? false);
 
+  let palette: HTMLButtonElement | undefined;
+
   return (
     <TopBarView
       banner
@@ -66,6 +68,7 @@ export function TopBar(props: {
       end={
         <>
           <button
+            ref={palette}
             type="button"
             class="topbar-cmdk focus-ring"
             onClick={() => ui?.openPalette()}
@@ -75,7 +78,7 @@ export function TopBar(props: {
           >
             <PaletteBoxFace />
           </button>
-          <NoticesButton />
+          <NoticesButton focusBeside={() => palette?.focus()} />
           {/* Always here once the count is known, so the queue has a steady
               place: a link while notes wait, a disabled button when none do. */}
           <Show when={pending() !== null}>

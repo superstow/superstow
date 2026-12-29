@@ -176,6 +176,8 @@ type VaultPrefs = {
   bookmarks?: Bookmark[];
   /** The note last open on this device, by id: where a sign-in goes back to. */
   lastNote?: string;
+  /** The announcement last dismissed on this device, by id. */
+  dismissedAnnouncement?: string;
 };
 
 /** What older builds stored, read once to move or remove it. */
@@ -510,6 +512,16 @@ export function getLastNote(): string | null {
 export function applyLastNote(noteId: string): void {
   if (readVaultPrefs().lastNote === noteId) return;
   updateVaultPrefs({ lastNote: noteId });
+}
+
+/** The announcement last dismissed here by the open account, by id, or null. */
+export function getDismissedAnnouncement(): string | null {
+  return readVaultPrefs().dismissedAnnouncement ?? null;
+}
+
+/** Remember that the open account dismissed this announcement here. */
+export function applyDismissedAnnouncement(id: string): void {
+  updateVaultPrefs({ dismissedAnnouncement: id });
 }
 
 /** Stable identity for a bookmark, for comparison and keying. */

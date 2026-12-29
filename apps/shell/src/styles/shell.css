@@ -216,11 +216,31 @@
   color: var(--color-text);
   background-color: var(--ink-06);
 }
+.notices-panel__pinned {
+  padding: 12px;
+  border-bottom: 1px solid var(--hairline-3);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.45;
+}
 .notices-panel__list {
   margin: 0;
   padding: 4px;
   overflow-y: auto;
   list-style: none;
+}
+/* With something pinned the panel scrolls as one, so neither part squeezes the
+   other out of sight. */
+.notices-panel:has(> .notices-panel__pinned) {
+  overflow-y: auto;
+}
+.notices-panel__pinned:last-child {
+  border-bottom: 0;
+}
+.notices-panel__pinned,
+.notices-panel__pinned ~ .notices-panel__list {
+  flex-shrink: 0;
 }
 .notices-panel__item {
   display: flex;

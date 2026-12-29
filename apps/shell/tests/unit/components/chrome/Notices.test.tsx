@@ -10,10 +10,12 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import type { BillingSummary, WsEvent } from "@/lib/api/types";
 import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
 import { shortDate } from "@/lib/format/datetime";
+import { ANNOUNCEMENT } from "@/lib/notices/announcement";
 import { _resetNoticesForTests, setNoticesEnabled } from "@/lib/notices/store";
 import { _resetPendingCountForTests } from "@/lib/proposals/pending-count";
 import { publish } from "@/lib/realtime/bus";
 import { endSession, sessionStore } from "@/lib/session";
+import { applyDismissedAnnouncement } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 import { type FakePairing, seed, store } from "../../../support/fake-transport";
 import { renderRouted } from "../../../support/router";
@@ -55,6 +57,8 @@ beforeEach(async () => {
   _resetPendingCountForTests();
   _resetNoticesForTests();
   await unlockForTest();
+  // Out of the way of the counts below; its own tests bring it back.
+  applyDismissedAnnouncement(ANNOUNCEMENT.id);
 });
 
 afterEach(() => {
@@ -535,5 +539,78 @@ describe("the notice of paid time ending", () => {
     refreshBillingSummary();
     await settle();
     expect(notice()).toBeNull();
+  });
+});
+
+describe("the announcement", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const from = Date.parse(ANNOUNCEMENT.effectiveFrom);
+  const settle = () => vi.advanceTimersByTimeAsync(0);
+  const shown = () => screen.queryByRole("region", { name: ANNOUNCEMENT.title });
+  const dismiss = () => fireEvent.click(screen.getByRole("button", { name: /^Dismiss/ }));
+
+  beforeEach(() => {
+    localStorage.clear();
+    vi.useFakeTimers();
+    vi.setSystemTime(from - 5 * DAY);
+  });
+
+  afterEach(() => vi.useRealTimers());
+
+  async function openBell() {
+    const app = renderBar();
+    await settle();
+    fireEvent.click(button());
+    return app;
+  }
+
+  it.each([
+    { when: "before it takes effect", days: -5, limits: true, bell: "Notifications, 1 new" },
+    { when: "for some weeks after", days: 27, limits: true, bell: "Notifications, 1 new" },
+    { when: "no longer after that", days: 28, limits: true, bell: "Notifications" },
+    { when: "never on a server without plans", days: -5, limits: false, bell: "Notifications" },
+  ])("shows $when", async ({ days, limits, bell }) => {
+    vi.setSystemTime(from + days * DAY);
+    summary = { ...neverPaid, limits };
+    await openBell();
+    // Opening the list is not dismissing it, so the count stays.
+    expect(button()).toHaveAccessibleName(bell);
+    expect(shown() !== null).toBe(bell !== "Notifications");
+  });
+
+  it("stays dismissed on this device, without naming it in storage", async () => {
+    const first = await openBell();
+    dismiss();
+    expect(shown()).toBeNull();
+    expect(document.activeElement).toBe(button());
+    first.unmount();
+
+    await openBell();
+    expect(shown()).toBeNull();
+    expect(JSON.stringify({ ...localStorage })).not.toContain(ANNOUNCEMENT.id);
+  });
+
+  it("shows, and can be dismissed, where storage is refused", async () => {
+    const refuse = () => {
+      throw new DOMException("refused", "SecurityError");
+    };
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(refuse);
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(refuse);
+    await openBell();
+    expect(shown()).toBeInTheDocument();
+    dismiss();
+    expect(shown()).toBeNull();
+  });
+
+  it("shows while notices of agents' work are turned off", async () => {
+    setNoticesEnabled(false);
+    await openBell();
+    expect(shown()).toBeInTheDocument();
+    // Nothing was listening, so nothing is said of agents.
+    expect(screen.queryByText(/^Nothing new/)).toBeNull();
+    dismiss();
+    // The bell goes too, so focus moves to the control beside it.
+    expect(screen.queryByRole("button", { name: /^Notifications/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Search or run a command" })).toHaveFocus();
   });
 });
