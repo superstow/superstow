@@ -92,8 +92,8 @@ export function Security() {
             about 20 minutes.
           </li>
           <li>
-            Which note an agent's proposal is for, and the model name and session id its bridge
-            reports with each proposal or edit.
+            Which note an agent's proposal is for, and the model name its bridge reports with each
+            proposal or edit.
           </li>
           <li>
             Your plan, the date your paid time ends, what each order cost, and the payment

@@ -48,13 +48,13 @@ export function Privacy() {
           </li>
           <li>
             <strong>Metadata we cannot avoid</strong>: when records were made and changed, their
-            sizes, each note's agent access level, the model name and session id an agent's bridge
-            reports with what it writes, and the names, public keys, use and reported versions of
-            the agents' bridges you connected. A bridge's name can include your computer's name, and
-            the entry stays after you disconnect it, until you delete your account. While a bridge
-            waits for your approval, we also hold the IP address its request came from, to show it
-            on the approve page; it is erased when you approve, or otherwise with the request,
-            within about 20 minutes. Lawful basis: the contract.
+            sizes, each note's agent access level, the model name an agent's bridge reports with
+            what it writes, and the names, public keys, use and reported versions of the agents'
+            bridges you connected. A bridge's name can include your computer's name, and the entry
+            stays after you disconnect it, until you delete your account. While a bridge waits for
+            your approval, we also hold the IP address its request came from, to show it on the
+            approve page; it is erased when you approve, or otherwise with the request, within about
+            20 minutes. Lawful basis: the contract.
           </li>
           <li>
             <strong>Sessions and devices</strong>: when each device signed in and last used
