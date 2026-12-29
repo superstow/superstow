@@ -1,4 +1,4 @@
-# @superstow/bridge
+# superstow-bridge
 
 Lets your AI agents read the notes you shared in
 [superstow](https://superstow.com) and propose changes to them, over MCP. It runs
@@ -11,23 +11,23 @@ Ask your agent to do it. Paste this into any agent that can run commands:
 
 ```text
 Add Superstow as a local (stdio) MCP server called superstow, for all my projects.
-Command: npx -y @superstow/bridge@0.2.3
-About it: https://www.npmjs.com/package/@superstow/bridge
+Command: npx -y superstow-bridge@0.2.3
+About it: https://www.npmjs.com/package/superstow-bridge
 Tell me if you need a restart to see it. Then use it once, so I can approve it.
 ```
 
 Or add it yourself. Your agent starts the bridge, with this command:
 
 ```sh
-npx -y @superstow/bridge@0.2.3
+npx -y superstow-bridge@0.2.3
 ```
 
 | App | Where it goes |
 | --- | --- |
-| Claude Code | Run `claude mcp add --scope user superstow -- npx -y @superstow/bridge@0.2.3` |
-| Codex | Run `codex mcp add superstow -- npx -y @superstow/bridge@0.2.3` |
-| Grok Build | Run `grok mcp add superstow -- npx -y @superstow/bridge@0.2.3` |
-| OpenCode | Run `opencode mcp add superstow --global -- npx -y @superstow/bridge@0.2.3` |
+| Claude Code | Run `claude mcp add --scope user superstow -- npx -y superstow-bridge@0.2.3` |
+| Codex | Run `codex mcp add superstow -- npx -y superstow-bridge@0.2.3` |
+| Grok Build | Run `grok mcp add superstow -- npx -y superstow-bridge@0.2.3` |
+| OpenCode | Run `opencode mcp add superstow --global -- npx -y superstow-bridge@0.2.3` |
 | Claude Desktop | In Settings, Developer, Edit Config, add the block below to `claude_desktop_config.json`, then quit and reopen Claude |
 
 ```json
@@ -35,7 +35,7 @@ npx -y @superstow/bridge@0.2.3
   "mcpServers": {
     "superstow": {
       "command": "npx",
-      "args": ["-y", "@superstow/bridge@0.2.3"]
+      "args": ["-y", "superstow-bridge@0.2.3"]
     }
   }
 }
@@ -63,7 +63,7 @@ Until you do, the agent has nothing to read.
 
 ## Commands
 
-`npx -y @superstow/bridge@0.2.3 <command>`:
+`npx -y superstow-bridge@0.2.3 <command>`:
 
 - no command: serve MCP over stdio, as an agent runs it
 - `connect`: approve the bridge from a terminal

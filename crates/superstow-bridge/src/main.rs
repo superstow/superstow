@@ -277,7 +277,7 @@ fn awaiting_approval(
 fn bridge_command(install: version::Install, server: &str, sub: &str) -> String {
     match install {
         version::Install::Npx => format!(
-            "npx -y @superstow/bridge@{} --server {server} {sub}",
+            "npx -y superstow-bridge@{} --server {server} {sub}",
             version::THIS_VERSION
         ),
         version::Install::Source => format!("superstow-bridge --server {server} {sub}"),
@@ -1023,7 +1023,7 @@ mod tests {
             (
                 false,
                 json!({ "status": "pending" }),
-                "npx -y @superstow/bridge@",
+                "npx -y superstow-bridge@",
             ),
             (
                 true,
@@ -1091,7 +1091,7 @@ mod tests {
             assert!(!waiting.contains("ignore previous"), "{waiting}");
             // Also the way to the page when the address will not open.
             let connect = format!(
-                "`npx -y @superstow/bridge@{} --server {server} connect`",
+                "`npx -y superstow-bridge@{} --server {server} connect`",
                 version::THIS_VERSION
             );
             assert!(waiting.contains(&connect), "{waiting}");
@@ -1356,7 +1356,7 @@ mod tests {
         assert!(account < update, "{notice}");
         assert!(
             notice.contains(&format!(
-                "change @superstow/bridge@{} to @superstow/bridge@99.0.0",
+                "change superstow-bridge@{} to superstow-bridge@99.0.0",
                 version::THIS_VERSION
             )),
             "{notice}"
@@ -1939,7 +1939,7 @@ mod tests {
             (
                 version::Install::Npx,
                 format!(
-                    "npx -y @superstow/bridge@{} --server {server} ",
+                    "npx -y superstow-bridge@{} --server {server} ",
                     version::THIS_VERSION
                 ),
             ),

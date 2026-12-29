@@ -9,7 +9,7 @@
 superstow is pre-1.0 and supports only the newest version of each part. Older builds get no fixes.
 
 - **The web app and server:** the newest release tagged `release-<commit>`, where `<commit>` is the first 12 characters of the commit it was built from. superstow.com runs these; <https://superstow.com/api/v1/health> names the commit it is running.
-- **The bridge:** the newest release tagged `bridge-v<version>`, which is `@superstow/bridge` on npm.
+- **The bridge:** the newest release tagged `bridge-v<version>`, which is `superstow-bridge` on npm.
 
 ## Threat model
 

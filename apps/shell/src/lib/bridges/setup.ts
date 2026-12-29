@@ -8,7 +8,7 @@
  */
 
 /** The public npm package that ships the bridge's prebuilt binaries. */
-export const BRIDGE_PACKAGE = "@superstow/bridge";
+export const BRIDGE_PACKAGE = "superstow-bridge";
 /**
  * The bridge version this app was built with. Pinned, so an agent's client
  * never quietly runs whatever was published last: that process holds the

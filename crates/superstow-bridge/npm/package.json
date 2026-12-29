@@ -1,5 +1,5 @@
 {
-  "name": "@superstow/bridge",
+  "name": "superstow-bridge",
   "version": "0.0.0-set-by-release",
   "description": "Serves the notes you shared in superstow to your AI agents over MCP, decrypting them on your own machine.",
   "license": "AGPL-3.0-or-later",

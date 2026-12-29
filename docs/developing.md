@@ -1,6 +1,6 @@
 # Developing superstow
 
-For contributors building from source. To use superstow rather than build it, sign up at [superstow.com](https://superstow.com); the bridge is on npm as `@superstow/bridge`.
+For contributors building from source. To use superstow rather than build it, sign up at [superstow.com](https://superstow.com); the bridge is on npm as `superstow-bridge`.
 
 ## Prerequisites
 

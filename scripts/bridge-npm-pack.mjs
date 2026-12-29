@@ -63,7 +63,7 @@ for (const { os, cpu, target: triple } of PLATFORMS) {
     console.warn(`skipping ${os}-${cpu}: no binary at ${source}`);
     continue;
   }
-  const name = `@superstow/bridge-${os}-${cpu}`;
+  const name = `superstow-bridge-${os}-${cpu}`;
   const dir = join(outDir, `bridge-${os}-${cpu}`);
   mkdirSync(dir, { recursive: true });
   const target = join(dir, `superstow-bridge${exe}`);
@@ -107,12 +107,12 @@ chmodSync(join(launcher, "bin/superstow-bridge.js"), 0o755);
 const readme = readFileSync(join(launcherSrc, "README.md"), "utf8");
 writeFileSync(
   join(launcher, "README.md"),
-  readme.replaceAll(/@superstow\/bridge@\d+\.\d+\.\d+(-[\w.]+)?/g, `@superstow/bridge@${version}`),
+  readme.replaceAll(/superstow-bridge@\d+\.\d+\.\d+(-[\w.]+)?/g, `superstow-bridge@${version}`),
 );
 // Only our own script: each binary comes in its own package, with its notices.
-addLicences(launcher, "@superstow/bridge", []);
+addLicences(launcher, "superstow-bridge", []);
 const manifest = JSON.parse(readFileSync(join(launcherSrc, "package.json"), "utf8"));
 manifest.version = version;
 manifest.optionalDependencies = optional;
 writeFileSync(join(launcher, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`);
-console.log(`packaged @superstow/bridge ${version} with ${Object.keys(optional).length} platforms`);
+console.log(`packaged superstow-bridge ${version} with ${Object.keys(optional).length} platforms`);

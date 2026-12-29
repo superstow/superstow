@@ -14,15 +14,15 @@ Works with Claude Code, Claude Desktop, Codex, Grok Build, OpenCode and any othe
 
 ```text
 Add Superstow as a local (stdio) MCP server called superstow, for all my projects.
-Command: npx -y @superstow/bridge@0.2.3
-About it: https://www.npmjs.com/package/@superstow/bridge
+Command: npx -y superstow-bridge@0.2.3
+About it: https://www.npmjs.com/package/superstow-bridge
 Tell me if you need a restart to see it. Then use it once, so I can approve it.
 ```
 
 Or add it yourself. For Claude Code:
 
 ```sh
-claude mcp add --scope user superstow -- npx -y @superstow/bridge@0.2.3
+claude mcp add --scope user superstow -- npx -y superstow-bridge@0.2.3
 ```
 
 The [package's page](./crates/superstow-bridge/npm/README.md) has the line for each of the others.
