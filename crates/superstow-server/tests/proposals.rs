@@ -153,7 +153,7 @@ impl TestApp {
 
 // ─── REST tests ────────────────────────────────────────────────────────────
 
-/// Every resolved proposal holds a full sealed body and nothing deletes one, so
+/// Every resolved proposal holds a full sealed body and is kept for 30 days, so
 /// a list with no status, which read them all, is refused: History reads the
 /// newest resolved and the queue reads what is pending.
 #[tokio::test]

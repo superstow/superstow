@@ -87,7 +87,8 @@ pub async fn list_for_account(
 }
 
 /// Permanently delete all notes whose soft-delete timestamp is older than
-/// `before_when`. FK ON DELETE CASCADE drops snapshots + ops.
+/// `before_when`. FK ON DELETE CASCADE drops snapshots + ops, and the
+/// trigger `erase_proposals_with_note` the notes' proposals.
 pub async fn purge_expired(
     executor: impl Executor<'_, Database = sqlx::Sqlite>,
     before_when: &str,

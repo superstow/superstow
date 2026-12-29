@@ -49,6 +49,13 @@ async fn sweep_task(engine: superstow_engine::Engine, retention_days: u64) {
                 eprintln!("trash sweep failed: {err}");
             }
         }
+        match engine.sweep_settled_proposals().await {
+            Ok((settled, copies)) if settled + copies > 0 => println!(
+                "proposal sweep: {settled} settled proposals, {copies} accepted copies dropped"
+            ),
+            Ok(_) => {}
+            Err(err) => eprintln!("proposal sweep failed: {err}"),
+        }
         interval.tick().await;
     }
 }

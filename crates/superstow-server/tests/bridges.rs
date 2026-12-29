@@ -322,6 +322,39 @@ async fn trusted_edits_land_and_everything_else_waits_for_review() {
     assert!(ids.contains(&"prop_t2") && ids.contains(&"prop_s1"));
     assert_eq!(pending[0]["seal_key"], json!(1));
     assert_eq!(pending[0]["meta"], json!("bWV0YQ"));
+
+    // History names the agent on the edit it landed. A new note's first
+    // version names nobody: the note itself says which agent made it.
+    let get = |uri: String| {
+        let (app, session) = (app.clone(), session.clone());
+        async move {
+            send(&app, Method::GET, &uri, Auth::Session(&session), None)
+                .await
+                .1
+        }
+    };
+    let edited = get("/api/v1/notes/note_trusted01/versions".into()).await;
+    let authors = |page: &Value| -> Vec<Value> {
+        let versions = page["versions"].as_array().unwrap().iter();
+        versions.map(|v| v["author"]["model"].clone()).collect()
+    };
+    assert_eq!(authors(&edited), [json!("test-model"), Value::Null]);
+    let made = get("/api/v1/notes/note_new01/versions".into()).await;
+    assert_eq!(authors(&made), [Value::Null]);
+
+    // Erasing the new note erases the proposal it was made from, and only that.
+    let resolved = || async {
+        let list = get("/api/v1/account/proposals?status=resolved".into()).await;
+        let ids = list.as_array().unwrap().iter();
+        let mut ids: Vec<String> = ids
+            .map(|p| p["proposal_id"].as_str().unwrap().to_string())
+            .collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(resolved().await, ["prop_n1", "prop_t1"]);
+    change(&app, &session, "note_new01", json!({ "purge": true })).await;
+    assert_eq!(resolved().await, ["prop_t1"]);
 }
 
 /// The listing names each note's head, so a bridge holding that head's body

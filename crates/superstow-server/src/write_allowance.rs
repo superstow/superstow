@@ -2,7 +2,7 @@
 //!
 //! The storage limit counts each note's current body only. Its earlier
 //! versions (all kept for a day), the ops behind them and settled proposals
-//! are not counted, so saves of the same size over and over would fill the
+//! (kept for 30) are not counted, so saves of the same size over and over would fill the
 //! disk without ever passing it. This bounds the bytes written instead,
 //! whatever they become.
 //!

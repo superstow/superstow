@@ -641,7 +641,7 @@ impl Engine {
                         _ => true,
                     };
                     if fresh && record_landed {
-                        snapshots::insert(
+                        snapshots::insert_from_agent(
                             &mut *tx,
                             &SnapshotRow {
                                 snapshot_id: apply.snapshot_id.clone(),
@@ -652,6 +652,8 @@ impl Engine {
                                 op_count: head.map_or(0, |h| h.op_count + 1),
                                 created_at: now.clone(),
                             },
+                            &bridge.pairing_id,
+                            input.model.as_deref(),
                         )
                         .await?;
                         notes::touch_updated_at(&mut *tx, &note.note_id, account_id, &now).await?;
@@ -749,6 +751,9 @@ impl Engine {
             EngineError::conflict("proposal_id already in use", serde_json::Value::Null)
         })?;
         bridges::set_proposal_seal(&mut *tx, &row.proposal_id, version, &input.meta).await?;
+        if let Some(note_id) = &created_note {
+            proposals::set_created_note(&mut *tx, &row.proposal_id, note_id).await?;
+        }
 
         let event_type = if applied {
             "proposal.resolved"

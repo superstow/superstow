@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Acquire, Executor, FromRow};
 
 use crate::error::DbError;
+use crate::pool::DbPool;
 
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
 pub struct OpRow {
@@ -137,6 +138,26 @@ pub async fn delete_for_note_at(
     .execute(executor)
     .await?;
     Ok(result.rows_affected())
+}
+
+/// Written as `idx_ops_accepted` is, or it would not be used.
+const DELETE_ACCEPTED_SQL: &str = "DELETE FROM ops WHERE rowid IN ( \
+         SELECT rowid FROM ops WHERE pairing_id IS NOT NULL AND created_at < ? LIMIT ?)";
+
+/// Delete at most `limit` ops that accepts wrote before `before` (ISO 8601),
+/// over all accounts, and say how many went. Each is a second copy of the text
+/// the accept put in the note, needed only while the accept can be undone.
+pub async fn delete_accepted_batch(
+    pool: &DbPool,
+    before: &str,
+    limit: u32,
+) -> Result<u64, DbError> {
+    Ok(sqlx::query(DELETE_ACCEPTED_SQL)
+        .bind(before)
+        .bind(limit)
+        .execute(pool)
+        .await?
+        .rows_affected())
 }
 
 #[cfg(test)]
