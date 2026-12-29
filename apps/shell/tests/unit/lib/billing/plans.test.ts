@@ -65,6 +65,7 @@ describe("isDodoCheckout", () => {
 describe("mayMarkTrusted", () => {
   const summary: BillingSummary = {
     enabled: true,
+    limits: true,
     plan: "free",
     paid_through_at: null,
     storage_used: 0,
@@ -78,10 +79,12 @@ describe("mayMarkTrusted", () => {
     expect(mayMarkTrusted(summary)).toBe(false);
     expect(mayMarkTrusted({ ...summary, paid_through_at: "2020-01-01T00:00:00Z" })).toBe(false);
     expect(mayMarkTrusted({ ...summary, plan: "paid" })).toBe(true);
+    // Before payments open, plans still apply.
+    expect(mayMarkTrusted({ ...summary, enabled: false })).toBe(false);
   });
 
   it("is open on a server without plans, even though it reports free", () => {
-    expect(mayMarkTrusted({ ...summary, enabled: false })).toBe(true);
+    expect(mayMarkTrusted({ ...summary, enabled: false, limits: false })).toBe(true);
   });
 
   it("doesn't lock anyone out while the plan is unknown", () => {

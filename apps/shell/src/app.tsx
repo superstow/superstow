@@ -1,10 +1,13 @@
 import { Router, useNavigate } from "@solidjs/router";
 import { FileRoutes } from "@solidjs/start/router";
 import { onCleanup, onMount, Suspense } from "solid-js";
+import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
 import { createToastStack, ToastHost } from "@/components/primitives/Toast";
 import { listenForNotificationTaps } from "@/lib/push/notification-taps";
 import { registerServiceWorker } from "@/lib/pwa";
-import { getThemePreference, resolveTheme, watchSystemTheme } from "@/lib/theme";
+import { SITE_HOME } from "@/lib/routes";
+import { getIdleLockMs, getThemePreference, resolveTheme, watchSystemTheme } from "@/lib/theme";
+import { defaultKeptKeyStore, watchKeptExpiry } from "@/lib/transport/kept-key";
 import "virtual:uno.css";
 import "./styles/reset.css";
 import "./styles/tokens-primitive.css";
@@ -21,7 +24,7 @@ import "./styles/site.css";
 export default function App() {
   // App-wide notices that belong to no one screen: a new version waiting.
   // Shown, with every screen's toasts, by the one stack below.
-  const notices = createToastStack();
+  const notices = createToastStack({ app: true });
 
   onMount(() => {
     registerServiceWorker((apply) =>
@@ -39,6 +42,9 @@ export default function App() {
     // Only matters while the preference is "system", where the OS flipping
     // mid-session should flip the app with it.
     onCleanup(watchSystemTheme());
+    // The key kept for a reload goes once its lock time passes, whichever page
+    // is open: the lock screen, a public page, one opened offline.
+    onCleanup(watchKeptExpiry({ store: defaultKeptKeyStore(), periodMs: getIdleLockMs }));
   });
 
   return (
@@ -47,7 +53,11 @@ export default function App() {
         root={(props) => (
           <>
             <NotificationTaps />
-            <Suspense>{props.children}</Suspense>
+            {/* A page that fails, its code included, shows why rather than
+                leaving the last page up and its links doing nothing. */}
+            <RouteErrorBoundary home={SITE_HOME}>
+              <Suspense>{props.children}</Suspense>
+            </RouteErrorBoundary>
           </>
         )}
       >

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { closeTab, MAX_TABS, openTab, pruneTabs, stepTab } from "@/lib/notes/open-tabs";
+import { transport } from "@/lib/transport";
+import { unlockForTest } from "../../../support/unlock";
 
 describe("openTab", () => {
   it("leaves an open tab where it is", () => {
@@ -75,10 +77,15 @@ describe("stepTab", () => {
 describe("stored tabs", () => {
   it("keeps only note-shaped ids, once each, up to the limit", async () => {
     const { getOpenTabs } = await import("@/lib/theme");
+    await unlockForTest();
     const many = Array.from({ length: MAX_TABS + 3 }, (_, i) => `note_${i}`);
     localStorage.setItem(
       "mv-ui",
-      JSON.stringify({ openTabs: ["a/../settings", 7, "note_0", ...many, ""] }),
+      JSON.stringify({
+        openTabsBySlot: {
+          [transport.localPrefs.slot() as string]: ["a/../settings", 7, "note_0", ...many, ""],
+        },
+      }),
     );
     const tabs = getOpenTabs();
     expect(tabs).not.toContain("a/../settings");

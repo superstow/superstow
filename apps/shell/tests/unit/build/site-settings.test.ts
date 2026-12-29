@@ -9,46 +9,67 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  missingSiteSettings,
   productionEnv,
   REQUIRED_FOR_PUBLIC_SITE,
-  SOURCE_SETTING,
+  siteSettingProblems,
 } from "../../../build/site-settings";
 
-const complete = Object.fromEntries(
-  [...REQUIRED_FOR_PUBLIC_SITE, SOURCE_SETTING].map((name) => [name, "set"]),
-);
+const complete = {
+  SUPERSTOW_PUBLIC_SITE: "1",
+  ...Object.fromEntries(REQUIRED_FOR_PUBLIC_SITE.map((name) => [name, "set"])),
+  VITE_SUPPORT_EMAIL: "help@example.com",
+  VITE_HELLO_URL: "https://example.com/hello",
+  VITE_SECURITY_URL: "mailto:security@example.com",
+};
 
-describe("missingSiteSettings", () => {
-  it("asks nothing of a build that is not the public site", () => {
-    expect(missingSiteSettings({})).toEqual([]);
-  });
-
-  it("names every missing or blank setting for the public site", () => {
-    expect(
-      missingSiteSettings({
-        SUPERSTOW_PUBLIC_SITE: "1",
+describe("siteSettingProblems", () => {
+  it.each<[string, Record<string, string | undefined>, string[]]>([
+    ["a build that is not the public site", {}, []],
+    ["everything set", complete, []],
+    [
+      "one blank and one missing",
+      { ...complete, VITE_HOSTING: " ", VITE_CONTACT: undefined },
+      ["VITE_CONTACT is missing", "VITE_HOSTING is missing"],
+    ],
+    [
+      "no word on where emails sent to us are kept",
+      { ...complete, VITE_EMAIL_HOSTING: undefined },
+      ["VITE_EMAIL_HOSTING is missing"],
+    ],
+    [
+      "no security contact",
+      { ...complete, VITE_SECURITY_URL: undefined },
+      ["VITE_SECURITY_URL is missing"],
+    ],
+    [
+      "a support address written as a link",
+      { ...complete, VITE_SUPPORT_EMAIL: "mailto:help@example.com" },
+      ["VITE_SUPPORT_EMAIL must be a bare email address"],
+    ],
+    [
+      "links written as a bare address, or over plain http",
+      {
         ...complete,
-        VITE_HOSTING: " ",
-        VITE_CONTACT: undefined,
-      }),
-    ).toEqual(["VITE_CONTACT", "VITE_HOSTING"]);
-  });
-
-  it("passes a public build with everything set", () => {
-    expect(missingSiteSettings({ SUPERSTOW_PUBLIC_SITE: "1", ...complete })).toEqual([]);
-  });
-
-  it("needs no source address while the source is private", () => {
-    const { VITE_SOURCE_URL: _, ...rest } = complete;
-    expect(missingSiteSettings({ SUPERSTOW_PUBLIC_SITE: "1", ...rest }, false)).toEqual([]);
-  });
-
-  it("needs the source address once the source is public", () => {
-    const { VITE_SOURCE_URL: _, ...rest } = complete;
-    expect(missingSiteSettings({ SUPERSTOW_PUBLIC_SITE: "1", ...rest }, true)).toEqual([
-      "VITE_SOURCE_URL",
-    ]);
+        VITE_HELLO_URL: "hello@example.com",
+        VITE_SECURITY_URL: "http://example.com/report",
+      },
+      [
+        "VITE_HELLO_URL must start with mailto: or https:",
+        "VITE_SECURITY_URL must start with mailto: or https:",
+      ],
+    ],
+    [
+      "a fork's own source address",
+      { ...complete, VITE_SOURCE_URL: "https://github.com/example/superstow" },
+      [],
+    ],
+    [
+      "the source address from before the repository moved",
+      { ...complete, VITE_SOURCE_URL: "https://github.com/dparksy/superstow" },
+      ["VITE_SOURCE_URL names the repository's old address; remove it"],
+    ],
+  ])("%s", (_name, env, problems) => {
+    expect(siteSettingProblems(env)).toEqual(problems);
   });
 });
 

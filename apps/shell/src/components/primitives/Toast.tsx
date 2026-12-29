@@ -1,28 +1,13 @@
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { Portal } from "solid-js/web";
+import { dismissShown, shownToasts, type ToastItem } from "./toast-store";
 
-/**
- * Single toast descriptor. The id is opaque to the renderer — callers
- * use it to dismiss or replace specific toasts (e.g., the undo flow
- * dismisses its own toast when the user clicks Undo, while the
- * auto-timer handles the no-action case).
- */
-export type ToastItem = {
-  readonly id: string;
-  readonly message: string;
-  /**
-   * Optional inline action. Renders as a button next to the message
-   * (e.g. "Undo"). The action runs and then the toast is removed.
-   */
-  readonly action?: {
-    readonly label: string;
-    readonly onAct: () => void;
-  };
-  /** Auto-dismiss timeout in ms. Default 5000. Use Infinity to pin. */
-  readonly durationMs?: number;
-  /** Visual tone. Default "info". Each tone selects an icon and accent colour. */
-  readonly tone?: "info" | "success" | "warning" | "danger";
-};
+export {
+  createToastStack,
+  dropSessionToasts,
+  type ToastItem,
+  type ToastStackController,
+} from "./toast-store";
 
 const TONE_ICON: Record<NonNullable<ToastItem["tone"]>, string> = {
   info: "i-iconoir-info-circle",
@@ -142,12 +127,15 @@ function ToastView(props: ViewProps) {
 
   function onActClick() {
     clearTimers();
-    props.toast.action?.onAct();
+    action()?.onAct();
     props.onDismiss();
   }
 
   const tone = () => props.toast.tone ?? "info";
   const countdownSec = () => Math.ceil(remaining() / 1000);
+  // An action that will no longer work is not offered; the toast says why.
+  const lapsed = () => props.toast.action?.lapsed?.() ?? null;
+  const action = () => (lapsed() === null ? props.toast.action : undefined);
 
   return (
     <div
@@ -161,11 +149,14 @@ function ToastView(props: ViewProps) {
         aria-hidden="true"
         class={`${TONE_ICON[tone()]} ${TONE_ICON_COLOR[tone()]} w-4 h-4 shrink-0 mt-px`}
       />
-      <span class="flex-1 text-caption text-fg leading-snug">{props.toast.message}</span>
-      <Show when={props.toast.action && durationMs() !== Infinity}>
+      <span class="flex-1 text-caption text-fg leading-snug">
+        {props.toast.message}
+        <Show when={lapsed()}>{(why) => ` ${why()}`}</Show>
+      </span>
+      <Show when={action() && durationMs() !== Infinity}>
         <span class="font-mono text-caption text-fg-tertiary tabular-nums">{countdownSec()}s</span>
       </Show>
-      <Show when={props.toast.action}>
+      <Show when={action()}>
         {(action) => (
           <button
             type="button"
@@ -189,76 +180,10 @@ function ToastView(props: ViewProps) {
 }
 
 /**
- * Every toast the app shows, in the order they came, each tagged with the
- * surface that pushed it. Module-level, so it needs no provider and no
- * resource: one store for the whole app, shown by the one `ToastHost`.
- *
- * Two surfaces may push the same id, so the stack shows each toast as `shown`,
- * a copy whose id is this entry's own key: the stack's dismissals (the X, the
- * timer, after an action) then take exactly the toast they belong to.
- */
-type Entry = {
-  readonly surface: symbol;
-  readonly toast: ToastItem;
-  readonly shown: ToastItem;
-};
-
-const [entries, setEntries] = createSignal<ReadonlyArray<Entry>>([]);
-
-/**
  * The app's one toast stack, at its root. Every surface's toasts show here,
  * stacked in the order they came.
  */
 export function ToastHost() {
-  const toasts = createMemo(() => entries().map((e) => e.shown));
-  return (
-    <ToastStack
-      toasts={toasts()}
-      onDismiss={(key) => setEntries((prev) => prev.filter((e) => e.shown.id !== key))}
-    />
-  );
-}
-
-/**
- * A surface's hold on the app's toasts: what it pushes shows in the app's one
- * stack, and goes when the surface does (its owner is disposed), so a screen's
- * toasts do not outlive it. `toasts` and `dismiss` see this surface's only.
- */
-export type ToastStackController = {
-  readonly toasts: () => ReadonlyArray<ToastItem>;
-  readonly push: (toast: Omit<ToastItem, "id"> & { id?: string }) => string;
-  readonly dismiss: (id: string) => void;
-};
-
-export function createToastStack(): ToastStackController {
-  const surface = Symbol("toast-surface");
-  // Read on demand only: no surface renders its own list any more.
-  const toasts = () =>
-    entries()
-      .filter((e) => e.surface === surface)
-      .map((e) => e.toast);
-
-  // Once the surface has gone, what it pushes shows nowhere: an action that
-  // settles after its screen has closed must not toast (or offer its Undo) on
-  // the next one.
-  let gone = false;
-
-  function push(input: Omit<ToastItem, "id"> & { id?: string }): string {
-    const id = input.id ?? crypto.randomUUID();
-    const toast: ToastItem = { ...input, id };
-    const shown: ToastItem = { ...input, id: crypto.randomUUID() };
-    if (!gone) setEntries((prev) => [...prev, { surface, toast, shown }]);
-    return id;
-  }
-
-  onCleanup(() => {
-    gone = true;
-    setEntries((prev) => prev.filter((e) => e.surface !== surface));
-  });
-
-  function dismiss(id: string) {
-    setEntries((prev) => prev.filter((e) => e.surface !== surface || e.toast.id !== id));
-  }
-
-  return { toasts, push, dismiss };
+  const toasts = createMemo(shownToasts);
+  return <ToastStack toasts={toasts()} onDismiss={dismissShown} />;
 }

@@ -8,7 +8,7 @@ describe("EncryptionCue", () => {
     // Normalise whitespace (JSX wraps the text across lines).
     const text = container.textContent?.replace(/\s+/g, " ").trim();
     expect(text).toBe(
-      "Your notes, their titles, folder names and frontmatter are encrypted on this device before upload, so the server can't read them. Your passphrase unlocks the key here, where it lives in memory, and it can't be reset.",
+      "Your notes, their titles, folder names and properties are encrypted on this device before upload, so the server can't read them. Your passphrase unlocks the key here. It stays on this device, encrypted, until you lock or sign out, or your lock time passes with Superstow not in use. Then an open Superstow page removes it soon after, or if none is open, the next one to open does. Anyone with a copy of this browser's profile before then could reach it, so lock or sign out on a shared computer. Your passphrase can't be reset.",
     );
   });
 

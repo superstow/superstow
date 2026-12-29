@@ -4,11 +4,11 @@ import { BrandLockup } from "@/components/primitives/BrandLockup";
 import { LinkButton } from "@/components/primitives/Button";
 import { iconButton } from "@/components/primitives/icon-button";
 import { WORKSPACE_HOME } from "@/lib/routes";
-import { SITE, SUPPORT_EMAIL } from "@/lib/site/config";
+import { LICENCE_LINE, SITE } from "@/lib/site/config";
 import { vaultIsOpen } from "@/lib/transport/open-flag";
 import { revealHash } from "@/lib/ui/reveal-hash";
 import { SITE_CONTAINER, SITE_HEADER_ROW } from "./layout";
-import { LICENCE_LINE, PrivateBetaMark } from "./PrivateBeta";
+import { SIGNUP_HREF } from "./SignUp";
 import { ThemeToggle } from "./ThemeToggle";
 
 /** The public pages' navigation, in one list for the header and the menu. */
@@ -17,6 +17,9 @@ const NAV: ReadonlyArray<{ readonly href: string; readonly label: string }> = [
   { href: "/security", label: "Security" },
   { href: "/about", label: "About" },
 ];
+
+/** Where "Contact" goes; left out when this copy gives nowhere. */
+const CONTACT = SITE.supportEmail ? `mailto:${SITE.supportEmail}` : SITE.contactUrl;
 
 const FOOTER: ReadonlyArray<{
   readonly href: string;
@@ -29,7 +32,9 @@ const FOOTER: ReadonlyArray<{
   { href: "/privacy", label: "Privacy" },
   { href: "/terms", label: "Terms" },
   { href: "/refunds", label: "Refunds" },
-  { href: `mailto:${SUPPORT_EMAIL}`, label: "Contact", external: true },
+  ...(CONTACT ? [{ href: CONTACT, label: "Contact", external: true }] : []),
+  // A plain file the build writes (build/licences.ts), not a page of the app.
+  { href: "/licenses.txt", label: "Licences", external: true },
   // Null until the source is public (see `SOURCE_PUBLIC`).
   ...(SITE.sourceUrl ? [{ href: SITE.sourceUrl, label: "Source", external: true }] : []),
 ];
@@ -52,7 +57,6 @@ export function SiteLayout(props: { readonly children: JSX.Element }) {
   // A malformed hash names nothing, so the page renders without scrolling.
   onMount(() => onCleanup(revealHash(location.hash)));
 
-  // In private beta there is no sign-up to offer: accounts come by invite.
   const Actions = () => (
     <Show
       when={!unlocked()}
@@ -64,6 +68,9 @@ export function SiteLayout(props: { readonly children: JSX.Element }) {
     >
       <LinkButton href="/signin" variant="ghost" size="sm">
         Sign in
+      </LinkButton>
+      <LinkButton href={SIGNUP_HREF} size="sm">
+        Sign up
       </LinkButton>
     </Show>
   );
@@ -78,14 +85,9 @@ export function SiteLayout(props: { readonly children: JSX.Element }) {
       </a>
       <header class="topbar-surface">
         <div class={`${SITE_HEADER_ROW} h-14 flex items-center justify-between gap-3 md:gap-6`}>
-          {/* On the narrowest phones the beta mark wraps onto two lines rather
-              than squeezing the brand. */}
-          <div class="flex items-center gap-2 md:gap-3 min-w-0">
-            <A href="/" class="no-underline text-fg shrink-0" aria-label="Superstow home">
-              <BrandLockup />
-            </A>
-            <PrivateBetaMark />
-          </div>
+          <A href="/" class="no-underline text-fg shrink-0" aria-label="Superstow home">
+            <BrandLockup />
+          </A>
           <nav aria-label="Site" class="hidden md:flex items-center gap-6">
             <For each={NAV}>
               {(item) => (
@@ -163,7 +165,8 @@ export function SiteLayout(props: { readonly children: JSX.Element }) {
             <For each={FOOTER}>
               {(item) =>
                 item.external ? (
-                  <a href={item.href} rel="noopener noreferrer" class={FOOTER_LINK}>
+                  // `external` also keeps the router from opening it as a page.
+                  <a href={item.href} rel="external noopener noreferrer" class={FOOTER_LINK}>
                     {item.label}
                   </a>
                 ) : (

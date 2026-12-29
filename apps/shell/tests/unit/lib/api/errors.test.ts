@@ -11,6 +11,7 @@ import {
   personRefusal,
   STORAGE_FULL_MESSAGE,
 } from "@/lib/api/errors";
+import { expectAddTimeOnlyOnceOpen } from "../../../support/payments";
 
 const server = (
   status: number,
@@ -53,6 +54,35 @@ describe("errorText", () => {
     );
     // One bridge is one computer, not one app: every app there shares it.
     expect(BRIDGE_LIMIT_MESSAGE).toMatch(/one bridge, which every app on one computer shares/);
+    expectAddTimeOnlyOnceOpen(BRIDGE_LIMIT_MESSAGE);
+    expectAddTimeOnlyOnceOpen(STORAGE_FULL_MESSAGE);
+  });
+});
+
+describe("the daily limit on saving", () => {
+  it.each([
+    [40, "in about a minute"],
+    [1800, "in about 30 minutes"],
+    [3601, "in about 2 hours"],
+    [86_400, "in about 24 hours"],
+    [undefined, "later"],
+  ])("with %s seconds to wait, says to try again %s", (secs, when) => {
+    const details = { limit: "daily_writes", retry_after_secs: secs };
+    const err = server(429, "rate_limited", "saved too much today", details);
+    expect(errorText(err, "Couldn't accept the proposal.")).toContain(`Try again ${when}.`);
+  });
+
+  it.each([
+    ["daily_writes", /^Your account has reached its limit/],
+    ["shared_daily_writes", /^Free accounts together have reached the limit/],
+  ])("%s says who reached it", (limit, said) => {
+    const err = server(429, "rate_limited", "too much", { limit, retry_after_secs: 40 });
+    expect(errorText(err, "Couldn't save.")).toMatch(said);
+  });
+
+  it("is not what another rate limit reads as", () => {
+    const err = server(429, "rate_limited", "slow down", { retry_after_secs: 40 });
+    expect(errorText(err, "Couldn't save.")).toBe("Couldn't save.");
   });
 });
 

@@ -15,6 +15,8 @@ interface AccountContext {
   readonly session: KeySession;
   /** Forget the key and everything opened with it. */
   readonly lockNow: () => void;
+  /** Wipe the key kept on this device for a reload. */
+  readonly forgetKept: () => void;
 }
 
 export function createAccountActions({
@@ -22,6 +24,7 @@ export function createAccountActions({
   vault,
   session,
   lockNow,
+  forgetKept,
 }: AccountContext): Pick<Transport, "changePassphrase" | "deleteAccount"> {
   const { requireKey } = session;
   return {
@@ -62,6 +65,8 @@ export function createAccountActions({
           new_kdf_params: newParams,
           new_wrapped_key: wrapped,
         });
+        // A new passphrase starts afresh: the next reload asks for it.
+        forgetKept();
         return { revokedSessions: res.revoked_sessions };
       } finally {
         contentKey.fill(0);

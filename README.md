@@ -1,41 +1,60 @@
 # superstow
 
-A simple, end-to-end encrypted writing app built to work with your AI agents: private by default, shared on purpose, and what an agent writes waits for your review.
+Shared notes for you and all your AI agents, end-to-end encrypted. You choose which folders and notes agents can read, and what an agent writes waits for your review.
 
-superstow is a web app. Notes, their titles, folder names and frontmatter are encrypted in your browser before they are uploaded, so the server cannot read them. It sees only what it needs to store and sync them: how many notes there are, their sizes and timestamps, and which ones you have shared with agents. Search runs in your browser, so your queries never reach the server either.
+superstow is a web app. Notes, their titles, folder names and frontmatter are encrypted in your browser before they are uploaded, so the server cannot read them. It sees only what it needs to store and sync them: how many notes there are, their sizes and timestamps, and which ones you have shared with agents. Search runs in your browser, so your queries never reach the server either. [`SECURITY.md`](./SECURITY.md) has the full list, and the limits of what this protects against.
 
 ## Status
 
-Pre-release. The web app runs from source (see Development below and [`docs/developing.md`](./docs/developing.md)); there are no hosted accounts or pre-built binaries yet.
+Pre-1.0. The hosted service is open at [superstow.com](https://superstow.com). You can also [run it yourself](#run-it) from source.
 
-## Connecting agents
+## Connect an agent
 
-Agents connect through `superstow-bridge`, a small program on your own computer that your agent's MCP client starts. Approve it once in the web app by comparing a short code; it can then read only the notes you have shared, and what it writes arrives as a proposal for you to accept, or, with paid time or on your own server, lands at once in a place you marked trusted. For a new note, the check that its place is trusted happens in the bridge and in your browser, not on the server, which cannot read paths; until your browser has confirmed such a note's level, further agent edits to it wait for review. The server never holds a key that can read your notes, and never calls a model.
+Works with Claude Code, Claude Desktop, Codex, Grok Build, OpenCode and any other agent that can run a local MCP server. Paste this into your agent:
 
-See [`docs/mcp-setup.md`](./docs/mcp-setup.md) for set-up and the tools.
+```text
+Add Superstow as a local (stdio) MCP server called superstow, for all my projects.
+Command: npx -y superstow-bridge@0.2.3
+About it: https://www.npmjs.com/package/superstow-bridge
+Tell me if you need a restart to see it. Then use it once, so I can approve it.
+```
 
-## Development
+Or add it yourself. For Claude Code:
 
 ```sh
-cd apps/shell && bun install && cd ../..
+claude mcp add --scope user superstow -- npx -y superstow-bridge@0.2.3
+```
+
+The [package's page](./crates/superstow-bridge/npm/README.md) has the line for each of the others.
+
+This runs `superstow-bridge`, a small program on your own computer that decrypts the notes you shared. You approve it once in the web app by typing a short code. It never gets the key to your private notes, and the server never calls a model.
+
+What an agent writes arrives as a proposal for you to accept. In a place you marked trusted it lands at once instead, with paid time or on your own server. [`docs/mcp-setup.md`](./docs/mcp-setup.md) covers the tools, updates and what the bridge can and cannot do.
+
+## Run it
+
+You need Rust, Bun, Node.js, just and two WebAssembly tools: [`docs/developing.md`](./docs/developing.md#prerequisites) has the versions. Then:
+
+```sh
+git clone https://github.com/superstow/superstow
+cd superstow
+bun install
 just build-crypto-wasm
 just dev-web        # the web app, at http://localhost:3007
 ```
 
-See [`docs/developing.md`](./docs/developing.md) for the full contributor
-runbook.
+To keep real notes on your own server, see [Self-hosting](./docs/developing.md#self-hosting). There is no installer or container image: you build it and put it behind your own HTTPS proxy.
 
-```sh
-just check   # cargo fmt + clippy + biome + tsc
-just test    # cargo nextest + vitest
-```
+## Report a bug
 
-See [`CONTRIBUTING.md`](./CONTRIBUTING.md) for the contribution workflow.
+Bug reports are welcome: please [open an issue](https://github.com/superstow/superstow/issues/new/choose). This project does not take outside pull requests. [`CONTRIBUTING.md`](./CONTRIBUTING.md) says what helps in a report, and how to build and check your own copy.
 
 ## Security
 
-See [`SECURITY.md`](./SECURITY.md) for the disclosure process and threat model.
+Please report vulnerabilities privately, not in a public issue: [`SECURITY.md`](./SECURITY.md) says how, and sets out the threat model.
 
-## License
+## Licence
 
-[AGPL-3.0-or-later](./LICENSE). superstow is free software; you may redistribute and modify it under the terms of the GNU Affero General Public License.
+Copyright (C) 2026 The Superstow contributors.
+
+The code is free software under the [AGPL-3.0-or-later](./LICENSE), and you may copy the logo files with it. That gives you no trade mark rights in the name or logo: see [`TRADEMARKS.md`](./TRADEMARKS.md).

@@ -10,6 +10,7 @@ import {
   Switch,
 } from "solid-js";
 import { Button } from "@/components/primitives/Button";
+import { Disclosure } from "@/components/primitives/Disclosure";
 import { Toggle } from "@/components/primitives/Toggle";
 import type { PushStatus } from "@/lib/api/types";
 import {
@@ -23,6 +24,7 @@ import {
 } from "@/lib/push/push";
 import { accountId } from "@/lib/session/store";
 import { transport } from "@/lib/transport";
+import { InAppNotices } from "./InAppNotices";
 import { SettingMessage, SettingRow, SettingsCard } from "./SettingsCard";
 
 const HOME_SCREEN_ONLY =
@@ -51,12 +53,52 @@ const WHERE_THEY_WORK: readonly string[] = [
 type Outcome = { readonly tone: "error" | "status"; readonly text: string } | null;
 
 /**
- * Settings, Preferences, Notifications: Web Push for this device. It is asked
- * for only by the Turn on button, never on load. While on, two switches say
- * which agent work notifies, and the server holds them with this device's
- * subscription, since it decides what to send.
+ * Settings, Preferences, Notifications: what agents did, told in two places.
+ * In the app is the bell in the top bar; on this device is Web Push, which
+ * reaches the person with Superstow closed.
  */
 export function NotificationsCard() {
+  return (
+    <SettingsCard
+      title="Notifications"
+      description={
+        <>
+          What agents did, told in two places. Each names the agent's bridge and a count, never
+          anything from a note.
+        </>
+      }
+      id="notifications"
+      data-testid="notifications-card"
+    >
+      <CardPart title="In the app">
+        <InAppNotices />
+      </CardPart>
+      <CardPart title="On this device, even with Superstow closed">
+        <DevicePush />
+      </CardPart>
+    </SettingsCard>
+  );
+}
+
+/** One titled part of the card, under a hairline from the part above. */
+function CardPart(props: { readonly title: string; readonly children: JSX.Element }) {
+  return (
+    <section
+      aria-label={props.title}
+      class="flex flex-col gap-3 pt-4 first:pt-0 border-t border-hairline-3 first:border-t-0"
+    >
+      <h4 class="m-0 font-sans font-medium text-ui text-fg">{props.title}</h4>
+      {props.children}
+    </section>
+  );
+}
+
+/**
+ * Web Push for this device. It is asked for only by the Turn on button, never
+ * on load. While on, two switches say which agent work notifies, and the server
+ * holds them with this device's subscription, since it decides what to send.
+ */
+function DevicePush() {
   // Read once mounted: the server render has no browser to ask.
   const [support, setSupport] = createSignal<PushSupport | null>(null);
   const [permission, setPermission] = createSignal<NotificationPermission>("default");
@@ -79,7 +121,7 @@ export function NotificationsCard() {
 
   const on = () => status()?.subscribed === true && permission() === "granted";
 
-  // For the Notices card: false only where notifications could be turned on
+  // For the in-app part: false only where notifications could be turned on
   // here and are not (an iPhone in Safari counts: this card says how), null
   // where there is nothing to set up or that is not yet known.
   createEffect(() => {
@@ -153,18 +195,11 @@ export function NotificationsCard() {
   }
 
   return (
-    <SettingsCard
-      title="Notifications"
-      description={
-        <>
-          A notification on this device, even with Superstow closed, when an agent sends something
-          for review or saves to a trusted note. It names the agent's bridge and a count, never
-          anything from a note. Each device is set up on its own, and stops when it signs out.
-        </>
-      }
-      id="notifications"
-      data-testid="notifications-card"
-    >
+    <>
+      <p class="m-0 font-sans text-caption text-fg-tertiary">
+        A notification from this device's system when an agent sends something for review or saves
+        to a trusted note. Each device is set up on its own, and stops when it signs out.
+      </p>
       <Switch>
         <Match when={support() === "home-screen-only"}>
           <Explain>{HOME_SCREEN_ONLY}</Explain>
@@ -238,14 +273,13 @@ export function NotificationsCard() {
         {(o) => <SettingMessage tone={o().tone}>{o().text}</SettingMessage>}
       </Show>
       <Show when={status()?.available}>
-        <details class="font-sans text-caption text-fg-tertiary">
-          <summary class="cursor-pointer text-fg-secondary">Where notifications work</summary>
+        <Disclosure label="Where notifications work">
           <ul class="m-0 mt-2 pl-4 list-disc flex flex-col gap-1">
             <For each={WHERE_THEY_WORK}>{(line) => <li>{line}</li>}</For>
           </ul>
-        </details>
+        </Disclosure>
       </Show>
-    </SettingsCard>
+    </>
   );
 }
 

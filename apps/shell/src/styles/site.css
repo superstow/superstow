@@ -77,6 +77,51 @@
   }
 }
 
+/* A demo frame narrower than the app's narrow width lays out as the app does
+   on a narrow window (shell.css), whatever the window's own width: the
+   explorer and frontmatter slide over the page as drawers rather than
+   squeezing it to a sliver. AppDemo's narrow signal reads the same width.
+   Specific enough to win over the wide-screen column rules. */
+@container (max-width: 767px) {
+  .app-frame.app-demo[data-motion] .app-explorer,
+  .app-frame.app-demo[data-motion] .app-frontmatter {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    z-index: 4;
+    width: min(85%, 320px);
+    margin: 0;
+    visibility: hidden;
+    transition:
+      transform var(--drawer-duration) var(--drawer-easing),
+      visibility 0s linear var(--drawer-duration);
+  }
+  .app-frame.app-demo[data-motion] .app-explorer {
+    left: 0;
+    transform: translateX(-100%);
+  }
+  .app-frame.app-demo[data-motion] .app-frontmatter {
+    right: 0;
+    transform: translateX(100%);
+  }
+  .app-frame.app-demo[data-motion] .app-explorer[data-open],
+  .app-frame.app-demo[data-motion] .app-frontmatter[data-open] {
+    transform: none;
+    visibility: visible;
+    box-shadow: 0 0 50px var(--drawer-shadow);
+    transition: transform var(--drawer-duration) var(--drawer-easing);
+  }
+  .app-demo .app-scrim {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    border: none;
+    padding: 0;
+    background: rgba(0, 0, 0, 0.4);
+  }
+}
+
 /* ── Landing story ────────────────────────────────────────────────────────
    The hero and the four steps (LandingStory). 3.5rem is the site header's
    height (h-14 in SiteLayout): the stage and the screens sit just under it.
@@ -144,7 +189,7 @@
      header, the demo's bars and the proposal's buttons need, so none of the
      buttons is cut off in the layout it starts with. */
   .story-preview {
-    height: max(calc(100svh - 3.5rem), 38.5rem);
+    height: max(calc(100svh - 3.5rem), 40rem);
     min-height: 0;
     padding: 0.625rem;
   }
@@ -203,17 +248,4 @@
   height: 1.1em;
   margin-bottom: 0.5em;
   white-space: nowrap;
-}
-
-/* Pricing questions: the arrow on the right is the only disclosure mark.
-   Browsers draw their own triangle on a summary (a ::marker, or Safari's
-   ::-webkit-details-marker); hide both. */
-.site-faq > summary {
-  list-style: none;
-}
-.site-faq > summary::marker {
-  content: "";
-}
-.site-faq > summary::-webkit-details-marker {
-  display: none;
 }

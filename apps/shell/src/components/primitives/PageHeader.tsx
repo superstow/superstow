@@ -7,6 +7,8 @@ type Props = {
   readonly title: JSX.Element;
   /** Sub-title or description rendered below the title. */
   readonly description?: JSX.Element;
+  /** Controls for the page, at the end of the title's row. */
+  readonly actions?: JSX.Element;
 };
 
 /**
@@ -20,8 +22,14 @@ export function PageHeader(props: Props) {
       <Show when={props.eyebrow}>
         <span class="eyebrow-label">{props.eyebrow}</span>
       </Show>
-      <div class="flex items-end justify-between gap-4 mt-2">
+      {/* Where the title and the controls do not fit side by side (a phone),
+          the controls go to a line of their own, and wrap there too, rather
+          than run off the screen's edge. */}
+      <div class="flex flex-wrap items-end justify-between gap-x-4 gap-y-2 mt-2">
         <h1 class="font-sans font-medium text-h1 text-fg m-0">{props.title}</h1>
+        <Show when={props.actions}>
+          <div class="flex flex-wrap items-center gap-1 min-w-0">{props.actions}</div>
+        </Show>
       </div>
       <Show when={props.description}>
         <p class="font-sans text-caption text-fg-tertiary max-w-[520px] leading-[1.5] mt-2 mb-0">

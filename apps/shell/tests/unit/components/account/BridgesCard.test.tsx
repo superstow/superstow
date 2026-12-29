@@ -29,13 +29,24 @@ vi.mock("@/lib/folders/settings-store", () => ({
   createFolderSettingsStore: () => ({ resource: { state: "pending", latest: undefined } }),
   enableFolderSettingsOnClient: () => undefined,
 }));
+// How many waiting proposals a disconnect would leave without Undo.
+let undoLost = 0;
+vi.mock("@/lib/proposals/pending-count", () => ({
+  useUndoLostOnKeyChange: () => () => undoLost,
+}));
 vi.mock("@/components/account/ConnectAgentGuide", () => ({ ConnectAgentGuide: () => null }));
-vi.mock("@/components/account/ResecureSharing", () => ({ ResecureSharing: () => null }));
+// Shows which bridges the card tells the Re-secure panel are gone.
+vi.mock("@/components/account/ResecureSharing", () => ({
+  ResecureSharing: (props: { disconnected: ReadonlySet<string> }) => (
+    <span data-testid="resecure-gone">{[...props.disconnected].join(",")}</span>
+  ),
+}));
 
 import { BridgesCard } from "@/components/account/BridgesCard";
 
 describe("BridgesCard", () => {
   beforeEach(() => {
+    undoLost = 0;
     list.mockReset();
     revoke.mockReset();
     rename.mockReset();
@@ -55,6 +66,25 @@ describe("BridgesCard", () => {
     await waitFor(() => expect(screen.getByText("Disconnect it again")).toBeTruthy());
   });
 
+  // Disconnecting changes the shared key, after which an accept or discard of
+  // a proposal waiting now cannot be undone. Confirm says so before the press.
+  it.each([
+    { waiting: 0, says: null },
+    { waiting: 1, says: /the proposal waiting for review can't be undone/ },
+    { waiting: 2, says: /the 2 proposals waiting for review can't be undone/ },
+  ])("Confirm says what a disconnect does to $waiting waiting proposals", async ({
+    waiting,
+    says,
+  }) => {
+    undoLost = waiting;
+    list.mockResolvedValue([bridge()]);
+    render(() => <BridgesCard />);
+    fireEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
+    await screen.findByRole("button", { name: "Confirm" });
+    if (says) expect(screen.getByRole("status")).toHaveTextContent(says);
+    else expect(screen.queryByText(/can't be undone/)).toBeNull();
+  });
+
   it("is the place /settings#bridges lands, which the approve page links to", async () => {
     list.mockResolvedValue([]);
     const { container } = render(() => <BridgesCard />);
@@ -64,6 +94,34 @@ describe("BridgesCard", () => {
     // Landing there leaves a margin above the card rather than putting it flush
     // against the top of the window.
     expect(card).toHaveClass("scroll-mt-6");
+  });
+
+  // "Yet" only while no bridge was ever connected: a disconnected one is still
+  // listed, revoked.
+  it.each([
+    { listed: [], says: "No bridges connected yet." },
+    { listed: [bridge({ revoked_at: "2026-12-01T00:00:00Z" })], says: "No bridges connected." },
+  ])("with none connected, says $says", async ({ listed, says }) => {
+    list.mockResolvedValue(listed);
+    render(() => <BridgesCard />);
+    expect(await screen.findByTestId("bridges-empty")).toHaveTextContent(says, {
+      normalizeWhitespace: true,
+    });
+  });
+
+  it("a disconnect tells the Re-secure panel the bridge is gone", async () => {
+    list.mockResolvedValueOnce([bridge(), bridge({ bridge_id: "pair_b", label: "desktop" })]);
+    list.mockResolvedValue([
+      bridge({ revoked_at: "2026-12-01T00:00:00Z" }),
+      bridge({ bridge_id: "pair_b", label: "desktop" }),
+    ]);
+    revoke.mockResolvedValue(undefined);
+    render(() => <BridgesCard />);
+    const [first] = await screen.findAllByRole("button", { name: "Disconnect" });
+    expect(screen.getByTestId("resecure-gone").textContent).toBe("");
+    fireEvent.click(first as HTMLElement);
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(screen.getByTestId("resecure-gone").textContent).toBe("pair_a"));
   });
 
   it("a connected bridge says nothing of the kind", async () => {
@@ -81,7 +139,7 @@ describe("BridgesCard", () => {
     const line = await screen.findByTestId("bridge-update");
     expect(line.textContent).toBe(
       `Bridge 0.0.9. ${BRIDGE_VERSION} is available: change the version in your agent's MCP ` +
-        `config to @superstow/bridge@${BRIDGE_VERSION} (or rebuild from source), then restart ` +
+        `config to superstow-bridge@${BRIDGE_VERSION} (or rebuild from source), then restart ` +
         "the agent.",
     );
   });

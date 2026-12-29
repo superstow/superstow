@@ -1,4 +1,5 @@
 import { ConfirmDialog } from "@/components/primitives/ConfirmDialog";
+import { onceTimeOnSale } from "@/lib/billing/plans";
 import { leafName } from "@/lib/notes/paths";
 
 type Props = {
@@ -53,7 +54,7 @@ export function ShareFolderDialog(props: Props) {
       {props.level === "trusted" ? (
         <p class="font-sans text-caption text-fg-secondary">
           {props.directWrites === false
-            ? "Your paid time ended, so their changes here come to you for review until you add time."
+            ? `Your paid time ended, so their changes here come to you for review${onceTimeOnSale(" until you add time")}.`
             : "Their changes here land straight away, with a record you can undo. Deletes always come to you for review."}
         </p>
       ) : (

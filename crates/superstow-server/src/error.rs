@@ -71,6 +71,14 @@ impl ApiError {
         self
     }
 
+    /// Add one field to the details, keeping what is there.
+    pub fn with_detail(mut self, key: &str, value: impl Into<serde_json::Value>) -> Self {
+        if let ApiError::Api { details, .. } = &mut self {
+            details.get_or_insert_with(|| serde_json::json!({}))[key] = value.into();
+        }
+        self
+    }
+
     pub fn not_authenticated(message: impl Into<String>) -> Self {
         Self::new(
             StatusCode::UNAUTHORIZED,
@@ -211,7 +219,7 @@ impl IntoResponse for ApiError {
                 None,
             ),
         };
-        // TODO: hook a real logger in 9.E so 5xx errors don't disappear silently.
+        // TODO: use a real logger. Until then stderr is the only trace of a 5xx.
         if status.is_server_error() {
             eprintln!("server error: {self}");
         }

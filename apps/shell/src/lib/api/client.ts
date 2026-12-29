@@ -6,6 +6,7 @@
  */
 
 import { clientIdStore } from "@/lib/client-id";
+import { doubtSession } from "@/lib/session/doubt";
 import { getBearer } from "@/lib/session/store";
 import { type ApiError, ApiErrorResponse } from "./errors";
 import type {
@@ -61,6 +62,14 @@ export const READ_TIMEOUT_MS = 30_000;
  * one request.
  */
 export const LOCKED_WRITE_TIMEOUT_MS = 120_000;
+
+/**
+ * How long the sign-out request may take. Everything readable has already gone
+ * from the tab by the time it is sent; the deadline only stops a server that
+ * never answers from holding the sign-out open. Abandoned, it may still land,
+ * which is what was asked for.
+ */
+export const SIGN_OUT_TIMEOUT_MS = 10_000;
 
 /** A request that outran its deadline. Surfaces treat it as a network error. */
 export class RequestTimeoutError extends Error {
@@ -131,13 +140,18 @@ export function createApiClient() {
     whileArriving = false,
     /** The caller giving up: the request is aborted and rejects with the abort. */
     signal?: AbortSignal,
+    /** The bearer to send, for a request made after the session's state was
+     *  dropped (sign-out). Default: the tab's own, as it is now. */
+    bearer: string | null = getBearer(),
+    /** Let the request outlive the page: a sign-out the tab may close straight
+     *  after. The browser caps such a body at 64 KiB, so only small ones. */
+    keepalive = false,
   ): Promise<T> {
     // Stamps the originating tab so the server can skip echoing this client
     // its own `note.updated` events (see lib/client-id.ts).
     const headers: Record<string, string> = { "x-client-id": clientIdStore.get() };
     if (body !== undefined) headers["content-type"] = "application/json";
 
-    const bearer = getBearer();
     if (bearer) headers.authorization = `Bearer ${bearer}`;
 
     // Outside the try below: a body or URL that will not build is a bug, and
@@ -165,6 +179,7 @@ export function createApiClient() {
         credentials: "include",
         headers,
         body: sent,
+        ...(keepalive ? { keepalive: true } : {}),
         ...(deadline ? { signal: deadline.signal } : {}),
       });
 
@@ -177,6 +192,8 @@ export function createApiClient() {
           if (deadline?.signal.aborted) throw new RequestTimeoutError(path);
           payload = { code: "server_error", message: `HTTP ${res.status}` };
         }
+        // By the server's own code: a proxy in front answers 401 without it.
+        if (payload.code === "not_authenticated") doubtSession();
         throw new ApiErrorResponse(res.status, payload);
       }
 
@@ -210,11 +227,31 @@ export function createApiClient() {
           `/auth/login-params?account_id=${encodeURIComponent(accountId)}`,
         ),
       login: (body: AuthLoginRequest) => request<AuthLoginResponse>("POST", "/auth/login", body),
-      signOut: () => request<void>("POST", "/auth/sign-out"),
+      signOut: (bearer: string | null) =>
+        request<void>(
+          "POST",
+          "/auth/sign-out",
+          undefined,
+          SIGN_OUT_TIMEOUT_MS,
+          false,
+          undefined,
+          bearer,
+          true,
+        ),
     },
 
     account: {
-      get: () => request<Account>("GET", "/account"),
+      /** `as`: the session to ask as, null for the cookie's. */
+      get: (as?: { readonly bearer: string | null }) =>
+        request<Account>(
+          "GET",
+          "/account",
+          undefined,
+          undefined,
+          false,
+          undefined,
+          as ? as.bearer : getBearer(),
+        ),
       keyWraps: () => request<ReadonlyArray<KeyWrap>>("GET", "/account/key-wraps"),
       createPassphraseWrap: (body: CreateKeyWrapRequest) =>
         request<void>("PUT", "/account/key-wraps/passphrase", body),
@@ -223,6 +260,11 @@ export function createApiClient() {
       /** Erase the account and everything it owns; proves the passphrase. */
       delete: (passphraseHash: string) =>
         request<void>("DELETE", "/account", { passphrase_hash: passphraseHash }),
+    },
+
+    server: {
+      commit: async () =>
+        (await request<{ readonly commit: string | null }>("GET", "/health")).commit,
     },
 
     sessions: {
@@ -279,7 +321,18 @@ export function createApiClient() {
       status: () => request<PushStatus>("GET", "/push"),
       save: (body: PushSubscriptionRequest) =>
         request<PushStatus>("PUT", "/push/subscription", body),
-      remove: () => request<void>("DELETE", "/push/subscription"),
+      /** `as`: a sign-out's, sent so that it outlives the page. */
+      remove: (as?: { readonly bearer: string | null }) =>
+        request<void>(
+          "DELETE",
+          "/push/subscription",
+          undefined,
+          undefined,
+          false,
+          undefined,
+          as ? as.bearer : getBearer(),
+          as !== undefined,
+        ),
       test: () => request<void>("POST", "/push/test"),
     },
 

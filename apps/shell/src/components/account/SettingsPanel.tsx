@@ -10,9 +10,9 @@ import { ExportCard } from "./ExportCard";
 import { ForgetDeviceCard } from "./ForgetDeviceCard";
 import { IdleLockCard } from "./IdleLockCard";
 import { ImportCard } from "./ImportCard";
-import { NoticesCard } from "./NoticesCard";
 import { NotificationsCard } from "./NotificationsCard";
 import { PlanCard } from "./PlanCard";
+import { SourceLine } from "./SourceLine";
 
 /**
  * The single Settings surface — appearance/preferences and account on one
@@ -40,7 +40,6 @@ export function SettingsPanel() {
         <div class="flex flex-col gap-4">
           <AppearanceCard />
           <IdleLockCard />
-          <NoticesCard />
           <NotificationsCard />
         </div>
       </SettingsSection>
@@ -69,6 +68,8 @@ export function SettingsPanel() {
       <SettingsSection id="account" label="Account">
         <AccountPanel />
       </SettingsSection>
+
+      <SourceLine />
     </div>
   );
 }

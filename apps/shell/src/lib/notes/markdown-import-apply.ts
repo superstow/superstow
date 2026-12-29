@@ -7,6 +7,7 @@ import {
   hasUnmodeledFrontmatter,
   type ImportPlan,
   type PlannedNote,
+  resolvedTextLinks,
 } from "@/lib/notes/markdown-import";
 import { nextFreePath, TakenPaths } from "@/lib/notes/paths";
 import type { CreateAttempt } from "@/lib/transport/types";
@@ -116,7 +117,8 @@ export type ImportResult = {
   readonly created: number;
   readonly skipped: number;
   readonly failed: number;
-  /** Links on the notes this run created that resolve to a note. */
+  /** Links on the notes this run created, in frontmatter or text, that resolve
+   *  to a note. */
   readonly refsResolved: number;
   /** The run was stopped before it finished. */
   readonly stopped: boolean;
@@ -299,6 +301,7 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
     if (hasUnmodeledFrontmatter(note)) notesWithRaw++;
     const missing = new Map<string, string[]>();
     const from = landedAt.get(note.sourcePath) ?? note.path;
+    refsResolved += resolvedTextLinks(note.body, from, index);
     for (const { key, link } of frontmatterLinks(note.frontmatter)) {
       if (resolveLink(link.target, from, index)) {
         refsResolved++;

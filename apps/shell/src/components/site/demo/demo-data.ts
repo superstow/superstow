@@ -230,8 +230,11 @@ const MAINTAINER: DemoSetup = {
         },
         {
           kind: "p",
-          text: "Workers share one cache on disk, locked per key. Plugins run in the main process.",
+          text: "Workers share one cache on disk, locked per key.",
         },
+        // Its own paragraph: the proposal shows it whole, twice, and with its
+        // buttons has to fit a phone's preview.
+        { kind: "p", text: "Plugins run in the main process." },
         { kind: "h2", text: "Invariants" },
         { kind: "ul", items: ["A plan never writes outside the project directory."] },
       ],
@@ -263,9 +266,8 @@ const MAINTAINER: DemoSetup = {
   active: "architecture",
   proposal: {
     noteId: "architecture",
-    block: 1,
-    after:
-      "Workers share one cache on disk, locked per key. Plugins run in a separate process since 3.0.",
+    block: 2,
+    after: "Plugins run in a separate process since 3.0.",
     agent: "Claude Desktop",
     model: "claude-sonnet-5-5",
     when: "4 min ago",

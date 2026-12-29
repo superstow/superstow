@@ -62,6 +62,15 @@ function systemPrefersLight(): boolean {
   }
 }
 
+/** Calls `run` whenever the page's theme changes: a preference set here or in
+ *  another tab, or the OS while the preference follows it. Returns the way to
+ *  stop. */
+export function onThemeChange(run: () => void): () => void {
+  const observer = new MutationObserver(run);
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  return () => observer.disconnect();
+}
+
 /** Resolve a stored preference (which may be `"system"`) to a concrete theme id. */
 export function resolveTheme(pref: ThemePreference): ThemeId {
   if (pref !== "system" && pref in THEMES) {
@@ -90,17 +99,20 @@ export type UiPrefs = {
   /** Right-hand info drawer open in the workspace shell. */
   infoPanelOpen?: boolean;
   /**
-   * The open folders and bookmarks (`VaultPrefs`), sealed under the content key.
-   * They name folders, which are encrypted everywhere else, so this is the one
-   * form they may take in storage. Unreadable while locked; gone after sign-out.
+   * The open folders and bookmarks (`VaultPrefs`) of each account that used
+   * this browser, sealed under that account's content key, by its slot (see
+   * `prefsSlotFor`): never by account id, which is the sign-in number. They
+   * name folders, which are encrypted everywhere else, so this is the one form
+   * they may take in storage. Unreadable while locked; kept through sign-out
+   * and Forget this device, gone with the account.
    */
-  sealedVaultPrefs?: string;
+  vaultPrefsBySlot?: Record<string, string>;
   /**
-   * Open-note tabs, by note id, in the order shown. Per-device: it is about how
-   * you work on this machine. Ids name nothing, so these stay readable while
-   * locked, and go at sign-out.
+   * Each account's open-note tabs, by note id, in the order shown, by slot as
+   * above. Per-device: it is about how you work on this machine. Kept and
+   * removed with the account's vault prefs.
    */
-  openTabs?: string[];
+  openTabsBySlot?: Record<string, string[]>;
   /**
    * Minutes without interaction before the vault locks itself, or `null` for
    * never. Absent means the app's default.
@@ -162,20 +174,44 @@ type VaultPrefs = {
    * folders by path, because a folder has no id.
    */
   bookmarks?: Bookmark[];
+  /** The note last open on this device, by id: where a sign-in goes back to. */
+  lastNote?: string;
 };
+
+/** What older builds stored, read once to move or remove it. */
+type LegacyPrefs = {
+  /** One account's sealed vault prefs, unkeyed. Taken by the account it opens for. */
+  sealedVaultPrefs?: string;
+  openTabs?: string[];
+  /** Keyed by the plain account id, which named every account used here. */
+  vaultPrefsByAccount?: unknown;
+  openTabsByAccount?: unknown;
+};
+
+/** Removed on sight: plain folder names, tabs of unknown account, and maps
+ *  that name accounts. */
+const DROPPED_ON_SIGHT = [
+  "expandedFolders",
+  "bookmarks",
+  "openTabs",
+  "vaultPrefsByAccount",
+  "openTabsByAccount",
+] as const;
 
 // `typeof` stays inside each `try`: where site data is blocked, even looking at
 // `localStorage` throws, and that is what `typeof` does here.
 function readPrefs(): UiPrefs {
   try {
     if (typeof localStorage === "undefined") return {};
-    const prefs = JSON.parse(localStorage.getItem(UI_PREFS_KEY) || "{}") as UiPrefs & VaultPrefs;
+    const prefs = JSON.parse(localStorage.getItem(UI_PREFS_KEY) || "{}") as UiPrefs &
+      VaultPrefs &
+      LegacyPrefs;
     // Older builds kept these in plain text. They are removed on sight rather
     // than sealed: the key may not be here for a long time, and until then the
-    // folder names would stay readable.
-    if ("expandedFolders" in prefs || "bookmarks" in prefs) {
-      delete prefs.expandedFolders;
-      delete prefs.bookmarks;
+    // folder names (or the account ids) would stay readable. Older builds'
+    // unkeyed tabs go too: they could be any account's.
+    if (DROPPED_ON_SIGHT.some((name) => name in prefs)) {
+      for (const name of DROPPED_ON_SIGHT) delete prefs[name];
       writePrefs(prefs);
     }
     return prefs;
@@ -223,6 +259,8 @@ function setRootData(key: RootDataKey, value: string | undefined): void {
 type PrefsSealer = {
   seal(plaintext: string): string | null;
   open(sealed: string): string | null;
+  /** Where the open account's entries sit; null while locked. */
+  slot(): string | null;
 };
 
 let prefsSealer: PrefsSealer | null = null;
@@ -231,11 +269,25 @@ export function setPrefsSealer(sealer: PrefsSealer): void {
   prefsSealer = sealer;
 }
 
+/** The open account's slot, or null while locked. */
+function prefsSlot(): string | null {
+  return prefsSealer?.slot() ?? null;
+}
+
+/** `slot`'s entry in a by-slot map read from storage, if it is one. */
+function entryFor<T>(map: Record<string, T> | undefined, slot: string): T | undefined {
+  return map && typeof map === "object" && Object.hasOwn(map, slot) ? map[slot] : undefined;
+}
+
 // Nothing is cached: each read opens what is stored, so no plain copy outlives a
 // lock, and a change from another tab is seen rather than overwritten.
 function readVaultPrefs(): VaultPrefs {
-  const sealed = readPrefs().sealedVaultPrefs;
-  if (!sealed || !prefsSealer) return {};
+  const slot = prefsSlot();
+  if (!slot || !prefsSealer) return {};
+  const prefs = readPrefs() as UiPrefs & LegacyPrefs;
+  // An older build's unkeyed copy counts as this account's if this key opens it.
+  const sealed = entryFor(prefs.vaultPrefsBySlot, slot) ?? prefs.sealedVaultPrefs;
+  if (!sealed) return {};
   const plain = prefsSealer.open(sealed);
   if (plain === null) return {};
   try {
@@ -245,20 +297,41 @@ function readVaultPrefs(): VaultPrefs {
   }
 }
 
-/** Merge into the sealed prefs. While locked it writes nothing, and wipes nothing. */
+/** Merge into the open account's sealed prefs. While locked it writes nothing,
+ *  and wipes nothing. */
 function updateVaultPrefs(change: VaultPrefs): void {
+  const slot = prefsSlot();
   const sealed = prefsSealer?.seal(JSON.stringify({ ...readVaultPrefs(), ...change }));
-  if (!sealed) return;
-  setPref("sealedVaultPrefs", sealed);
+  if (!slot || !sealed) return;
+  const prefs = readPrefs() as UiPrefs & LegacyPrefs;
+  delete prefs.sealedVaultPrefs;
+  prefs.vaultPrefsBySlot = { ...prefs.vaultPrefsBySlot, [slot]: sealed };
+  writePrefs(prefs);
 }
 
-/** Sign-out: remove what came from the vault or the account. Device prefs stay. */
-export function forgetVaultPrefs(): void {
+/** Sign-out: remove what is about the signed-in session. Each account's folders,
+ *  bookmarks and tabs stay for its next sign-in; device prefs stay. */
+export function forgetSignedInPrefs(): void {
   const prefs = readPrefs();
-  delete prefs.sealedVaultPrefs;
-  delete prefs.openTabs;
   delete prefs.lapseNoticesSeen;
   writePrefs(prefs);
+}
+
+/** A deleted account: remove the folders, bookmarks and tabs at `slot` (from
+ *  `openPrefsSlot`) too. Other accounts' stay. */
+export function forgetAccountPrefs(slot: string): void {
+  const prefs = readPrefs() as UiPrefs & LegacyPrefs;
+  delete prefs.lapseNoticesSeen;
+  delete prefs.sealedVaultPrefs;
+  if (prefs.vaultPrefsBySlot) delete prefs.vaultPrefsBySlot[slot];
+  if (prefs.openTabsBySlot) delete prefs.openTabsBySlot[slot];
+  writePrefs(prefs);
+}
+
+/** The slot of the account whose prefs are open now, for a caller about to
+ *  lock it away. */
+export function openPrefsSlot(): string | null {
+  return prefsSlot();
 }
 
 /** Set the theme preference, persist it, and apply it to the document. */
@@ -286,6 +359,12 @@ export const DEFAULT_IDLE_LOCK_MINUTES = 15;
 export function getIdleLockMinutes(): number | null {
   const stored = readPrefs().idleLockMinutes;
   return stored === undefined ? DEFAULT_IDLE_LOCK_MINUTES : stored;
+}
+
+/** The idle period in milliseconds, or `null` for never. */
+export function getIdleLockMs(): number | null {
+  const minutes = getIdleLockMinutes();
+  return minutes === null ? null : minutes * 60_000;
 }
 
 /** Persist the idle period. `null` means never. */
@@ -363,8 +442,8 @@ export function applyReduceMotion(r: "system" | "always"): void {
 /**
  * Persist the sidebar collapse state. Mirrors `applyReduceMotion`: writes the
  * pref and reflects it on `document.documentElement` so CSS could react.
- * The shell seeds its signal from `getUiPrefs()` in `onMount` (server renders
- * expanded) to avoid a hydration flash.
+ * The shell renders the explorer hidden, then on a wide screen opens it as it
+ * mounts unless this says the person closed it (no pref yet means open).
  */
 export function applySidebarCollapsed(collapsed: boolean): void {
   setRootData("sidebar", collapsed ? "collapsed" : undefined);
@@ -398,8 +477,11 @@ export function applyBookmarks(bookmarks: ReadonlyArray<Bookmark>): void {
   updateVaultPrefs({ bookmarks: [...bookmarks] });
 }
 
+/** The open account's tabs. Empty while locked. */
 export function getOpenTabs(): ReadonlyArray<string> {
-  const stored = readPrefs().openTabs;
+  const slot = prefsSlot();
+  if (!slot) return [];
+  const stored = entryFor(readPrefs().openTabsBySlot, slot);
   if (!Array.isArray(stored)) return [];
   // Storage is editable by anything on the page's origin: keep only values
   // shaped like a note id (they go into a link's path), once each, capped.
@@ -409,9 +491,25 @@ export function getOpenTabs(): ReadonlyArray<string> {
 
 const TAB_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
-/** Persist the open-note tabs, in order. */
+/** Persist the open account's tabs, in order. While locked it writes nothing. */
 export function applyOpenTabs(tabs: ReadonlyArray<string>): void {
-  setPref("openTabs", [...tabs]);
+  const slot = prefsSlot();
+  if (!slot) return;
+  const prefs = readPrefs();
+  prefs.openTabsBySlot = { ...prefs.openTabsBySlot, [slot]: [...tabs] };
+  writePrefs(prefs);
+}
+
+/** The note last open on this device, or null. Null while locked. */
+export function getLastNote(): string | null {
+  const stored = readVaultPrefs().lastNote;
+  return typeof stored === "string" && TAB_ID.test(stored) ? stored : null;
+}
+
+/** Remember the note open now. While locked it writes nothing. */
+export function applyLastNote(noteId: string): void {
+  if (readVaultPrefs().lastNote === noteId) return;
+  updateVaultPrefs({ lastNote: noteId });
 }
 
 /** Stable identity for a bookmark, for comparison and keying. */

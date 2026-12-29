@@ -126,9 +126,12 @@ describe("applyImport", () => {
     ]);
   });
 
-  it("counts a link to a note already in the vault as resolved", async () => {
+  it("counts a link to a note already in the vault as resolved, in frontmatter or text", async () => {
     const plan = buildImportPlan([
-      { path: "decide.md", text: `---\nproject: ${wl("Launch plan")}\n---\n` },
+      {
+        path: "decide.md",
+        text: `---\nproject: ${wl("Launch plan")}\n---\nSee [\u005bLaunch plan]].`,
+      },
     ]);
     const { deps: d } = fakeStore();
     const result = await applyImport(plan, {
@@ -138,7 +141,7 @@ describe("applyImport", () => {
         { note_id: "store-1", path: "decide", deleted_at: null },
       ],
     });
-    expect(result.refsResolved).toBe(1);
+    expect(result.refsResolved).toBe(2);
     expect(result.unresolvedRefs).toEqual([]);
   });
 
@@ -579,21 +582,32 @@ describe("applyImport over a network that drops", () => {
     expect(r.waits).toEqual([30_000]);
   });
 
-  it("fails only the note a 4xx refuses, and moves straight on", async () => {
+  it.each([
+    [
+      "a 4xx",
+      () => new ApiErrorResponse(413, { code: "invalid_input", message: "too large" }),
+      "Couldn't import this note.",
+    ],
+    [
+      "the account's limit for the day",
+      () =>
+        new ApiErrorResponse(429, {
+          code: "rate_limited",
+          message: "too much today",
+          details: { limit: "daily_writes", retry_after_secs: 7200 },
+        }),
+      expect.stringContaining("Try again in about 2 hours."),
+    ],
+  ])("fails only the note refused by %s, and moves straight on", async (_label, error, message) => {
     const plan = buildImportPlan(files(3));
-    const store = flakyStore({
-      drops: 1,
-      from: 2,
-      lands: false,
-      error: () => new ApiErrorResponse(413, { code: "invalid_input", message: "too large" }),
-    });
+    const store = flakyStore({ drops: 1, from: 2, lands: false, error });
     const { deps } = fakeStore({ createNote: store.createNote });
     const r = recorder();
     const result = await applyImport(plan, { ...deps, wait: r.wait });
     expect(result.created).toBe(2);
     expect(result.failed).toBe(1);
     // The server's own words never show: the person reads this app's.
-    expect(result.failures).toEqual([{ path: "n1.md", message: "Couldn't import this note." }]);
+    expect(result.failures).toEqual([{ path: "n1.md", message }]);
     expect(r.waits).toEqual([]);
   });
 

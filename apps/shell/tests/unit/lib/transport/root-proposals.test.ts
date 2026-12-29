@@ -164,7 +164,12 @@ describe("root proposals in the web transport", () => {
     }
 
     /** What a bridge files for review, sealed as it seals it. */
-    async function file(id: string, path: string, target: string | null = null) {
+    async function file(
+      id: string,
+      path: string,
+      target: string | null = null,
+      createdAt = "2026-11-29T00:00:00Z",
+    ) {
       const key = await sharedKey();
       const meta = { v: 1, path, frontmatter: {}, summary: null, target, base: null };
       server.waiting.push({
@@ -175,7 +180,7 @@ describe("root proposals in the web transport", () => {
         nonce: "",
         associated_data: "",
         status: "pending",
-        created_at: "2026-11-29T00:00:00Z",
+        created_at: createdAt,
         resolved_at: null,
         resolution_reason_ciphertext: null,
         seal_key: server.sharedKeyVersion(),
@@ -203,13 +208,16 @@ describe("root proposals in the web transport", () => {
       await approveBridge(server, transport, 0x51, "breq_1");
     });
 
-    it("is declined, and never listed for review", async () => {
+    it("is declined, and never listed for review, and the person is told", async () => {
       await file("prop_diary", "diary/today");
       await file("prop_hr", "work/hr/pay");
       await file("prop_root", "idea");
       await file("prop_work", "work/plan");
+      const told: string[] = [];
+      transport.proposals.onDeclined((declined) => told.push(...declined.map((d) => d.path)));
 
       const listed = (await transport.proposals.list("pending")).map((p) => p.proposal_id);
+      expect(told.sort()).toEqual(["diary/today", "work/hr/pay"]);
       expect(listed.sort()).toEqual(["prop_root", "prop_work"]);
       expect(rejects("prop_diary")).toBe(1);
       expect(rejects("prop_hr")).toBe(1);
@@ -245,6 +253,15 @@ describe("root proposals in the web transport", () => {
       await file("prop_diary", "diary/today");
       const listed = (await after.proposals.list("pending")).map((p) => p.proposal_id);
       expect(listed).toEqual(["prop_diary"]);
+      expect(rejects("prop_diary")).toBe(0);
+    });
+
+    it("one waiting since before the rules changed is not declined: it is marked", async () => {
+      // Filed before the server last stored the rules (the fake stamps them
+      // 2026-10-10), so it may have come before the folder went private.
+      await file("prop_diary", "diary/today", null, "2026-10-01T00:00:00Z");
+      const listed = await transport.proposals.list("pending");
+      expect(listed.map((p) => [p.proposal_id, p.private_now])).toEqual([["prop_diary", true]]);
       expect(rejects("prop_diary")).toBe(0);
     });
 

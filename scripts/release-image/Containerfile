@@ -57,6 +57,7 @@ RUN printf '%s\n' '#!/bin/sh' 'set -eu' \
 # that exact version.
 ARG RUSTUP_VERSION=1.29.3
 ARG RUSTUP_SHA256=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+# With a new version, refresh scripts/licences/rust-std.txt too.
 ARG RUST_VERSION=1.98.1
 RUN fetch "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init" \
       "${RUSTUP_SHA256}" /tmp/rustup-init \
@@ -105,6 +106,7 @@ RUN fetch "https://github.com/wasm-bindgen/wasm-pack/releases/download/v${WASM_P
  && wasm-bindgen --version
 
 # zig and cargo-zigbuild, which link the static musl server.
+# With a new version, refresh musl, zig and libunwind in scripts/licences/ too.
 ARG ZIG_VERSION=0.17.0
 ARG ZIG_SHA256=1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026
 ARG CARGO_ZIGBUILD_VERSION=0.23.4

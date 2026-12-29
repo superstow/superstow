@@ -7,7 +7,9 @@
 import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DeleteAccountCard } from "@/components/account/DeleteAccountCard";
+import { ForgetDeviceCard } from "@/components/account/ForgetDeviceCard";
 import { endSession, signOutOfServer } from "@/lib/session";
+import { doubtSession, onSessionDoubted } from "@/lib/session/doubt";
 import {
   applyBookmarks,
   applyExpandedFolders,
@@ -15,7 +17,7 @@ import {
   applyIdleLockMinutes,
   applyOpenTabs,
   applyTheme,
-  forgetVaultPrefs,
+  forgetSignedInPrefs,
   getBookmarks,
   getExpandedFolders,
   getIdleLockMinutes,
@@ -25,7 +27,7 @@ import {
   markLapseNoticeSeen,
 } from "@/lib/theme";
 import { transport } from "@/lib/transport";
-import { seed } from "../../support/fake-transport";
+import { SEED_ACCOUNT_ID, seed, store } from "../../support/fake-transport";
 import { renderRouted } from "../../support/router";
 import { lockForTest, unlockForTest } from "../../support/unlock";
 
@@ -111,7 +113,7 @@ describe("vault-derived prefs in local storage", () => {
     expect(getBookmarks()).toEqual(BOOKMARKS);
   });
 
-  it("removes a plain-text copy on first read, even while locked, and keeps device prefs", () => {
+  it("removes a plain-text copy or a by-account-id map on first read, even while locked, and keeps device prefs", () => {
     endSession();
     localStorage.setItem(
       "mv-ui",
@@ -119,6 +121,9 @@ describe("vault-derived prefs in local storage", () => {
         theme: "superstow-dark",
         expandedFolders: OPEN,
         bookmarks: BOOKMARKS,
+        // An earlier build's maps, keyed by the plain account id.
+        vaultPrefsByAccount: { [SEED_ACCOUNT_ID]: "sealed" },
+        openTabsByAccount: { [SEED_ACCOUNT_ID]: ["n_abc"] },
       }),
     );
 
@@ -126,11 +131,13 @@ describe("vault-derived prefs in local storage", () => {
 
     expectNoFolderNames();
     expect(JSON.parse(stored())).toEqual({ theme: "superstow-dark" });
+    expect(stored()).not.toContain(SEED_ACCOUNT_ID);
   });
 
   it("treats a sealed blob this key cannot open as empty, without throwing", async () => {
     const prefs = JSON.parse(stored());
-    prefs.sealedVaultPrefs = "not an envelope";
+    for (const slot of Object.keys(prefs.vaultPrefsBySlot))
+      prefs.vaultPrefsBySlot[slot] = "not an envelope";
     localStorage.setItem("mv-ui", JSON.stringify(prefs));
 
     expect(getExpandedFolders()).toEqual([]);
@@ -140,46 +147,97 @@ describe("vault-derived prefs in local storage", () => {
   });
 });
 
+/** Sign in to another account on this browser, then back to the seeded one. */
+async function asAnotherAccount(): Promise<void> {
+  endSession();
+  store.account_id = "ACRN-OTHER-0002";
+  await unlockForTest();
+}
+
+async function backToSeedAccount(): Promise<void> {
+  endSession();
+  store.account_id = SEED_ACCOUNT_ID;
+  await unlockForTest();
+}
+
 describe("sign-out", () => {
-  it("removes vault-derived prefs and leaves device prefs", async () => {
+  it("keeps the account's folders, bookmarks and tabs for its next sign-in, and no other account's", async () => {
     applyFontScale(110);
     applyIdleLockMinutes(5);
-    markLapseNoticeSeen({ kind: "paid-ended", endsAt: "2026-12-01T10:11:12.345Z" });
+    const seen = { kind: "paid-ended", endsAt: "2026-12-01T10:11:12.345Z" } as const;
+    markLapseNoticeSeen(seen);
 
     await signOutOfServer();
-
-    expect(getOpenTabs()).toEqual([]);
-    expect(Object.keys(JSON.parse(stored())).sort()).toEqual([
-      "fontScale",
-      "idleLockMinutes",
-      "theme",
-    ]);
+    // Nor which accounts used this browser: an account id is its sign-in number.
+    expect(stored()).not.toContain(SEED_ACCOUNT_ID);
+    expect(isLapseNoticeSeen(seen)).toBe(false);
     expect(getThemePreference()).toBe("superstow-light");
     expect(getIdleLockMinutes()).toBe(5);
+    expectNoFolderNames();
 
-    await unlockForTest();
+    await asAnotherAccount();
     expect(getExpandedFolders()).toEqual([]);
     expect(getBookmarks()).toEqual([]);
+    expect(getOpenTabs()).toEqual([]);
+    // Another account's own lists do not overwrite the first's.
+    applyBookmarks([{ kind: "note", noteId: "n_other" }]);
+    applyOpenTabs(["n_other"]);
+
+    await backToSeedAccount();
+    expect(getExpandedFolders()).toEqual(OPEN);
+    expect(getBookmarks()).toEqual(BOOKMARKS);
+    expect(getOpenTabs()).toEqual(["n_abc"]);
+    await signOutOfServer();
+    expect(stored()).not.toContain(SEED_ACCOUNT_ID);
+    expect(stored()).not.toContain("ACRN-OTHER-0002");
   });
 
-  it("lock leaves open tabs, which are note ids, in place", () => {
+  it("lock keeps open tabs for the next unlock", async () => {
     endSession();
+    await unlockForTest();
     expect(getOpenTabs()).toEqual(["n_abc"]);
   });
 });
 
+describe("forgetting this device", () => {
+  /** Forget is about the sharing record only: what a sign-out keeps, it keeps. */
+  it("keeps the account's folders, bookmarks and tabs, and the theme", async () => {
+    const forget = vi.spyOn(transport, "forgetDevice").mockResolvedValue();
+    onTestFinished(() => forget.mockRestore());
+    renderRouted(ForgetDeviceCard);
+    fireEvent.click(screen.getByRole("button", { name: "Forget this device" }));
+    fireEvent.click(screen.getByRole("button", { name: "Forget and lock" }));
+    await waitFor(() => expect(transport.isUnlocked()).toBe(false));
+
+    await unlockForTest();
+    expect(getExpandedFolders()).toEqual(OPEN);
+    expect(getBookmarks()).toEqual(BOOKMARKS);
+    expect(getOpenTabs()).toEqual(["n_abc"]);
+    expect(getThemePreference()).toBe("superstow-light");
+  });
+});
+
 describe("deleting the account", () => {
-  it("removes vault-derived prefs, as a sign-out does, and keeps the theme", async () => {
-    const erase = vi.spyOn(transport, "deleteAccount").mockResolvedValue();
+  it("removes the account's folders, bookmarks and tabs, and keeps the theme", async () => {
+    // The server closes this page's connection before it answers. That is
+    // the deletion, not a session someone else ended.
+    const doubt = vi.fn();
+    onTestFinished(onSessionDoubted(doubt));
+    const erase = vi
+      .spyOn(transport, "deleteAccount")
+      .mockImplementation(async () => doubtSession());
     onTestFinished(() => erase.mockRestore());
     renderRouted(DeleteAccountCard);
     fireEvent.input(screen.getByLabelText("Your passphrase"), { target: { value: "pass" } });
     fireEvent.input(screen.getByLabelText(/to confirm/), { target: { value: "delete" } });
     fireEvent.click(screen.getByRole("button", { name: "Delete account" }));
     await waitFor(() => expect(erase).toHaveBeenCalled());
-    await waitFor(() => expect(stored()).not.toContain("sealedVaultPrefs"));
+    await waitFor(() => expect(stored()).not.toContain(SEED_ACCOUNT_ID));
+    await unlockForTest();
+    expect(getBookmarks()).toEqual([]);
     expect(getOpenTabs()).toEqual([]);
     expect(getThemePreference()).toBe("superstow-light");
+    expect(doubt).not.toHaveBeenCalled();
   });
 });
 
@@ -211,7 +269,7 @@ describe("writing prefs", () => {
       expect(() => applyOpenTabs(["n_abc"])).not.toThrow();
       expect(getThemePreference()).toBe("system");
       // It runs in a `finally` on the way out of the vault, ahead of the redirect.
-      expect(() => forgetVaultPrefs()).not.toThrow();
+      expect(() => forgetSignedInPrefs()).not.toThrow();
     } finally {
       Object.defineProperty(globalThis, "localStorage", real as PropertyDescriptor);
     }

@@ -4,13 +4,15 @@
  */
 
 import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
-import { createSignal, Show } from "solid-js";
+import { createSignal, Show, Suspense } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoteHistoryPanel } from "@/components/notes/NoteHistoryPanel";
 import { sessionStore } from "@/lib/session";
 import { type DecryptedSnapshot, EnvelopeError, transport } from "@/lib/transport";
 import { seed, store } from "../../../support/fake-transport";
+import { expectAddTimeOnlyOnceOpen } from "../../../support/payments";
 import { renderRouted } from "../../../support/router";
+import { staysOnPage } from "../../../support/stays-on-page";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 const NOTE = "note-003";
@@ -38,17 +40,19 @@ function renderPanel(opts: { canRestore?: boolean } = {}) {
   const onRestored = vi.fn(async () => setCurrent(await transport.notes.readBody(NOTE)));
   void transport.notes.readBody(NOTE).then(setCurrent);
   renderRouted(() => (
-    <Show when={current()}>
-      {(head) => (
-        <NoteHistoryPanel
-          noteId={NOTE}
-          current={head()}
-          canRestore={opts.canRestore ?? true}
-          onRestored={onRestored}
-          onClose={() => {}}
-        />
-      )}
-    </Show>
+    <Suspense>
+      <Show when={current()}>
+        {(head) => (
+          <NoteHistoryPanel
+            noteId={NOTE}
+            current={head()}
+            canRestore={opts.canRestore ?? true}
+            onRestored={onRestored}
+            onClose={() => {}}
+          />
+        )}
+      </Show>
+    </Suspense>
   ));
   return { onRestored, setCurrent };
 }
@@ -87,8 +91,10 @@ describe("NoteHistoryPanel", () => {
     if (oldest) oldest.body = "Plan the launch.\u200B";
     renderPanel();
     const [, , first] = await entries();
+    const stays = staysOnPage(screen.getByTestId("note-history"));
     fireEvent.click(within(first as HTMLElement).getByRole("button", { name: /^Show version/ }));
     const shown = await screen.findByTestId("history-version-text");
+    expect(stays()).toBe(true);
     const marked = (tag: string) =>
       [...shown.querySelectorAll(tag)].map((e) => e.textContent).join(" ");
     // Read from the text now to this version: what restoring it would do.
@@ -166,6 +172,7 @@ describe("NoteHistoryPanel", () => {
     const line = screen.queryByText(/free plan keeps 7 days/i);
     expect(line !== null).toBe(shown);
     if (shown) {
+      expectAddTimeOnlyOnceOpen(line?.textContent);
       expect(screen.getByRole("link", { name: "See your plan" })).toHaveAttribute(
         "href",
         "/settings#plan",

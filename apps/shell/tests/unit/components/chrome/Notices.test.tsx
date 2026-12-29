@@ -5,15 +5,16 @@
  * subscribes to; the summary is each test's own.
  */
 
-import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { BillingSummary, WsEvent } from "@/lib/api/types";
 import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
 import { shortDate } from "@/lib/format/datetime";
 import { _resetNoticesForTests, setNoticesEnabled } from "@/lib/notices/store";
 import { _resetPendingCountForTests } from "@/lib/proposals/pending-count";
 import { publish } from "@/lib/realtime/bus";
-import { sessionStore } from "@/lib/session";
+import { endSession, sessionStore } from "@/lib/session";
+import { transport } from "@/lib/transport";
 import { type FakePairing, seed, store } from "../../../support/fake-transport";
 import { renderRouted } from "../../../support/router";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
@@ -21,6 +22,7 @@ import { createWorkspaceUi } from "../../../support/workspace-ui";
 
 const neverPaid: BillingSummary = {
   enabled: true,
+  limits: true,
   plan: "free",
   paid_through_at: null,
   storage_used: 0,
@@ -41,6 +43,7 @@ vi.mock("@/lib/transport", async (importOriginal) => {
 
 const { TopBar } = await import("@/components/chrome/TopBar");
 const { WorkspaceUiProvider } = await import("@/components/chrome/workspace-ui");
+const { ReviewingPanel } = await import("@/components/reviewing/ReviewingPanel");
 
 beforeEach(async () => {
   // Following a notice link scrolls to its hash, which jsdom cannot do.
@@ -80,12 +83,64 @@ const proposed = (id: string, bridge = "pair-001"): WsEvent =>
     proposal: { proposal_id: id, status: "pending" },
   }) as unknown as WsEvent;
 
-const button = () => screen.getByRole("button", { name: /^Notices/ });
+const button = () => screen.getByRole("button", { name: /^Notifications/ });
+
+/** Reload the page: it unloads without its cleanup, so what it kept, in this
+ *  tab and for all of them, is still there for the bar that renders next. */
+function reload(): void {
+  const left = { ...sessionStorage };
+  cleanup();
+  for (const [key, value] of Object.entries(left)) sessionStorage.setItem(key, value);
+}
+
+/** Another tab of this browser shows the bell, until the returned release. */
+function anotherTabOpen(): () => void {
+  let release = () => {};
+  void navigator.locks.request(
+    "superstow-notices-open",
+    { mode: "shared" },
+    () =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+  );
+  onTestFinished(() => release());
+  return () => release();
+}
+
+/** Where the tabs of this browser keep the bridges' notices. */
+const KEPT_KEY = "superstow.notices";
+
+/** Another tab of this browser kept `notices` for acct-one, having heard the
+ *  events `heard`, or cleared them (null). This tab hears of it as a browser
+ *  tells it, by a storage event. */
+function anotherTabKept(
+  notices: ReadonlyArray<{ kind: string; count: number; unread: boolean }> | null,
+  heard: ReadonlyArray<number> = [],
+): void {
+  const value =
+    notices === null
+      ? null
+      : JSON.stringify({
+          account: "acct-one",
+          notices: notices.map((n, i) => ({
+            id: `other-${i}`,
+            bridgeId: "pair-001",
+            at: Date.now(),
+            ...n,
+          })),
+          counted: [],
+          heard,
+        });
+  if (value === null) localStorage.removeItem(KEPT_KEY);
+  else localStorage.setItem(KEPT_KEY, value);
+  window.dispatchEvent(new StorageEvent("storage", { key: KEPT_KEY, newValue: value }));
+}
 
 describe("Notices", () => {
   it("shows nothing new until a bridge does something", () => {
     renderBar();
-    expect(button()).toHaveAccessibleName("Notices");
+    expect(button()).toHaveAccessibleName("Notifications");
   });
 
   it("folds a burst of proposals into one notice naming the bridge and a count", async () => {
@@ -93,15 +148,15 @@ describe("Notices", () => {
     publish(proposed("prop_1"));
     publish(proposed("prop_2"));
     publish(proposed("prop_3"));
-    await waitFor(() => expect(button()).toHaveAccessibleName("Notices, 1 new"));
+    await waitFor(() => expect(button()).toHaveAccessibleName("Notifications, 1 new"));
 
     fireEvent.click(button());
-    const list = await screen.findByRole("list", { name: "Notices" });
+    const list = await screen.findByRole("list", { name: "Notifications" });
     await waitFor(() =>
       expect(within(list).getByText("3 proposals from Claude Code (dev)")).toBeInTheDocument(),
     );
     // Opening the list is reading it.
-    expect(button()).toHaveAccessibleName("Notices");
+    expect(button()).toHaveAccessibleName("Notifications");
   });
 
   it("opens the review queue from a proposal notice", async () => {
@@ -118,8 +173,8 @@ describe("Notices", () => {
     publish(proposed("prop_old"), undefined, { history: true });
     publish({ type: "proposal.created", proposal: { proposal_id: "p" } } as unknown as WsEvent);
     fireEvent.click(button());
-    expect(await screen.findByText("Nothing new from your agents.")).toBeInTheDocument();
-    expect(button()).toHaveAccessibleName("Notices");
+    expect(await screen.findByText(/^Nothing new from your agents\./)).toBeInTheDocument();
+    expect(button()).toHaveAccessibleName("Notifications");
   });
 
   it("names a bridge it learns of after loading the names", async () => {
@@ -133,12 +188,81 @@ describe("Notices", () => {
       label: "dev-vps",
     });
     publish(proposed("prop_1", "pair-002"));
-    await waitFor(() => expect(button()).toHaveAccessibleName("Notices, 1 new"));
+    await waitFor(() => expect(button()).toHaveAccessibleName("Notifications, 1 new"));
     // The list is opened only once the name has arrived: opening it re-reads
     // the names itself, which this test is not about.
     await waitFor(() =>
       expect(screen.getByTestId("notices-announce")).toHaveTextContent("1 proposal from dev-vps"),
     );
+  });
+
+  // Declined on whatever page read the list: the bell says so, counting the
+  // decline in place of the proposal, which never waited. On the queue, which
+  // says so itself, the bell lists it as read rather than telling it twice.
+  // Declined by another tab or device, this one hears only that it was
+  // declined, and says the same. A reload in between still counts the
+  // decline in place of the proposal heard before it.
+  it.each([
+    {
+      where: "off the queue",
+      by: "this tab",
+      queue: false,
+      reloaded: false,
+      bell: "Notifications, 1 new",
+    },
+    { where: "on the queue", by: "this tab", queue: true, reloaded: false, bell: "Notifications" },
+    {
+      where: "by another tab",
+      by: "another tab",
+      queue: false,
+      reloaded: false,
+      bell: "Notifications, 1 new",
+    },
+    {
+      where: "after a reload",
+      by: "another tab",
+      queue: false,
+      reloaded: true,
+      bell: "Notifications, 1 new",
+    },
+  ])("names a proposal declined into a private folder in place of the proposal, $where", async ({
+    by,
+    queue,
+    reloaded,
+    bell,
+  }) => {
+    sessionStore.signIn(null, "acct-one");
+    let { history } = renderBar();
+    await transport.folders.settings.set("travel", "private");
+    const p = store.proposals.get("prop-002");
+    if (!p) throw new Error("seed proposal prop-002 is missing");
+    const later = new Date(Date.now() + 60_000).toISOString();
+    store.proposals.set("prop-002", { ...p, path: "travel/Note ten", created_at: later });
+    publish(proposed("prop-002"));
+    if (reloaded) {
+      await waitFor(() => expect(button()).toHaveAccessibleName("Notifications, 1 new"));
+      reload();
+      ({ history } = renderBar());
+    }
+    if (queue) {
+      render(() => <ReviewingPanel />);
+      expect(
+        await screen.findByText(/^Declined 1 proposal into a private folder/, undefined, {
+          timeout: 5000,
+        }),
+      ).toBeInTheDocument();
+    } else if (by === "this tab") await transport.proposals.list("pending");
+    // Another tab declined it: this one's list never sees it waiting.
+    else await transport.proposals.reject("prop-002", {});
+    await waitFor(() => expect(button()).toHaveAccessibleName(bell));
+
+    fireEvent.click(button());
+    const link = await screen.findByRole("link", {
+      name: /^Declined 1 proposal into a private folder: travel\/Note ten/,
+    });
+    expect(screen.queryByText(/proposal from/)).toBeNull();
+    fireEvent.click(link);
+    await waitFor(() => expect(history.get()).toBe("/reviewing/history"));
   });
 
   it("points the bell at its list only while the list is open", async () => {
@@ -153,11 +277,139 @@ describe("Notices", () => {
     setNoticesEnabled(false);
     renderBar();
     publish(proposed("prop_1"));
-    expect(screen.queryByRole("button", { name: /^Notices/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Notifications/ })).toBeNull();
     setNoticesEnabled(true);
     // What arrived while off is not kept.
-    fireEvent.click(await screen.findByRole("button", { name: "Notices" }));
-    expect(await screen.findByText("Nothing new from your agents.")).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "Notifications" }));
+    expect(await screen.findByText(/^Nothing new from your agents\./)).toBeInTheDocument();
+  });
+
+  // A reload unloads the page without its cleanup, so what this tab kept is
+  // still there for the page that loads next. The bell's count came back at
+  // nothing. Kept for the account it was heard for only.
+  it.each([
+    { who: "the same account", bell: "Notifications, 1 new" },
+    { who: "another account", bell: "Notifications" },
+  ])("after a reload, shows what was new for $who", async ({ who, bell }) => {
+    sessionStore.signIn(null, "acct-one");
+    renderBar();
+    publish(proposed("prop_1"));
+    await waitFor(() => expect(button()).toHaveAccessibleName("Notifications, 1 new"));
+    reload();
+    if (who === "another account") sessionStore.signIn(null, "acct-other");
+
+    renderBar();
+    await waitFor(() => expect(button()).toHaveAccessibleName(bell));
+  });
+
+  // Every tab of the browser shows the same bell. Tabs hear the same events,
+  // each with the server's id, so one both heard counts once; what one tab
+  // heard, read or cleared, the others show at once.
+  it.each([
+    {
+      what: "a notice another tab heard",
+      hereFirst: false,
+      other: [{ kind: "connected", count: 1, unread: true }],
+      bell: "Notifications, 1 new",
+      says: "Claude Code (dev) connected",
+    },
+    {
+      what: "a notice another tab read",
+      hereFirst: true,
+      other: [{ kind: "proposal", count: 1, unread: false }],
+      bell: "Notifications",
+      says: "1 proposal from Claude Code (dev)",
+    },
+    {
+      what: "an event both tabs heard",
+      hereFirst: false,
+      other: [{ kind: "proposal", count: 1, unread: true }],
+      bell: "Notifications, 1 new",
+      says: "1 proposal from Claude Code (dev)",
+    },
+    {
+      what: "a list another tab cleared",
+      hereFirst: true,
+      other: null,
+      bell: "Notifications",
+      says: null,
+    },
+  ])("shows the same as the other tabs: $what", async ({ hereFirst, other, bell, says }) => {
+    sessionStore.signIn(null, "acct-one");
+    renderBar();
+    await waitFor(() => expect(button()).toBeInTheDocument());
+    // This tab hears event 5, a proposal, before or after the other tab says
+    // what it kept; the other tab heard it too when it kept a proposal.
+    const hearHere = () => publish(proposed("prop_1"), undefined, { history: false, eventId: 5 });
+    const heardThere = other?.some((n) => n.kind === "proposal") ? [5] : [];
+    if (hereFirst) {
+      hearHere();
+      await waitFor(() => expect(button()).toHaveAccessibleName("Notifications, 1 new"));
+      anotherTabKept(other, heardThere);
+    } else {
+      anotherTabKept(other, heardThere);
+      if (heardThere.length > 0) hearHere();
+    }
+    await waitFor(() => expect(button()).toHaveAccessibleName(bell));
+    fireEvent.click(button());
+    if (says === null) {
+      expect(await screen.findByText(/^Nothing new from your agents\./)).toBeInTheDocument();
+      return;
+    }
+    const list = await screen.findByRole("list", { name: "Notifications" });
+    expect(
+      within(list)
+        .getAllByRole("link")
+        .map((a) => a.textContent),
+    ).toEqual([expect.stringContaining(says)]);
+  });
+
+  // The bell is shared for as long as the session that heard it: a lock, a
+  // sign-out or Forget ends it in every tab. An idle lock ends it only in the
+  // tab that went idle, unless no other tab shows it. A page opened with no
+  // tab of the session left (after a browser closed, or a session that ended
+  // without a lock) does not bring back what that session heard.
+  it.each([
+    {
+      ends: "a lock",
+      otherTab: true,
+      end: () => endSession({ keepImport: true, reason: "locked" }),
+      kept: false,
+    },
+    { ends: "a sign-out", otherTab: true, end: () => endSession(), kept: false },
+    {
+      ends: "an idle lock while another tab shows the bell",
+      otherTab: true,
+      end: () => endSession({ keepImport: true, idle: true, reason: "idle" }),
+      kept: true,
+    },
+    {
+      ends: "an idle lock in the last tab",
+      otherTab: false,
+      end: () => endSession({ keepImport: true, idle: true, reason: "idle" }),
+      kept: false,
+    },
+    { ends: "the last tab closing", otherTab: false, end: () => cleanup(), kept: false },
+    { ends: "this tab closing", otherTab: true, end: () => cleanup(), kept: true },
+  ])("after $ends, the shared bell is kept: $kept", async ({ otherTab, end, kept }) => {
+    sessionStore.signIn(null, "acct-one");
+    if (otherTab) anotherTabOpen();
+    renderBar();
+    publish(proposed("prop_1"));
+    await waitFor(() => expect(button()).toHaveAccessibleName("Notifications, 1 new"));
+    end();
+    // A new tab, opened afterwards on the same account.
+    sessionStorage.clear();
+    cleanup();
+    sessionStore.signIn(null, "acct-one");
+    await unlockForTest();
+    renderBar();
+    await waitFor(() =>
+      expect(button()).toHaveAccessibleName(kept ? "Notifications, 1 new" : "Notifications"),
+    );
+    // And stays that way once the page has looked for other tabs.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(button()).toHaveAccessibleName(kept ? "Notifications, 1 new" : "Notifications");
   });
 
   it("clears the list", async () => {
@@ -166,9 +418,20 @@ describe("Notices", () => {
     fireEvent.click(button());
     await screen.findByText(/1 proposal from/);
     fireEvent.click(screen.getByRole("button", { name: "Clear" }));
-    expect(await screen.findByText("Nothing new from your agents.")).toBeInTheDocument();
+    expect(await screen.findByText(/^Nothing new from your agents\./)).toBeInTheDocument();
     // The Clear button is gone with the list, so focus goes back to the bell.
     expect(document.activeElement).toBe(button());
+  });
+
+  // The list holds what is new in this session; a decline names a note, so
+  // it is not kept over a reload. What agents did before is in History, and
+  // the empty list says so.
+  it("points an empty list at History", async () => {
+    const { history } = renderBar();
+    fireEvent.click(button());
+    fireEvent.click(await screen.findByRole("link", { name: "History" }));
+    await waitFor(() => expect(history.get()).toBe("/reviewing/history"));
+    expect(screen.queryByTestId("notices-panel")).toBeNull();
   });
 });
 
@@ -208,7 +471,12 @@ describe("the notice of paid time ending", () => {
     ["29 days after", () => paidUntil(daysOn(-29)), "ended"],
     ["30 days after, when the history grace is over", () => paidUntil(daysOn(-30)), null],
     ["for an account that never paid", () => neverPaid, null],
-    ["where plans are off", () => ({ ...paidUntil(daysOn(3)), enabled: false }), null],
+    [
+      "where plans are off",
+      () => ({ ...paidUntil(daysOn(3)), enabled: false, limits: false }),
+      null,
+    ],
+    ["before payments open", () => ({ ...paidUntil(daysOn(3)), enabled: false }), "ends"],
     // The server's clock decides: this one may be wrong.
     [
       "past the end by this clock only",
@@ -231,12 +499,12 @@ describe("the notice of paid time ending", () => {
     summary = paidUntil(daysOn(3));
     const unread = renderBar();
     await settle();
-    expect(button()).toHaveAccessibleName("Notices, 1 new");
+    expect(button()).toHaveAccessibleName("Notifications, 1 new");
     unread.unmount();
 
     const read = await openList();
     expect(notice()).toBeInTheDocument();
-    expect(button()).toHaveAccessibleName("Notices");
+    expect(button()).toHaveAccessibleName("Notifications");
     read.unmount();
 
     const again = await openList();

@@ -1,5 +1,5 @@
 import type { BillingSummary } from "@/lib/api/types";
-import { formatBytes } from "@/lib/billing/plans";
+import { formatBytes, PAYMENTS_OPEN } from "@/lib/billing/plans";
 
 /** At or above this share of the limit, the footer shows storage as a warning. */
 export const NEAR_LIMIT = 0.9;
@@ -12,7 +12,7 @@ export type StorageReadout = {
   readonly fraction: number | null;
   /** At or past the warning threshold. */
   readonly near: boolean;
-  /** Near the limit and a bigger plan exists, so the footer can point at it. */
+  /** Near the limit and a bigger plan is on sale, so the footer can point at it. */
   readonly canUpgrade: boolean;
   /** The words that replace the figure on hover or focus. */
   readonly action: string;
@@ -20,7 +20,8 @@ export type StorageReadout = {
   readonly label: string;
 };
 
-export function storageReadout(s: BillingSummary): StorageReadout {
+/** `paymentsOpen`: whether paid plans are on sale to the public yet. */
+export function storageReadout(s: BillingSummary, paymentsOpen = PAYMENTS_OPEN): StorageReadout {
   const used = formatBytes(s.storage_used);
   const limit = s.storage_limit;
   if (limit === null || limit <= 0) {
@@ -35,8 +36,9 @@ export function storageReadout(s: BillingSummary): StorageReadout {
   }
   const fraction = Math.min(1, s.storage_used / limit);
   const near = fraction >= NEAR_LIMIT;
-  // Only the free plan has somewhere to grow to.
-  const canUpgrade = near && s.enabled && s.plan === "free";
+  // Only the free plan has somewhere to grow to, and only once the server
+  // takes payments and payments are open to the public.
+  const canUpgrade = near && paymentsOpen && s.enabled && s.plan === "free";
   const action = canUpgrade ? "Upgrade plan" : "Plan and storage";
   return {
     figure: `${used} of ${formatBytes(limit)}`,

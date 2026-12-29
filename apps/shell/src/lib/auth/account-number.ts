@@ -10,11 +10,19 @@ export const ACCOUNT_NUMBER_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 const GROUP = `[${ACCOUNT_NUMBER_ALPHABET}]{4}`;
 
-/** Loose pattern — finds the number anywhere in a longer string (paste-extraction). */
-export const ACCOUNT_NUMBER_REGEX = new RegExp(`ACRN-${GROUP}-${GROUP}-${GROUP}-${GROUP}`);
+const NUMBER = `ACRN-${GROUP}-${GROUP}-${GROUP}-${GROUP}`;
+
+/**
+ * Loose pattern — finds the number anywhere in a longer string (paste-extraction).
+ * "ACRN" is also a valid group, so a prefix with another number after it (one
+ * put into a field that already holds "ACRN-") is skipped, not read as the
+ * number's start. The dash after its third group is enough to tell: waiting for
+ * the fourth would cut the number short while it is being typed.
+ */
+export const ACCOUNT_NUMBER_REGEX = new RegExp(`(?!ACRN-ACRN-(?:${GROUP}-){3})${NUMBER}`);
 
 /** Strict pattern — for validating that the entire input is an account number. */
-export const ACCOUNT_NUMBER_STRICT_REGEX = new RegExp(`^ACRN-${GROUP}-${GROUP}-${GROUP}-${GROUP}$`);
+export const ACCOUNT_NUMBER_STRICT_REGEX = new RegExp(`^${NUMBER}$`);
 
 /** Single account-number character (Crockford base32). */
 export const ACCOUNT_NUMBER_CHAR = new RegExp(`[${ACCOUNT_NUMBER_ALPHABET}]`);

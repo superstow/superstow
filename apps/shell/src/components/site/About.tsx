@@ -88,7 +88,7 @@ export function About() {
               fallback={
                 <>
                   You're not stuck with Superstow. You can export every note as markdown at any
-                  time, and the code will be published under the AGPL at public launch.
+                  time, and the source will be published under the AGPL soon.
                 </>
               }
             >
@@ -101,26 +101,20 @@ export function About() {
         <h2>What's next</h2>
         <p>
           Superstow is a long-term project, not a weekend experiment. I use it every day, and I'm
-          building it to last.
+          building it to last. These are the things I'd like to do next, not promises.
         </p>
         <ul>
           <li>
-            <strong>Always-on access.</strong> Your agents should reach your memory when your laptop
-            is closed. First through a planned <code>serve</code> mode for the bridge, which can run
-            on a server of your own. Later, for chats in the browser or mobile, hosted by Superstow.
-            This will only be done in a way that keeps the server unable to read your notes. That
-            part isn't built yet, I'm still working through the architecture.
+            <strong>Always-on access.</strong> I'd like your agents to reach your memory when your
+            laptop is closed, and from chats in the browser or on your phone. I'm still researching
+            how. It will only happen in a way that keeps the server unable to read your notes.
           </li>
           <li>
-            <strong>A desktop app for macOS, Windows and Linux,</strong> with Linux as a first-class
-            target, not an afterthought. A Linux desktop app was nearly finished once (it's in the
-            git history); I set it aside so Superstow could work for everyone on day one, in the
-            browser. The web app stays, but it was never the end goal.
+            <strong>A desktop app,</strong> for macOS and Linux. It's something I want to build,
+            with no date yet. The web app stays either way.
           </li>
           <li>
-            <strong>One-click setup for Claude Desktop</strong> (planned), and more agent apps
-            tested so they can be listed as working. Until something is tested, the site doesn't
-            claim it.
+            <strong>One-click setup for Claude Desktop,</strong> and more agent apps tested.
           </li>
           <li>
             <strong>Themes,</strong> including a few classic developer ones.

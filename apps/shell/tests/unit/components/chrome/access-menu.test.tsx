@@ -6,6 +6,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { accessLevelItems } from "@/components/chrome/access-menu";
 import type { AccessRule } from "@/lib/folders/sharing";
+import { expectAddTimeOnlyOnceOpen } from "../../../support/payments";
 
 const trustedRule: AccessRule = { folderPath: "inbox", access: "trusted", kind: "folder" };
 const item = (items: ReturnType<typeof accessLevelItems>, label: string) => {
@@ -36,6 +37,7 @@ describe("accessLevelItems", () => {
     expect(trusted.checked).toBe(true);
     expect(trusted.disabled).toBe(true);
     expect(trusted.description).toMatch(/paid time ended/);
+    expectAddTimeOnlyOnceOpen(trusted.description);
     item(items, "Shared").onSelect();
     expect(choose).toHaveBeenCalledWith("shared");
   });

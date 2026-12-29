@@ -4,49 +4,53 @@
  * which looks broken rather than private.
  */
 
-import { render, screen, within } from "@solidjs/testing-library";
-import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen, within } from "@solidjs/testing-library";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConnectAgentGuide } from "@/components/account/ConnectAgentGuide";
-import { BRIDGE_PUBLISHED } from "@/lib/bridges/setup";
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe("ConnectAgentGuide", () => {
   it("states what the bridge needs, including that chat in a web browser can't use it", () => {
     render(() => <ConnectAgentGuide />);
     const needs = screen.getByTestId("connect-agent-needs");
     expect(needs).toHaveTextContent(/Node\.js 18/);
-    expect(needs).toHaveTextContent(
-      /AI chat in a web browser, such as Claude or ChatGPT on the web, can't connect yet/,
-    );
+    expect(needs).toHaveTextContent(/AI chat in a web browser can't connect yet/);
     expect(within(needs).getByRole("link", { name: "why not" })).toHaveAttribute(
       "href",
       "/security#web-browser",
     );
   });
 
-  it("starts on Claude Desktop, the app most people already have", () => {
+  it("copies the prompt for any agent, or the setup of the app picked", async () => {
+    const writeText = vi.fn(async (_text: string) => {});
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
     render(() => <ConnectAgentGuide />);
-    expect(screen.getByTestId("connect-agent-snippet")).toHaveTextContent(/"mcpServers"/);
-    expect(screen.getByText(/claude_desktop_config\.json/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
+    expect(writeText).toHaveBeenLastCalledWith(
+      expect.stringMatching(
+        /^Add Superstow as a local [\s\S]*superstow-bridge@\d+\.\d+\.\d+ --server /,
+      ),
+    );
+
+    for (const [app, starts] of [
+      ["Claude Code", "claude mcp add "],
+      ["Codex", "codex mcp add "],
+      ["Claude Desktop", "{"],
+    ] as const) {
+      fireEvent.click(screen.getByRole("radio", { name: app }));
+      fireEvent.click(screen.getByRole("button", { name: /^Cop(y|ied)$/ }));
+      expect(writeText.mock.lastCall?.[0].startsWith(starts)).toBe(true);
+    }
   });
 
-  it("mentions sharing quietly when it is not known whether anything is shared", () => {
-    render(() => <ConnectAgentGuide />);
-    const share = screen.getByTestId("connect-agent-share-first");
-    expect(share).toHaveTextContent(/Agents see only what you share/);
-    expect(share).not.toHaveAttribute("role", "note");
-  });
-
-  it("raises the share-first step when nothing is shared yet", () => {
+  it("raises the share-first step only when nothing is known to be shared", () => {
+    const { unmount } = render(() => <ConnectAgentGuide />);
+    expect(screen.getByText(/Agents see only what you share/)).toBeInTheDocument();
+    expect(screen.queryByRole("note")).toBeNull();
+    unmount();
     render(() => <ConnectAgentGuide nothingShared />);
-    const share = screen.getByTestId("connect-agent-share-first");
-    expect(share).toHaveAttribute("role", "note");
-    expect(share).toHaveTextContent(/Nothing is shared yet/);
-  });
-
-  it("says how to build the bridge while the package is unpublished", () => {
-    render(() => <ConnectAgentGuide />);
-    const note = screen.queryByTestId("connect-agent-from-source");
-    if (BRIDGE_PUBLISHED) expect(note).toBeNull();
-    else expect(note).toHaveTextContent(/cargo build --release -p superstow-bridge/);
+    expect(screen.getByRole("note")).toHaveTextContent(/Nothing is shared yet/);
   });
 });

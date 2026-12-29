@@ -3,12 +3,14 @@
  * one, and the agent origin line.
  */
 
-import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
+import { cleanup, fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
 import { NoteRightPane } from "@/components/notes/NoteRightPane";
 import type { Frontmatter } from "@/lib/api/types";
 import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
+import { flushOpenEditors } from "@/lib/notes/unsaved-edits";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { store as fakeStore, seed } from "../../../support/fake-transport";
@@ -30,9 +32,393 @@ afterEach(() => {
   lockForTest();
 });
 
+describe("NoteRightPane (properties as a list)", () => {
+  /** The note's properties as they are now; a test sets them as another
+   *  device or an agent would. */
+  let setShown: (next: Frontmatter) => void = () => {};
+  let shownNow: () => Frontmatter = () => ({});
+  function renderList(frontmatter: Frontmatter, onChange: (next: Frontmatter) => unknown) {
+    const [shown, set] = createSignal(frontmatter);
+    setShown = set;
+    shownNow = shown;
+    renderRouted(() => <NoteRightPane frontmatter={shown()} onChange={onChange} />);
+  }
+  /** Types `text` into the box named `name` and leaves it, as a person would. */
+  function typeIn(name: string, text: string) {
+    const box = screen.getByRole("textbox", { name });
+    fireEvent.focusIn(box);
+    fireEvent.input(box, { target: { value: text } });
+    fireEvent.change(box);
+    fireEvent.focusOut(box);
+    // The box typed in stays on the page, with its name, so the caret and a
+    // screen reader's place hold.
+    expect(box.isConnected).toBe(true);
+    expect(box).toHaveAccessibleName(name);
+  }
+
+  it("shows each property as a name and a value, a list in brackets", () => {
+    renderList({ status: "draft", tags: ["a", "b"], count: 3 }, () => {});
+    const names = screen.getAllByRole("textbox", { name: /^Property name \d+$/ });
+    expect(names.map((box) => (box as HTMLInputElement).value)).toEqual([
+      "status",
+      "tags",
+      "count",
+    ]);
+    expect(screen.getByRole("textbox", { name: "Value of tags" })).toHaveValue("[a, b]");
+    // Named once: by the pane's heading, not again above the fields.
+    expect(screen.queryByText("properties")).toBeNull();
+  });
+
+  // Every edit saves the whole mapping, and an untouched value comes back
+  // exactly as it was: text that reads as a number stays text, a list stays
+  // a list, an empty value stays empty.
+  const kept = { n: "2", tags: ["x, y", "z"], empty: null, flag: true };
+  it.each<{ name: string; act: () => void; saved: Frontmatter }>([
+    {
+      name: "changing a value",
+      act: () => typeIn("Value of status", "done"),
+      saved: { status: "done", ...kept },
+    },
+    {
+      name: "typing a number",
+      act: () => typeIn("Value of status", "7"),
+      saved: { status: 7, ...kept },
+    },
+    {
+      name: "typing a list",
+      act: () => typeIn("Value of status", "[one, two]"),
+      saved: { status: ["one", "two"], ...kept },
+    },
+    {
+      name: "renaming a property",
+      act: () => typeIn("Property name 1", "state"),
+      saved: { state: "draft", ...kept },
+    },
+    {
+      name: "removing a property",
+      act: () => fireEvent.click(screen.getByRole("button", { name: "Remove status" })),
+      saved: kept,
+    },
+    {
+      name: "adding a property",
+      act: () => {
+        fireEvent.click(screen.getByRole("button", { name: "Add property" }));
+        fireEvent.input(screen.getByRole("textbox", { name: "Property name 6" }), {
+          target: { value: "owner" },
+        });
+        typeIn("Value of owner", "Sam: lead");
+      },
+      saved: { status: "draft", ...kept, owner: "Sam: lead" },
+    },
+    {
+      // A shortcut, the palette or a lock takes the pane away with the caret
+      // still in the box, so the box is never left and says no change.
+      name: "a value still being typed when the pane goes",
+      act: () => {
+        const box = screen.getByRole("textbox", { name: "Value of status" });
+        fireEvent.focusIn(box);
+        fireEvent.input(box, { target: { value: "done" } });
+        cleanup();
+      },
+      saved: { status: "done", ...kept },
+    },
+    {
+      // Saved as the box is left: what changed meanwhile is kept too.
+      name: "a value typed while another device adds a property",
+      act: () => {
+        const box = screen.getByRole("textbox", { name: "Value of status" });
+        fireEvent.focusIn(box);
+        fireEvent.input(box, { target: { value: "done" } });
+        setShown({ status: "draft", ...kept, owner: "Sam" });
+        fireEvent.change(box);
+        fireEvent.focusOut(box);
+      },
+      saved: { status: "done", ...kept, owner: "Sam" },
+    },
+    {
+      // A value on two lines can only be shown as text, so the list goes
+      // with the caret still in the box.
+      name: "a value typed while an agent adds one on two lines",
+      act: () => {
+        const box = screen.getByRole("textbox", { name: "Value of status" });
+        fireEvent.focusIn(box);
+        fireEvent.input(box, { target: { value: "done" } });
+        setShown({ status: "draft", ...kept, notes: "one\ntwo" });
+      },
+      saved: { status: "done", ...kept, notes: "one\ntwo" },
+    },
+  ])("saves $name, keeping the rest as it was", ({ act, saved }) => {
+    const onChange = vi.fn();
+    renderList({ status: "draft", ...kept }, onChange);
+    act();
+    expect(onChange).toHaveBeenLastCalledWith(saved);
+  });
+
+  // Each edit shows in the note at once, before its save lands, and the caret
+  // stays in the list: Return, or a click from one box to the next.
+  const type = (name: string, text: string) => {
+    const box = screen.getByRole("textbox", { name });
+    fireEvent.focusIn(box);
+    fireEvent.input(box, { target: { value: text } });
+    fireEvent.change(box);
+  };
+  const press = (name: string) => {
+    const button = screen.getByRole("button", { name });
+    fireEvent.focusIn(button);
+    fireEvent.click(button);
+  };
+  const addOwner = () => {
+    press("Add property");
+    type("Property name 3", "owner");
+    type("Value of owner", "Sam");
+  };
+  it.each<{ name: string; act: () => void; left: Frontmatter }>([
+    {
+      name: "a property added, then removed",
+      act: () => {
+        addOwner();
+        press("Remove owner");
+      },
+      left: { status: "draft", n: "2" },
+    },
+    {
+      name: "a property added, renamed, then removed",
+      act: () => {
+        addOwner();
+        type("Property name 3", "lead");
+        press("Remove lead");
+      },
+      left: { status: "draft", n: "2" },
+    },
+    {
+      name: "a property removed, then added again",
+      act: () => {
+        press("Remove status");
+        press("Add property");
+        type("Property name 2", "status");
+        type("Value of status", "draft");
+      },
+      left: { status: "draft", n: "2" },
+    },
+    {
+      name: "a value changed, then changed back",
+      act: () => {
+        type("Value of status", "done");
+        type("Value of status", "draft");
+      },
+      left: { status: "draft", n: "2" },
+    },
+    {
+      name: "a property renamed twice",
+      act: () => {
+        type("Property name 1", "state");
+        type("Property name 1", "stage");
+      },
+      left: { stage: "draft", n: "2" },
+    },
+    {
+      name: "a property renamed, then renamed back",
+      act: () => {
+        type("Property name 1", "state");
+        type("Property name 1", "status");
+      },
+      left: { status: "draft", n: "2" },
+    },
+    {
+      // Only what was edited here is this list's to say.
+      name: "a value changed back, beside one another device changed meanwhile",
+      act: () => {
+        type("Value of status", "done");
+        setShown({ status: "done", n: "9" });
+        type("Value of status", "draft");
+      },
+      left: { status: "draft", n: "9" },
+    },
+    {
+      name: "a value changed back, then set by another device before the next edit",
+      act: () => {
+        type("Value of status", "done");
+        type("Value of status", "draft");
+        setShown({ status: "final", n: "2" });
+        type("Value of n", "3");
+      },
+      left: { status: "final", n: 3 },
+    },
+    {
+      name: "a property removed, then added by another device before the next edit",
+      act: () => {
+        addOwner();
+        press("Remove owner");
+        setShown({ status: "draft", n: "2", owner: "Kim" });
+        type("Value of n", "3");
+      },
+      left: { status: "draft", n: 3, owner: "Kim" },
+    },
+  ])("leaves the note as the list last showed it: $name", ({ act, left }) => {
+    renderList({ status: "draft", n: "2" }, (next) => setShown(next));
+    act();
+    expect(shownNow()).toEqual(left);
+  });
+
+  // The failure can take the properties back past the saves before it, or not.
+  it.each<{
+    name: string;
+    before: () => void;
+    failing: () => void;
+    shownAfter: Frontmatter;
+    left: Frontmatter;
+  }>([
+    {
+      name: "a value set before it",
+      before: () => type("Value of status", "done"),
+      failing: () => type("Value of n", "3"),
+      shownAfter: { status: "draft", n: "2" },
+      left: { status: "done", n: 4 },
+    },
+    {
+      name: "the removal that failed",
+      before: addOwner,
+      failing: () => press("Remove owner"),
+      shownAfter: { status: "draft", n: "2", owner: "Sam" },
+      left: { status: "draft", n: 4 },
+    },
+  ])("says again after a failed save: $name", async ({ before, failing, shownAfter, left }) => {
+    let fails = false;
+    renderList({ status: "draft", n: "2" }, async (next) => {
+      setShown(fails ? shownAfter : next);
+      if (fails) throw new Error("offline");
+    });
+    before();
+    fails = true;
+    failing();
+    await screen.findByRole("alert");
+    fails = false;
+    type("Value of n", "4");
+    expect(shownNow()).toEqual(left);
+  });
+
+  it.each<{ name: string; act: () => void; text: string; says: RegExp }>([
+    {
+      name: "a name it can't store",
+      act: () => typeIn("Property name 1", "bad.key"),
+      text: "bad.key",
+      says: /usable key/,
+    },
+    {
+      name: "a name twice",
+      act: () => typeIn("Property name 1", "n"),
+      text: "n",
+      says: /two properties called "n"/,
+    },
+    {
+      name: "a list it can't read",
+      act: () => typeIn("Value of status", "[open"),
+      text: "[open",
+      says: /\[one, two\]/,
+    },
+    {
+      // Back to the list would drop the text box, and the text in it.
+      name: "text that doesn't parse, when switching back to the list",
+      act: () => {
+        fireEvent.click(screen.getByRole("button", { name: "Edit as text" }));
+        const area = screen.getByRole("textbox", { name: "Properties as text" });
+        fireEvent.focus(area);
+        fireEvent.input(area, { target: { value: "status: [open" } });
+        fireEvent.blur(area);
+        fireEvent.click(screen.getByRole("button", { name: "Edit as a list" }));
+      },
+      text: "status: [open",
+      says: /isn't saved/,
+    },
+    {
+      // To the text would drop the list's rows, and the value in them.
+      name: "a value that doesn't save, when switching to text",
+      act: () => {
+        typeIn("Value of status", "[open");
+        fireEvent.click(screen.getByRole("button", { name: "Edit as text" }));
+      },
+      text: "[open",
+      says: /isn't saved/,
+    },
+  ])("keeps $name on screen, says why, and saves nothing", ({ act, text, says }) => {
+    const onChange = vi.fn();
+    renderList({ status: "draft", n: 1 }, onChange);
+    act();
+    expect(onChange).not.toHaveBeenCalled();
+    expect(
+      screen
+        .getAllByRole("alert")
+        .map((a) => a.textContent)
+        .join(" "),
+    ).toMatch(says);
+    expect(screen.getAllByRole("textbox").map((b) => (b as HTMLInputElement).value)).toContain(
+      text,
+    );
+  });
+
+  it("carries an import's kept leftovers through an edit, without listing them", () => {
+    const onChange = vi.fn();
+    renderList({ status: "draft", _import_raw: "weird: {a: 1}\n" }, onChange);
+    expect(screen.getAllByRole("textbox", { name: /^Property name \d+$/ })).toHaveLength(1);
+    typeIn("Value of status", "done");
+    expect(onChange).toHaveBeenLastCalledWith({ status: "done", _import_raw: "weird: {a: 1}\n" });
+  });
+
+  it("does not save a value left as it was", () => {
+    const onChange = vi.fn();
+    renderList({ n: "2" }, onChange);
+    typeIn("Value of n", '"2"');
+    expect(onChange).not.toHaveBeenCalled();
+  });
+});
+
+// A lock waits, for a while, for open editors to save before the key goes.
+// A property being typed takes part: its save is sent and waited on, in the
+// list and in the text alike, and nothing waits once the box is left.
+describe("NoteRightPane (a lock waits for a property being typed)", () => {
+  it.each([
+    {
+      view: "the list",
+      type: () => {
+        const box = screen.getByRole("textbox", { name: "Value of status" });
+        fireEvent.focusIn(box);
+        fireEvent.input(box, { target: { value: "done" } });
+      },
+    },
+    {
+      view: "the text",
+      type: () => {
+        fireEvent.click(screen.getByRole("button", { name: "Edit as text" }));
+        const area = screen.getByRole("textbox", { name: "Properties as text" });
+        fireEvent.focus(area);
+        fireEvent.input(area, { target: { value: "status: done\n" } });
+      },
+    },
+  ])("in $view", async ({ type }) => {
+    let land = () => {};
+    const onChange = vi.fn(() => new Promise<void>((resolve) => (land = resolve)));
+    renderRouted(() => <NoteRightPane frontmatter={{ status: "draft" }} onChange={onChange} />);
+    type();
+
+    let settled = false;
+    const waiting = flushOpenEditors();
+    void waiting?.then(() => (settled = true));
+    expect(onChange).toHaveBeenLastCalledWith({ status: "done" });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    land();
+    await waiting;
+    expect(settled).toBe(true);
+    // The lock then takes the pane away: sent once, not again without the key.
+    cleanup();
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("NoteRightPane (frontmatter as YAML)", () => {
   function renderYaml(frontmatter: Frontmatter, onChange: (next: Frontmatter) => void) {
     renderRouted(() => <NoteRightPane frontmatter={frontmatter} onChange={onChange} />);
+    fireEvent.click(screen.getByRole("button", { name: "Edit as text" }));
     return screen.getByTestId("frontmatter-yaml") as HTMLTextAreaElement;
   }
 
@@ -269,7 +655,7 @@ describe("NoteRightPane (referenced by)", () => {
         onChange={() => {}}
       />
     ));
-    await waitFor(() => expect(screen.getByTestId("frontmatter-yaml")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("properties-list")).toBeInTheDocument());
     expect(screen.queryByTestId("referenced-by")).not.toBeInTheDocument();
   });
 
@@ -448,10 +834,10 @@ describe("NoteRightPane (header)", () => {
     expect(screen.queryByRole("button", { name: /collapse/i })).not.toBeInTheDocument();
   });
 
-  it("explains frontmatter behind the info button", () => {
+  it("explains properties behind the info button", () => {
     renderRouted(() => <NoteRightPane frontmatter={{}} onChange={() => {}} />);
-    fireEvent.click(screen.getByRole("button", { name: "About frontmatter" }));
-    const tip = screen.getByRole("note", { name: "About frontmatter" }).textContent ?? "";
+    fireEvent.click(screen.getByRole("button", { name: "About properties" }));
+    const tip = screen.getByRole("note", { name: "About properties" }).textContent ?? "";
     expect(tip).toContain("YAML");
     expect(tip).toContain("plain markdown");
     expect(tip).toContain("Tip:");
@@ -459,8 +845,8 @@ describe("NoteRightPane (header)", () => {
 
   it("ties the meta line and referenced by to a saved note, true in the review rail too", () => {
     renderRouted(() => <NoteRightPane frontmatter={{}} onChange={() => {}} />);
-    fireEvent.click(screen.getByRole("button", { name: "About frontmatter" }));
-    const tip = screen.getByRole("note", { name: "About frontmatter" });
+    fireEvent.click(screen.getByRole("button", { name: "About properties" }));
+    const tip = screen.getByRole("note", { name: "About properties" });
     expect(tip.textContent).toContain(
       "Once a note is saved, Superstow shows its status and date on the line above the title",
     );

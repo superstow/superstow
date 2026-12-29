@@ -812,6 +812,39 @@ async fn a_body_under_the_wrong_key_and_sharing_before_a_rotation_are_refused() 
     assert_eq!(body["details"]["rotation_owed"], json!(true));
 }
 
+/// Of a bridge's writes to trusted places, only as many land in an hour as its
+/// cap allows, however many arrive at once. The rest wait for review.
+#[tokio::test]
+async fn writes_sent_together_do_not_pass_the_hourly_cap() {
+    let (app, db) = test_app_and_db().await;
+    let Signup { session, account } = signup_with_door(&app).await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    sqlx::query("UPDATE mcp_pairings SET auto_accept_hourly_cap = 3")
+        .execute(&db)
+        .await
+        .unwrap();
+    let mut writes = tokio::task::JoinSet::new();
+    for n in 0..8 {
+        let (app, token) = (app.clone(), token.clone());
+        writes.spawn(async move {
+            let body = json!({
+                "proposal_id": format!("prop_together{n}"), "body": "Ym9keQ", "meta": "bWV0YQ", "seal_key": 1,
+                "apply": {
+                    "snapshot_id": format!("snap_together{n}"), "payload": "bmV3",
+                    "note_id": format!("note_together{n}"), "note_meta": "bWV0YQ"
+                }
+            });
+            let uri = "/api/v1/bridge/proposals";
+            let (status, res) =
+                send(&app, Method::POST, uri, Auth::Bridge(&token), Some(body)).await;
+            assert_eq!(status, StatusCode::CREATED, "{res}");
+            res["status"] == json!("applied")
+        });
+    }
+    let landed = writes.join_all().await.into_iter().filter(|l| *l).count();
+    assert_eq!(landed, 3);
+}
+
 /// Direct writes need paid time. Without it a trusted write waits for review
 /// like a shared one, and nothing about the note or its level changes. A
 /// server without plans has them for everyone: see the test above that runs
@@ -1071,11 +1104,22 @@ async fn a_lapsed_account_over_its_limit_can_lower_a_trusted_folder() {
 
 #[tokio::test]
 async fn the_free_plan_connects_one_bridge() {
+    // The refusal offers to add time only where the server takes payments.
+    for payments in [true, false] {
+        the_free_plan_connects_one_bridge_with(payments).await;
+    }
+}
+
+async fn the_free_plan_connects_one_bridge_with(payments: bool) {
     let mut state = test_state().await;
-    state.engine = state.engine.clone().with_plan_limits(true);
+    state.engine = state
+        .engine
+        .clone()
+        .with_plan_limits(true)
+        .with_payments(payments);
     let app = build_router(state);
     let Signup { session, account } = signup_with_door(&app).await;
-    approved_bridge(&app, &session, &account).await;
+    let (_, first) = approved_bridge(&app, &session, &account).await;
     let pair = BridgeKeyPair::generate();
     let (_, created) = send(
         &app,
@@ -1086,31 +1130,92 @@ async fn the_free_plan_connects_one_bridge() {
     )
     .await;
     let wrap = seal_to(&pair.public, &[1; 32], &ad_for_bridge_wrap(&account, 1)).unwrap();
-    let (status, body) = send(
-        &app,
-        Method::POST,
-        &format!(
-            "/api/v1/bridges/requests/{}/approve",
-            created["request_id"].as_str().unwrap()
-        ),
-        Auth::Session(&session),
-        Some(json!({
-            "bridge_id": "pair_second",
-            "wrapped_shared_key": wrap,
-            "shared_key_version": 1,
-        })),
-    )
-    .await;
+    let request_id = created["request_id"].as_str().unwrap();
+    let (approve_at, poll_at) = (
+        format!("/api/v1/bridges/requests/{request_id}/approve"),
+        format!("/api/v1/bridge/requests/{request_id}/poll"),
+    );
+    let approve = || {
+        send(
+            &app,
+            Method::POST,
+            &approve_at,
+            Auth::Session(&session),
+            Some(json!({
+                "bridge_id": "pair_second",
+                "wrapped_shared_key": wrap,
+                "shared_key_version": 1,
+            })),
+        )
+    };
+    let poll = || {
+        send(
+            &app,
+            Method::POST,
+            &poll_at,
+            Auth::None,
+            Some(json!({ "poll_secret": created["poll_secret"] })),
+        )
+    };
+    // Another account at its limit cannot mark the request refused with an
+    // approval that fails anyway: a shared key version not its own, or an id
+    // already taken.
+    let Signup {
+        session: other,
+        account: other_account,
+    } = signup_with_door(&app).await;
+    let (_, other_bridge) = approved_bridge(&app, &other, &other_account).await;
+    let other_bridge_id = other_bridge.split('.').next().unwrap();
+    for (bridge_id, version) in [("pair_byother", 99), (other_bridge_id, 1)] {
+        let (status, body) = send(
+            &app,
+            Method::POST,
+            &approve_at,
+            Auth::Session(&other),
+            Some(json!({
+                "bridge_id": bridge_id,
+                "wrapped_shared_key": wrap,
+                "shared_key_version": version,
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        let (_, polled) = poll().await;
+        assert_eq!(polled, json!({ "status": "pending" }));
+    }
+
+    let (status, body) = approve().await;
     assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{body}");
     assert_eq!(body["code"], json!("quota_exceeded"));
     // One bridge is one computer, not one app: every app there shares it.
+    let message = body["message"].as_str().unwrap();
     assert!(
-        body["message"]
-            .as_str()
-            .unwrap()
-            .contains("one bridge, which every app on one computer shares"),
+        message.contains("one bridge, which every app on one computer shares"),
         "{body}"
     );
+    assert_eq!(message.contains("add time"), payments, "{body}");
+
+    // The request still waits, so the same code can be approved once the old
+    // bridge is gone, and the waiting bridge is told why it was refused.
+    let (_, polled) = poll().await;
+    assert_eq!(
+        polled,
+        json!({ "status": "pending", "blocked_reason": "bridge_limit" })
+    );
+    let first_id = first.split('.').next().unwrap();
+    let (status, _) = send(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/bridges/{first_id}"),
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, body) = approve().await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, polled) = poll().await;
+    assert_eq!(polled["status"], json!("approved"), "{polled}");
 }
 
 /// A pairing request belongs to no account until one approves it, and anyone
@@ -1410,7 +1515,7 @@ async fn approve_pair(
     .await
 }
 
-/// Spec 75, server half: while a revoked bridge holds the current shared key,
+/// While a revoked bridge holds the current shared key,
 /// a save under that key is refused, the same as a batch or a create. A save
 /// that leaves out the key is refused by the note's own. A private note is not
 /// touched by any of this.
@@ -1491,7 +1596,7 @@ async fn a_save_under_a_shared_key_waits_for_an_owed_rotation() {
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 
-/// Spec 75, server half: an accept seals the proposal's text under the note's
+/// An accept seals the proposal's text under the note's
 /// key, so it waits for an owed rotation too, and the proposal stays pending.
 #[tokio::test]
 async fn an_accept_under_a_shared_key_waits_for_an_owed_rotation() {
@@ -1652,7 +1757,7 @@ async fn a_bridge_proposal_waits_for_an_owed_rotation() {
     assert_eq!(listed, json!([]), "nothing was filed");
 }
 
-/// Spec 80: one key, one active row. A second approve of a key already connected
+/// One key, one active row. A second approve of a key already connected
 /// is refused, and nothing is recorded; once the first is disconnected, that key
 /// can connect again.
 #[tokio::test]
@@ -2191,7 +2296,7 @@ async fn a_bridge_never_collected_owes_no_rotation_when_it_expires() {
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 
-/// Spec 148: metadata on a row that stays on a shared key, and the rules bridges
+/// Metadata on a row that stays on a shared key, and the rules bridges
 /// read, are sealed under a key the revoked bridge holds. They wait for the
 /// rotation like a body does, and a private row and the other documents do not.
 /// What takes sharing away runs: an un-share has to, while one is owed.

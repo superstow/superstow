@@ -86,11 +86,17 @@ function ModalInner(props: ModalProps) {
     }
   }
 
+  // Closed by the click, not the press: a tap's click comes after its press,
+  // and would land on whatever the backdrop had covered. Only when the press was
+  // on the backdrop too: selecting text can end a drag out there.
+  // Listened for on the backdrop itself (`on:click`): iPhone Safari may send no
+  // click for a plain element that has no listener of its own.
+  let pressedBackdrop = false;
   function onBackdropPointerDown(e: PointerEvent) {
-    if (!dismissible()) return;
-    if (e.target === e.currentTarget) {
-      props.onClose();
-    }
+    pressedBackdrop = e.target === e.currentTarget;
+  }
+  function onBackdropClick(e: MouseEvent) {
+    if (dismissible() && pressedBackdrop && e.target === e.currentTarget) props.onClose();
   }
 
   // Lock background scroll while the modal is open. Snapshotting the
@@ -129,9 +135,11 @@ function ModalInner(props: ModalProps) {
 
   return (
     <Portal>
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: the backdrop is no control; Close is. */}
       <div
         class="fixed inset-0 z-modal bg-black/55 backdrop-blur-[2px] flex items-center justify-center p-6"
         onPointerDown={onBackdropPointerDown}
+        on:click={onBackdropClick}
         data-testid="modal-backdrop"
       >
         <div

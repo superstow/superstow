@@ -38,6 +38,7 @@
 import type { WsEvent } from "@/lib/api/types";
 import { clientIdStore } from "@/lib/client-id";
 import { pushEndpoint } from "@/lib/push/endpoint";
+import { doubtSession } from "@/lib/session/doubt";
 import type { Delivery, RealtimeBackend, WsEventHandler } from "./types";
 
 const KNOWN_TYPES = new Set<string>([
@@ -52,6 +53,9 @@ const KNOWN_TYPES = new Set<string>([
 
 const LIVE: Delivery = { history: false };
 const HISTORY: Delivery = { history: true };
+
+/** The code the server closes with when the connection's session has ended. */
+const SESSION_ENDED = 4401;
 
 const BASE_DELAY = 1000;
 const MAX_DELAY = 30_000;
@@ -206,7 +210,8 @@ function connect(): void {
       ) {
         const type = (raw as { type: string }).type;
         if (type === "vault.changed" || type === "resync") changes++;
-        const delivery = freshStart && frame?.replayed === true ? HISTORY : LIVE;
+        const base = freshStart && frame?.replayed === true ? HISTORY : LIVE;
+        const delivery: Delivery = hasId ? { ...base, eventId: id as number } : base;
         for (const handler of handlers) handler(raw as WsEvent, delivery);
       }
     } catch {
@@ -216,18 +221,22 @@ function connect(): void {
 
   socket.addEventListener("close", (ev) => {
     if (ws !== socket) return; // superseded
+    const refused = !live;
     ws = null;
     live = false;
     helloClientId = null;
     if (handlers.size === 0) return;
-    // 4401/4403: auth failure — reconnecting won't help.
-    if (ev.code === 4401 || ev.code === 4403) return;
     if (reannouncing) {
       reannouncing = false;
       connect();
       return;
     }
+    // Reconnect either way: the cookie may already carry a newer session (an
+    // unlock in another tab), and if there is none, whoever hears the doubt
+    // closes the vault, and this connection with it. A browser does not say
+    // why it was refused before it opened, so that is a doubt too.
     scheduleReconnect();
+    if (refused || ev.code === SESSION_ENDED) doubtSession();
   });
 }
 

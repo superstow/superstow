@@ -18,7 +18,10 @@ pub struct SessionRow {
     pub expires_at: Option<String>,
 }
 
-pub async fn insert(pool: &DbPool, row: &SessionRow) -> Result<(), DbError> {
+pub async fn insert(
+    executor: impl sqlx::Executor<'_, Database = sqlx::Sqlite>,
+    row: &SessionRow,
+) -> Result<(), DbError> {
     sqlx::query(
         "INSERT INTO sessions \
          (session_id, account_id, created_at, last_seen_at, user_agent, expires_at) \
@@ -30,7 +33,7 @@ pub async fn insert(pool: &DbPool, row: &SessionRow) -> Result<(), DbError> {
     .bind(&row.last_seen_at)
     .bind(&row.user_agent)
     .bind(&row.expires_at)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(())
 }

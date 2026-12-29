@@ -235,6 +235,8 @@ type CreateEditorOptions = {
   suggest?: LinkSuggestHandlers;
   /** What embeds name and show. Without it an embed shows as its source. */
   embeds?: EmbedHandlers;
+  /** Run after the editor's own, for a surface's extras. */
+  plugins?: ReadonlyArray<Plugin>;
 };
 
 export type EditorHandle = {
@@ -257,6 +259,8 @@ export type EditorHandle = {
   relink(relink: (inner: string) => string | null): boolean;
   /** Move to the heading with this text; false when there is none. */
   scrollToHeading(heading: string): boolean;
+  /** The element of the table the cursor is in, or null outside one. */
+  tableAtSelection(): HTMLElement | null;
 };
 
 /**
@@ -601,7 +605,10 @@ export function createEditor(opts: CreateEditorOptions): EditorHandle {
   const state = EditorState.create({
     doc: opts.initialDoc,
     schema,
-    plugins: editorPlugins(opts.onSaveShortcut, opts.links, opts.suggest, opts.embeds),
+    plugins: [
+      ...editorPlugins(opts.onSaveShortcut, opts.links, opts.suggest, opts.embeds),
+      ...(opts.plugins ?? []),
+    ],
   });
 
   const view = new EditorView(opts.container, {
@@ -662,6 +669,15 @@ export function createEditor(opts: CreateEditorOptions): EditorHandle {
     },
     scrollToHeading(heading) {
       return scrollToHeading(view, heading);
+    },
+    tableAtSelection() {
+      const { $from } = view.state.selection;
+      for (let d = $from.depth; d > 0; d--) {
+        if ($from.node(d).type.spec.tableRole !== "table") continue;
+        const dom = view.nodeDOM($from.before(d));
+        return dom instanceof HTMLElement ? dom : null;
+      }
+      return null;
     },
   };
 }

@@ -6,7 +6,7 @@ type Props = {
 };
 
 const KIND_LABEL: Record<Hint["kind"], string> = {
-  stale_read: "Stale read",
+  stale_read: "Note changed since the agent read it",
   refs_deleted: "References deleted notes",
 };
 

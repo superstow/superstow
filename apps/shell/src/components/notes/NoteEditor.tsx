@@ -1,5 +1,15 @@
 import { A } from "@solidjs/router";
-import { createEffect, type JSX, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  type JSX,
+  Match,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+  Switch,
+} from "solid-js";
 import { Portal } from "solid-js/web";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { Button } from "@/components/primitives/Button";
@@ -13,6 +23,7 @@ import { registerOpenEditor } from "@/lib/notes/open-editors";
 import { clearUnsavedEdit, unsavedEdit } from "@/lib/notes/unsaved-edits";
 import type { DecryptedSnapshot, NoteDraft } from "@/lib/transport";
 import type { EnvelopeErrorCode } from "@/lib/transport/errors";
+import { ConflictCompare } from "./ConflictCompare";
 import { EditorNotice } from "./EditorNotice";
 import { createLinkedEditorOptions, EditorPaper } from "./EditorPaper";
 import { createToolbarBinding } from "./EditorToolbar";
@@ -80,9 +91,14 @@ export function NoteEditor(props: Props) {
     const note = saver.cardNote();
     return note ? CARD_NOTES[note] : null;
   };
-  // A save here wins; until then, when the note was last written (which may
-  // arrive after the editor mounts).
-  const savedAt = () => saver.savedAt() ?? props.lastSavedAt ?? null;
+  // The later of a text save here and when the note was last written (which
+  // may arrive after the editor mounts, and moves with a properties save).
+  const savedAt = () => {
+    const here = saver.savedAt();
+    const written = props.lastSavedAt ?? null;
+    if (!here || !written) return here ?? written;
+    return here > written ? here : written;
+  };
   let releaseOpen: (() => void) | undefined;
 
   /// A click on the blank page from the top of the text down, below it or
@@ -117,7 +133,11 @@ export function NoteEditor(props: Props) {
       container: containerRef,
       initialDoc,
       onChange: saver.change,
-      onStateChange: toolbar.onStateChange,
+      onStateChange: (state) => {
+        toolbar.onStateChange(state);
+        // A version from elsewhere replaces the doc under the markdown view.
+        if (markdown() !== null) showMarkdown();
+      },
       onSaveShortcut: handleSaveShortcut,
       ...linked.options(),
     });
@@ -179,10 +199,39 @@ export function NoteEditor(props: Props) {
   });
 
   createEffect(on(saver.state, () => props.onSavedStateChange?.(allSaved())));
+  // The text as markdown, read-only, in the editor's place: read from the
+  // editor as the toggle turns it on.
+  const [markdown, setMarkdown] = createSignal<string | null>(null);
+  function showMarkdown() {
+    setMarkdown(editor?.read((state) => saver.markdownOf(state.doc)) ?? props.initialSnapshot.body);
+  }
+  function toggleMarkdown() {
+    const on = markdown() === null;
+    if (on) showMarkdown();
+    else setMarkdown(null);
+    toolbar.setReadOnly(on);
+  }
+
+  // The conflict card's compare view, closed whenever a card goes up anew.
+  const [comparing, setComparing] = createSignal(false);
+  createEffect(on(saver.state, (state) => state !== "conflict" && setComparing(false)));
 
   return (
     <EditorPaper
       toolbar={toolbar.toolbar()}
+      overText={toolbar.tableMenu()}
+      markdown={markdown()}
+      headerEnd={
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-pressed={markdown() !== null}
+          title="Show the text as markdown, read-only"
+          onClick={toggleMarkdown}
+        >
+          Markdown
+        </Button>
+      }
       linked={linked}
       status={
         // The save status sits in the shell's top bar; outside a shell (tests,
@@ -226,6 +275,16 @@ export function NoteEditor(props: Props) {
                     : "Keep mine, overwrite theirs"}
                 </Button>
               </Show>
+              <Show when={saver.askShare() === null}>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-expanded={comparing()}
+                  onClick={() => setComparing((open) => !open)}
+                >
+                  Compare
+                </Button>
+              </Show>
             </>
           }
         >
@@ -247,6 +306,9 @@ export function NoteEditor(props: Props) {
             </Match>
           </Switch>
         </EditorNotice>
+        <Show when={comparing() && saver.askShare() === null}>
+          <ConflictCompare versions={saver.versions} />
+        </Show>
       </Show>
 
       <Show when={saver.stalled()}>

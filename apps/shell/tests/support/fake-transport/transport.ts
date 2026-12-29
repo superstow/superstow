@@ -28,6 +28,7 @@ import type {
   Proposal,
   RuleKind,
 } from "@/lib/api/types";
+import { forgetTabLock, keepTabLock, tabLockFor } from "@/lib/auth/tab-lock";
 import { WrongPassphraseError } from "@/lib/crypto/key-wrap";
 import { occupiedBy, previewStamps } from "@/lib/folders/default-stamp";
 import {
@@ -44,7 +45,8 @@ import {
   planNotesRestore,
   setRule,
 } from "@/lib/folders/plan";
-import { type AccessRule, resolveAccess, rulesFrom } from "@/lib/folders/sharing";
+import { type AccessRule, nearestRule, resolveAccess, rulesFrom } from "@/lib/folders/sharing";
+import { resumeDecision } from "@/lib/idle-lock";
 import {
   freePath,
   type LinkSource,
@@ -61,11 +63,17 @@ import { relinkText } from "@/lib/notes/text-links";
 import { applyFrontmatterChanges } from "@/lib/proposals/frontmatter-changes";
 import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import { publish } from "@/lib/realtime/bus";
-import { ALREADY_SETTLED, planErrorResponse, TransportLockedError } from "@/lib/transport/errors";
-import { createLocalSealer } from "@/lib/transport/local-sealer";
+import {
+  ALREADY_SETTLED,
+  planErrorResponse,
+  TransportLockedError,
+  UNDO_OLDER_KEY,
+} from "@/lib/transport/errors";
+import { createLocalSealer, prefsSlotFor } from "@/lib/transport/local-sealer";
 import { createNoteDraftsGateway } from "@/lib/transport/note-drafts";
 import type {
   CreateNoteInput,
+  DeclinedProposal,
   DecryptedSnapshot,
   Draft,
   PatchBodyInput,
@@ -207,8 +215,12 @@ function proposalWire(proposal: FakeProposal): Proposal {
       ? { frontmatter_changes: proposal.frontmatter_changes }
       : {}),
     ...(proposal.base_snapshot_id ? { base_snapshot_id: proposal.base_snapshot_id } : {}),
+    ...(proposal.seal_key !== undefined ? { seal_key: proposal.seal_key } : {}),
   } as Proposal;
 }
+
+/** Who hears of the proposals a list declines. */
+const declinedListeners = new Set<(declined: ReadonlyArray<DeclinedProposal>) => void>();
 
 function getProposal(proposalId: string): FakeProposal {
   return store.proposals.get(proposalId) ?? notFound("proposal not found");
@@ -245,6 +257,25 @@ function writeFolders(folders: ReadonlyArray<Folder>): void {
 function writeRules(rules: ReadonlyArray<FolderSetting>): void {
   store.folderSettings.clear();
   for (const r of rules) store.folderSettings.set(r.folder_path, { ...r });
+  rulesWritten();
+}
+
+/** As the web transport: a tab hears of its own writes of the rules from here,
+ *  never from the event stream. */
+const rulesListeners = new Set<() => void>();
+
+/** Who hears that this page moved the shared key. */
+const keyMovedListeners = new Set<(version: number) => void>();
+
+/** What a disconnect or Re-secure from this page does to the shared key, which
+ *  the fake does not model otherwise: it moves on, and the page says so. */
+export function moveSharedKey(): void {
+  store.sharedKeyVersion += 1;
+  for (const listener of [...keyMovedListeners]) listener(store.sharedKeyVersion);
+}
+function rulesWritten(): void {
+  store.rulesChangedAt = nowIso();
+  for (const listener of [...rulesListeners]) listener();
 }
 
 /** Run a planner from `lib/folders/plan`, as the web transport does, and refuse
@@ -368,6 +399,7 @@ function acceptProposal(
     };
     store.notes.set(noteId, note);
     proposal.made_note_id = noteId;
+    proposal.made_as = { snapshot_id: note.snapshot_id, path: note.path };
     publish({ type: "note.updated", note_id: noteId, snapshot_id: note.snapshot_id });
   }
   resolveProposal(proposal, "accepted");
@@ -452,6 +484,13 @@ export function createFakeTransport(): Transport {
       keys: (prefix) => store.noteDrafts.keys(prefix),
     },
   });
+  // Where the open account's prefs sit in storage, as the web transport works it out.
+  let prefsSlot: string | null = null;
+  // Whether this page kept the key or opened the one kept, as the web transport tracks it.
+  let keptHere = false;
+  // Whose key the page holds.
+  let keyAccount: string | null = null;
+  let resumingFor: string | null = null;
 
   const fake: Transport = {
     notes: {
@@ -650,7 +689,35 @@ export function createFakeTransport(): Transport {
     },
 
     proposals: {
-      list: async (status) => listProposals(status),
+      // As the web transport lists them: a new note into a folder that is
+      // private now is declined unseen, unless it was waiting before the rules
+      // last changed; then it stays, marked, for the person to decide.
+      async list(status) {
+        const rows = listProposals(status);
+        if (status !== "pending") return rows;
+        const rules = rulesFrom(storedRules());
+        const at = store.rulesChangedAt;
+        const shown: Proposal[] = [];
+        const declined: DeclinedProposal[] = [];
+        for (const p of rows) {
+          const path = p.path ?? null;
+          if (p.target_note_id !== null || path === null) shown.push(p);
+          else if (nearestRule(path, rules)?.access !== "private") shown.push(p);
+          else if (at === null || p.created_at <= at) shown.push({ ...p, private_now: true });
+          else {
+            resolveProposal(getProposal(p.proposal_id), "rejected");
+            declined.push({ proposalId: p.proposal_id, path, bridgeId: p.pairing_id });
+          }
+        }
+        if (declined.length > 0) for (const listener of declinedListeners) listener(declined);
+        return shown;
+      },
+      onDeclined(listener) {
+        declinedListeners.add(listener);
+        return () => {
+          declinedListeners.delete(listener);
+        };
+      },
       async reject(proposalId) {
         return resolveProposal(getProposal(proposalId), "rejected");
       },
@@ -661,12 +728,29 @@ export function createFakeTransport(): Transport {
       async undo(proposalId) {
         // The queue-visible half of an undo: the proposal returns to pending.
         const proposal = getProposal(proposalId);
-        if (proposal.status === "pending") return;
+        if (proposal.status === "pending") return null;
+        // As the web transport words the server's refusal.
+        const older = fake.proposals.cannotUndo(proposalWire(proposal));
+        if (older) throw personRefusal(older);
+        const wasAccepted = proposal.status === "accepted";
         proposal.status = "pending";
         proposal.resolved_at = null;
-        const made = proposal.made_note_id ? store.notes.get(proposal.made_note_id) : undefined;
-        if (made) delete made.origin;
         publish({ type: "proposal.created", proposal: proposalWire(proposal) });
+        const made = proposal.made_note_id ? store.notes.get(proposal.made_note_id) : undefined;
+        if (!made || !wasAccepted) return null;
+        delete made.origin;
+        // The note the accept made goes too, unless it changed since.
+        const as = proposal.made_as;
+        if (as && made.snapshot_id === as.snapshot_id && made.path === as.path) {
+          store.notes.delete(made.note_id);
+          publish({ type: "note.updated", note_id: made.note_id });
+          return null;
+        }
+        return { noteId: made.note_id, path: made.path };
+      },
+      cannotUndo(proposal) {
+        const sealed = store.proposals.get(proposal.proposal_id)?.seal_key;
+        return sealed !== undefined && sealed < store.sharedKeyVersion ? UNDO_OLDER_KEY : null;
       },
       async readBody(proposal): Promise<ProposalBodyResult> {
         requireUnlocked();
@@ -677,7 +761,10 @@ export function createFakeTransport(): Transport {
       accept: async (item, opts) => acceptProposal(item, opts),
     },
 
-    localPrefs: createLocalSealer(() => (store.unlocked ? LOCAL_PREFS_KEY : null)),
+    localPrefs: createLocalSealer(
+      () => (store.unlocked ? LOCAL_PREFS_KEY : null),
+      () => prefsSlot,
+    ),
 
     drafts: {
       async save(draft: Draft) {
@@ -732,10 +819,10 @@ export function createFakeTransport(): Transport {
           writeFolders(plan.folders);
           writeRules(plan.rules);
         },
-        async restore(folderPath) {
+        async restore(folderPath, only) {
           requireUnlocked();
           const plan = planned(() =>
-            planFolderRestore(planNotes(), storedFolders(), storedRules(), folderPath),
+            planFolderRestore(planNotes(), storedFolders(), storedRules(), folderPath, only),
           );
           const coming = plan.restoreNotes.flatMap((noteId) => {
             const note = store.notes.get(noteId);
@@ -813,6 +900,10 @@ export function createFakeTransport(): Transport {
           requireUnlocked();
           return [...store.folderSettings.values()];
         },
+        onWritten(listener) {
+          rulesListeners.add(listener);
+          return () => rulesListeners.delete(listener);
+        },
         async set(key, access, kind = "folder") {
           requireUnlocked();
           return setAccess(key, access, kind);
@@ -824,6 +915,7 @@ export function createFakeTransport(): Transport {
         async setRootProposals(value) {
           requireUnlocked();
           store.rootProposals = value;
+          rulesWritten();
         },
         async defaultAccess() {
           requireUnlocked();
@@ -832,6 +924,7 @@ export function createFakeTransport(): Transport {
         async setDefaultAccess(value) {
           requireUnlocked();
           store.defaultAccess = value;
+          rulesWritten();
         },
         // Stamps nothing itself: says what the web transport would, with paid time.
         async previewDefaultLevel(paths) {
@@ -848,6 +941,10 @@ export function createFakeTransport(): Transport {
           };
         },
       },
+    },
+
+    server: {
+      commit: async () => null,
     },
 
     account: {
@@ -942,6 +1039,10 @@ export function createFakeTransport(): Transport {
     deleteAccount: () => Promise.reject(new Error("the fake transport does not model this")),
     forgetDevice: () => Promise.reject(new Error("the fake transport does not model this")),
     onForgottenElsewhere: () => () => undefined,
+    onSharedKeyMoved(listener) {
+      keyMovedListeners.add(listener);
+      return () => keyMovedListeners.delete(listener);
+    },
 
     async unlock(secret) {
       // The web transport needs both to open the account's key wrap.
@@ -951,13 +1052,71 @@ export function createFakeTransport(): Transport {
       if (store.passphrase === null || secret.passphrase !== store.passphrase) {
         throw new WrongPassphraseError();
       }
+      // By the store's account, which a test may switch between unlocks.
+      prefsSlot = await prefsSlotFor(LOCAL_PREFS_KEY, store.account_id ?? secret.accountId);
       store.unlocked = true;
+      store.lockedHere = false;
+      forgetTabLock();
+      store.kept = { accountId: secret.accountId, lastActive: Date.now() };
+      keyAccount = secret.accountId;
+      keptHere = true;
       // The web's unlock signs in afresh, as a new session.
       store.push.session += 1;
     },
-    lock() {
-      store.unlocked = false;
+    async resume({ accountId, timeoutMs, unlockedElsewhere }) {
+      resumingFor = accountId;
+      if (store.unlocked || (store.lockedHere && !unlockedElsewhere)) return "none";
+      const decision = resumeDecision(store.kept ?? undefined, {
+        accountId,
+        timeoutMs,
+        now: Date.now(),
+      });
+      if (decision === "resume") {
+        prefsSlot = await prefsSlotFor(LOCAL_PREFS_KEY, accountId);
+        store.unlocked = true;
+        store.lockedHere = false;
+        forgetTabLock();
+        keyAccount = accountId;
+        keptHere = true;
+      } else store.kept = null;
+      return decision;
     },
+    async keptActivity() {
+      if (!store.unlocked) return null;
+      if (store.kept?.accountId === keyAccount) return { lastActive: store.kept.lastActive };
+      if (store.kept) return "other-account";
+      return keptHere ? "gone" : null;
+    },
+    markActive() {
+      if (store.unlocked && store.kept) store.kept.lastActive = Date.now();
+    },
+    lastActiveAt: () => (store.unlocked ? (store.kept?.lastActive ?? null) : null),
+    forgetKept() {
+      keptHere = false;
+      store.kept = null;
+    },
+    lock(opts = {}) {
+      keptHere = false;
+      store.lockedHere = true;
+      keepTabLock({ accountId: keyAccount, reason: opts.reason ?? null, page: opts.page ?? null });
+      const idle = opts.ifIdleFor !== undefined ? { ifIdleFor: opts.ifIdleFor } : undefined;
+      const kept = store.kept;
+      const idleKept =
+        idle &&
+        kept &&
+        resumeDecision(kept, {
+          accountId: kept.accountId,
+          timeoutMs: idle.ifIdleFor,
+          now: Date.now(),
+        }) === "resume";
+      store.unlocked = false;
+      prefsSlot = null;
+      if (!idleKept) store.kept = null;
+    },
+    lockShown: (here) =>
+      store.unlocked
+        ? null
+        : tabLockFor({ here, accountId: resumingFor, lockedInThisPage: store.lockedHere }),
     isUnlocked: () => store.unlocked,
   };
   return fake;

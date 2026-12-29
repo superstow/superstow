@@ -6,6 +6,9 @@
  * pass returns the same envelope. Adding a code here means the server gets
  * an enum variant.
  */
+
+import { onceTimeOnSale } from "@/lib/billing/plans";
+
 export type ApiErrorCode =
   | "not_authenticated"
   | "not_found"
@@ -93,18 +96,48 @@ export function personConflict(message: string): ApiErrorResponse {
 
 /** What a person reads when a write would pass the account's storage limit.
  *  Every plan has one; only the free plan gets more room by adding time. */
-export const STORAGE_FULL_MESSAGE =
-  "Your storage is full. Delete notes and empty the trash to make room. On the free plan, adding time also gives more room.";
+export const STORAGE_FULL_MESSAGE = `Your storage is full. Delete notes and empty the trash to make room.${onceTimeOnSale(
+  " On the free plan, adding time also gives more room.",
+)}`;
 
 /** What a person reads when approving a bridge past the plan's bridge limit. */
-export const BRIDGE_LIMIT_MESSAGE =
-  "The free plan connects one bridge, which every app on one computer shares. Disconnect it, or add time for more.";
+export const BRIDGE_LIMIT_MESSAGE = `The free plan connects one bridge, which every app on one computer shares. ${onceTimeOnSale(
+  "Disconnect it, or add time for more.",
+  "Disconnect it to connect another.",
+)}`;
 
 /** What a person reads when a request could not reach the server at all. */
 export const NETWORK_MESSAGE = "Couldn't reach the server. Check your connection.";
 
+/** Who reached a daily limit on saving, by the name the server gives the limit:
+ *  the account its own, or free accounts together the part they share. */
+const DAILY_LIMITS: ReadonlyMap<unknown, string> = new Map([
+  ["daily_writes", "Your account has reached its limit for saving in one day."],
+  [
+    "shared_daily_writes",
+    "Free accounts together have reached the limit for saving in one day, and yours has used the part that is its own.",
+  ],
+]);
+
+/** What a person reads when the server takes no more from the account today,
+ *  with when it does again. Null for any other error. */
+export function dailyLimitMessage(err: unknown): string | null {
+  const reached = DAILY_LIMITS.get(apiDetail(err, "limit"));
+  if (reached === undefined) return null;
+  const secs = apiDetail(err, "retry_after_secs");
+  const minutes = typeof secs === "number" && secs > 0 ? Math.ceil(secs / 60) : null;
+  const wait =
+    minutes === null
+      ? "later"
+      : minutes > 60
+        ? `in about ${Math.ceil(minutes / 60)} hours`
+        : `in about ${minutes === 1 ? "a minute" : `${minutes} minutes`}`;
+  return `${reached} Try again ${wait}.`;
+}
+
 /** What a person reads for `err`: `quota` for a plan limit (code
- *  quota_exceeded; the storage limit unless the caller says otherwise), an
+ *  quota_exceeded; the storage limit unless the caller says otherwise), the
+ *  daily limit on saving in words of this app's own, an
  *  answer's message only when this app wrote it for them (a server's own words
  *  never show), an error's message, or `fallback` when neither says anything. */
 export function errorText(
@@ -114,7 +147,7 @@ export function errorText(
 ): string {
   if (err instanceof ApiErrorResponse) {
     if (err.code === "quota_exceeded") return quota;
-    return (err.forPerson && err.message) || fallback;
+    return dailyLimitMessage(err) ?? ((err.forPerson && err.message) || fallback);
   }
   // A request that never reached the server rejects with a TypeError carrying
   // the browser's own words ("Failed to fetch", "Load failed"), wrapped or not

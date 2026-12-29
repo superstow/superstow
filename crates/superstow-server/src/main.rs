@@ -1,8 +1,9 @@
 use std::env;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
-use superstow_server::{build_router, AppState};
+use superstow_server::{build_router, event_bus::EventBus, AppState};
 use time::Duration as TimeDuration;
 
 const DEFAULT_TRASH_RETENTION_DAYS: u64 = 30;
@@ -60,7 +61,9 @@ fn auth_sweep_interval() -> Duration {
     Duration::from_secs(minutes * 60)
 }
 
-async fn auth_sweep_task(engine: superstow_engine::Engine) {
+/// Drops old auth records, and the event channels of accounts no longer
+/// connected.
+async fn auth_sweep_task(engine: superstow_engine::Engine, event_bus: Arc<EventBus>) {
     let mut interval = tokio::time::interval(auth_sweep_interval());
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -75,6 +78,7 @@ async fn auth_sweep_task(engine: superstow_engine::Engine) {
         if let Err(err) = engine.sweep_bridge_requests().await {
             eprintln!("bridge request sweep failed: {err}");
         }
+        event_bus.sweep();
     }
 }
 
@@ -104,7 +108,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(err) => eprintln!("initial trash sweep failed: {err}"),
     }
     tokio::task::spawn(sweep_task(state.engine.clone(), retention_days));
-    tokio::task::spawn(auth_sweep_task(state.engine.clone()));
+    tokio::task::spawn(auth_sweep_task(
+        state.engine.clone(),
+        state.event_bus.clone(),
+    ));
 
     // API only: the web app is served separately, never from this binary.
     let app = build_router(state);

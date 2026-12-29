@@ -8,14 +8,17 @@
  * alone, and the difference was invisible until you tried it.
  */
 
-import { waitFor } from "@solidjs/testing-library";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { ForgetDeviceCard } from "@/components/account/ForgetDeviceCard";
 import { finishedImport, resetImportRunForTest, startImport } from "@/lib/notes/import-run";
 import { buildImportPlan } from "@/lib/notes/markdown-import";
+import { registerEditorFlush } from "@/lib/notes/unsaved-edits";
 import { sessionStore } from "@/lib/session";
+import { createTabChannel, type TabSignal } from "@/lib/session/other-tabs";
 import { useSessionNav } from "@/lib/session-nav";
 import { transport } from "@/lib/transport";
-import { seed } from "../../support/fake-transport";
+import { seed, store } from "../../support/fake-transport";
 import { renderRouted } from "../../support/router";
 import { lockForTest, unlockForTest } from "../../support/unlock";
 
@@ -49,6 +52,52 @@ describe("useSessionNav", () => {
     expect(sessionStore.getStatus()).not.toBe("authenticated");
   });
 
+  /** Open editors may take seconds to save. The key kept for a reload goes at
+   *  the click, so a tab closed while they save does not leave it on disk, and
+   *  the other tabs are told at the click too, so they close without waiting. */
+  it.each<{ readonly name: string; readonly act: () => void; readonly told: TabSignal }>([
+    {
+      name: "lockVault",
+      act: () => navAt("/notes/note-001").nav.lockVault(),
+      told: { kind: "locked", reason: "locked" },
+    },
+    {
+      name: "signOut",
+      act: () => void navAt("/notes/note-001").nav.signOut(),
+      told: { kind: "signed-out" },
+    },
+    {
+      name: "Forget this device",
+      told: { kind: "locked", reason: "forgot" },
+      act: () => {
+        // The fake server keeps no device record to forget.
+        const forget = vi.spyOn(transport, "forgetDevice").mockResolvedValue();
+        onTestFinished(() => forget.mockRestore());
+        renderRouted(() => <ForgetDeviceCard />, "/settings");
+        fireEvent.click(screen.getByRole("button", { name: "Forget this device" }));
+        fireEvent.click(screen.getByRole("button", { name: "Forget and lock" }));
+      },
+    },
+  ])("$name wipes the kept key and tells the other tabs before open editors finish saving", async ({
+    act,
+    told,
+  }) => {
+    const otherTab = createTabChannel();
+    onTestFinished(() => otherTab.close());
+    const heard: TabSignal[] = [];
+    otherTab.hear((signal) => heard.push(signal));
+    let saved!: () => void;
+    const stop = registerEditorFlush(() => new Promise<void>((resolve) => (saved = resolve)));
+    expect(store.kept).not.toBeNull();
+    act();
+    expect(store.kept).toBeNull();
+    // Well inside the editors' wait.
+    await waitFor(() => expect(heard).toEqual([told]), { timeout: 1000 });
+    saved();
+    stop();
+    await waitFor(() => expect(transport.isUnlocked()).toBe(false));
+  });
+
   it("lockVault keeps a finished import to show once unlocked", async () => {
     resetImportRunForTest();
     const plan = buildImportPlan([{ path: "a.md", text: "A" }]);
@@ -67,7 +116,7 @@ describe("useSessionNav", () => {
     nav.lockVault();
     // Router navigation settles a tick later, so this has to be awaited.
     await waitFor(() =>
-      expect(history.get()).toBe("/unlock?return=%2Freviewing%3Ffilter%3Dpending"),
+      expect(history.get()).toBe("/unlock?return=%2Freviewing%3Ffilter%3Dpending&reason=locked"),
     );
   });
 

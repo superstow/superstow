@@ -541,6 +541,10 @@ mod migration_immutability {
                 "046_drop_schema_from_before_sealing.sql",
                 "8a1d66569f84b8b73ef8ab248152495944f40f01909600d791a8fec17d845579",
             ),
+            (
+                "047_bridge_request_blocked_reason.sql",
+                "5d17b83288a69297994a1e77bdb772d6f7dc11dc1a8f159634c520fb6c179bb0",
+            ),
         ])
     }
 

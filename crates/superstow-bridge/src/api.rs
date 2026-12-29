@@ -90,8 +90,15 @@ pub struct CreatedRequest {
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum PollResult {
-    Pending,
-    Approved { token: String },
+    /// Still waiting. `blocked_reason` names why superstow last refused to
+    /// approve it (`bridge_limit`), if it did; an older server names none.
+    Pending {
+        #[serde(default)]
+        blocked_reason: Option<String>,
+    },
+    Approved {
+        token: String,
+    },
     Expired,
 }
 

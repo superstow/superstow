@@ -32,6 +32,11 @@ pub trait Backend {
     }
     /// Keep what a call learned for the next run (the highest rules version read).
     fn record(&mut self) {}
+    /// What the agent reads for a tool's error, with any command it names in
+    /// the form this bridge's install runs.
+    fn describe(&self, e: &VaultError) -> String {
+        e.to_string()
+    }
 }
 
 const INSTRUCTIONS: &str =
@@ -230,7 +235,7 @@ fn call_tool(backend: &mut dyn Backend, name: &str, args: &Map<String, Value>) -
             // rotated), or this bridge was disconnected: open the vault again,
             // which starts a new approval for a token refused, and retry once.
             Err(e) if attempt == 0 && key_changed(&e) => backend.reset(),
-            Err(e) => return text_result(e.to_string(), true),
+            Err(e) => return text_result(backend.describe(&e), true),
         }
     }
     text_result("The bridge could not reopen the vault.".into(), true)
@@ -498,12 +503,20 @@ fn describe(res: &Value, path: &str) -> String {
     if res["status"] == "applied" {
         return format!("Saved to {path}. It is in a trusted place, so it landed at once; the user can undo it.");
     }
-    let mut queued = format!("Proposed for {path}. It waits in the user's review queue.");
-    if res["outside_shared"] == true {
-        queued.push_str(
-            " Once accepted it takes the user's default level for new notes, so it may be private to you.",
-        );
-    }
+    // Outside the shared folders the browser may decline it (a private folder
+    // this bridge cannot see), so the agent is not told it waits, which it would
+    // pass on; every such place is told the same, so the answer names no
+    // private folder.
+    let queued = if res["outside_shared"] == true {
+        format!(
+            "Sent to the user for {path}. It is outside the folders shared with you, and the \
+             user's folder settings may decline it, so do not tell the user it is waiting for \
+             them: they can see what happened to it in superstow. If they accept it, it takes \
+             their default level for new notes, so it may be private to you."
+        )
+    } else {
+        format!("Proposed for {path}. It waits in the user's review queue.")
+    };
     match res["frontmatter_moved"].as_array() {
         Some(keys) if !keys.is_empty() => {
             let keys: Vec<&str> = keys.iter().filter_map(Value::as_str).collect();
@@ -576,6 +589,9 @@ mod tests {
     /// A new note queued where no rule shares it: the agent is told it may
     /// not be able to read it back once accepted, since that turns on the
     /// user's default level for new notes and their plan, which it cannot see.
+    /// Nor is it told it waits in the queue, which the agent passes on: the
+    /// browser declines one in a private folder this bridge cannot see, and
+    /// every such place is told the same, so the answer names no private folder.
     #[test]
     fn a_proposal_outside_shared_folders_says_it_may_be_private() {
         let told = describe(
@@ -584,8 +600,10 @@ mod tests {
         );
         assert_eq!(
             told,
-            "Proposed for idea. It waits in the user's review queue. Once accepted it takes \
-             the user's default level for new notes, so it may be private to you."
+            "Sent to the user for idea. It is outside the folders shared with you, and the \
+             user's folder settings may decline it, so do not tell the user it is waiting for \
+             them: they can see what happened to it in superstow. If they accept it, it takes \
+             their default level for new notes, so it may be private to you."
         );
         let told = describe(&json!({ "status": "pending" }), "work/idea");
         assert_eq!(
@@ -633,13 +651,24 @@ mod tests {
         }
     }
 
-    /// A server at shared key `version` whose one listed note is sealed
-    /// under `row_key`, and which takes proposals.
+    /// A server at shared key `version` whose one note, `inbox/n` holding
+    /// "agent text", is sealed under `row_key`, and which takes proposals.
     fn at(
         pair: &superstow_crypto::bridge_wrap::BridgeKeyPair,
         version: u32,
         row_key: u32,
     ) -> String {
+        use superstow_crypto::{ad_for_note_meta, ad_for_snapshot, encrypt_envelope};
+        let meta = json!({ "v": 1, "path": "inbox/n", "frontmatter": {}, "structure": null });
+        let meta = encrypt_envelope(
+            &serde_json::to_vec(&meta).unwrap(),
+            &[7; 32],
+            &ad_for_note_meta("n_1"),
+        )
+        .unwrap();
+        let head = json!({ "note_id": "n_1", "snapshot_id": "s_1", "seal_key": row_key,
+            "ciphertext": encrypt_envelope(b"agent text", &[7; 32],
+                &ad_for_snapshot("n_1", "s_1")).unwrap() });
         crate::vault::tests::serve_at(
             pair,
             version,
@@ -647,9 +676,15 @@ mod tests {
                 (
                     "GET",
                     "/bridge/notes".into(),
-                    json!([{ "note_id": "n_1", "meta": null, "access": "shared",
-                             "seal_key": row_key }])
+                    json!([{ "note_id": "n_1", "meta": meta, "access": "shared",
+                             "seal_key": row_key, "head_snapshot_id": "s_1" }])
                     .to_string(),
+                ),
+                ("GET", "/bridge/notes/n_1".into(), head.to_string()),
+                (
+                    "POST",
+                    "/bridge/notes/heads".into(),
+                    json!({ "heads": [head], "remaining": [] }).to_string(),
                 ),
                 ("GET", "/bridge/rules".into(), "null".into()),
                 ("POST", "/bridge/proposals".into(), "{}".into()),
@@ -657,9 +692,33 @@ mod tests {
         )
     }
 
-    fn propose(backend: &mut Reopens) -> Value {
-        let args = json!({ "path": "inbox/x", "body": "agent text" });
-        call_tool(backend, "propose_note", args.as_object().unwrap())
+    /// Every tool, reads included, with the arguments that reach the note.
+    const EVERY_TOOL: [(&str, &str); 4] = [
+        ("list_notes", "{}"),
+        ("search_notes", r#"{ "query": "agent" }"#),
+        ("read_note", r#"{ "note": "inbox/n" }"#),
+        (
+            "propose_note",
+            r#"{ "path": "inbox/x", "body": "agent text" }"#,
+        ),
+    ];
+
+    /// Call `tool` with `args` on `servers` in turn, returning its text, whether
+    /// it is an error, and how many times the vault was opened.
+    fn call_on(
+        servers: Vec<String>,
+        pair: superstow_crypto::bridge_wrap::BridgeKeyPair,
+        tool: &str,
+        args: &str,
+    ) -> (String, bool, usize) {
+        let mut b = reopens(pair, servers);
+        let args: Value = serde_json::from_str(args).unwrap();
+        let res = call_tool(&mut b, tool, args.as_object().unwrap());
+        (
+            res["content"][0]["text"].as_str().unwrap_or("").to_string(),
+            res["isError"] == true,
+            b.opened,
+        )
     }
 
     fn reopens(
@@ -676,34 +735,38 @@ mod tests {
     }
 
     /// After a rotation the open session is on the old key while the notes
-    /// name the new one: the bridge opens again once, with the new wrap.
+    /// name the new one: whatever the tool, the bridge opens again once, with
+    /// the new wrap, and answers from the note rather than an empty list.
     #[test]
-    fn a_proposal_after_a_rotation_reopens_with_the_new_key() {
-        let pair = superstow_crypto::bridge_wrap::BridgeKeyPair::generate();
-        let servers = vec![at(&pair, 1, 2), at(&pair, 2, 2)];
-        let mut b = reopens(pair, servers);
-        let res = propose(&mut b);
-        assert_eq!(res["isError"], false, "{res}");
-        assert_eq!(b.opened, 2);
+    fn any_tool_after_a_rotation_reopens_with_the_new_key() {
+        for (tool, args) in EVERY_TOOL {
+            let pair = superstow_crypto::bridge_wrap::BridgeKeyPair::generate();
+            let servers = vec![at(&pair, 1, 2), at(&pair, 2, 2)];
+            let (text, error, opened) = call_on(servers, pair, tool, args);
+            assert!(!error, "{tool}: {text}");
+            assert_eq!(opened, 2, "{tool}");
+            if tool != "propose_note" {
+                assert!(
+                    text.contains("inbox/n") || text.contains("agent text"),
+                    "{tool}: {text}"
+                );
+            }
+        }
     }
 
     /// A server that keeps handing out the old wrap is refused after the one
-    /// reopen, not retried until it gives in.
+    /// reopen, not retried until it gives in, and not answered as if no note
+    /// were shared.
     #[test]
     fn a_server_still_on_the_old_key_is_refused_after_one_reopen() {
-        let pair = superstow_crypto::bridge_wrap::BridgeKeyPair::generate();
-        let servers = vec![at(&pair, 1, 2), at(&pair, 1, 2), at(&pair, 2, 2)];
-        let mut b = reopens(pair, servers);
-        let res = propose(&mut b);
-        assert_eq!(res["isError"], true, "{res}");
-        assert!(
-            res["content"][0]["text"]
-                .as_str()
-                .unwrap()
-                .contains("older shared key"),
-            "{res}"
-        );
-        assert_eq!(b.opened, 2);
+        for (tool, args) in EVERY_TOOL {
+            let pair = superstow_crypto::bridge_wrap::BridgeKeyPair::generate();
+            let servers = vec![at(&pair, 1, 2), at(&pair, 1, 2), at(&pair, 2, 2)];
+            let (text, error, opened) = call_on(servers, pair, tool, args);
+            assert!(error, "{tool}: {text}");
+            assert!(text.contains("older shared key"), "{tool}: {text}");
+            assert_eq!(opened, 2, "{tool}");
+        }
     }
 
     /// The reopen cannot go below the key already opened.
@@ -711,17 +774,10 @@ mod tests {
     fn the_reopen_refuses_an_older_key_than_the_one_it_replaced() {
         let pair = superstow_crypto::bridge_wrap::BridgeKeyPair::generate();
         let servers = vec![at(&pair, 2, 3), at(&pair, 1, 1)];
-        let mut b = reopens(pair, servers);
-        let res = propose(&mut b);
-        assert_eq!(res["isError"], true, "{res}");
-        assert!(
-            res["content"][0]["text"]
-                .as_str()
-                .unwrap()
-                .contains("older shared key"),
-            "{res}"
-        );
-        assert_eq!(b.opened, 2);
+        let (text, error, opened) = call_on(servers, pair, "propose_note", EVERY_TOOL[3].1);
+        assert!(error, "{text}");
+        assert!(text.contains("older shared key"), "{text}");
+        assert_eq!(opened, 2);
     }
 
     /// A bridge on a [`NoteServer`], opened on its first tool call.

@@ -25,9 +25,21 @@ self.addEventListener("activate", (event) => {
 });
 
 // The page asks the waiting worker to take over when the person accepts the
-// "new version" prompt.
+// "new version" prompt. A page that loaded this version asks it to take over
+// quietly: only when that page is the one window open, since activating
+// clears the old cache another window's older code still loads from. The
+// answer says whether it did, so the page can offer the prompt instead.
 self.addEventListener("message", (event) => {
   if (event.data === "skip-waiting") self.skipWaiting();
+  if (event.data === "take-over-if-alone") {
+    event.waitUntil(
+      self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((windows) => {
+        const alone = windows.length <= 1;
+        if (alone) self.skipWaiting();
+        event.ports[0]?.postMessage(alone);
+      }),
+    );
+  }
 });
 
 self.addEventListener("fetch", (event) => {
@@ -125,8 +137,8 @@ self.addEventListener("push", (event) => {
 /** How long an open app has to answer before the worker loads the page in it. */
 const ANSWER_WAIT_MS = 1500;
 
-/** Ask an open app to show `path` itself: a page load would drop the key,
- *  which lives only in memory, and lock it. Resolves to whether it answered. */
+/** Ask an open app to show `path` itself: a page load drops the key from
+ *  memory and has to open it again, or lock. Resolves to whether it answered. */
 function askToOpen(client, path) {
   return new Promise((resolve) => {
     const channel = new MessageChannel();

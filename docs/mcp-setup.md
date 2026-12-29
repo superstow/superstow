@@ -1,8 +1,9 @@
 # Connecting agents (MCP)
 
-superstow speaks the Model Context Protocol (MCP), so Claude Code, Codex,
-OpenCode, Cursor or any other MCP client can read notes you have shared and propose changes for you to
-review. This page says what works today and what is coming.
+superstow speaks the Model Context Protocol (MCP), so Claude Code, Claude
+Desktop, Codex, Grok Build, OpenCode and any other agent that can run a local
+MCP server can read the notes you have shared and propose changes for you to
+review.
 
 The folder check for a new note happens in the bridge and in your browser,
 not on the server: the server cannot read paths, so it files the note at the
@@ -17,19 +18,53 @@ keep running.
 
 ### Connect an agent
 
-1. In the web app, open **Settings**, **Agents**, **Bridges**, and copy the line
-   for your client. For Claude Code it is:
+1. Ask your agent to set it up. Paste this into any agent that can run
+   commands:
 
-   ```sh
-   claude mcp add superstow -- npx -y @superstow/bridge@0.1.0 --server https://your-superstow-address
+   ```text
+   Add Superstow as a local (stdio) MCP server called superstow, for all my projects.
+   Command: npx -y superstow-bridge@0.2.3
+   About it: https://www.npmjs.com/package/superstow-bridge
+   Tell me if you need a restart to see it. Then use it once, so I can approve it.
    ```
 
-   Codex takes the same line with `codex mcp add`. OpenCode, Cursor and Claude
-   Desktop take the same command as a JSON entry; the page shows each one.
+   Or add it yourself, with the line for your app, in a terminal:
 
-   An agent that is not listed works if it can start a local (stdio) MCP
-   server: give it the command `npx -y @superstow/bridge@0.1.0 --server
-   https://your-superstow-address`, usually as `npx` plus a list of arguments.
+   ```sh
+   # Claude Code
+   claude mcp add --scope user superstow -- npx -y superstow-bridge@0.2.3
+   # Codex
+   codex mcp add superstow -- npx -y superstow-bridge@0.2.3
+   # Grok Build
+   grok mcp add superstow -- npx -y superstow-bridge@0.2.3
+   # OpenCode
+   opencode mcp add superstow --global -- npx -y superstow-bridge@0.2.3
+   ```
+
+   Claude Desktop takes it as a config entry instead. In **Settings**,
+   **Developer**, **Edit Config**, add this to `claude_desktop_config.json`, then
+   quit and reopen Claude:
+
+   ```json
+   {
+     "mcpServers": {
+       "superstow": {
+         "command": "npx",
+         "args": ["-y", "superstow-bridge@0.2.3"]
+       }
+     }
+   }
+   ```
+
+   Any other agent that can run a local (stdio) MCP server should work: give it
+   the command that starts with `npx`, usually as `npx` plus a list of arguments.
+
+   It needs Node.js 18 or later. The bridge connects to
+   `https://superstow.com`. If you run your own server, add `--server` and its
+   address to the end of the command, here and below. The bridge remembers that
+   address: to move back, add `--server https://superstow.com`. In the web app,
+   **Settings**, **Agents** has the same prompt and lines with your server's
+   address filled in.
 2. The first time the agent uses superstow, the bridge opens your browser on
    **Approve a bridge** and prints an address to open and the characters to
    type there. Type them, check the page, then approve. If you did not start a
@@ -37,10 +72,16 @@ keep running.
    also tells you what to type could get you to approve their bridge.
 
    If an agent runs `superstow-bridge connect` for you, it sees the characters
-   to type and the page's address, but not the full approval address: that is shown
-   only in a terminal, because whoever holds it can approve the bridge onto
-   their own account. Approve in the browser window that opened, or run
-   `superstow-bridge connect` in your own terminal to see the full address.
+   to type and a local `http://127.0.0.1` address, but not the full approval
+   address: that is shown only in a terminal, because whoever holds it can
+   approve the bridge onto their own account. Open the local address in a
+   browser on the same computer, while `connect` runs, and it takes you to the
+   approval page. Or run `superstow-bridge connect` in your own terminal to see
+   the full address.
+
+   After you disconnect a bridge in the web app, restart the agent (or run
+   `superstow-bridge connect`) to approve it again. A bridge still running
+   when you disconnect it does not ask on its own.
 3. Ask the agent again. It can now read what you shared.
 
 One bridge serves one computer: every app you connect there uses the same
@@ -51,14 +92,14 @@ unless you point it at the same folder with `--home` or
 `SUPERSTOW_BRIDGE_HOME`; one started with another `--home` or `--server` is a
 bridge of its own too.
 
-Until the npm package is published, build it from source instead:
+You can also build the bridge from source:
 `cargo build --release -p superstow-bridge`, then use
-`target/release/superstow-bridge --server https://your-superstow-address` as the
+`target/release/superstow-bridge --server https://superstow.com` as the
 command.
 
 ### Updating the bridge
 
-The connect line pins an exact version (`@superstow/bridge@0.1.0`), on
+The connect line pins an exact version (`superstow-bridge@0.2.3`), on
 purpose: the bridge holds your shared key, so it never changes under you
 without your say. That also means it never updates by itself.
 
@@ -72,7 +113,7 @@ When a newer bridge is out, you are told in two places:
 To update:
 
 - **Installed with npx:** in the agent's MCP config, change
-  `@superstow/bridge@<old>` to `@superstow/bridge@<new>`, then restart the
+  `superstow-bridge@<old>` to `superstow-bridge@<new>`, then restart the
   agent.
 - **Built from source:** pull the latest source, run
   `cargo build --release -p superstow-bridge`, then restart the agent.
@@ -129,9 +170,3 @@ and connect it again: it refuses an approval from any account but the one it
 first connected to.
 Stop running agents before `forget`: one saving at that moment can put the
 file straight back.
-
-## Older instructions
-
-Earlier versions of this page described pairing a client against a hosted
-server at `/mcp` on port 3000. That endpoint, and the hosted relay it belonged
-to, have been removed. Ignore any copy of those instructions you find.

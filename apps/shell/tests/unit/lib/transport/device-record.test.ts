@@ -1212,6 +1212,9 @@ describe("the device record", () => {
       const keep = await approve(before, 0x81, "breq_keep");
       const gone = await approve(before, 0x82, "breq_gone");
       const restore = backup();
+      // Each move is told, so an Undo the new key would refuse is offered no more.
+      const moves: number[] = [];
+      before.onSharedKeyMoved((version) => moves.push(version));
       await before.bridges.revoke(gone.bridge_id);
       await before.folders.settings.set("more", "shared");
       const rulesFloor = versionOf("access_rules");
@@ -1220,8 +1223,10 @@ describe("the device record", () => {
       server.calls.length = 0;
 
       const t = await page();
+      t.onSharedKeyMoved((version) => moves.push(version));
       await t.notes.list();
       await t.bridges.resecure([keep.bridge_id]);
+      expect(moves).toEqual([2, 3]);
 
       // Past this device's mark of 2: one step, so nothing went under a key the
       // disconnected bridge holds.

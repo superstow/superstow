@@ -1,7 +1,7 @@
 import type { Node } from "prosemirror-model";
 import { createEffect, createSignal, on, onCleanup } from "solid-js";
 import { NetworkError, RequestTimeoutError } from "@/lib/api/client";
-import { apiDetail, isConflict } from "@/lib/api/errors";
+import { apiDetail, dailyLimitMessage, isConflict } from "@/lib/api/errors";
 import { loadMarkdown, type SourceMap, spliceMarkdown } from "@/lib/editor/splice";
 import { createNoteDraftKeeper } from "@/lib/notes/note-draft";
 import { type KeptEdit, registerEditorFlush, unsavedEditKeeper } from "@/lib/notes/unsaved-edits";
@@ -394,7 +394,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
       if (err instanceof ApiErrorResponse && err.code === "invalid_input" && err.forPerson) {
         setRefusal(err.message);
         setTypingShares(typedOn === undefined && apiDetail(err, "typed_private") === true);
-      }
+      } else setRefusal(dailyLimitMessage(err));
       setState("error");
       return false;
     }
@@ -528,6 +528,21 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     // Awaited only by Keep mine; a failure is handled there.
     read.catch(() => undefined);
     return read;
+  }
+
+  /// `doc` as the markdown its next save would write.
+  function markdownOf(doc: Node): string {
+    return spliceMarkdown(doc, sourceMap).markdown;
+  }
+
+  /// The two versions the conflict card chooses between, as text: what is on
+  /// this page, and the note's head the card was raised for (read now when
+  /// none is held). Rejects when theirs cannot be read.
+  async function versions(): Promise<{ mine: string; theirs: string }> {
+    const doc = pendingDoc ?? lastDoc;
+    const mine = doc ? spliceMarkdown(doc, sourceMap).markdown : props.initialSnapshot.body;
+    const theirs = await (conflictHead ?? transport.notes.readBody(props.initialSnapshot.noteId));
+    return { mine, theirs: theirs.body };
   }
 
   /// Drop the typing and load the other version. Nothing still queued may go
@@ -783,6 +798,9 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     retryStalledSave,
     keepMine,
     discardMine,
+    /** The texts the conflict card chooses between, for comparing them. */
+    versions,
+    markdownOf,
     putBack,
     restore,
     close,

@@ -7,6 +7,7 @@ import type { Access, Folder, FolderSetting, RootProposals, RulesSettings } from
 import { previewStamps } from "@/lib/folders/default-stamp";
 import {
   declareFolder,
+  type FolderRestoreScope,
   mergeNarrowings,
   planFileUnfiled,
   planFolderMove,
@@ -32,12 +33,15 @@ interface FoldersContext {
   >;
   /** Delete the unsaved text kept on this device for notes deleted for good. */
   readonly forgetDrafts: (noteIds: ReadonlyArray<string>) => Promise<void>;
+  /** Told after each write of the rules (see `onWritten`). */
+  readonly rulesListeners: Set<() => void>;
 }
 
 export function createFoldersGateway({
   vault,
   writes,
   forgetDrafts,
+  rulesListeners,
 }: FoldersContext): FoldersGateway {
   const { canCarryMeta, mutateMoving, defaultLevelOf, stampContext, stampPlan } = writes;
 
@@ -105,12 +109,12 @@ export function createFoldersGateway({
           { fresh: true },
         );
       },
-      async restore(folderPath: string): Promise<Restored<Folder>> {
+      async restore(folderPath: string, only?: FolderRestoreScope): Promise<Restored<Folder>> {
         // Set by the planning that was written: a mutate can plan more than once.
         let narrowed: ReadonlyArray<SamePathNarrowing> = [];
         await mutateMoving(
           (s) => {
-            const plan = planFolderRestore(planNotes(s), s.folders, s.rules, folderPath);
+            const plan = planFolderRestore(planNotes(s), s.folders, s.rules, folderPath, only);
             const edits = restoreNoteEdits(s, plan.restoreNotes, plan.rules);
             const { notes, rules } = edits;
             // One message per path: the folder's rules and the notes coming
@@ -180,6 +184,10 @@ export function createFoldersGateway({
     },
     settings: {
       list: () => vault.listRules(),
+      onWritten(listener) {
+        rulesListeners.add(listener);
+        return () => rulesListeners.delete(listener);
+      },
       async set(key, access, kind = "folder"): Promise<FolderSetting | null> {
         await vault.mutate(
           (s) => ({
@@ -204,7 +212,6 @@ export function createFoldersGateway({
         const settings = await vault.readRuleSettings();
         await vault.listNotes();
         const level = await defaultLevelOf(settings);
-        if (level === "private") return { level, notes: 0, folders: 0 };
         return { level, ...previewStamps(paths, level, stampContext(vault.peekState())) };
       },
     },

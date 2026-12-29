@@ -40,7 +40,7 @@ export function FrontmatterChanges(props: {
   const moved = (c: FrontmatterChange) => !!props.current && changedSinceRead(props.current, c);
   return (
     <div class="flex flex-col gap-1" data-testid="frontmatter-changes">
-      <p class="m-0 font-sans text-caption text-fg-tertiary">Frontmatter</p>
+      <p class="m-0 font-sans text-caption text-fg-tertiary">Properties</p>
       <ul class="m-0 p-0 list-none flex flex-col gap-1">
         <For each={props.changes}>
           {(c) => (

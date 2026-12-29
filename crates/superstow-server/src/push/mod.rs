@@ -106,10 +106,10 @@ pub fn push_status_line(setup: &Result<PushConfig, PushOff>) -> String {
 }
 
 /// Test notifications a session may ask for, per minute.
-const TESTS_PER_MINUTE: u32 = 5;
+const TESTS_PER_MINUTE: u64 = 5;
 /// Subscription saves a session may make, per minute: turning on, the two
 /// switches, and the resend after an unlock.
-const SAVES_PER_MINUTE: u32 = 10;
+const SAVES_PER_MINUTE: u64 = 10;
 
 /// Push as the routes see it: on, with its configuration and a way to send.
 pub struct PushService {

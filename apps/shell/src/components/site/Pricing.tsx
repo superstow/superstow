@@ -6,14 +6,15 @@ import {
   DURATIONS,
   durationLabel,
   formatBytes,
+  PAYMENTS_OPEN,
   PLANS,
   perMonth,
   SELF_HOSTED,
 } from "@/lib/billing/plans";
 import { levelInfo } from "@/lib/folders/access-levels";
 import { SOURCE_PUBLIC } from "@/lib/site/source";
-import { PrivateBetaLine } from "./PrivateBeta";
 import { Section } from "./Section";
+import { SignUpFree } from "./SignUp";
 
 /** Self-hosting is offered beside the plans only once the source is out. */
 const SELF = SOURCE_PUBLIC;
@@ -85,6 +86,12 @@ const ROWS: ReadonlyArray<Row> = [
     self: "No limit",
   },
   {
+    label: "Agents' writes land without review (trusted folders)",
+    free: "No: every change waits for your review",
+    paid: "Yes",
+    self: "Yes",
+  },
+  {
     label: "Earlier versions of a note",
     free: "7 days",
     paid: "90 days",
@@ -137,7 +144,8 @@ const SELF_HOSTING_FAQ: ReadonlyArray<{ readonly q: string; readonly a: () => JS
     a: () => (
       <>
         Yes. Superstow is open source under the AGPL and runs on your own server. A self-hosted copy
-        has every feature and no limits: no plans and no payments. See the{" "}
+        has every feature and no limits: no plans and no payments. There is no ready-made installer
+        yet, so you build it from the source and put it behind a web server of your own. See the{" "}
         <A href="/security" class="text-fg">
           security page
         </A>{" "}
@@ -290,11 +298,18 @@ export function Pricing() {
           </A>
           .
         </p>
+        <Show when={!PAYMENTS_OPEN}>
+          <p class="font-sans text-body text-fg mt-8 mb-0">
+            Paid plans open soon. The free plan is open now.
+          </p>
+        </Show>
         <div class="flex flex-wrap items-center gap-x-6 gap-y-3 mt-8">
-          <PrivateBetaLine />
-          <LinkButton href="/settings#plan" size="lg" variant="secondary">
-            Add time to your account
-          </LinkButton>
+          <SignUpFree />
+          <Show when={PAYMENTS_OPEN}>
+            <LinkButton href="/settings#plan" size="lg" variant="secondary">
+              Add time to your account
+            </LinkButton>
+          </Show>
         </div>
       </Section>
 
@@ -302,7 +317,7 @@ export function Pricing() {
         <div class="flex flex-col">
           <For each={SELF ? [...FAQ, ...SELF_HOSTING_FAQ] : FAQ}>
             {(item) => (
-              <details class="site-faq border-t border-hairline-2 py-4 group">
+              <details class="disclosure border-t border-hairline-2 py-4 group">
                 <summary class="cursor-pointer font-sans text-body text-fg list-none flex justify-between items-start gap-4 rounded-sm focus-ring">
                   <span class="flex-1 min-w-0 text-left">{item.q}</span>
                   <span

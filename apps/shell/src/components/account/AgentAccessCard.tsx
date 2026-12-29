@@ -1,7 +1,7 @@
 import { createMemo, For, onMount, Show } from "solid-js";
 import { AccessIcon } from "@/components/primitives/AccessIcon";
 import type { Access, FolderSetting, RootProposals } from "@/lib/api/types";
-import { mayMarkTrusted } from "@/lib/billing/plans";
+import { mayMarkTrusted, onceTimeOnSale } from "@/lib/billing/plans";
 import { useBillingSummary } from "@/lib/billing/use-billing-summary";
 import { ACCESS_LEVELS } from "@/lib/folders/access-levels";
 import {
@@ -40,13 +40,14 @@ export function AgentAccessCard() {
   );
   const hasTrusted = () => rulesFrom(held()).some((r) => r.access === "trusted");
 
-  // Shared or Trusted by default needs paid time, as Trusted does. Private can
-  // always be chosen, and a level already chosen stays shown once time runs out.
+  // Trusted by default needs paid time, as Trusted anywhere does. Private and
+  // Shared can always be chosen, and a level already chosen stays shown once
+  // time runs out.
   const defaultOptions = createMemo(() =>
     ACCESS_LEVELS.map((level) => ({
       value: level.access,
       label: level.label,
-      disabled: level.access !== "private" && !trustedAllowed(),
+      disabled: level.access === "trusted" && !trustedAllowed(),
     })),
   );
 
@@ -82,7 +83,7 @@ export function AgentAccessCard() {
       <Show when={!trustedAllowed() && hasTrusted()}>
         <p class="m-0 font-sans text-ui text-fg-secondary" data-testid="agent-access-lapsed">
           Your paid time has ended, so agents' changes to what you marked trusted come to you for
-          review. Add time under Plan and they land straight away again.
+          review.{onceTimeOnSale(" Add time under Plan and they land straight away again.")}
         </p>
       </Show>
 
@@ -95,15 +96,15 @@ export function AgentAccessCard() {
           <>
             The level a note or folder you make, import, or accept from an agent starts at, where no
             folder above it has a level. Inside one that has, it takes the folder's. This changes
-            only what you make from now on, and a note in Unfiled stays private. Shared and Trusted
-            need paid time.
+            only what you make from now on, and a note in Unfiled stays private. Trusted needs paid
+            time.
           </>
         }
         notice={(stored) => (
-          <Show when={stored !== null && stored !== "private" && !trustedAllowed()}>
+          <Show when={stored === "trusted" && !trustedAllowed()}>
             <p class="m-0 font-sans text-ui text-fg-secondary" data-testid="default-level-lapsed">
-              Your paid time has ended, so new notes are private. Add time under Plan and they start
-              at this level again.
+              Your paid time has ended, so new notes are private.
+              {onceTimeOnSale(" Add time under Plan and they start at this level again.")}
             </p>
           </Show>
         )}

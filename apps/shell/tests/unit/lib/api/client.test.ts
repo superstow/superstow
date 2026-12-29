@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api, NetworkError, READ_TIMEOUT_MS, RequestTimeoutError } from "@/lib/api/client";
+import {
+  api,
+  NetworkError,
+  READ_TIMEOUT_MS,
+  RequestTimeoutError,
+  SIGN_OUT_TIMEOUT_MS,
+} from "@/lib/api/client";
 import { clientIdStore } from "@/lib/client-id";
+import { onSessionDoubted } from "@/lib/session/doubt";
 
 describe("api client — x-client-id header", () => {
   afterEach(() => vi.restoreAllMocks());
@@ -22,6 +29,25 @@ describe("api client — x-client-id header", () => {
   });
 });
 
+/** What a sign-out sends must reach the server even if the tab closes the
+ *  moment it has gone home: the cookie stays live otherwise. */
+describe("api client - sign-out outlives the page", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    { name: "the sign-out", send: () => api.auth.signOut("bearer-a") },
+    { name: "the push removal", send: () => api.push.remove({ bearer: "bearer-a" }) },
+  ])("sends $name with keepalive, naming the session it was given", async ({ send }) => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(null, { status: 204 }));
+    await send();
+    const init = fetchSpy.mock.calls[0]?.[1] as RequestInit;
+    expect(init.keepalive).toBe(true);
+    expect((init.headers as Record<string, string>).authorization).toBe("Bearer bearer-a");
+  });
+});
+
 describe("api client - read timeout", () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -38,12 +64,20 @@ describe("api client - read timeout", () => {
     );
   }
 
-  it("gives up on a read that never answers, instead of loading forever", async () => {
+  /** A sign-out has already dropped everything readable; its deadline only
+   *  stops a server that never answers from holding it open. */
+  it.each([
+    { name: "a read", send: () => api.notes.get("note-1"), after: READ_TIMEOUT_MS },
+    { name: "a sign-out", send: () => api.auth.signOut("bearer-a"), after: SIGN_OUT_TIMEOUT_MS },
+  ])("gives up on $name that never answers, instead of waiting forever", async ({
+    send,
+    after,
+  }) => {
     vi.useFakeTimers();
     hangingFetch();
-    const read = api.notes.get("note-1");
-    const settled = expect(read).rejects.toBeInstanceOf(RequestTimeoutError);
-    await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS);
+    const sent = send();
+    const settled = expect(sent).rejects.toBeInstanceOf(RequestTimeoutError);
+    await vi.advanceTimersByTimeAsync(after);
     await settled;
   });
 
@@ -146,6 +180,26 @@ describe("api client - no answer", () => {
     await expect(create).rejects.toBeInstanceOf(TypeError);
     await expect(create).rejects.not.toBeInstanceOf(NetworkError);
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("api client - a refused request", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    {
+      name: "the server's own 401",
+      body: JSON.stringify({ code: "not_authenticated", message: "invalid session" }),
+      doubted: true,
+    },
+    { name: "a proxy's 401", body: "<h1>Unauthorized</h1>", doubted: false },
+  ])("$name puts the session in doubt: $doubted", async ({ body, doubted }) => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(body, { status: 401 }));
+    const doubt = vi.fn();
+    const stop = onSessionDoubted(doubt);
+    await expect(api.notes.list()).rejects.toMatchObject({ status: 401 });
+    expect(doubt).toHaveBeenCalledTimes(doubted ? 1 : 0);
+    stop();
   });
 });
 

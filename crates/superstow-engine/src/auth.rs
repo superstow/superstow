@@ -198,7 +198,7 @@ pub(crate) fn validate_kdf_params(kdf: &KdfParams) -> EngineResult<()> {
 impl Engine {
     /// Create an account plus its first session. Returns the persisted rows and
     /// the session's bearer token, which exists only in this return value: the
-    /// row holds its hash.
+    /// row holds its hash. An error means neither row was kept.
     pub async fn signup(
         &self,
         input: SignupInput,
@@ -221,7 +221,6 @@ impl Engine {
             last_login_at: Some(now.clone()),
             created_at: now.clone(),
         };
-        accounts::insert(&self.db, &account_row).await?;
 
         let expires_at = Some(crate::iso(
             now_dt + time::Duration::days(self.auth.session_duration_days),
@@ -234,7 +233,10 @@ impl Engine {
             user_agent,
             expires_at,
         };
-        sessions::insert(&self.db, &session_row).await?;
+        let mut tx = self.begin().await?;
+        accounts::insert(&mut *tx, &account_row).await?;
+        sessions::insert(&mut *tx, &session_row).await?;
+        tx.commit().await.map_err(DbError::from)?;
 
         Ok((account_row, session_row, bearer))
     }
@@ -463,7 +465,8 @@ impl Engine {
     /// Maintenance: drop failure rows that have left the lockout window (the
     /// lockout never reads them again), sessions past their expiry, and
     /// devices unused for longer than their cookie lasts.
-    /// Returns `(failures, sessions)` removed.
+    /// Returns `(failures, sessions)` removed. Nothing is announced for the
+    /// sessions: each had already ended, at its expiry.
     pub async fn sweep_auth_records(&self) -> EngineResult<(u64, u64)> {
         let cutoff = crate::iso(OffsetDateTime::now_utc() - self.auth.login_failure_window);
         // In batches, each its own statement, so a sweep after a flood lets
@@ -505,6 +508,11 @@ impl Engine {
         Ok(sessions::get_live(&self.db, &session_id_for(bearer)).await?)
     }
 
+    /// Whether the session is still there and not past its expiry.
+    pub async fn session_is_live(&self, session_id: &str) -> EngineResult<bool> {
+        Ok(sessions::get_live(&self.db, session_id).await?.is_some())
+    }
+
     /// Record that `session` was just used, at most once per
     /// `SESSION_LAST_SEEN_INTERVAL`: the stored `last_seen_at` is what is
     /// compared, so nothing is held in memory per session. A stored time that
@@ -526,7 +534,11 @@ impl Engine {
 
     /// Revoke one session. Returns `true` if a matching row was removed.
     pub async fn delete_session(&self, account_id: &str, session_id: &str) -> EngineResult<bool> {
-        Ok(sessions::delete(&self.db, session_id, account_id).await?)
+        let removed = sessions::delete(&self.db, session_id, account_id).await?;
+        if removed {
+            self.sink.sessions_ended(account_id);
+        }
+        Ok(removed)
     }
 }
 
@@ -587,6 +599,25 @@ mod tests {
             login_sess.session_id, sess.session_id,
             "fresh session minted"
         );
+    }
+
+    /// Signing up makes both the account and its session, or neither.
+    #[tokio::test]
+    async fn a_signup_that_fails_at_the_session_leaves_no_account() {
+        let e = engine().await;
+        sqlx::query(
+            "CREATE TRIGGER no_sessions BEFORE INSERT ON sessions \
+             BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        )
+        .execute(&e.db)
+        .await
+        .unwrap();
+        assert!(e.signup(signup_input(HASH_A), None).await.is_err());
+        let accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts")
+            .fetch_one(&e.db)
+            .await
+            .unwrap();
+        assert_eq!(accounts, 0);
     }
 
     /// The session table holds the token's hash, not the token: the stored id

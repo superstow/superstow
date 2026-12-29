@@ -1,22 +1,18 @@
-import { createMemo, createSignal, Show } from "solid-js";
+import { createMemo, createSignal, For, type JSX, Show } from "solid-js";
+import { Dynamic } from "solid-js/web";
 import { Button } from "@/components/primitives/Button";
+import { Disclosure } from "@/components/primitives/Disclosure";
 import { SegmentedControl } from "@/components/primitives/SegmentedControl";
-import {
-  type AgentClient,
-  BRIDGE_PACKAGE,
-  BRIDGE_PUBLISHED,
-  BRIDGE_SOURCE_BINARY,
-  BRIDGE_VERSION,
-  clientSetups,
-} from "@/lib/bridges/setup";
-import { SITE } from "@/lib/site/config";
+import { type AgentClient, agentSetup, BRIDGE_PAGE } from "@/lib/bridges/setup";
+import { sourceAt } from "@/lib/site/config";
 import { createCopy } from "@/lib/ui/copy";
 
 /**
- * "Connect an agent": one thing to paste for the client the person uses. The
- * agent then starts the bridge itself, and the first time it is used the
- * bridge opens this app to be approved. Shown in Settings and on the landing
- * page, filled in with this server's address.
+ * "Connect an agent": a prompt that has the agent set itself up, or one thing
+ * to paste for the app the person uses. The agent then starts the bridge
+ * itself, and the first time it is used the bridge opens this app to be
+ * approved. Shown in Settings and on the landing page, filled in with this
+ * server's address.
  */
 type Props = {
   /**
@@ -26,135 +22,167 @@ type Props = {
    */
   nothingShared?: boolean;
   /**
-   * "stacked" (Settings): one column. "split" (the landing page): the notes
+   * "stacked" (Settings): one column. "split" (the landing page): the steps
    * in one column and the setup across two, on the page's three-column grid,
    * so its edges line up with the sections around it.
    */
   layout?: "stacked" | "split";
 };
 
+const STEPS: ReadonlyArray<{ readonly title: string; readonly body: string }> = [
+  { title: "Add it", body: "It runs a small bridge on your own computer." },
+  {
+    title: "Type the five characters",
+    body: "The first time your agent uses Superstow, a page opens in your browser. Type the five characters your agent shows you, and approve.",
+  },
+  {
+    title: "Share a folder",
+    body: "Agents see only what you share. Right-click a folder or note and choose Agent access.",
+  },
+];
+
 const NOTE = "font-sans text-caption text-fg-secondary m-0";
+const HEADING = "font-sans text-ui font-medium text-fg m-0";
 
 export function ConnectAgentGuide(props: Props) {
-  const origin = typeof window === "undefined" ? "" : window.location.origin;
-  const setups = createMemo(() => clientSetups(origin));
-  const [client, setClient] = createSignal<AgentClient>("claude-desktop");
-  const current = createMemo(() => setups().find((s) => s.client === client()) ?? setups()[0]);
-  const { copied, copy } = createCopy();
-
-  const Needs = () => (
-    <p class={NOTE} data-testid="connect-agent-needs">
-      You need Node.js 18 or later (for <code class="font-mono">npx</code>) and an agent app that
-      runs on your computer, such as Claude Desktop, Claude Code, Codex or Cursor. AI chat in a web
-      browser, such as Claude or ChatGPT on the web, can't connect yet:{" "}
-      <a href="/security#web-browser">why not</a>.
-    </p>
+  const split = () => props.layout === "split";
+  // One level under what holds it: a page section's h2, or a Settings card's h3.
+  const Heading = (heading: { readonly children: string }) => (
+    <Dynamic component={split() ? "h3" : "h4"} class={HEADING}>
+      {heading.children}
+    </Dynamic>
   );
-
-  const ShareFirst = () => (
-    <Show
-      when={props.nothingShared}
-      fallback={
-        <p class={NOTE} data-testid="connect-agent-share-first">
-          Agents see only what you share. Right-click a folder or note in the sidebar and choose
-          Agent access to share it.
-        </p>
-      }
-    >
-      <p
-        class="font-sans text-caption text-fg m-0 px-3 py-2 border border-warning/20 bg-warning-soft"
-        role="note"
-        data-testid="connect-agent-share-first"
-      >
-        <span class="font-medium">Share something first.</span> Nothing is shared yet, so a
-        connected agent would see an empty vault. Right-click a folder or note in the sidebar and
-        choose Agent access.
-      </p>
-    </Show>
-  );
-
-  const Setup = () => (
-    <>
-      <SegmentedControl
-        ariaLabel="Agent client"
-        size="sm"
-        class="flex-wrap"
-        value={client()}
-        onChange={setClient}
-        options={setups().map((s) => ({ value: s.client, label: s.label }))}
-      />
-      <Show when={current()}>
-        {(setup) => (
-          <div class="flex flex-col gap-2">
-            <span class="font-sans text-caption text-fg-tertiary">{setup().where}</span>
-            <pre
-              class="m-0 p-3 overflow-x-auto font-mono text-[12px] leading-relaxed text-fg-secondary bg-surface-2 border border-hairline-3 whitespace-pre"
-              data-testid="connect-agent-snippet"
-            >
-              {setup().snippet}
-            </pre>
-            <div>
-              <Button variant="secondary" size="sm" onClick={() => void copy(setup().snippet)}>
-                {copied() === setup().snippet ? "Copied" : "Copy"}
-              </Button>
-            </div>
-          </div>
-        )}
-      </Show>
-      <Show when={!BRIDGE_PUBLISHED}>
-        {/* As wide as the snippet it explains. */}
-        <p
-          class="font-sans text-caption text-fg-secondary m-0"
-          data-testid="connect-agent-from-source"
-        >
-          The bridge package isn't published yet, so the line above won't run. Until it is, build
-          the bridge from {SITE.sourceUrl ? <a href={SITE.sourceUrl}>the source</a> : "the source"}{" "}
-          with <code class="font-mono">cargo build --release -p superstow-bridge</code>, and use the
-          path to <code class="font-mono">{BRIDGE_SOURCE_BINARY}</code> in place of{" "}
-          <code class="font-mono">
-            npx -y {BRIDGE_PACKAGE}@{BRIDGE_VERSION}
-          </code>
-          .
-        </p>
-      </Show>
-    </>
-  );
-
-  const FirstUse = () => (
-    <p class="font-sans text-caption text-fg-tertiary m-0">
-      The first time the agent uses Superstow, the bridge opens Superstow in your browser and asks
-      you to approve it. On a machine with no browser (over SSH, say), open the link it prints
-      instead. Check the code matches the one the bridge shows. It can then read only what you
-      share, and what it writes waits for your review unless you trusted that place.
-    </p>
+  const setup = agentSetup(typeof window === "undefined" ? "" : window.location.origin);
+  const [client, setClient] = createSignal<AgentClient>(setup.clients[0].client);
+  const current = createMemo(
+    () => setup.clients.find((s) => s.client === client()) ?? setup.clients[0],
   );
 
   return (
-    <Show
-      when={props.layout === "split"}
-      fallback={
-        <div class="flex flex-col gap-3" data-testid="connect-agent-guide">
-          <Needs />
-          <ShareFirst />
-          <Setup />
-          <FirstUse />
-        </div>
-      }
+    <div
+      // Split: the same columns and gap as the site's PointGrid.
+      class={split() ? "grid grid-cols-1 md:grid-cols-3 gap-x-10 gap-y-8" : "flex flex-col gap-5"}
+      data-testid="connect-agent-guide"
     >
-      {/* Same columns and gap as the site's PointGrid. */}
-      <div
-        class="grid grid-cols-1 md:grid-cols-3 gap-x-10 gap-y-6"
-        data-testid="connect-agent-guide"
-      >
-        <div class="flex flex-col gap-3">
-          <Needs />
-          <ShareFirst />
-          <FirstUse />
+      <div class="flex flex-col gap-5">
+        <Show when={props.nothingShared}>
+          <p
+            class="font-sans text-caption text-fg m-0 px-3 py-2 border border-warning/20 bg-warning-soft"
+            role="note"
+          >
+            <span class="font-medium">Nothing is shared yet.</span> A connected agent sees an empty
+            vault until you share something (step 3).
+          </p>
+        </Show>
+        <ol class="list-none p-0 m-0 flex flex-col gap-4">
+          <For each={STEPS}>
+            {(step, i) => (
+              <li class="flex gap-3">
+                <span
+                  class="font-mono text-caption leading-[1.6] text-accent-ink"
+                  aria-hidden="true"
+                >
+                  {i() + 1}
+                </span>
+                <div class="flex flex-col gap-1 min-w-0">
+                  <p class={HEADING}>{step.title}</p>
+                  <p class={NOTE}>{step.body}</p>
+                </div>
+              </li>
+            )}
+          </For>
+        </ol>
+      </div>
+
+      <div class={`flex flex-col gap-6 min-w-0 ${split() ? "md:col-span-2" : ""}`}>
+        <div class="flex flex-col gap-2">
+          <Heading>Ask your agent to set it up</Heading>
+          <CopyBlock
+            text={setup.prompt}
+            label="Copy prompt"
+            testId="connect-agent-prompt"
+            note="For any agent that can run commands. Claude Desktop's chat can't: add it yourself."
+          />
         </div>
-        <div class="md:col-span-2 flex flex-col gap-3 min-w-0">
-          <Setup />
+
+        <div class="flex flex-col gap-2">
+          <Heading>Or add it yourself</Heading>
+          <SegmentedControl
+            ariaLabel="Agent app"
+            size="sm"
+            class="flex-wrap self-start"
+            value={client()}
+            onChange={setClient}
+            options={setup.clients.map((s) => ({ value: s.client, label: s.label }))}
+          />
+          <CopyBlock
+            text={current().snippet}
+            label="Copy"
+            testId="connect-agent-snippet"
+            note={current().where}
+          />
+          <p class={NOTE}>
+            Using something else? Any agent that can run a local MCP server should work:{" "}
+            <a href={BRIDGE_PAGE} rel="noopener noreferrer">
+              the package on npm
+            </a>
+            <Show when={sourceAt("HEAD", "docs/mcp-setup.md")}>
+              {(url) => (
+                <>
+                  {", "}
+                  <a href={url()} rel="noopener noreferrer">
+                    the setup guide
+                  </a>
+                </>
+              )}
+            </Show>
+            .
+          </p>
+        </div>
+
+        <div class="flex flex-col gap-2">
+          <p class="font-sans text-caption text-fg-tertiary m-0" data-testid="connect-agent-needs">
+            Needs Node.js 18 or later. AI chat in a web browser can't connect yet:{" "}
+            <a href="/security#web-browser">why not</a>.
+          </p>
+          <Disclosure label="Is your agent on a server with no browser?">
+            <p class="mt-2 mb-0">
+              Your agent gives you a command to run there. It prints a link: open it in the browser
+              on your own computer.
+            </p>
+          </Disclosure>
         </div>
       </div>
-    </Show>
+    </div>
+  );
+}
+
+/** Text to paste somewhere else, wrapped so all of it shows, with its button. */
+function CopyBlock(props: {
+  readonly text: string;
+  readonly label: string;
+  readonly testId: string;
+  readonly note: JSX.Element;
+}) {
+  const { copied, copy } = createCopy();
+  return (
+    <>
+      <p class="font-sans text-caption text-fg-tertiary m-0">{props.note}</p>
+      <pre
+        class="m-0 p-3 font-mono text-[12px] leading-relaxed text-fg-secondary bg-surface-2 border border-hairline-3 whitespace-pre-wrap [overflow-wrap:anywhere]"
+        data-testid={props.testId}
+      >
+        {/* Each word is a box of its own, so a line breaks only at a space: a
+            browser would otherwise split `--` in two. */}
+        <For each={props.text.split(/(\s+)/)}>
+          {(part) => (part.trim() ? <span class="inline-block">{part}</span> : part)}
+        </For>
+      </pre>
+      <div>
+        <Button variant="secondary" size="sm" onClick={() => void copy(props.text)}>
+          {copied() === props.text ? "Copied" : props.label}
+        </Button>
+      </div>
+    </>
   );
 }

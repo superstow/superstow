@@ -188,3 +188,36 @@ export function diffLines(before: string, after: string): LineDiff {
     onlyLineEndings: hunks === 0 && before !== after,
   };
 }
+
+/** One place a text changed: the lines it had there, and the lines it has. */
+export type ChangedBlock = {
+  readonly removed: ReadonlyArray<Extract<DiffRow, { kind: "removed" }>>;
+  readonly added: ReadonlyArray<Extract<DiffRow, { kind: "added" }>>;
+};
+
+/**
+ * The places `after` changes `before`, each as its two sides apart: the lines
+ * there now, then the lines that would replace them, with the changed words
+ * marked within each. For a preview that reads as sentences, where a word
+ * diff run together mixes two people's words into one line.
+ */
+export function changedBlocks(before: string, after: string): ReadonlyArray<ChangedBlock> {
+  const blocks: ChangedBlock[] = [];
+  let removed: Array<Extract<DiffRow, { kind: "removed" }>> = [];
+  let added: Array<Extract<DiffRow, { kind: "added" }>> = [];
+  const close = () => {
+    if (removed.length > 0 || added.length > 0) blocks.push({ removed, added });
+    removed = [];
+    added = [];
+  };
+  for (const section of diffLines(before, after).sections) {
+    if (section.kind === "fold") continue;
+    for (const row of section.rows) {
+      if (row.kind === "removed") removed.push(row);
+      else if (row.kind === "added") added.push(row);
+      else close();
+    }
+    close();
+  }
+  return blocks;
+}

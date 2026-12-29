@@ -30,6 +30,8 @@ use crate::events::EventBatch;
 use crate::proposals::proposal_event;
 use crate::{now_iso, Engine};
 
+/// Why a request's approval was refused: the plan connects no more bridges.
+pub const BRIDGE_LIMIT: &str = "bridge_limit";
 /// How long a request waits for approval.
 pub const REQUEST_LIFETIME_MINUTES: i64 = 10;
 const LABEL_MAX_CHARS: usize = 64;
@@ -40,7 +42,11 @@ const DEFAULT_AUTO_ACCEPT_HOURLY_CAP: i64 = 240;
 /// What a bridge learns when it polls.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PollOutcome {
-    Pending,
+    /// Still waiting; `blocked_reason` says why its last approval was refused,
+    /// if one was.
+    Pending {
+        blocked_reason: Option<String>,
+    },
     /// Approved: the token, handed over this once.
     Approved {
         token: String,
@@ -124,6 +130,7 @@ impl Engine {
             created_at: now,
             expires_at: expiry_from_now(),
             source_ip: source_ip.map(str::to_string),
+            blocked_reason: None,
         };
         bridges::insert_request(&self.db, &row).await?;
         Ok(NewRequest { row, poll_secret })
@@ -156,7 +163,9 @@ impl Engine {
             return Ok(PollOutcome::Expired);
         }
         match row.status.as_str() {
-            "pending" => Ok(PollOutcome::Pending),
+            "pending" => Ok(PollOutcome::Pending {
+                blocked_reason: row.blocked_reason,
+            }),
             "collected" => Err(EngineError::conflict(
                 "this request's token was already collected",
                 serde_json::Value::Null,
@@ -230,7 +239,6 @@ impl Engine {
         }
         let now = now_iso();
         let mut tx = self.begin().await?;
-        self.check_bridges(&mut tx, account_id).await?;
         let current = bridges::shared_key_version(&mut *tx, account_id).await?;
         if current != shared_key_version {
             return Err(EngineError::conflict(
@@ -257,6 +265,18 @@ impl Engine {
                 "this bridge is already connected",
                 serde_json::json!({ "already_connected": true }),
             ));
+        }
+        // Last, so only an approval that would otherwise go through records a
+        // reason: an account that could not approve this request cannot mark
+        // it refused. Nothing else was written, so the request stays pending
+        // and the person can make room and approve the same code; the bridge
+        // is told why it waits.
+        if let Err(refused) = self.check_bridges(&mut tx, account_id).await {
+            if matches!(refused, EngineError::QuotaExceeded(_)) {
+                bridges::block_request(&mut *tx, request_id, BRIDGE_LIMIT, &now).await?;
+                tx.commit().await.map_err(DbError::from)?;
+            }
+            return Err(refused);
         }
         bridges::insert_bridge(
             &mut *tx,
@@ -531,18 +551,21 @@ impl Engine {
             }
         }
 
-        // Counted before the transaction opens: it reads through the pool.
+        // Read before the transaction opens: it goes through the pool.
+        let direct_writes = self.plan(account_id).await?.direct_writes;
+
+        let mut tx = self.begin().await?;
+        // Timed and counted under the write lock, so writes that arrive
+        // together are counted one after another and cannot pass the cap.
+        let now = now_iso();
         let cap = bridge
             .auto_accept_hourly_cap
             .unwrap_or(DEFAULT_AUTO_ACCEPT_HOURLY_CAP);
         let hour_ago = crate::iso_in(-Duration::hours(1));
-        let may_land = self.plan(account_id).await?.direct_writes
-            && proposals::count_auto_accepted_since(&self.db, &bridge.pairing_id, &hour_ago)
+        let may_land = direct_writes
+            && proposals::count_auto_accepted_since(&mut *tx, &bridge.pairing_id, &hour_ago)
                 .await?
                 < cap;
-
-        let now = now_iso();
-        let mut tx = self.begin().await?;
         let incoming = (input.body.len()
             + input.meta.len()
             + input.apply.as_ref().map_or(0, |a| {

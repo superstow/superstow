@@ -14,7 +14,8 @@
 //!
 //! An IPv6 client is keyed on its /64: one connection usually holds a whole
 //! /64, so a single address would give it billions of fresh rate-limit
-//! buckets. Logins are keyed wider, on the /48 (see [`ClientIp::guesses`]).
+//! buckets. Logins are keyed wider, on the /48 (see [`ClientIp::network`]), and
+//! sign-ups on both.
 
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 
@@ -44,17 +45,20 @@ impl ClientIp {
 }
 
 impl ClientIp {
-    /// The key for the login limit: IPv6 cut to its /48. Each login with a new
-    /// account number writes a failure row, so this limit is what bounds that
-    /// table, and an ordinary hosting allocation is a /48 of 65,536 /64s.
+    /// The key for the login limit and the wider sign-up limit: IPv6 cut to
+    /// its /48. Each login with a new account number writes a failure row and
+    /// each sign-up an account, so these limits are what bounds those tables,
+    /// and an ordinary hosting allocation is a /48 of 65,536 /64s.
     ///
     /// A customer of an ISP that hands out /56s shares its /48 with up to 255
     /// others, and a mobile subscriber with far more, so a neighbour can spend
     /// the budget for all of them. A device that signed in to the account
     /// before then still has a per-host budget (see `routes::auth::login`), and
     /// the signed-in passphrase routes key on the host alone. A first sign-in
-    /// on a new device from such a block can be refused by a neighbour.
-    pub fn guesses(self) -> IpAddr {
+    /// on a new device from such a block can be refused by a neighbour. A
+    /// sign-up can too, but only by several hosts together: each has a budget
+    /// of its own, checked first, smaller than the /48's.
+    pub fn network(self) -> IpAddr {
         prefix(self.0, 48)
     }
 }
@@ -143,15 +147,15 @@ mod tests {
     }
 
     #[test]
-    fn guesses_share_a_bucket_per_48_and_ipv4_keeps_its_address() {
+    fn networks_share_a_bucket_per_48_and_ipv4_keeps_its_address() {
         let a = ClientIp::resolve(loopback(), &headers(&["2001:db8:1:2::1"]));
         let b = ClientIp::resolve(loopback(), &headers(&["2001:db8:1:ffff::1"]));
         let c = ClientIp::resolve(loopback(), &headers(&["2001:db8:2::1"]));
-        assert_eq!(a.guesses(), b.guesses());
-        assert_ne!(a.guesses(), c.guesses());
-        assert_eq!(a.guesses(), ip("2001:db8:1::"));
+        assert_eq!(a.network(), b.network());
+        assert_ne!(a.network(), c.network());
+        assert_eq!(a.network(), ip("2001:db8:1::"));
         let v4 = ClientIp::resolve(loopback(), &headers(&["203.0.113.7"]));
-        assert_eq!(v4.guesses(), ip("203.0.113.7"));
+        assert_eq!(v4.network(), ip("203.0.113.7"));
     }
 
     #[test]

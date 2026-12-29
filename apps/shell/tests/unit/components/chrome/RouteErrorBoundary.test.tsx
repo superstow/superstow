@@ -67,6 +67,28 @@ describe("RouteErrorBoundary", () => {
     expect(console.error).toHaveBeenCalled();
   });
 
+  // Its code: gone from the server after a release, or out of reach offline.
+  // Each browser words it its own way. Trying again gets the same answer until
+  // the app is loaded again.
+  it.each([
+    { message: "Failed to fetch dynamically imported module: /a.js", online: true },
+    { message: "error loading dynamically imported module: /a.js", online: true },
+    { message: "Importing a module script failed.", online: true },
+    { message: "Unable to preload CSS for /a.css", online: true },
+    { message: "Importing a module script failed.", online: false },
+  ])("offers Reload when a page's code did not load ($message, online: $online)", async ({
+    message,
+    online,
+  }) => {
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(online);
+    load.mockRejectedValue(new TypeError(message));
+    renderAt("/page");
+    expect(await screen.findByRole("button", { name: "Reload" })).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(online ? /updated/ : /offline/);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.queryByText("This page stopped working.")).toBeNull();
+  });
+
   it("runs the page again on Try again", async () => {
     load.mockRejectedValueOnce(new Error("boom")).mockResolvedValue("loaded");
     renderAt("/page");

@@ -1,14 +1,13 @@
 /**
  * The about page names the maintainer only when the build says who they are,
  * so no personal detail lives in the repository; and its write-in line points
- * at our address only on our own build.
+ * only where the build says.
  */
 
 import { render, screen } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 afterEach(() => {
-  vi.doUnmock("@/lib/site/source");
   vi.unstubAllEnvs();
   vi.resetModules();
 });
@@ -66,8 +65,8 @@ describe("About, why and what's next", () => {
     await renderAbout();
     expect(screen.getByRole("heading", { name: "What's next" })).toBeInTheDocument();
     expect(screen.getByText("Always-on access.").tagName).toBe("STRONG");
-    expect(screen.getByText("serve").tagName).toBe("CODE");
-    expect(screen.getByText(/Linux as a first-class target/)).toBeInTheDocument();
+    expect(screen.getByText(/like to do next, not promises/)).toBeInTheDocument();
+    expect(screen.getByText(/for macOS and Linux/)).toBeInTheDocument();
     expect(screen.getByText("More file types,").tagName).toBe("STRONG");
     expect(
       screen.getByText(/never locked in: you can export every note as markdown at any time/),
@@ -78,15 +77,6 @@ describe("About, why and what's next", () => {
 });
 
 describe("About, the write-in line", () => {
-  it("goes to the hello address on the hosted build, not the privacy contact", async () => {
-    vi.stubEnv("VITE_CONTACT", "mailto:privacy@example.com");
-    await renderAbout();
-    expect(screen.getByRole("link", { name: "write in" })).toHaveAttribute(
-      "href",
-      "mailto:hello@superstow.com",
-    );
-  });
-
   it("follows the build setting when one is given", async () => {
     vi.stubEnv("VITE_HELLO_URL", "mailto:hi@example.com");
     await renderAbout();
@@ -97,7 +87,6 @@ describe("About, the write-in line", () => {
   });
 
   it("is left out of a self-hosted copy that sets no address", async () => {
-    vi.doMock("@/lib/site/source", () => ({ SOURCE_PUBLIC: true }));
     vi.stubEnv("VITE_CONTACT", "mailto:privacy@example.com");
     await renderAbout();
     expect(screen.queryByRole("link", { name: "write in" })).toBeNull();

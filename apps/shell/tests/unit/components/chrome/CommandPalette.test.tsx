@@ -10,7 +10,7 @@ import { Sidebar } from "@/components/chrome/Sidebar";
 import { WorkspaceShell } from "@/components/chrome/WorkspaceShell";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { _resetPendingCountForTests } from "@/lib/proposals/pending-count";
-import { sessionStore } from "@/lib/session";
+import { endSession, sessionStore } from "@/lib/session";
 import { applyExpandedFolders } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 import { seed, store } from "../../../support/fake-transport";
@@ -69,7 +69,7 @@ describe("CommandPalette", () => {
     const history = renderShell();
     openWithKeys();
     fireEvent.input(field(), { target: { value: "review" } });
-    expect(screen.getByRole("option", { name: /Go to review/ })).toHaveAttribute(
+    expect(screen.getByRole("option", { name: /Go to review$/ })).toHaveAttribute(
       "aria-selected",
       "true",
     );
@@ -77,6 +77,14 @@ describe("CommandPalette", () => {
     fireEvent.keyDown(field(), { key: "Enter" });
     await waitFor(() => expect(history.get()).toBe("/reviewing"));
     expect(screen.queryByRole("dialog", { name: "Command palette" })).toBeNull();
+  });
+
+  it("goes to what has been reviewed", async () => {
+    const history = renderShell();
+    openWithKeys();
+    fireEvent.input(field(), { target: { value: "review" } });
+    fireEvent.click(screen.getByRole("option", { name: /Go to reviewed proposals/ }));
+    await waitFor(() => expect(history.get()).toBe("/reviewing/history"));
   });
 
   it("shows the open note's history", async () => {
@@ -151,7 +159,10 @@ describe("CommandPalette", () => {
     fireEvent.click(screen.getByRole("option", { name: /New note/ }));
     // The palette has closed; the note is still being made.
     expect(screen.queryByRole("dialog", { name: "Command palette" })).toBeNull();
-    if (leave) cleanup();
+    if (leave) {
+      endSession();
+      cleanup();
+    }
 
     fail(new Error("offline"));
     await new Promise((settled) => setTimeout(settled, 0));

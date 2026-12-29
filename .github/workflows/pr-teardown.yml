@@ -1,8 +1,8 @@
 # When a pull request into develop closes (merged or not): if another one is
 # still open, put the most recently updated one on staging (through
 # pr-staging.yml); otherwise switch staging off, which leaves
-# https://staging.superstow.com answering 404. Vault spec
-# staging-and-pr-previews, step S9; pr-staging.yml has the security notes.
+# https://staging.superstow.com answering 404. pr-staging.yml has the
+# security notes.
 #
 # Dependabot's pull requests never go on staging (pr-staging.yml), so
 # closing one changes nothing here.
@@ -15,10 +15,6 @@ on:
   pull_request:
     types: [closed]
     branches: [develop]
-
-concurrency:
-  group: staging
-  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -33,6 +29,10 @@ jobs:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.user.login != 'dependabot[bot]'
+    # Shared with pr-staging.yml, which says why it is on the job.
+    concurrency:
+      group: staging
+      cancel-in-progress: false
     steps:
       - name: another open pull request?
         id: next
@@ -40,7 +40,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          next=$(gh pr list --repo "$REPO" --base develop --state open \
+          next=$(gh pr list --repo "$REPO" --base develop --state open --limit 1000 \
             --json number,isCrossRepository,author,updatedAt \
             --jq 'map(select((.isCrossRepository | not) and .author.login != "app/dependabot")) | sort_by(.updatedAt) | last | .number // empty')
           echo "number=$next" >> "$GITHUB_OUTPUT"
@@ -57,11 +57,13 @@ jobs:
           gh workflow run pr-staging.yml --repo "$REPO" --ref develop -f pr="$NEXT"
           echo "Staging moves to #$NEXT." >> "$GITHUB_STEP_SUMMARY"
 
-      # Only for the join-box action; nothing from the pull request runs.
+      # Only for the join-box action, and from the base branch: by default this
+      # would check out the pull request's own tree when it closed unmerged.
       - name: checkout the workflow actions
         if: steps.next.outputs.number == ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.base.ref }}
           sparse-checkout: .github
           persist-credentials: false
 

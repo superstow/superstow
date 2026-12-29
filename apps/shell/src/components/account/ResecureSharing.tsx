@@ -1,10 +1,17 @@
-import { createResource, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { errorText } from "@/lib/api/errors";
+import { keyChangeWarning } from "@/lib/proposals/key-change";
+import { useUndoLostOnKeyChange } from "@/lib/proposals/pending-count";
 import { transport } from "@/lib/transport";
 import { RECORD_WAITING_MESSAGE } from "@/lib/transport/sealed-vault";
 import type { ResecureChoice } from "@/lib/transport/types";
 import { SettingMessage } from "./SettingsCard";
+
+/** The longest warning likely, sizing the room the real one takes. */
+const WARNING_ROOM = keyChangeWarning("Re-securing", 99);
+/** Both in one grid cell, so the cell is as tall as the taller. */
+const STACKED = { "grid-area": "1 / 1" } as const;
 
 /**
  * Settings, Agents, Bridges: the way out when the server is behind this device, or
@@ -12,14 +19,30 @@ import { SettingMessage } from "./SettingsCard";
  * fingerprint from this device's own list, and one this device did not approve can
  * only be disconnected.
  */
-export function ResecureSharing(props: { readonly onDone: () => unknown }) {
+export function ResecureSharing(props: {
+  readonly onDone: () => unknown;
+  /** Bridges disconnected since the list was read, which are no longer a choice. */
+  readonly disconnected: ReadonlySet<string>;
+}) {
   const [blocked, { refetch }] = createResource(() => transport.bridges.sharingBlocked());
-  const [choices, setChoices] = createSignal<ReadonlyArray<ResecureChoice> | null>(null);
+  const [read, setChoices] = createSignal<ReadonlyArray<ResecureChoice> | null>(null);
+  // What the panel was opened with, less any bridge disconnected since.
+  const choices = createMemo(
+    () => read()?.filter((c) => !props.disconnected.has(c.bridge_id)) ?? null,
+  );
+  // Disconnecting the last bridge it listed closes it: the disconnect already
+  // moved the shared key, so there is nothing left to choose. Opened with none
+  // (to get out of a blocked state), it stays open.
+  createEffect(() => {
+    if ((read()?.length ?? 0) > 0 && choices()?.length === 0) setChoices(null);
+  });
   const [dropped, setDropped] = createSignal<ReadonlySet<string>>(new Set());
   const [pending, setPending] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [done, setDone] = createSignal(false);
   const state = () => (blocked.state === "ready" ? blocked() : null);
+  const undoLost = useUndoLostOnKeyChange();
+  const warning = () => keyChangeWarning("Re-securing", undoLost());
 
   async function open() {
     setError(null);
@@ -92,6 +115,20 @@ export function ResecureSharing(props: { readonly onDone: () => unknown }) {
               Folder sharing goes back to what this device last saw, so check it afterwards. A
               private note stays private.
             </p>
+            {/* The warning's room is held while the panel is open, so Re-secure
+                now stays put as proposals arrive or are settled elsewhere. */}
+            <div class="grid">
+              <p class="m-0 font-sans text-ui invisible" style={STACKED} aria-hidden="true">
+                {WARNING_ROOM}
+              </p>
+              <Show when={warning()}>
+                {(text) => (
+                  <p class="m-0 font-sans text-ui text-warning" style={STACKED}>
+                    {text()}
+                  </p>
+                )}
+              </Show>
+            </div>
             <ul class="flex flex-col gap-1 list-none pl-0 m-0">
               <For each={list()}>
                 {(choice) => (

@@ -7,9 +7,11 @@ import type { Proposal } from "@/lib/api/types";
 import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
 import { UNKNOWN_BRIDGE_OPENING } from "@/lib/bridges/label";
 import { relativeTime } from "@/lib/format/datetime";
+import { undoLostSince } from "@/lib/proposals/key-moved";
 import { type DecryptedProposal, projectProposals } from "@/lib/proposals/proposal-data";
 import { pendingProposals, useOpenedPending } from "@/lib/proposals/store";
 import { transport } from "@/lib/transport";
+import { NO_UNDO_AHEAD } from "@/lib/transport/errors";
 
 type Props = {
   readonly noteId: string;
@@ -24,7 +26,15 @@ type Props = {
   readonly onNoteChanged: () => void;
 };
 
-type Outcome = { readonly id: string; readonly kind: "accepted" | "discarded" };
+type Outcome = {
+  readonly id: string;
+  readonly kind: "accepted" | "discarded";
+  /** Why it cannot be undone, shown in place of Undo. */
+  readonly cannotUndo: string | null;
+  /** The shared key a bridge sealed it under, if one did: a disconnect or
+   *  Re-secure in any tab that moves the key past it takes the Undo away. */
+  readonly sealKey: number | undefined;
+};
 
 /** What the page showed when the proposal list was read. */
 type Listed = {
@@ -156,7 +166,12 @@ export function NoteProposals(props: Props) {
     try {
       if (kind === "accepted") await transport.proposals.accept(item);
       else await transport.proposals.dismiss(id);
-      setOutcome({ id, kind });
+      setOutcome({
+        id,
+        kind,
+        cannotUndo: transport.proposals.cannotUndo(item.proposal),
+        sealKey: item.proposal.seal_key,
+      });
       actedOn.set(id, pendingProposals.value());
       setItems((list) => list.filter((p) => p.proposal.proposal_id !== id));
       if (kind === "accepted") {
@@ -167,7 +182,7 @@ export function NoteProposals(props: Props) {
       setError({
         id,
         message: isConflict(err)
-          ? "This note changed after the agent read it. Open it in review to merge."
+          ? "This note changed after the agent read it. Open in review to merge both versions."
           : errorText(err, "That didn't work. Try again."),
       });
     } finally {
@@ -196,24 +211,29 @@ export function NoteProposals(props: Props) {
   return (
     <div class="flex flex-col gap-3 empty:hidden" data-testid="note-proposals">
       <Show when={outcome()}>
-        {(o) => (
-          <p class="note-proposal-outcome m-0 flex items-center gap-3 font-mono text-[11px] text-fg-tertiary">
-            {o().kind === "accepted" ? "Proposal accepted." : "Proposal discarded."}
-            <button
-              type="button"
-              class="bg-transparent border-none p-0 font-mono text-[11px] text-accent-ink cursor-pointer underline underline-offset-3 focus-ring rounded-sm"
-              disabled={busy() === o().id || !props.canAccept}
-              onClick={() => void undo(o())}
-            >
-              Undo
-            </button>
-            <Show when={error()?.id === o().id}>
-              <span class="font-sans text-caption text-warning" role="alert">
-                {error()?.message}
-              </span>
-            </Show>
-          </p>
-        )}
+        {(o) => {
+          const cannotUndo = () => o().cannotUndo ?? undoLostSince(o().sealKey);
+          return (
+            <p class="note-proposal-outcome m-0 flex items-center gap-3 font-mono text-[11px] text-fg-tertiary">
+              {o().kind === "accepted" ? "Proposal accepted." : "Proposal discarded."}
+              <Show when={cannotUndo()}>{(why) => <span class="font-sans">{why()}</span>}</Show>
+              <button
+                hidden={cannotUndo() !== null}
+                type="button"
+                class="bg-transparent border-none p-0 font-mono text-[11px] text-accent-ink cursor-pointer underline underline-offset-3 focus-ring rounded-sm"
+                disabled={busy() === o().id || !props.canAccept}
+                onClick={() => void undo(o())}
+              >
+                Undo
+              </button>
+              <Show when={error()?.id === o().id}>
+                <span class="font-sans text-caption text-warning" role="alert">
+                  {error()?.message}
+                </span>
+              </Show>
+            </p>
+          );
+        }}
       </Show>
       <For each={items()}>
         {(item) => (
@@ -245,12 +265,15 @@ function ProposalBlock(props: {
   readonly onDiscard: () => void;
 }) {
   const p = () => props.item.proposal;
+  // Straight to its review, which merges it onto the note as it is now.
+  const reviewHref = () => `/reviewing/edit/${encodeURIComponent(p().proposal_id)}`;
   return (
     <>
       <Show when={p().kept_behind}>
         <KeptBehindNotice item={props.item} />
       </Show>
       <ProposalPanelView
+        id={p().proposal_id}
         agent={props.item.pairingLabel}
         agentOpening={props.item.bridgeUnknown ? UNKNOWN_BRIDGE_OPENING : undefined}
         model={p().model}
@@ -259,14 +282,16 @@ function ProposalBlock(props: {
         before={props.body}
         after={props.item.body}
         stale={props.stale}
+        reviewHref={reviewHref()}
         canAccept={props.canAccept}
         refused={p().kept_behind ? "This proposal cannot be accepted." : undefined}
+        noUndo={transport.proposals.cannotUndo(p()) === null ? null : NO_UNDO_AHEAD}
         busy={props.busy}
         error={props.error}
         onAccept={props.onAccept}
         onDiscard={props.onDiscard}
         footerEnd={
-          <A href="/reviewing" class="note-proposal__open focus-ring">
+          <A href={reviewHref()} class="note-proposal__open focus-ring">
             Open in review
           </A>
         }

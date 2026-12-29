@@ -6,7 +6,7 @@ import { keptBehindMessage } from "@/lib/transport/errors";
 import { createArmedAction } from "@/lib/ui/armed-action";
 
 /**
- * A proposal from a bridge kept on an old key (spec 166). It is never landed, so the
+ * A proposal from a bridge kept on an old key. It is never landed, so the
  * only thing to offer is the way out: disconnect that bridge, then approve it again.
  * One already disconnected (`bridgeGone`) is offered only the rest of the way.
  */

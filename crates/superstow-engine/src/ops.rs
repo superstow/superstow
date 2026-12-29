@@ -18,19 +18,66 @@ pub struct OpInput {
     pub associated_data: String,
 }
 
-/// Hold each op's sealed payload to the note body limit: an op never carries
-/// more than the body it changes. Length only; the payload stays opaque.
-/// `field` names the list in the refusal, which also names the op and the limit.
-pub(crate) fn validate_op_sizes(field: &str, inputs: &[OpInput]) -> EngineResult<()> {
-    match inputs
-        .iter()
-        .position(|o| o.payload_ciphertext.len() > MAX_SNAPSHOT_BYTES)
-    {
-        Some(i) => Err(EngineError::invalid_input(format!(
-            "{field}[{i}].payload_ciphertext exceeds {MAX_SNAPSHOT_BYTES} bytes"
-        ))),
-        None => Ok(()),
+/// The longest nonce, associated data and op kind accepted, in bytes. An
+/// envelope carries its own nonce and associated data, so the web app sends
+/// both empty; these leave room for the encoded 24 byte nonce and record ids
+/// of a client that sends them, and for nothing else.
+const MAX_NONCE_BYTES: usize = 64;
+const MAX_ASSOCIATED_DATA_BYTES: usize = 1024;
+const MAX_KIND_BYTES: usize = 64;
+/// The most ops one write may carry. The web app sends none with a save and one
+/// with an accept. Each is a row of ids and times, and an accept copies the
+/// agent's name and session onto it, so a list of empty ones would store many
+/// times what was sent.
+const MAX_OPS: usize = 1;
+
+fn validate_len(field: &str, value: &str, max: usize) -> EngineResult<()> {
+    if value.len() > max {
+        return Err(EngineError::invalid_input(format!(
+            "{field} exceeds {max} bytes"
+        )));
     }
+    Ok(())
+}
+
+/// Bound the readable fields sent beside a sealed payload. They are stored and
+/// not counted towards storage, so nothing else may travel in them. `field`
+/// names the record they came with.
+pub(crate) fn validate_beside_payload(
+    field: &str,
+    nonce: &str,
+    associated_data: &str,
+) -> EngineResult<()> {
+    validate_len(&format!("{field}.nonce"), nonce, MAX_NONCE_BYTES)?;
+    validate_len(
+        &format!("{field}.associated_data"),
+        associated_data,
+        MAX_ASSOCIATED_DATA_BYTES,
+    )
+}
+
+/// Refuse a list of more than [`MAX_OPS`] ops, and hold each op's sealed
+/// payload to the note body limit: an op never carries more than the body it
+/// changes. Length only; the payload stays opaque.
+/// The fields beside it have their own, small limits. `field` names the list in
+/// the refusal, which also names the op and the limit.
+pub(crate) fn validate_ops(field: &str, inputs: &[OpInput]) -> EngineResult<()> {
+    if inputs.len() > MAX_OPS {
+        return Err(EngineError::invalid_input(format!(
+            "{field} holds more than {MAX_OPS} op"
+        )));
+    }
+    for (i, op) in inputs.iter().enumerate() {
+        let field = format!("{field}[{i}]");
+        validate_len(
+            &format!("{field}.payload_ciphertext"),
+            &op.payload_ciphertext,
+            MAX_SNAPSHOT_BYTES,
+        )?;
+        validate_len(&format!("{field}.kind"), &op.kind, MAX_KIND_BYTES)?;
+        validate_beside_payload(&field, &op.nonce, &op.associated_data)?;
+    }
+    Ok(())
 }
 
 /// Agent provenance stamped onto each accepted op — the origin carried over

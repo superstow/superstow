@@ -43,6 +43,25 @@ describe("useShortcutScope", () => {
     expect(handler).toHaveBeenCalledOnce();
   });
 
+  it("acts once for a key held down, unless the shortcut repeats", () => {
+    const accept = vi.fn();
+    const next = vi.fn();
+    mountScope([
+      { keys: "a", description: "accept", handler: accept },
+      { keys: "j", description: "next", repeats: true, handler: next },
+    ]);
+    for (const key of ["a", "j"]) {
+      for (const repeat of [false, true, true]) {
+        const event = new KeyboardEvent("keydown", { key, repeat, cancelable: true });
+        document.dispatchEvent(event);
+        // Still ours, or a held Mod+n would open a browser window.
+        expect(event.defaultPrevented).toBe(true);
+      }
+    }
+    expect(accept).toHaveBeenCalledTimes(1);
+    expect(next).toHaveBeenCalledTimes(3);
+  });
+
   it("ignores keys when an input element has focus", () => {
     const handler = vi.fn();
     mountScope([{ keys: "j", description: "next", handler }]);

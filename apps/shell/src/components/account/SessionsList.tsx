@@ -2,6 +2,7 @@ import { createResource, For, Show } from "solid-js";
 import { ArmedButton } from "@/components/primitives/ArmedButton";
 import { Badge } from "@/components/primitives/Badge";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
+import { describeUserAgent } from "@/lib/format/user-agent";
 import { transport } from "@/lib/transport";
 import { createArmedAction } from "@/lib/ui/armed-action";
 import { SettingMessage, SettingsCard } from "./SettingsCard";
@@ -39,15 +40,19 @@ export function SessionsList(props: Props) {
                 <li class="flex items-center justify-between gap-4 py-3 first:pt-0 last:pb-0 border-b border-hairline-3 last:border-b-0">
                   <div class="flex flex-col gap-1 min-w-0">
                     <span class="flex items-center gap-2 min-w-0">
-                      <span class="font-sans text-ui text-fg truncate">
-                        {session.user_agent ?? "Unknown device"}
+                      <span
+                        class="font-sans text-ui text-fg truncate"
+                        title={session.user_agent ?? undefined}
+                      >
+                        {describeUserAgent(session.user_agent)}
                       </span>
                       <Show when={session.is_current}>
                         <Badge tone="accent">This device</Badge>
                       </Show>
                     </span>
                     <span class="font-sans text-caption text-fg-tertiary">
-                      Active {relativeTime(session.last_seen_at)}
+                      Signed in {shortDate(session.created_at)}
+                      {" · "}Active {relativeTime(session.last_seen_at)}
                       <Show when={!session.is_current && session.expires_at}>
                         {(expiresAt) => (
                           <>

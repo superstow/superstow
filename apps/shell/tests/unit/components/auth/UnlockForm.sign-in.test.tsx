@@ -44,6 +44,7 @@ beforeEach(() => {
     steps.push("login");
     return {
       account: { account_id: SEED_ACCOUNT_ID },
+      session: { session_id: "sess-002" },
       bearer_token: "sess-002",
     } as unknown as AuthLoginResponse;
   });

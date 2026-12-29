@@ -16,3 +16,4 @@
 #     outlives its advisory by one run at most.
 #
 # Any advisory not listed here still blocks.
+GHSA-wp8c-jm64-5g84  parse5  8.1.1  dev and build only (jsdom for tests, the Solid JSX compiler at build time), never in the shipped app; the fix is in 8.x and both parents pin ^7

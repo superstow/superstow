@@ -375,8 +375,15 @@ pub struct BridgePollRequest {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum BridgePoll {
-    Pending,
-    Approved { token: String },
+    /// Still waiting; `blocked_reason` says why its last approval was refused
+    /// (`bridge_limit`), if one was.
+    Pending {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        blocked_reason: Option<String>,
+    },
+    Approved {
+        token: String,
+    },
     Expired,
 }
 

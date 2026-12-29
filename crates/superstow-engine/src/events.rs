@@ -16,6 +16,12 @@ use std::sync::Arc;
 /// and non-blocking (a no-op when nobody is connected is expected).
 pub trait EventSink: Send + Sync {
     fn emit(&self, account_id: &str, payload: Arc<String>);
+
+    /// One or more of the account's sessions have just ended. Every method
+    /// that ends a session calls this once that is committed. It does not say
+    /// which: whoever holds something open for a session asks
+    /// [`crate::Engine::session_is_live`].
+    fn sessions_ended(&self, account_id: &str);
 }
 
 /// An [`EventSink`] that drops every event. Useful in tests and any context
@@ -24,21 +30,7 @@ pub struct NullEventSink;
 
 impl EventSink for NullEventSink {
     fn emit(&self, _account_id: &str, _payload: Arc<String>) {}
-}
-
-/// Adapts a plain closure into an [`EventSink`], so the composition root can
-/// bind to `EventBus::publish` with a one-line wrapper.
-pub struct FnEventSink<F>(pub F)
-where
-    F: Fn(&str, Arc<String>) + Send + Sync;
-
-impl<F> EventSink for FnEventSink<F>
-where
-    F: Fn(&str, Arc<String>) + Send + Sync,
-{
-    fn emit(&self, account_id: &str, payload: Arc<String>) {
-        (self.0)(account_id, payload)
-    }
+    fn sessions_ended(&self, _account_id: &str) {}
 }
 
 /// `payload` with the ring's `event_id` added, for delivery. A payload that is

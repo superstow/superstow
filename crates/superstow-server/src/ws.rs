@@ -15,6 +15,11 @@
 //!    is disconnected, so it reconnects and replays what it missed.
 //! 5. Closes if 2 consecutive pings go unanswered (2× the ping interval).
 //!
+//! A socket does not outlive its session. It checks that the session is still
+//! there once it has subscribed (so one that ended on the way in is caught),
+//! whenever the account's sessions change, and on each ping, which is what
+//! catches an expiry; if not, it closes with [`SESSION_ENDED`].
+//!
 //! After the hello, the client may send
 //! `{"type":"presence","visible":bool,"endpoint":"..."}` whenever its page is
 //! shown, hidden, focused or left. `visible` is true while the person is
@@ -31,7 +36,7 @@ use std::time::Duration;
 
 use axum::{
     extract::{
-        ws::{Message, WebSocket, WebSocketUpgrade},
+        ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
         Extension, State,
     },
     response::Response,
@@ -43,8 +48,13 @@ use tokio::{
 };
 
 use crate::auth::AuthContext;
+use crate::event_bus::BusMessage;
 use crate::push::presence::PresenceGuard;
 use crate::state::AppState;
+
+/// The close code of a socket whose session has ended. The app confirms it
+/// with a request before it acts on it.
+const SESSION_ENDED: u16 = 4401;
 
 pub async fn handler(
     ws: WebSocketUpgrade,
@@ -65,6 +75,9 @@ async fn handle_socket(mut socket: WebSocket, auth: AuthContext, state: AppState
     let presence = state
         .presence
         .connection(&auth.session_id, &auth.account_id);
+    if close_if_ended(&mut socket, &state, &auth.session_id).await {
+        return;
+    }
 
     if since_event_id > 0 {
         match state
@@ -85,7 +98,8 @@ async fn handle_socket(mut socket: WebSocket, auth: AuthContext, state: AppState
                 {
                     return;
                 }
-                return stream_live(socket, rx, client_id, state.ws_ping_interval, presence).await;
+                return stream_live(socket, rx, client_id, &state, &auth.session_id, presence)
+                    .await;
             }
             Err(_) => return,
         }
@@ -110,20 +124,36 @@ async fn handle_socket(mut socket: WebSocket, auth: AuthContext, state: AppState
         }
     }
 
-    stream_live(socket, rx, client_id, state.ws_ping_interval, presence).await;
+    stream_live(socket, rx, client_id, &state, &auth.session_id, presence).await;
+}
+
+/// Close the socket if its session has ended, and say whether it did. A
+/// database that does not answer says nothing about the session, so the
+/// socket stays and the next check asks again.
+async fn close_if_ended(socket: &mut WebSocket, state: &AppState, session_id: &str) -> bool {
+    if !matches!(state.engine.session_is_live(session_id).await, Ok(false)) {
+        return false;
+    }
+    let frame = CloseFrame {
+        code: SESSION_ENDED,
+        reason: "session ended".into(),
+    };
+    let _ = socket.send(Message::Close(Some(frame))).await;
+    true
 }
 
 async fn stream_live(
     mut socket: WebSocket,
-    mut rx: broadcast::Receiver<std::sync::Arc<String>>,
+    mut rx: broadcast::Receiver<BusMessage>,
     client_id: Option<String>,
-    ping_interval: Duration,
+    state: &AppState,
+    session_id: &str,
     mut presence: PresenceGuard,
 ) {
     // missed_pongs: consecutive pings sent without a Pong reply.
     // Two consecutive ≈ 60 s of silence → close.
     let mut missed_pongs: u8 = 0;
-    let mut ping_timer = interval(ping_interval);
+    let mut ping_timer = interval(state.ws_ping_interval);
     ping_timer.tick().await; // consume the immediate first tick
 
     loop {
@@ -142,7 +172,12 @@ async fn stream_live(
             }
             event = rx.recv() => {
                 match event {
-                    Ok(payload) => {
+                    Ok(BusMessage::SessionsEnded) => {
+                        if close_if_ended(&mut socket, state, session_id).await {
+                            return;
+                        }
+                    }
+                    Ok(BusMessage::Event(payload)) => {
                         if let Some(text) = prepare_for_client(&payload, &client_id) {
                             if socket.send(Message::Text(text)).await.is_err() {
                                 return;
@@ -159,6 +194,9 @@ async fn stream_live(
                 }
             }
             _ = ping_timer.tick() => {
+                if close_if_ended(&mut socket, state, session_id).await {
+                    return;
+                }
                 if socket.send(Message::Ping(vec![])).await.is_err() {
                     return;
                 }

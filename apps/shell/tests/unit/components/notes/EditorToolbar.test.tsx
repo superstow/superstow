@@ -45,7 +45,10 @@ function mount(body: string) {
     return (
       <>
         {toolbar.toolbar()}
-        <div ref={host} />
+        <div class="relative">
+          <div ref={host} />
+          {toolbar.tableMenu()}
+        </div>
       </>
     );
   });
@@ -174,15 +177,49 @@ describe("EditorToolbar", () => {
     expect(document.activeElement).toBe(button("Bold"));
   });
 
-  it("shows the table controls only while the cursor is in a table", () => {
+  it("offers the table's actions on the table, only while the cursor is in one", () => {
     mount("Intro\n\n| a | b |\n| --- | --- |\n| 1 | 2 |");
     select(3);
-    expect(screen.queryByTestId("table-controls")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Table options" })).toBeNull();
     // Into the first header cell: past the paragraph, then table > row > cell.
     select(7 + 3);
-    expect(screen.getByTestId("table-controls")).toBeTruthy();
-    fireEvent.click(button("Add row below"));
+    // Not in the bar, where they pushed undo and redo out of reach.
+    expect(screen.getByRole("toolbar").contains(button("Table options"))).toBe(false);
+    // A second press on the button closes its menu, as a press does anywhere.
+    const press = () => {
+      fireEvent.pointerDown(button("Table options"));
+      fireEvent.click(button("Table options"));
+    };
+    press();
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    press();
+    expect(screen.queryByRole("menu")).toBeNull();
+    press();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Add row below" }));
     expect(markdown.split("\n")).toHaveLength(6);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  // In a table Tab moves between cells, so the menu key is the way in from
+  // the keyboard, as on an explorer row.
+  it.each([
+    { key: "F10", shiftKey: true },
+    { key: "ContextMenu", shiftKey: false },
+  ])("opens the table's actions from the keyboard ($key), and gives focus back on close", async (press) => {
+    mount("Intro\n\n| a | b |\n| --- | --- |\n| 1 | 2 |");
+    const surface = document.querySelector("[contenteditable]") as HTMLElement;
+    select(3);
+    fireEvent.keyDown(surface, press);
+    expect(screen.queryByRole("menu")).toBeNull();
+    select(7 + 3);
+    surface.focus();
+    fireEvent.keyDown(surface, press);
+    const [first] = await screen.findAllByRole("menuitem");
+    await Promise.resolve();
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(surface);
   });
 
   it("undoes from the toolbar", () => {

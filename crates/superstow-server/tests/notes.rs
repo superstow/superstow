@@ -1,4 +1,4 @@
-//! Integration tests for the notes slice (6.5.D).
+//! Integration tests for the notes.
 //!
 //! Each test builds a fresh in-memory db + router and drives it via
 //! `tower::ServiceExt::oneshot`. No TCP socket is opened.
@@ -603,6 +603,86 @@ async fn a_large_note_can_be_created_and_saved() {
     assert_eq!(status, StatusCode::OK);
 }
 
+/// The fields sent beside a sealed payload are stored but not counted towards
+/// storage, so each is held to a small size: a create with one too long is
+/// refused by name, and one at the limits is stored.
+#[tokio::test]
+async fn the_fields_beside_a_sealed_payload_are_small() {
+    let app = test_app().await;
+    let token = signup_with_door(&app).await.session;
+    let create = |path: &str, len: usize| {
+        let mut note = json!({
+            "initial_snapshot": {
+                "payload": "Ym9keQ==", "nonce": "n".repeat(64),
+                "associated_data": "a".repeat(1024), "op_count": 0
+            },
+            "initial_ops": [{
+                "kind": "k".repeat(64), "payload_ciphertext": "b3A=",
+                "nonce": "n".repeat(64), "associated_data": "a".repeat(1024)
+            }]
+        });
+        if !path.is_empty() {
+            *note.pointer_mut(path).unwrap() = json!("x".repeat(len));
+        }
+        request(
+            Method::POST,
+            "/api/v1/notes",
+            Auth::Session(&token),
+            Some(note),
+        )
+    };
+    let (status, body) = call(&app, create("", 0)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    for (path, len, named) in [
+        ("/initial_snapshot/nonce", 65, "initial_snapshot.nonce"),
+        (
+            "/initial_snapshot/associated_data",
+            1025,
+            "initial_snapshot.associated_data",
+        ),
+        ("/initial_ops/0/kind", 65, "initial_ops[0].kind"),
+        ("/initial_ops/0/nonce", 65, "initial_ops[0].nonce"),
+        (
+            "/initial_ops/0/associated_data",
+            1025,
+            "initial_ops[0].associated_data",
+        ),
+    ] {
+        let (status, body) = call(&app, create(path, len)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
+        assert!(body["message"].as_str().unwrap().contains(named), "{body}");
+    }
+}
+
+/// A write carries at most one op. Each op is a row with ids, times and, on an
+/// accept, the agent's name copied into it, so many empty ones would store far
+/// more than was sent.
+#[tokio::test]
+async fn a_write_with_more_than_one_op_is_refused() {
+    let app = test_app().await;
+    let token = signup_with_door(&app).await.session;
+    let create = |ops: usize| {
+        let op =
+            json!({ "kind": "", "payload_ciphertext": "", "nonce": "", "associated_data": "" });
+        let mut note = note_body();
+        note["initial_ops"] = json!(vec![op; ops]);
+        request(
+            Method::POST,
+            "/api/v1/notes",
+            Auth::Session(&token),
+            Some(note),
+        )
+    };
+    for (ops, answer) in [
+        (0, StatusCode::CREATED),
+        (1, StatusCode::CREATED),
+        (2, StatusCode::BAD_REQUEST),
+    ] {
+        let (status, body) = call(&app, create(ops)).await;
+        assert_eq!(status, answer, "{ops}: {body}");
+    }
+}
+
 /// Each op a note save or create carries is held to the note body limit, as an
 /// accepted edit's ops are, so one past it is refused with a reason naming the
 /// op and the limit. An op at the limit is saved.
@@ -670,14 +750,11 @@ async fn a_note_op_over_the_body_limit_is_refused() {
         Method::PATCH,
         &format!("/api/v1/notes/{note_id}"),
         Auth::Session(&token),
-        Some(save(
-            "snap_op0001",
-            json!([op("b3AxCg==".into()), op("A".repeat(limit + 1))]),
-        )),
+        Some(save("snap_op0001", json!([op("A".repeat(limit + 1))]))),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    refused_for(&body, "ops[1]");
+    refused_for(&body, "ops[0]");
 
     let (status, _) = send(
         &app,

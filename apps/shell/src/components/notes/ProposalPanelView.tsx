@@ -1,18 +1,19 @@
 import { createMemo, createSignal, type JSX, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { DirectionNote, savedOrder, showText } from "@/components/reviewing/hidden-marks";
-import { changeCount, compactDiff } from "@/lib/diff/compact";
 import { mixesDirections } from "@/lib/diff/hidden";
-import { diffInline } from "@/lib/diff/inline";
-import { DiffParts } from "./DiffParts";
+import { changedBlocks } from "@/lib/diff/lines";
+import { ChangedLines } from "./ChangedLines";
 
 /**
  * An agent's proposal for the open note, as it looks above the text: who
- * wrote it, the change as an inline diff (struck out, underlined in), and
- * Accept and Discard. No data source: `NoteProposals` feeds it decrypted
+ * wrote it, what it changes (yours and the agent's lines apart, see
+ * `ChangedLines`), and Accept and Discard. No data source: `NoteProposals` feeds it decrypted
  * proposals, and the landing page's demo feeds it a sample one.
  */
 export function ProposalPanelView(props: {
+  /** Which proposal this is, so a click meant for another never acts on it. */
+  readonly id?: string;
   /** The agent's label, e.g. its bridge's name. */
   readonly agent: string;
   /** `agent` as it opens the head, when that differs (a bridge whose name is
@@ -28,9 +29,13 @@ export function ProposalPanelView(props: {
   readonly after: string | null;
   /** Written against an older version of the note than the one shown. */
   readonly stale?: boolean;
+  /** Where this proposal opens in review, merged with the note as it is now. */
+  readonly reviewHref?: string;
   readonly canAccept: boolean;
   /** Why this one can never be accepted, if so. */
   readonly refused?: string;
+  /** Why accepting or discarding this cannot be undone, if so: said before. */
+  readonly noUndo?: string | null;
   readonly busy?: boolean;
   readonly error?: string | null;
   readonly onAccept: () => void;
@@ -38,16 +43,15 @@ export function ProposalPanelView(props: {
   /** After the buttons, e.g. a link to the review queue. */
   readonly footerEnd?: JSX.Element;
 }) {
-  const segments = createMemo(() =>
-    props.after === null ? [] : diffInline(props.before, props.after),
+  const blocks = createMemo(() =>
+    props.after === null ? [] : changedBlocks(props.before, props.after),
   );
-  const changes = createMemo(() => changeCount(segments()));
-  const parts = createMemo(() => compactDiff(segments()));
+  const changes = () => blocks().length;
   const mixed = createMemo(() =>
     mixesDirections(
-      parts()
-        .map((part) => (part.kind === "gap" ? "\n" : part.text))
-        .join(""),
+      blocks()
+        .flatMap((block) => [...block.removed, ...block.added].map((row) => row.text))
+        .join("\n"),
     ),
   );
   const [saved, setSaved] = createSignal(false);
@@ -57,6 +61,7 @@ export function ProposalPanelView(props: {
       class="note-proposal"
       aria-label={`Proposal from ${props.agent}`}
       data-testid="note-proposal"
+      data-item={props.id}
     >
       <header class="note-proposal__head">
         <span class="w-1.5 h-1.5 bg-accent shrink-0" aria-hidden="true" />
@@ -97,8 +102,18 @@ export function ProposalPanelView(props: {
         <Show when={props.stale}>
           <p class="note-proposal__summary text-warning">
             Written against an earlier version of this note, so your later edits show as removals
-            here. Open it in review to merge.
+            here.{" "}
+            <Show when={props.reviewHref} fallback="Open it in review to merge.">
+              {(href) => (
+                <a href={href()} class="text-accent-ink underline underline-offset-3 focus-ring">
+                  Open it in review to merge both versions.
+                </a>
+              )}
+            </Show>
           </p>
+        </Show>
+        <Show when={props.noUndo}>
+          {(why) => <p class="note-proposal__summary text-warning">{why()}</p>}
         </Show>
         <Show when={changes() > 0 && mixed()}>
           <DirectionNote
@@ -113,7 +128,7 @@ export function ProposalPanelView(props: {
             dir={savedOrder(saved()).dir}
             data-testid="note-proposal-diff"
           >
-            <DiffParts parts={parts()} />
+            <ChangedLines blocks={blocks()} />
           </div>
         </Show>
       </Show>

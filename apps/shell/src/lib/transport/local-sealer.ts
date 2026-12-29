@@ -7,14 +7,52 @@
  * past a lock.
  */
 
-import { adForLocalPrefs, decryptEnvelope, encryptEnvelope } from "@/lib/crypto";
+import { adForLocalPrefs, bytesToBase64, decryptEnvelope, encryptEnvelope } from "@/lib/crypto";
 import type { LocalSealer } from "./types";
 
 const AD_NAME = "explorer";
 const textDecoder = new TextDecoder();
+const textEncoder = new TextEncoder();
+const SLOT_INFO = textEncoder.encode("superstow local prefs slot v1");
 
-export function createLocalSealer(getKey: () => Uint8Array | null): LocalSealer {
+/**
+ * Where `accountId`'s preferences sit in this browser's storage: an HMAC of the
+ * account id under a key derived from its content key. Storage then holds no
+ * account id, which is the account's sign-in number, and only that account,
+ * unlocked, can find its own entry. Null where WebCrypto cannot do it.
+ */
+export async function prefsSlotFor(
+  contentKey: Uint8Array,
+  accountId: string,
+): Promise<string | null> {
+  try {
+    const base = await crypto.subtle.importKey(
+      "raw",
+      contentKey as Uint8Array<ArrayBuffer>,
+      "HKDF",
+      false,
+      ["deriveKey"],
+    );
+    const macKey = await crypto.subtle.deriveKey(
+      { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: SLOT_INFO },
+      base,
+      { name: "HMAC", hash: "SHA-256", length: 256 },
+      false,
+      ["sign"],
+    );
+    const mac = await crypto.subtle.sign("HMAC", macKey, textEncoder.encode(accountId));
+    return bytesToBase64(new Uint8Array(mac));
+  } catch {
+    return null;
+  }
+}
+
+export function createLocalSealer(
+  getKey: () => Uint8Array | null,
+  getSlot: () => string | null = () => null,
+): LocalSealer {
   return {
+    slot: () => (getKey() ? getSlot() : null),
     seal(plaintext) {
       const key = getKey();
       return key ? encryptEnvelope(plaintext, key, adForLocalPrefs(AD_NAME)) : null;

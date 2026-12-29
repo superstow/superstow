@@ -3,7 +3,7 @@
 # tarball plus SHA256SUMS and BUILD-INFO. Nothing ships from here: on my
 # machine `just release-approve <commit>` rebuilds the same commit, checks
 # the two builds are identical, signs SHA256SUMS and publishes the release,
-# which starts deploy.yml. Vault spec staging-and-pr-previews, step E2.
+# which starts deploy.yml.
 #
 # The signature stays a human step on purpose: it is my check that what
 # ships is what I reviewed, and production refuses a release without it.
@@ -48,7 +48,7 @@ jobs:
         run: |
           grep -qx "commit $SHA" release/BUILD-INFO
           mkdir dist
-          tar -C release -czf "dist/superstow-$SHA.tar.gz" BUILD-INFO superstow-server web
+          tar -C release -czf "dist/superstow-$SHA.tar.gz" BUILD-INFO LICENSE superstow-server web
           cp release/SHA256SUMS release/BUILD-INFO dist/
 
       # A re-run replaces the files of a draft, and drops any signature that

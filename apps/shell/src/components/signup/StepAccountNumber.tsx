@@ -41,8 +41,8 @@ export function StepAccountNumber(props: Props) {
   return (
     <div class="flex flex-col gap-7">
       <StepHeader title="Save your account number">
-        You'll need it, with your passphrase, every time you sign in. This is the only time it's
-        shown: Superstow can't send it to you again.
+        You'll need it, with your passphrase, every time you sign in. Save it now: Superstow can't
+        send it to you. Once signed in, you can also find it in Settings.
       </StepHeader>
 
       <div class="flex flex-col gap-2.5">

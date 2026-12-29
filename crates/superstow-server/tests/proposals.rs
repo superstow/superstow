@@ -1,4 +1,4 @@
-//! Integration tests for the proposals slice (6.5.E).
+//! Integration tests for the proposals.
 //!
 //! Tests use `tower::ServiceExt::oneshot` (no TCP). The WebSocket tests are
 //! in `ws.rs`.
@@ -568,7 +568,7 @@ async fn accept_rejects_an_oversized_edited_op() {
         "/api/v1/proposals/prop_op/accept",
         Auth::Session(&token),
         Some(json!({
-            "edited_ops": [op("bmV3".into()), op("A".repeat(limit + 1))],
+            "edited_ops": [op("A".repeat(limit + 1))],
             "materialized_snapshot": { "snapshot_id": "snap_op", "payload": "bmV3" }
         })),
     )
@@ -577,7 +577,7 @@ async fn accept_rejects_an_oversized_edited_op() {
     assert_eq!(body["code"], "invalid_input");
     let message = body["message"].as_str().unwrap();
     assert!(
-        message.contains("edited_ops[1]") && message.contains(&limit.to_string()),
+        message.contains("edited_ops[0]") && message.contains(&limit.to_string()),
         "{message}"
     );
 

@@ -99,7 +99,7 @@ const no = (refusal: Refusal): Decision => ({ ok: false, refusal });
  *  it again. */
 const isPending = (r: RevokeMarks) => r.asked > r.landed;
 /** Off the list for good. A click whose write has no lock yet is not: a write
- *  already running must not see a Disconnect half done (spec 160). */
+ *  already running must not see a Disconnect half done. */
 const isOff = (r: RevokeMarks) => r.asked > 0 || r.landed > 0 || r.refused || r.taken;
 /** The person disconnected it, or it went with one they did: not yet seen gone. */
 const isUnconfirmed = (r: RevokeMarks) => isOff(r) && r.landed < Math.max(r.asked, 1);
@@ -136,8 +136,9 @@ type AccountState = {
    *  read asks again. */
   behind: number | null;
   /** The last read had a document with a mark that would not open, which is a replay
-   *  under a newer number or junk. Spec 127's rule covers what that blocks. It stops a
-   *  save, which takes no lock, and it does not end a refusal. Per page. */
+   *  under a newer number or junk. A write that needs that document fails
+   *  on it anyway; this stops a shared save, which takes no lock. It does not end a
+   *  refusal. Per page. */
   unopenable: boolean;
   /** The record could not be read or written. */
   noRecord: boolean;

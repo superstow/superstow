@@ -111,10 +111,27 @@ export function isDodoCheckout(raw: string): boolean {
 }
 
 /**
+ * Whether the hosted service takes payments yet. The public pages cannot ask
+ * the server, so they read this: until it is true they show the plans and
+ * prices and say paid plans open soon. Flip it when checkout opens. The app
+ * itself asks the server (`BillingSummary.enabled`).
+ */
+export const PAYMENTS_OPEN = false;
+
+/**
+ * A nudge's offer of paid time: `open` once payments are open, `closed`
+ * (nothing, by default) until then, so no nudge sends someone to the plan
+ * page for something it cannot sell yet.
+ */
+export function onceTimeOnSale(open: string, closed = ""): string {
+  return PAYMENTS_OPEN ? open : closed;
+}
+
+/**
  * Whether this account can mark something trusted: paid time, or a server
  * without plans. While the plan is unknown it can: the server decides what
  * actually lands, so a failed read must not lock out someone who has paid.
  */
 export function mayMarkTrusted(summary: BillingSummary | undefined): boolean {
-  return !summary || !summary.enabled || summary.plan === "paid";
+  return !summary || !summary.limits || summary.plan === "paid";
 }

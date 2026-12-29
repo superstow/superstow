@@ -1,4 +1,4 @@
-import { createSignal, Show } from "solid-js";
+import { createEffect, createSignal, on, Show } from "solid-js";
 import { AuthPassphraseRow } from "@/components/auth/AuthPassphraseRow";
 import { EncryptionCue } from "@/components/auth/EncryptionCue";
 import { Input } from "@/components/primitives/Input";
@@ -10,6 +10,8 @@ import { NO_KEY_WRAP_COPY, unlockErrorCode } from "@/lib/auth/unlock-error";
 import { createLoginState } from "@/lib/login/state";
 
 type Props = {
+  /** The session here was ended while the vault was open: say so. */
+  sessionEnded?: boolean;
   /** Called after a successful sign-in. The route owns navigation. */
   onSuccess: () => void;
 };
@@ -38,9 +40,24 @@ function errorCopy(code: string | null): string {
 export function LoginForm(props: Props) {
   const controller = createLoginState();
   const { state, setAccount, setPassphrase, beginSubmit, failWith, canSubmit } = controller;
-  // "stay signed in on this device" — maps to session-cookie duration, not the
-  // key. Default on. Even when on, a reload re-locks (the key is memory-only).
+  // "stay signed in on this device" maps to session-cookie duration, not the
+  // key. Default on. The key follows the lock time either way.
   const [remember, setRemember] = createSignal(true);
+  // A malformed account number is the account field's fault, not the
+  // passphrase's: the cursor goes there, and the passphrase row is not marked.
+  const badAccount = () => state.status === "error" && state.errorCode === "invalid_input";
+  let accountField: HTMLInputElement | undefined;
+  createEffect(
+    on(
+      badAccount,
+      (bad) => {
+        if (!bad || !accountField) return;
+        accountField.focus();
+        accountField.select();
+      },
+      { defer: true },
+    ),
+  );
 
   async function onSubmit(e: Event) {
     e.preventDefault();
@@ -74,6 +91,12 @@ export function LoginForm(props: Props) {
 
   return (
     <form class="flex flex-col gap-7" onSubmit={onSubmit} noValidate aria-label="Sign in">
+      <Show when={props.sessionEnded}>
+        <p class="font-sans text-caption text-fg-secondary" role="status">
+          This session was ended. Sign in again.
+        </p>
+      </Show>
+
       <div class="flex flex-col gap-2.5">
         <Input
           filled
@@ -87,8 +110,11 @@ export function LoginForm(props: Props) {
           autocapitalize="off"
           autocomplete="username"
           spellcheck={false}
-          invalid={state.errorCode === "invalid_input"}
+          invalid={badAccount()}
           placeholder="Account number"
+          ref={(el: HTMLInputElement) => {
+            accountField = el;
+          }}
           disabled={state.status === "submitting"}
         />
 
@@ -96,8 +122,8 @@ export function LoginForm(props: Props) {
           id="login-passphrase"
           value={state.passphrase}
           onValue={setPassphrase}
-          invalid={state.status === "error"}
-          disabled={state.status === "submitting"}
+          invalid={state.status === "error" && !badAccount()}
+          busy={state.status === "submitting"}
           submitLabel="Sign in"
         />
       </div>
