@@ -3,7 +3,13 @@
  * bridges a person runs for their agents.
  */
 
-import { ApiErrorResponse, apiDetail, errorText, isApiStatus } from "@/lib/api/errors";
+import {
+  ApiErrorResponse,
+  apiDetail,
+  errorText,
+  isApiStatus,
+  personRefusal,
+} from "@/lib/api/errors";
 import type { Bridge, BridgeRequest } from "@/lib/api/types";
 import { isApprovalSecret, normaliseCode } from "@/lib/bridge-approval";
 import { canonicalPublicKey, decodePublicKey, fingerprintOf } from "@/lib/crypto";
@@ -17,6 +23,12 @@ import type { BridgesGateway } from "./types";
 const REQUEST_GONE =
   "This bridge is no longer waiting to be approved: it was approved already, here or in another tab, or its code expired.";
 const isRequestGone = (err: unknown) => isApiStatus(err, 404);
+
+/** The server refused: the bridge was connected to another account before. */
+const setUpForAnother = () =>
+  personRefusal(
+    "This bridge was set up for another superstow account, so it was not connected to this one. To use it with this account, ask your AI app again: it gives the command to run first. If you did not start this bridge, close this page.",
+  );
 
 interface BridgesContext {
   readonly api: ApiClient;
@@ -101,6 +113,7 @@ export function createBridgesGateway({ api, vault, state }: BridgesContext): Bri
               if (refused && apiDetail(err, "already_connected") === true) {
                 throw alreadyConnected();
               }
+              if (refused && apiDetail(err, "other_account") === true) throw setUpForAnother();
               // The key rotated in between: read again and wrap the current one.
               if (!isApiStatus(err, 409) || attempt >= 3) throw err;
               await w.refresh();

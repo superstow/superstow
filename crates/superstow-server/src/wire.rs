@@ -365,6 +365,10 @@ pub struct BridgeCreateRequest {
     /// The bridge's X25519 public key, base64url without padding.
     pub public_key: String,
     pub label: String,
+    /// The id this bridge was last connected under, if it was: only the account
+    /// it was connected to may approve it. A bridge from before this names none.
+    #[serde(default)]
+    pub previous_bridge: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -374,6 +378,10 @@ pub struct BridgeCreated {
     pub poll_secret: String,
     pub fingerprint: String,
     pub expires_at: String,
+    /// The account `previous_bridge` was connected to has been deleted, so any
+    /// account may approve this request.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub account_gone: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -386,7 +394,7 @@ pub struct BridgePollRequest {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum BridgePoll {
     /// Still waiting; `blocked_reason` says why its last approval was refused
-    /// (`bridge_limit`), if one was.
+    /// (`bridge_limit`, `other_account`), if one was.
     Pending {
         #[serde(skip_serializing_if = "Option::is_none")]
         blocked_reason: Option<String>,

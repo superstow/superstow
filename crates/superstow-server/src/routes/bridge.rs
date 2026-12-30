@@ -10,9 +10,11 @@
 //!   queries filter on the note's level and key, not on anything the bridge
 //!   sends.
 //! - **The signed-in browser** (the normal session): find a request by its
-//!   fingerprint, approve it, list, rename and revoke bridges. There is no deny: a
-//!   request belongs to no account until one approves it, and anyone who has
-//!   seen the code can find it, so a deny from them must not reach the bridge.
+//!   fingerprint, approve it, list, rename and revoke bridges. There is no deny:
+//!   anyone who has seen the code can find a request, so a deny from them must
+//!   not reach the bridge. A request from a bridge connected before can be
+//!   approved only by the account it was connected to; any other, by whichever
+//!   account approves it first.
 //!   The browser just drops a request it refuses, and it expires.
 //!
 //! A bridge token is not a session: the session middleware accepts only
@@ -133,7 +135,12 @@ pub async fn create_request(
         .map_err(|wait| ApiError::rate_limited_for("too many bridge requests", wait))?;
     let created = state
         .engine
-        .create_bridge_request(&req.public_key, &req.label, Some(&client_ip.to_string()))
+        .create_bridge_request(
+            &req.public_key,
+            &req.label,
+            req.previous_bridge.as_deref(),
+            Some(&client_ip.to_string()),
+        )
         .await?;
     Ok((
         StatusCode::CREATED,
@@ -142,6 +149,7 @@ pub async fn create_request(
             poll_secret: created.poll_secret,
             fingerprint: created.row.fingerprint,
             expires_at: created.row.expires_at,
+            account_gone: created.account_gone,
         }),
     ))
 }

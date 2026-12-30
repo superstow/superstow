@@ -590,6 +590,16 @@ describe("bridges in the web transport", () => {
         },
       ],
       [
+        "refused as another account's, with the way to use it here",
+        async (approving) => {
+          const others = () =>
+            json(409, { code: "conflict", message: "x", details: { other_account: true } });
+          // Once: another try would be let through.
+          answers(isApprove("breq_x"), others, { times: 1 });
+          await expect(approving()).rejects.toThrow(/set up for another superstow account/);
+        },
+      ],
+      [
         "refused, then stopped by the read before its next try",
         async (approving) => {
           const keyMoved = () =>
