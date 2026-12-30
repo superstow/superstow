@@ -452,7 +452,7 @@ function VersionView(props: {
     <section class="note-history__version" aria-label="Version">
       {/* Restore sits up here, by the way back, so it is in view without
           scrolling past a long version. */}
-      <div class="flex items-center justify-between gap-2 px-2">
+      <div class="flex items-center justify-between gap-2 px-4 pb-2">
         <Button variant="secondary" size="sm" onClick={() => props.onBack()}>
           <span class="i-iconoir-arrow-left icon-sm" aria-hidden="true" />
           All versions
