@@ -308,7 +308,7 @@ function ReviewLoadFailure(props: { kind: LoadFail["kind"] }) {
       case "not_found":
         return {
           title: "This proposal is no longer pending.",
-          body: "It may have already been accepted, discarded, or handled in another tab.",
+          body: "It may have been accepted or discarded already, here or in another tab, or its note may have been erased.",
         };
       case "unreadable":
         return {

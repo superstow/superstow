@@ -113,6 +113,14 @@ const planConflict = (message: string): never => fail(409, "conflict", message, 
 /** The same for a change planned on a note that is not there. */
 const noteGone = (): never => fail(404, "not_found", "note not found", undefined, true);
 
+/** A note erased for good takes its proposals with it, as on the server. */
+function eraseProposalsOf(noteId: string): void {
+  for (const [id, p] of store.proposals) {
+    const made = p.status === "accepted" && p.made_note_id === noteId;
+    if (p.target_note_id === noteId || made) store.proposals.delete(id);
+  }
+}
+
 function requireUnlocked(): void {
   if (!store.unlocked) throw new TransportLockedError();
 }
@@ -599,6 +607,7 @@ export function createFakeTransport(): Transport {
       async purge(noteId) {
         requireUnlocked();
         if (!store.notes.delete(noteId)) noteGone();
+        eraseProposalsOf(noteId);
         void noteDrafts.forget([noteId]);
         publish({ type: "note.updated", note_id: noteId });
       },
@@ -890,6 +899,7 @@ export function createFakeTransport(): Transport {
           const purged = planFolderPurgeNotes(planNotes(), folderPath, opts?.notes);
           for (const noteId of purged) {
             store.notes.delete(noteId);
+            eraseProposalsOf(noteId);
             publish({ type: "note.updated", note_id: noteId });
           }
           void noteDrafts.forget(purged);

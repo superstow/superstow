@@ -7,6 +7,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { createRoot } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { NoteTabs } from "@/components/chrome/NoteTabs";
 import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
 import { WorkspaceShell } from "@/components/chrome/WorkspaceShell";
 import { createToastStack } from "@/components/primitives/Toast";
@@ -19,6 +20,7 @@ import { _resetShortcutRegistryForTests } from "@/lib/keyboard/registry";
 import { _resetNotesStoreForTests, createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
 import { _resetKeyMovesForTests } from "@/lib/proposals/key-moved";
 import { projectProposals } from "@/lib/proposals/proposal-data";
+import { pendingProposals } from "@/lib/proposals/store";
 import { _resetMockBusForTests, publish } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
 import { createTabChannel } from "@/lib/session/other-tabs";
@@ -455,13 +457,54 @@ describe("ReviewingPanel — history", () => {
     expect(screen.queryByText(/Proposed new note: error handling spec/)).not.toBeInTheDocument();
   });
 
+  it("drops an erased note's proposals, and reads nothing for any other change", async () => {
+    await unlockForTest();
+    // An edit of note-002, an edit of another note, and a new note's.
+    for (const id of ["prop-001", "prop-002", "prop-003"]) resolveInStore(id, "accepted");
+    const made = await transport.notes.createNote({ body: "made by an agent" });
+    (store.proposals.get("prop-002") as { made_note_id?: string }).made_note_id = made.note_id;
+    for (const row of store.proposals.values()) row.auto_accepted = row.target_note_id !== null;
+    render(() => <ReviewingPanel view="history" />);
+    renderRouted(() => <NoteTabs />, "/welcome");
+    await waitFor(() => expect(screen.getAllByTestId("proposal-card")).toHaveLength(3), {
+      timeout: 5000,
+    });
+    const stays = screen.getByRole("heading", { name: /paragraph rewrite/ });
+    const lists = vi.spyOn(transport.proposals, "list");
+    const notes = vi.spyOn(transport.notes, "list");
+
+    await transport.notes.delete("note-002");
+    await waitFor(() => expect(notes).toHaveBeenCalledTimes(1));
+    await notes.mock.results[0]?.value;
+    expect(lists).not.toHaveBeenCalled();
+
+    // A read that fails is owed until a later list of notes.
+    lists.mockRejectedValueOnce(new TypeError("offline"));
+    await transport.notes.purge("note-002");
+    await waitFor(() => expect(lists).toHaveBeenCalledTimes(1));
+    await transport.notes.purge(made.note_id);
+    await waitFor(() => expect(screen.getAllByTestId("proposal-card")).toHaveLength(1));
+    // The card left is the one that was there: no reload, no lost place.
+    expect(screen.getByRole("heading", { name: /paragraph rewrite/ })).toBe(stays);
+    expect(lists).toHaveBeenCalledTimes(2);
+
+    // When a reload failed, the list on screen is old: the next note to go
+    // loads it again.
+    lists.mockRejectedValueOnce(new TypeError("offline"));
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(lists).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(screen.getAllByTestId("proposal-card")).toHaveLength(1));
+    await transport.notes.purge("note-001");
+    await waitFor(() => expect(screen.queryByTestId("proposal-card")).toBeNull());
+  });
+
   it("renders the history empty state when nothing is resolved", async () => {
     await unlockForTest();
     render(() => <ReviewingPanel view="history" />);
     await waitFor(() => expect(screen.getByTestId("empty-queue")).toBeInTheDocument(), {
       timeout: 5000,
     });
-    expect(screen.getByText(/Nothing resolved yet/)).toBeInTheDocument();
+    expect(screen.getByText(/Nothing here now/)).toBeInTheDocument();
   });
 
   it("shows a hint only on the card whose proposal read text the note no longer holds", async () => {
@@ -1080,8 +1123,9 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     expect(within(screen.getByTestId("bulk-action-bar")).getByText(more)).toBeInTheDocument();
   });
 
-  it("bulk discard from the action bar hides all selected cards and toasts once", async () => {
+  it("bulk discard takes the selected cards still listed, and toasts once", async () => {
     await unlockForTest();
+    const dismissed = vi.spyOn(transport.proposals, "dismiss");
     render(() => <ReviewingPanel />);
     const first = await waitFor(
       () =>
@@ -1096,8 +1140,17 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     fireEvent.click(within(first).getByTestId("proposal-card"), { shiftKey: true });
     fireEvent.click(within(second).getByTestId("proposal-card"), { shiftKey: true });
 
+    const third = screen
+      .getAllByTestId("proposal-card")
+      .find((c) => !first.contains(c) && !second.contains(c)) as HTMLElement;
+    fireEvent.click(third, { shiftKey: true });
+
     const bar = screen.getByTestId("bulk-action-bar");
-    expect(bar).toHaveTextContent("2 selected");
+    expect(bar).toHaveTextContent("3 selected");
+    // The third one's proposal goes, as when its note is erased.
+    store.proposals.delete("prop-003");
+    await pendingProposals.refresh();
+    await waitFor(() => expect(bar).toHaveTextContent("2 selected"));
     fireEvent.click(within(bar).getByRole("button", { name: /^Discard$/ }));
 
     await waitFor(() =>
@@ -1105,6 +1158,7 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     );
     expect(screen.queryByText(/Proposed new note: error handling spec/)).not.toBeInTheDocument();
     expect(await screen.findByTestId("toast")).toHaveTextContent("Discarded 2.");
+    expect(dismissed).toHaveBeenCalledTimes(2);
   });
 
   it("244: a bulk discard names a note one of them left", async () => {

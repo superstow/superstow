@@ -4,7 +4,7 @@ import { SITE } from "@/lib/site/config";
 import { Prose, Section } from "./Section";
 
 /** Bumped whenever this policy changes in substance. */
-export const PRIVACY_UPDATED = "29 December 2026";
+export const PRIVACY_UPDATED = "30 December 2026";
 
 export function Privacy() {
   return (
@@ -178,7 +178,9 @@ export function Privacy() {
           <li>
             Encrypted drafts of agents' proposals you edit while reviewing them, in IndexedDB, with
             the proposal's id unencrypted. Each stays until you accept or discard that proposal on
-            its review page in this browser, or delete the account from this browser.
+            its review page in this browser, or delete the account from this browser. If the
+            proposal is settled somewhere else or erased first, the draft stays until you delete the
+            account from this browser.
           </li>
           <li>
             Encrypted copies of text in your notes that is not saved yet, in IndexedDB. Each stays
@@ -218,16 +220,39 @@ export function Privacy() {
         <h2>How long we keep it</h2>
         <p>
           Your account and notes stay until you delete them. Notes in the trash are erased after 30
-          days. On the free plan, earlier versions of a note are kept for 7 days; paid time keeps
-          them for 90 days, and that rule lasts 30 days after paid time ends. Every version from the
-          last 24 hours is kept; older ones are kept one per editing session, and with paid time,
-          after 30 days, one per day. A version that a proposal waiting for your review, or an undo,
-          still needs is kept until that is settled. A removed version can stay in backups, which
-          expire on their own schedule, within 30 days. The same goes for anything else we erase.
-          What an agent proposed, including the note text it sent, stays encrypted in your account
-          after you accept or discard it, even if you delete the note, until you delete your
-          account. Deleting your account (Settings, Account, Delete account) erases everything in it
-          at once; backups holding it expire on their own schedule, within 30 days.
+          days.
+        </p>
+        <p>
+          On the free plan, earlier versions of a note are kept for 7 days; paid time keeps them for
+          90 days, and that rule lasts 30 days after paid time ends. Every version from the last 24
+          hours is kept; older ones are kept one per editing session, and with paid time, after 30
+          days, one per day.
+        </p>
+        <p>
+          Two kinds of earlier version are kept longer: a version that a proposal waiting for your
+          review, or an undo, still needs, and the text an agent's edit replaced, for as long as
+          only agents' edits have been written since and the note's sharing and shared key are the
+          same.
+        </p>
+        <p>
+          A removed version can stay in backups, which expire on their own schedule, within 30 days.
+          The same goes for anything else we erase.
+        </p>
+        <p>
+          What an agent proposed, including the note text it sent, is kept encrypted in your account
+          while it waits for your review, and for 30 days after it is accepted or discarded; it is
+          erased within a day after that. If you erase the note it belongs to, or the trash does, it
+          is erased with the note.
+        </p>
+        <p>
+          Some new notes accepted before this rule began have no link to their proposal, so that
+          proposal goes by the 30 days and not with the note. Erasing a proposal does not touch text
+          you accepted: that stays in your note, and the note or the version it made keeps a record
+          of the bridge that wrote it and the model it named.
+        </p>
+        <p>
+          Deleting your account (Settings, Account, Delete account) erases everything in it at once;
+          backups holding it expire on their own schedule, within 30 days.
         </p>
 
         <h2>Your rights</h2>

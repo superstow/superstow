@@ -276,7 +276,7 @@ async fn write_note(
 }
 
 /// Permanently delete a note if its version still matches. FK cascades drop
-/// its snapshots and ops. Returns whether a row went.
+/// its snapshots and ops, and a trigger its proposals. Returns whether a row went.
 pub async fn purge_note(
     executor: impl Executor<'_, Database = Sqlite>,
     account_id: &str,

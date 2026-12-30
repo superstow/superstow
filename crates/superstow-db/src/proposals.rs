@@ -174,7 +174,9 @@ pub async fn list_resolved(
 /// Transition a proposal from `from` to a new status, gated by `account_id`
 /// so a caller can't resolve someone else's proposal, and by `from` so a
 /// resolve cannot overwrite a status another write set first. Returns `true`
-/// if the row was modified.
+/// if the row was modified. Always forgets the note the proposal became: an
+/// undone one must outlive that note, and an accept names it afterwards (see
+/// `set_created_note`).
 pub async fn update_status(
     executor: impl Executor<'_, Database = sqlx::Sqlite>,
     proposal_id: &str,
@@ -186,7 +188,8 @@ pub async fn update_status(
 ) -> Result<bool, DbError> {
     let result = sqlx::query(
         "UPDATE proposals \
-         SET status = ?, resolved_at = ?, resolution_reason_ciphertext = ? \
+         SET status = ?, resolved_at = ?, resolution_reason_ciphertext = ?, \
+             created_note_id = NULL \
          WHERE proposal_id = ? AND account_id = ? AND status = ?",
     )
     .bind(status)
@@ -198,6 +201,42 @@ pub async fn update_status(
     .execute(executor)
     .await?;
     Ok(result.rows_affected() > 0)
+}
+
+/// Name the note an accepted new-note proposal became, in the transaction that
+/// accepts it, so that erasing the note erases the proposal too. The next
+/// change of status clears it.
+pub async fn set_created_note(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    proposal_id: &str,
+    note_id: &str,
+) -> Result<(), DbError> {
+    sqlx::query("UPDATE proposals SET created_note_id = ? WHERE proposal_id = ?")
+        .bind(note_id)
+        .bind(proposal_id)
+        .execute(executor)
+        .await?;
+    Ok(())
+}
+
+/// Every condition is in the delete itself, so a proposal an undo reopens as
+/// the clean-up runs is not taken. Written as `idx_proposals_settled` is, or it
+/// would not be used.
+const DELETE_SETTLED_SQL: &str = "DELETE FROM proposals WHERE rowid IN ( \
+         SELECT rowid FROM proposals \
+         WHERE status <> 'pending' AND COALESCE(resolved_at, created_at) < ? \
+         LIMIT ?)";
+
+/// Delete at most `limit` proposals accepted or discarded before `before` (ISO
+/// 8601), over all accounts, and say how many went. Never a pending one. The
+/// caller repeats it until fewer than `limit` go.
+pub async fn delete_settled_batch(pool: &DbPool, before: &str, limit: u32) -> Result<u64, DbError> {
+    Ok(sqlx::query(DELETE_SETTLED_SQL)
+        .bind(before)
+        .bind(limit)
+        .execute(pool)
+        .await?
+        .rows_affected())
 }
 
 #[cfg(test)]
@@ -410,6 +449,167 @@ mod tests {
         assert_eq!(listed, full);
     }
 
+    async fn ids(pool: &DbPool) -> Vec<String> {
+        sqlx::query_scalar("SELECT proposal_id FROM proposals ORDER BY proposal_id")
+            .fetch_all(pool)
+            .await
+            .unwrap()
+    }
+
+    /// A note goes for good with every proposal about it, by hand or when the
+    /// trash is cleaned up: edits to it whatever became of them, and the
+    /// accepted proposal it was made from. No other note's go, nor another
+    /// account's, and the stored figure stays right.
+    #[tokio::test]
+    async fn erasing_a_note_erases_its_proposals_and_no_others() {
+        for by_hand in [true, false] {
+            let pool = setup_with_pairing().await;
+            crate::accounts::insert(&pool, &crate::accounts::tests::sample("ACRN-OTHR"))
+                .await
+                .unwrap();
+            pairings::insert_for_tests(&pool, "pair_o", "ACRN-OTHR", "2026-05-23T00:00:00Z")
+                .await
+                .unwrap();
+            for (id, trashed) in [("gone", true), ("kept", false)] {
+                let mut note = crate::notes::tests::note_sample(id, "ACRN-PROP");
+                note.deleted_at = trashed.then(|| "2026-06-01T00:00:00Z".into());
+                crate::notes::insert(&pool, &note).await.unwrap();
+            }
+            use ProposalStatus::{Accepted, Dismissed, Pending, Rejected};
+            // (proposal, status, the note it edits, the note it became, erased)
+            let rows = [
+                ("a_waiting", Pending, Some("gone"), None, true),
+                ("b_accepted", Accepted, Some("gone"), None, true),
+                ("c_rejected", Rejected, Some("gone"), None, true),
+                ("d_dismissed", Dismissed, Some("gone"), None, true),
+                ("e_made_it", Accepted, None, Some("gone"), true),
+                ("f_undone", Pending, None, Some("gone"), false),
+                ("g_other_note", Pending, Some("kept"), None, false),
+                ("h_made_other", Accepted, None, Some("kept"), false),
+                ("i_unknown", Accepted, None, None, false),
+            ];
+            for (id, status, target, made, _) in rows {
+                for (account, pairing, prefix) in [
+                    ("ACRN-PROP", "pair_p", ""),
+                    ("ACRN-OTHR", "pair_o", "other_"),
+                ] {
+                    let id = format!("{prefix}{id}");
+                    let mut row = proposal_sample(&id, account, pairing, status);
+                    row.target_note_id = target.map(String::from);
+                    insert(&pool, &row).await.unwrap();
+                    if let Some(made) = made {
+                        set_created_note(&pool, &id, made).await.unwrap();
+                    }
+                }
+            }
+
+            if by_hand {
+                assert!(crate::sealed::purge_note(&pool, "ACRN-PROP", "gone", 0)
+                    .await
+                    .unwrap());
+            } else {
+                let swept = crate::trash::sweep(&pool, "2026-07-01T00:00:00Z").await;
+                assert_eq!(swept.unwrap().notes_purged, 1);
+            }
+
+            let mut expected: Vec<String> = rows
+                .iter()
+                .flat_map(|(id, .., erased)| {
+                    let own = (!erased).then(|| id.to_string());
+                    own.into_iter().chain([format!("other_{id}")])
+                })
+                .collect();
+            expected.sort();
+            assert_eq!(ids(&pool).await, expected, "by hand: {by_hand}");
+            for account in ["ACRN-PROP", "ACRN-OTHR"] {
+                assert_eq!(
+                    crate::billing::stored_usage(&pool, account).await.unwrap(),
+                    crate::billing::storage_bytes(&pool, account).await.unwrap(),
+                    "{account}"
+                );
+            }
+        }
+    }
+
+    /// A database filled before the proposals were ever erased: each snapshot
+    /// an accept wrote takes its agent, a new note that landed is tied to its
+    /// proposal where only one can be meant, what was left of notes long gone
+    /// goes, and what waits on a living note stays as it was.
+    #[tokio::test]
+    async fn the_migration_moves_what_history_needs_and_clears_leftovers() {
+        let pool = crate::pool::tests::bare_pool().await;
+        crate::pool::run_migrations_through(&pool, 47)
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO accounts (account_id, passphrase_hash, kdf_params, created_at) \
+               VALUES ('A', 'h', '{}', 't'); \
+             INSERT INTO mcp_pairings (pairing_id, account_id, label, created_at) \
+               VALUES ('p', 'A', 'l', 't'), ('q', 'A', 'l', 't'); \
+             INSERT INTO notes (note_id, account_id, created_at, updated_at, origin_pairing_id) \
+               VALUES ('n', 'A', '1', '1', NULL), ('landed', 'A', '5', '5', 'p'), \
+                      ('twin1', 'A', '6', '6', 'p'), ('twin2', 'A', '6', '6', 'p'), \
+                      ('others', 'A', '7', '7', 'q'); \
+             INSERT INTO snapshots (snapshot_id, note_id, payload, created_at, body_of) VALUES \
+               ('mine', 'n', 'text', '1', NULL), ('edit', 'n', 'text', '2', NULL), \
+               ('shared', 'n', 'text', '3', 'edit'), ('rejected_at', 'n', 'text', '4', NULL), \
+               ('first', 'landed', 'text', '5', NULL); \
+             INSERT INTO proposals (proposal_id, account_id, pairing_id, target_note_id, \
+                                    body_ciphertext, status, created_at, resolved_at, \
+                                    auto_accepted, model) VALUES \
+               ('edited', 'A', 'p', 'n', 'body', 'accepted', '1', '2', 0, 'm'), \
+               ('rejected', 'A', 'p', 'n', 'body', 'rejected', '1', '4', 0, 'm'), \
+               ('waiting', 'A', 'p', 'n', 'body', 'pending', '1', NULL, 0, 'm'), \
+               ('waiting_new', 'A', 'p', NULL, 'body', 'pending', '1', NULL, 0, 'm'), \
+               ('made', 'A', 'p', NULL, 'body', 'accepted', '5', '5', 1, 'm'), \
+               ('made_twin', 'A', 'p', NULL, 'body', 'accepted', '6', '6', 1, 'm'), \
+               ('made_other', 'A', 'p', NULL, 'body', 'accepted', '7', '7', 1, 'm'), \
+               ('reviewed', 'A', 'p', NULL, 'body', 'accepted', '5', '5', 0, 'm'), \
+               ('left_waiting', 'A', 'p', 'gone', 'body', 'pending', '1', NULL, 0, 'm'), \
+               ('left_accepted', 'A', 'p', 'gone', 'body', 'accepted', '1', '2', 0, 'm');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        crate::pool::run_migrations(&pool).await.unwrap();
+
+        let stamped: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT snapshot_id, origin_pairing_id, origin_model FROM snapshots \
+             WHERE origin_pairing_id IS NOT NULL OR origin_model IS NOT NULL",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stamped, [("edit".into(), "p".into(), "m".into())]);
+        let kept: Vec<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT proposal_id, status, created_note_id FROM proposals ORDER BY proposal_id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let row = |id: &str, status: &str, made: Option<&str>| {
+            (id.to_string(), status.to_string(), made.map(String::from))
+        };
+        assert_eq!(
+            kept,
+            [
+                row("edited", "accepted", None),
+                row("made", "accepted", Some("landed")),
+                row("made_other", "accepted", None),
+                row("made_twin", "accepted", None),
+                row("rejected", "rejected", None),
+                row("reviewed", "accepted", None),
+                row("waiting", "pending", None),
+                row("waiting_new", "pending", None),
+            ]
+        );
+        assert_eq!(
+            crate::billing::stored_usage(&pool, "A").await.unwrap(),
+            crate::billing::storage_bytes(&pool, "A").await.unwrap()
+        );
+    }
+
     async fn plan(pool: &DbPool, sql: &str) -> Vec<String> {
         let rows: Vec<(i64, i64, i64, String)> =
             sqlx::query_as(&format!("EXPLAIN QUERY PLAN {sql}"))
@@ -432,6 +632,33 @@ mod tests {
                 .any(|d| d.contains("COVERING INDEX idx_proposals_resolved_newest")),
             "{details:?}"
         );
+    }
+
+    /// The clean-up finds its rows by time, and a purge finds a note's, without
+    /// reading every proposal's body.
+    #[tokio::test]
+    async fn deleting_proposals_finds_them_by_index() {
+        let pool = setup_with_pairing().await;
+        let (trigger,): (String,) = sqlx::query_as(
+            "SELECT sql FROM sqlite_master WHERE name = 'erase_proposals_with_note'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let body = trigger.split_once("BEGIN").unwrap().1;
+        let body = body
+            .replace("OLD.note_id", "?1")
+            .replace("OLD.account_id", "'a'");
+        let deletes: Vec<&str> = body.split(';').collect();
+        for (sql, index) in [
+            (DELETE_SETTLED_SQL, "idx_proposals_settled"),
+            (deletes[0], "idx_proposals_target"),
+            (deletes[1], "idx_proposals_created_note"),
+        ] {
+            let details = plan(&pool, sql).await;
+            assert!(details.iter().any(|d| d.contains(index)), "{details:?}");
+            assert!(!details.iter().any(|d| d.contains("SCAN")), "{details:?}");
+        }
     }
 
     /// The new index must not tempt the pending list into walking the history.

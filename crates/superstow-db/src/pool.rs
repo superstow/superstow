@@ -221,7 +221,7 @@ pub async fn test_pool() -> DbPool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[tokio::test]
@@ -233,7 +233,7 @@ mod tests {
     }
 
     /// An in-memory pool with no migrations applied.
-    async fn bare_pool() -> DbPool {
+    pub(crate) async fn bare_pool() -> DbPool {
         SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(SqliteConnectOptions::from_str("sqlite::memory:").unwrap())
@@ -544,6 +544,10 @@ mod migration_immutability {
             (
                 "047_bridge_request_blocked_reason.sql",
                 "5d17b83288a69297994a1e77bdb772d6f7dc11dc1a8f159634c520fb6c179bb0",
+            ),
+            (
+                "048_erase_settled_proposals.sql",
+                "b63177cfefb97544383f28b17738491d0eaca36e7806867bc1c1ea45d45e1df6",
             ),
         ])
     }

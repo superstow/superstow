@@ -18,7 +18,7 @@ export function EmptyQueue(props: Props) {
         <span class="eyebrow-label">{isHistory ? "History" : "All clear"}</span>
         <p class="font-sans text-body text-fg-secondary max-w-md">
           {isHistory
-            ? "Nothing resolved yet. As you accept or discard proposals, they'll show up here."
+            ? "Nothing here now. A proposal stays here for 30 days after it's accepted or discarded, or until its note is erased."
             : "No proposals waiting on you. When an agent proposes a write, it'll appear here for review."}
         </p>
         <Show when={!isHistory}>

@@ -24,7 +24,7 @@ import {
 } from "@/lib/bridges/directory";
 import { UNKNOWN_BRIDGE } from "@/lib/bridges/label";
 import { useShortcutScope } from "@/lib/keyboard/registry";
-import { refetchNotes } from "@/lib/notes/store";
+import { onNotesListed, refetchNotes } from "@/lib/notes/store";
 import { declinedMessage, useDeclined } from "@/lib/proposals/declined";
 import { undoLostSince } from "@/lib/proposals/key-moved";
 import { applyFilters, projectProposals } from "@/lib/proposals/proposal-data";
@@ -70,7 +70,8 @@ function proposalName(item: { proposal: { path?: string | null } } | undefined):
 }
 
 /** How many resolved proposals the server returns for History: the most
- *  recently resolved. Older ones are not listed, so cannot be undone from here. */
+ *  recently resolved of those it still keeps (30 days). Older ones are not
+ *  listed, so cannot be undone from here. */
 export const HISTORY_LIMIT = 200;
 
 /** The resolved proposals History lists, opened and named. The bridges are
@@ -103,7 +104,7 @@ export function ReviewingPanel(props: Props) {
   const heading = createMemo(() => (isHistory() ? "History" : "Pending review"));
   const subtitle = createMemo(() =>
     isHistory()
-      ? "Proposals you've accepted or discarded, and new notes declined because their folder is private."
+      ? "Proposals accepted or discarded in the last 30 days, and new notes declined because their folder is private. A proposal goes sooner if its note is erased."
       : "Changes your agents proposed, waiting for you.",
   );
 
@@ -122,7 +123,7 @@ export function ReviewingPanel(props: Props) {
     !isHistory() && unlocked
       ? useOpenedPending((list, known) => projectProposals(list, known))
       : null;
-  const [history, { refetch: refetchHistory }] = createResource(
+  const [history, { refetch: refetchHistory, mutate: setHistory }] = createResource(
     () => (isHistory() && unlocked ? true : null),
     () => loadHistory(bridges),
   );
@@ -131,7 +132,45 @@ export function ReviewingPanel(props: Props) {
   // undefined, and the load error is shown (or, for an ended session, routed)
   // below instead.
   const heldHistory = heldLatest<LoadResult | undefined>(history, undefined);
+  // Erasing a note erases its proposals, and the row of a new note's does not
+  // name the note. So the server says which are left, and the other cards go;
+  // those that stay are not loaded again, which would lose the reader's place.
+  // A read that fails is owed until the next list of notes.
+  if (isHistory() && unlocked) {
+    let owed = false;
+    onCleanup(
+      onNotesListed((_, gone) => {
+        owed ||= gone;
+        if (!owed) return;
+        owed = false;
+        // The last load failed, so the cards shown are old: load them again.
+        if (history.state === "errored") {
+          void refetchHistory();
+          return;
+        }
+        transport.proposals.list("resolved").then(
+          (left) => {
+            // Being read again: that read may be from before the note went.
+            if (history.state !== "ready") {
+              owed = true;
+              return;
+            }
+            const ids = new Set(left.map((p) => p.proposal_id));
+            setHistory((shown) => shown?.filter((item) => ids.has(item.proposal.proposal_id)));
+          },
+          () => {
+            owed = true;
+          },
+        );
+      }),
+    );
+  }
   const proposals = (): LoadResult | undefined => (pending ? pending.opened() : heldHistory());
+  // Kept once reached: cards that go later do not mean the rest are all listed.
+  const historyLimited = createMemo<boolean>(
+    (was) => was || (isHistory() && (proposals()?.length ?? 0) >= HISTORY_LIMIT),
+    false,
+  );
   const loading = () => (pending ? pending.loading() : history.loading);
   /** Read the list again, and resolve once it has landed. */
   const reload = (): Promise<unknown> =>
@@ -436,10 +475,13 @@ export function ReviewingPanel(props: Props) {
     }
   });
 
-  // O(1) per-read once derived. Recomputes only when `selected`
-  // mutates, not on every Card render. Used by JSX (BulkActionBar's
-  // `count={...}`) + the Shift+D + Escape handlers.
-  const selectedIds = createMemo(() => Object.keys(selected).filter((id) => selected[id]));
+  // O(1) per-read once derived. Recomputes only when `selected` or the shown
+  // cards change, not on every Card render. Used by JSX (BulkActionBar's
+  // `count={...}`) + the Shift+D + Escape handlers. From the cards shown: one
+  // that left the list is neither counted nor sent by a bulk action.
+  const selectedIds = createMemo(() =>
+    visibleItems().flatMap(({ proposal: { proposal_id: id } }) => (selected[id] ? [id] : [])),
+  );
 
   // Set to true while a bulk action is in flight so the BulkActionBar
   // can disable its buttons. Distinct from per-proposal `busy[id]`
@@ -866,10 +908,10 @@ export function ReviewingPanel(props: Props) {
               </For>
             </ul>
           </Show>
-          <Show when={isHistory() && (proposals()?.length ?? 0) >= HISTORY_LIMIT}>
+          <Show when={historyLimited()}>
             <p class="font-sans text-caption text-fg-tertiary" data-testid="history-limit">
-              History shows the newest {HISTORY_LIMIT} resolved proposals. Older ones are not
-              listed, so they cannot be undone from here.
+              History shows the newest {HISTORY_LIMIT} proposals settled in the last 30 days. Older
+              ones are not listed, so they cannot be undone from here.
             </p>
           </Show>
         </Match>

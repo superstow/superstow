@@ -131,7 +131,11 @@ updated yet, you will not see the notice.
 - **What it writes is a proposal** in **To review**, unless it is a note or
   folder you marked **Trusted** and you have paid time or run your own server:
   then an edit lands at once, if nobody changed the note since the agent read
-  it, and stays undoable from history.
+  it. You can undo an edit from **Review history**, the button beside the bell,
+  for up to 30 days, unless the note's text, its sharing or your shared key has
+  changed since. It lists the newest 200 proposals accepted or discarded, so an
+  older one cannot be undone from there. A note's own History restores earlier
+  versions; it has no Undo. A new note that lands can be deleted instead.
 - **It never deletes.**
 - **Disconnecting a bridge rotates the shared key.** Your shared notes move to
   a new key, wrapped only for the bridges you still have, so with an honest

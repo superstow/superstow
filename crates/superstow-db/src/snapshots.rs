@@ -31,7 +31,20 @@ pub async fn insert(
     executor: impl Executor<'_, Database = sqlx::Sqlite>,
     row: &SnapshotRow,
 ) -> Result<(), DbError> {
-    insert_with_body_of(executor, row, None).await
+    insert_with(executor, row, None, None).await
+}
+
+/// `insert` for the text an agent's edit wrote, by an accept or landing without
+/// review. Marked with the agent, which History names and the history rule
+/// reads, so neither needs the proposal afterwards. Not for a new note's first
+/// snapshot: that note has an origin of its own.
+pub async fn insert_from_agent(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    row: &SnapshotRow,
+    pairing_id: &str,
+    model: Option<&str>,
+) -> Result<(), DbError> {
+    insert_with(executor, row, None, Some((pairing_id, model))).await
 }
 
 /// `insert` for a re-seal of `of`: the same text under another key. Recorded
@@ -42,24 +55,26 @@ pub async fn insert_reseal(
     row: &SnapshotRow,
     of: &str,
 ) -> Result<(), DbError> {
-    insert_with_body_of(executor, row, Some(of)).await
+    insert_with(executor, row, Some(of), None).await
 }
 
-async fn insert_with_body_of(
+async fn insert_with(
     executor: impl Executor<'_, Database = sqlx::Sqlite>,
     row: &SnapshotRow,
     of: Option<&str>,
+    agent: Option<(&str, Option<&str>)>,
 ) -> Result<(), DbError> {
     // Stamped with the key the note is sealed under right now, read in the same
     // statement: a snapshot always records the key its writer had to use.
     sqlx::query(
         "INSERT INTO snapshots \
          (snapshot_id, note_id, payload, nonce, associated_data, op_count, created_at, seal_key, \
-          body_of) \
+          body_of, origin_pairing_id, origin_model) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, \
                  COALESCE((SELECT seal_key FROM notes WHERE note_id = ?2), 0), \
                  CASE WHEN ?8 IS NULL THEN NULL ELSE \
-                   COALESCE((SELECT body_of FROM snapshots WHERE snapshot_id = ?8), ?8) END)",
+                   COALESCE((SELECT body_of FROM snapshots WHERE snapshot_id = ?8), ?8) END, \
+                 ?9, ?10)",
     )
     .bind(&row.snapshot_id)
     .bind(&row.note_id)
@@ -69,6 +84,8 @@ async fn insert_with_body_of(
     .bind(row.op_count)
     .bind(&row.created_at)
     .bind(of)
+    .bind(agent.map(|(pairing_id, _)| pairing_id))
+    .bind(agent.and_then(|(_, model)| model))
     .execute(executor)
     .await?;
     Ok(())

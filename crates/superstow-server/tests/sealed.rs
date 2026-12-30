@@ -522,6 +522,15 @@ async fn dropping_the_schema_from_before_sealing_keeps_everything_else() {
     superstow_db::pool::run_migrations_through(&db, MIGRATION - 1)
         .await
         .unwrap();
+    // Columns of a later migration, which this build's routes write to.
+    sqlx::raw_sql(
+        "ALTER TABLE snapshots ADD COLUMN origin_pairing_id TEXT; \
+         ALTER TABLE snapshots ADD COLUMN origin_model TEXT; \
+         ALTER TABLE proposals ADD COLUMN created_note_id TEXT;",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
     let app = build_router(AppState::for_tests(db.clone()));
 
     // A session of use, through the routes.

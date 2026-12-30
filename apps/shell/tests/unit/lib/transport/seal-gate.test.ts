@@ -2709,6 +2709,18 @@ describe("the seal gate, on the fake server", () => {
         },
       ],
       [
+        "the first try landed so long ago that its proposal is deleted",
+        {
+          first: "answer lost",
+          between: async () => void server.resolved.splice(0),
+          answer: () => {},
+          opts: { body: "changed" },
+          refusal: /already settled/,
+          body: "B",
+          nothingElseSent: true,
+        },
+      ],
+      [
         "the first try landed, and the person has edited and moved the note since",
         {
           first: "landed",
@@ -2799,6 +2811,7 @@ describe("the seal gate, on the fake server", () => {
               level_confirmed: false,
             });
             key.fill(0);
+            server.waiting.push({ proposal_id: "prop_again" });
             return { item };
           },
           opts: { body: "the reviewer's rewrite" },
