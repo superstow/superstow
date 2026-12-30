@@ -27,7 +27,9 @@ import { keyChangeWarning } from "@/lib/proposals/key-change";
 import { useUndoLostOnKeyChange } from "@/lib/proposals/pending-count";
 import { transport } from "@/lib/transport";
 import { createArmedAction } from "@/lib/ui/armed-action";
+import { onPageReturn } from "@/lib/ui/page-return";
 import { ConnectAgentGuide } from "./ConnectAgentGuide";
+import { CopyUpdatePrompt } from "./CopyUpdatePrompt";
 import { ResecureSharing } from "./ResecureSharing";
 import { SettingMessage, SettingsCard } from "./SettingsCard";
 
@@ -58,6 +60,26 @@ export function BridgesCard() {
   const loaded = () => bridges.state === "ready" || bridges.state === "refreshing";
   const listed = () => (loaded() ? (bridges.latest ?? []) : []);
   const active = () => listed().filter((b) => b.revoked_at === null);
+  const outdated = () => active().some((b) => newerBridgeThan(b.client_version) !== null);
+  // Back from updating a bridge. Only its version and last use are taken, so a
+  // slow read cannot bring back a bridge disconnected meanwhile, and a failed
+  // one leaves the list, and a rename open in it, as they are.
+  onPageReturn(outdated, () => {
+    transport.bridges.list().then(
+      (list) => {
+        const read = new Map(list.map((b) => [b.bridge_id, b]));
+        mutate((held) =>
+          held?.map((b) => {
+            const now = read.get(b.bridge_id);
+            return now
+              ? { ...b, client_version: now.client_version, last_used_at: now.last_used_at }
+              : b;
+          }),
+        );
+      },
+      () => {},
+    );
+  });
   // A disconnected bridge stays listed, revoked: the Re-secure panel drops it.
   const disconnected = createMemo<ReadonlySet<string>>(
     () => new Set(listed().flatMap((b) => (b.revoked_at === null ? [] : [b.bridge_id]))),
@@ -95,6 +117,14 @@ export function BridgesCard() {
             </p>
           }
         >
+          <Show when={outdated()}>
+            <div class="flex flex-wrap items-center gap-3">
+              <CopyUpdatePrompt />
+              <span class="font-sans text-caption text-fg-secondary">
+                Paste this into each agent whose bridge is out of date.
+              </span>
+            </div>
+          </Show>
           <ul class="flex flex-col list-none pl-0 m-0" data-testid="bridges-list">
             <For each={active()}>
               {(bridge) => (

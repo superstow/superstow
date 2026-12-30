@@ -100,6 +100,8 @@ export type FakePairing = {
   created_at: string;
   last_used_at: string | null;
   revoked_at: string | null;
+  /** The version the bridge last reported; left out, it has reported none. */
+  client_version?: string;
   expires_at: string | null;
   rate_limit_per_minute: number;
   auto_accept_hourly_cap: number;

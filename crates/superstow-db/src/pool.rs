@@ -553,6 +553,10 @@ mod migration_immutability {
                 "049_move_proposals.sql",
                 "8aaecd0763ead585ef75aa9f7d04b58dd467209feedadc563bde464cb5ef0b0d",
             ),
+            (
+                "050_bridge_update_told.sql",
+                "c897372cfe5179c77cd41aed781a9e7492d0d8668f9d41aeebb828ff84042b06",
+            ),
         ])
     }
 

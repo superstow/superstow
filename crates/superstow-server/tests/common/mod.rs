@@ -414,3 +414,20 @@ pub async fn approved_bridge_named(
     assert_eq!(status, StatusCode::CONFLICT);
     (pair, polled["token"].as_str().unwrap().to_string())
 }
+
+/// A bridge's session read with a chosen `User-Agent`, or none.
+pub async fn session_as(app: &axum::Router, token: &str, user_agent: Option<&str>) -> Value {
+    let mut req = request(
+        Method::GET,
+        "/api/v1/bridge/session",
+        Auth::Bridge(token),
+        None,
+    );
+    if let Some(ua) = user_agent {
+        req.headers_mut()
+            .insert(header::USER_AGENT, ua.parse().unwrap());
+    }
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    read_json(res.into_body()).await
+}

@@ -5,6 +5,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { WsEvent } from "@/lib/api/types";
+import { bridgeUpdateText } from "@/lib/notices/bridge-update";
 import {
   addNotice,
   BURST_MS,
@@ -177,5 +178,16 @@ describe("noticeText", () => {
     expect(noticeHref(notice("landed", 1))).toBe("/reviewing/history");
     expect(noticeHref(notice("connected", 1))).toBe("/settings#agents");
     expect(noticeHref(notice("disconnected", 1))).toBe("/settings#agents");
+  });
+});
+
+describe("bridgeUpdateText", () => {
+  it.each([
+    [["a"], /^a is on an older version\./],
+    [["a", "b"], /^a and b are on older versions\./],
+    [["a", "b", "c"], /^a, b and c are/],
+    [["a", "b", "c", "d"], /^a, b and 2 more are/],
+  ])("names %j", (names, says) => {
+    expect(bridgeUpdateText(names)).toMatch(says);
   });
 });

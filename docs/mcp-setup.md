@@ -103,8 +103,13 @@ The connect line pins an exact version (`superstow-bridge@0.3.0`), on
 purpose: the bridge holds your shared key, so it never changes under you
 without your say. That also means it never updates by itself.
 
-When a newer bridge is out, you are told in two places:
+When a newer bridge is out, you are told in four places:
 
+- **The bell** in the top bar says which bridges used in the last 30 days are
+  out of date (it names up to three), until you update them or dismiss it. It
+  has a prompt to copy.
+- **A notification**, once for each new version, on devices where you turned
+  notifications on.
 - **Settings**, **Agents**, **Bridges** shows, under each older bridge, its
   version and the one available.
 - **The agent** is told once each time it starts, ahead of its first answer
@@ -112,6 +117,8 @@ When a newer bridge is out, you are told in two places:
 
 To update:
 
+- **Ask the agent:** choose **Copy update prompt** under the bell or in
+  Settings, paste it into the agent, then restart the agent.
 - **Installed with npx:** in the agent's MCP config, change
   `superstow-bridge@<old>` to `superstow-bridge@<new>`, then restart the
   agent.

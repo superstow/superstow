@@ -29,6 +29,16 @@ export function bridgeLabelProblem(typed: string): string | null {
   return "Keep the name to one line of plain text.";
 }
 
+const FORMAT_MARKS = /\p{Cf}/gu;
+
+/** A bridge's name inside a sentence, as the server's notifications show it. An
+ *  agent chooses its bridge's name, so invisible format characters go and runs
+ *  of white space become one space: it cannot reorder or hide the words around
+ *  it. Null when nothing is left. */
+export function bridgeNameInText(label: string): string | null {
+  return label.replace(FORMAT_MARKS, "").replace(/\s+/g, " ").trim() || null;
+}
+
 /** What a bridge is called when its name is not known: the list of bridges
  *  has not loaded, would not load, or does not hold it. The one phrase every
  *  surface uses. */

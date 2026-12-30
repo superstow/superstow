@@ -77,19 +77,22 @@ self.addEventListener("fetch", (event) => {
 // ── Notifications ────────────────────────────────────────────────────────────
 //
 // The server sends a push when an agent proposes something or saves to a
-// trusted note (Settings, Notifications). It names a bridge and a count, never
-// anything from a note: this worker never holds the key that opens notes.
+// trusted note (Settings, Notifications), and once when a newer bridge is out.
+// It names a bridge and a count, or that version, never anything from a note:
+// this worker never holds the key that opens notes.
 //
 // Every push shows a notification, even one it cannot read. A browser treats
 // a push that shows nothing as misuse (Chrome shows its own notice, Safari
 // drops the subscription), so whether to stay quiet is decided on the server.
 
 // Where a tap goes, by the kind the server named. Only these: a link is never
-// taken from the payload.
+// taken from the payload. The app answers for the same pages
+// (src/lib/push/notification-taps.ts).
 const NOTIFICATION_PATHS = {
   waiting: "/reviewing",
   landed: "/reviewing/history",
   test: "/settings#preferences",
+  update: "/settings#bridges",
 };
 
 /** What a push asks to show, or null when it cannot be read. */

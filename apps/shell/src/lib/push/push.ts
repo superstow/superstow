@@ -1,6 +1,7 @@
 /**
  * Web Push on this device: a system notification, even with Superstow closed,
- * when an agent sends something for review or saves to a trusted note.
+ * when an agent sends something for review or saves to a trusted note, and once
+ * when a newer bridge is out.
  *
  * The browser's push subscription is made here and handed to the server,
  * which decides what to send. Permission is asked for only from the Settings
@@ -8,8 +9,8 @@
  * prompt nobody asked for is the fastest way to a permanent "Block".
  *
  * The service worker (`public/sw.js`) shows what arrives. It never holds the
- * content key, which is why a notification names a bridge and a count and
- * nothing from a note.
+ * content key, which is why a notification names a bridge and a count, or the
+ * newer bridge's version, and nothing from a note.
  */
 
 import { createSignal } from "solid-js";

@@ -101,6 +101,21 @@ impl Engine {
         Ok(push_subscriptions::list_for_account(&self.db, account_id).await?)
     }
 
+    /// Whether the account's one notification about bridge `version` is still
+    /// to be used.
+    pub async fn bridge_update_untold(
+        &self,
+        account_id: &str,
+        version: &str,
+    ) -> EngineResult<bool> {
+        Ok(push_subscriptions::bridge_update_untold(&self.db, account_id, version).await?)
+    }
+
+    /// Use up that notification. True for the one call that is to send it.
+    pub async fn claim_bridge_update(&self, account_id: &str, version: &str) -> EngineResult<bool> {
+        Ok(push_subscriptions::claim_bridge_update(&self.db, account_id, version).await?)
+    }
+
     /// A push reached the subscription's push service.
     pub async fn record_push_sent(&self, session_id: &str, endpoint: &str) -> EngineResult<()> {
         Ok(push_subscriptions::record_sent(&self.db, session_id, endpoint, &now_iso()).await?)

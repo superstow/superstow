@@ -18,6 +18,18 @@ export const BRIDGE_VERSION = "0.3.0";
 /** The package's page, for an app that is not listed. */
 export const BRIDGE_PAGE = `https://www.npmjs.com/package/${BRIDGE_PACKAGE}`;
 
+/** What to paste into an agent whose bridge is older than this app's. It names
+ *  no server: the agent's config has it already, and keeps it. */
+export const UPDATE_PROMPT = [
+  `Update Superstow's local (stdio) MCP server to version ${BRIDGE_VERSION}.`,
+  "In your own MCP config, find the server that runs Superstow's bridge. It is usually called superstow. If you do not find it, change nothing and tell me.",
+  `Change its package to ${BRIDGE_PACKAGE}@${BRIDGE_VERSION}. If it runs another package or a local file, make it run npx -y ${BRIDGE_PACKAGE}@${BRIDGE_VERSION} instead.`,
+  "Keep every other option and environment variable it has, such as --server and --home, and do not change any other server.",
+  `About it: ${BRIDGE_PAGE}`,
+  "If you cannot change it yourself, tell me which file to open and exactly what to change.",
+  "Then tell me how to restart you, so the new version is used.",
+].join("\n");
+
 /** The server the bridge uses when it is given none and has none saved. */
 const BRIDGE_DEFAULT_SERVER = "https://superstow.com";
 

@@ -11,8 +11,13 @@
 /** The message the worker sends. */
 export const OPEN_MESSAGE = "superstow:open";
 
-/** The only pages a notification leads to. */
-const PATHS = new Set(["/reviewing", "/reviewing/history", "/settings#preferences"]);
+/** The only pages a notification leads to: the worker's NOTIFICATION_PATHS. */
+const PATHS = new Set([
+  "/reviewing",
+  "/reviewing/history",
+  "/settings#preferences",
+  "/settings#bridges",
+]);
 
 /**
  * Answer the worker's requests to open a page, by calling `open` with the

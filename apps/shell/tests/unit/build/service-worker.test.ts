@@ -198,6 +198,7 @@ describe("the worker's notifications", () => {
     { kind: "waiting", path: "/reviewing" },
     { kind: "landed", path: "/reviewing/history" },
     { kind: "test", path: "/settings#preferences" },
+    { kind: "update", path: "/settings#bridges" },
     { kind: "https://evil.example/", path: "/reviewing" },
     { kind: undefined, path: "/reviewing" },
   ])("sends a tap on a $kind notification to $path, and nowhere else", async ({ kind, path }) => {
