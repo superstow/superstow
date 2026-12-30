@@ -342,7 +342,12 @@ describe("NoteReadView", () => {
     const note = (id: string) => view.allNotes().find((n) => n.note_id === id);
     await waitFor(() => expect(note("note-002")?.path).toBe("decisions/2026-05-16"));
     expect(note("note-001")?.frontmatter).toEqual({ project: "[[decisions/mock-layer]]" });
+    // Shown as done but not sent: the page says it is still saving, and asks if left.
+    const leave = new Event("beforeunload", { cancelable: true });
+    expect(window.dispatchEvent(leave)).toBe(false);
+    expect(await screen.findByText(/^Saving/)).toBeInTheDocument();
     release();
+    await waitFor(() => expect(screen.queryByText(/^Saving/)).toBeNull());
   });
 
   it("saves an edit as its text alone, with no metadata write beside it", async () => {

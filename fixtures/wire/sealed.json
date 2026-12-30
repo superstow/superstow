@@ -34,6 +34,16 @@
         "note_id": "note_99887766554433221100",
         "expected_version": 1,
         "purge": true
+      },
+      {
+        "note_id": "note_5566778899aabbccddee",
+        "expected_version": 4,
+        "snapshot": {
+          "snapshot_id": "5f2b9c1e-0000-4000-8000-000000000004",
+          "payload": "AQgICAgICAgICAgICAgICAgICAgICAgI",
+          "previous_snapshot_id": "5f2b9c1e-0000-4000-8000-000000000003",
+          "edited": true
+        }
       }
     ],
     "docs": [
@@ -57,6 +67,12 @@
           "wrapped_shared_key": "ZXBo.AQYGBgYGBgYGBgYGBgYGBgYGBgYGBgYG"
         }
       ]
+    },
+    "settle_move": {
+      "accept": {
+        "proposal_id": "prop_0123456789ABCDEF",
+        "undo_meta": "AQcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH"
+      }
     }
   }
 }

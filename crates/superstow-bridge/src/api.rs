@@ -77,6 +77,8 @@ pub fn check_server(url: &str) -> Result<(), ApiError> {
 struct CreateRequest<'a> {
     public_key: &'a str,
     label: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    previous_bridge: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -85,13 +87,18 @@ pub struct CreatedRequest {
     pub poll_secret: String,
     pub fingerprint: String,
     pub expires_at: String,
+    /// The account `previous_bridge` was on has been deleted. An older server
+    /// never says so.
+    #[serde(default)]
+    pub account_gone: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum PollResult {
     /// Still waiting. `blocked_reason` names why superstow last refused to
-    /// approve it (`bridge_limit`), if it did; an older server names none.
+    /// approve it (`bridge_limit`, `other_account`), if it did; an older
+    /// server names none.
     Pending {
         #[serde(default)]
         blocked_reason: Option<String>,
@@ -233,13 +240,30 @@ impl Client {
         }
     }
 
+    /// Ask to be approved. `previous_bridge` is the id this bridge was last
+    /// connected under, if it was: an older server refuses a field it does not
+    /// know, and is asked again without it.
     pub fn create_request(
         &self,
         public_key: &str,
         label: &str,
+        previous_bridge: Option<&str>,
     ) -> Result<CreatedRequest, ApiError> {
-        let body = serde_json::to_value(CreateRequest { public_key, label }).expect("serialises");
-        self.call("POST", "/bridge/requests", Some(&body))
+        let ask = |previous_bridge| {
+            let body = serde_json::to_value(CreateRequest {
+                public_key,
+                label,
+                previous_bridge,
+            })
+            .expect("serialises");
+            self.call("POST", "/bridge/requests", Some(&body))
+        };
+        match ask(previous_bridge) {
+            Err(ApiError::Server {
+                status: 400 | 422, ..
+            }) if previous_bridge.is_some() => ask(None),
+            answer => answer,
+        }
     }
 
     pub fn poll_request(

@@ -183,6 +183,40 @@ export function installFakeServer(initialKdf: KdfParams) {
     return snap ? json(200, snap) : json(404, { code: "not_found", message: "no note" });
   };
 
+  type Settle = { proposal_id: string; undo_meta?: string; resolved_at?: string };
+
+  /** What a batch that settles a move does to the proposal, or the refusal, as
+   *  `moves::settle` on the server: decided first, done only if the batch lands. */
+  function settleMove(
+    settle: { accept?: Settle; undo?: Settle },
+    changes: ReadonlyArray<Record<string, unknown>>,
+  ): Response | (() => void) {
+    const refuse = (message: string, details?: unknown) =>
+      json(400, { code: "invalid_input", message, details });
+    const s = (settle.accept ?? settle.undo) as Settle;
+    const from = settle.accept ? waiting : resolved;
+    const at = from.findIndex((p) => p.proposal_id === s.proposal_id);
+    const row = from[at];
+    if (!row || (settle.undo && row.resolved_at !== s.resolved_at)) {
+      return [...waiting, ...resolved].some((p) => p.proposal_id === s.proposal_id)
+        ? refuse("the proposal is settled", { already_settled: true })
+        : json(404, { code: "not_found", message: "proposal not found" });
+    }
+    if (!changes.some((c) => c.note_id === row.target_note_id && c.meta !== undefined)) {
+      return refuse("the batch does not move the proposal's note");
+    }
+    return () => {
+      from.splice(at, 1);
+      (settle.accept ? resolved : waiting).push({
+        ...row,
+        status: settle.accept ? "accepted" : "pending",
+        resolved_at: settle.accept ? nextStamp() : null,
+        auto_accepted: false,
+        move: s.undo_meta ? { undo_meta: s.undo_meta } : {},
+      });
+    };
+  }
+
   function applyBatch(body: Record<string, unknown>): Response {
     const changes = (body.notes as Array<Record<string, unknown>> | undefined) ?? [];
     const writes = (body.docs as Array<Record<string, unknown>> | undefined) ?? [];
@@ -198,10 +232,17 @@ export function installFakeServer(initialKdf: KdfParams) {
         c.meta !== undefined ||
         c.access !== undefined ||
         c.trashed !== undefined ||
-        c.seal_key !== undefined;
+        c.seal_key !== undefined ||
+        c.snapshot !== undefined;
       if (c.purge && changes_something) return invalid("a purge cannot also change the note");
       if (!c.purge && !changes_something) return invalid("the change changes nothing");
+      const text = c.snapshot as { edited?: boolean } | undefined;
+      if (text && c.seal_key === undefined && !text.edited) return invalid("must name its key");
     }
+    const settles = body.settle_move
+      ? settleMove(body.settle_move as Parameters<typeof settleMove>[0], changes)
+      : null;
+    if (settles instanceof Response) return settles;
     const staleNotes = changes
       .filter((c) => notes.get(c.note_id as string)?.meta_version !== c.expected_version)
       .map((c) => c.note_id);
@@ -227,7 +268,8 @@ export function installFakeServer(initialKdf: KdfParams) {
     const sealsShared = (c: Record<string, unknown>) =>
       typeof c.seal_key === "number"
         ? c.seal_key > 0
-        : c.meta !== undefined && (notes.get(c.note_id as string)?.seal_key ?? 0) > 0;
+        : (c.meta !== undefined || c.snapshot !== undefined) &&
+          (notes.get(c.note_id as string)?.seal_key ?? 0) > 0;
     const docsSent = (body.docs as Array<{ name: string }> | undefined) ?? [];
     if (
       !rotation &&
@@ -291,24 +333,24 @@ export function installFakeServer(initialKdf: KdfParams) {
         n.access = c.access as Access;
         n.level_confirmed = (c.level_confirmed as boolean | undefined) ?? true;
       }
-      if (typeof c.seal_key === "number") {
-        n.seal_key = c.seal_key;
-        const snap = c.snapshot as Record<string, string> | undefined;
-        if (snap) {
-          moveHead(n, {
-            snapshot_id: snap.snapshot_id as string,
-            payload: snap.payload as string,
-            op_count: n.snapshot.op_count,
-            seal_key: c.seal_key,
-            body_of: bodyOf(n),
-          });
-        }
+      if (typeof c.seal_key === "number") n.seal_key = c.seal_key;
+      const snap = c.snapshot as
+        | { snapshot_id: string; payload: string; edited?: boolean }
+        | undefined;
+      if (snap) {
+        moveHead(n, {
+          snapshot_id: snap.snapshot_id,
+          payload: snap.payload,
+          op_count: n.snapshot.op_count + (snap.edited ? 1 : 0),
+          seal_key: n.seal_key,
+          ...(snap.edited ? {} : { body_of: bodyOf(n) }),
+        });
       }
       if (c.trashed === true) n.deleted_at ??= now;
       if (c.trashed === false) n.deleted_at = null;
       n.meta_version += 1;
       // As on the server: new metadata moves it, and a rotation's re-seal does not.
-      if (typeof c.meta === "string" && !rotation) n.updated_at = now;
+      if ((typeof c.meta === "string" || snap?.edited) && !rotation) n.updated_at = now;
       out.notes.push({ note_id: id, meta_version: n.meta_version });
     }
     for (const d of writes) {
@@ -335,6 +377,7 @@ export function installFakeServer(initialKdf: KdfParams) {
         return json(400, { code: "invalid_input", message: `wrong key for ${n.note_id}` });
       }
     }
+    settles?.();
     return json(200, out);
   }
 

@@ -275,7 +275,7 @@ export function ApproveBridge() {
               <Show when={halfFromLink()}>
                 <Button
                   type="button"
-                  variant="ghost"
+                  variant="secondary"
                   onClick={() => {
                     setWhole(true);
                     setStage({ kind: "enter" });
@@ -367,7 +367,7 @@ export function ApproveBridge() {
                       {stage().kind === "approving" ? "Approving…" : "Approve"}
                     </Button>
                     <Button
-                      variant="ghost"
+                      variant="secondary"
                       disabled={stage().kind === "approving"}
                       onClick={() => void deny(request())}
                     >

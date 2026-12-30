@@ -1,3 +1,4 @@
+import { Key } from "@solid-primitives/keyed";
 import {
   createEffect,
   createMemo,
@@ -24,10 +25,15 @@ import {
 } from "@/lib/bridges/directory";
 import { UNKNOWN_BRIDGE } from "@/lib/bridges/label";
 import { useShortcutScope } from "@/lib/keyboard/registry";
-import { refetchNotes } from "@/lib/notes/store";
+import { LINKS_LEFT } from "@/lib/notes/move-note";
+import { onNotesListed, refetchNotes } from "@/lib/notes/store";
 import { declinedMessage, useDeclined } from "@/lib/proposals/declined";
 import { undoLostSince } from "@/lib/proposals/key-moved";
-import { applyFilters, projectProposals } from "@/lib/proposals/proposal-data";
+import {
+  applyFilters,
+  type DecryptedProposal,
+  projectProposals,
+} from "@/lib/proposals/proposal-data";
 import { pendingProposals, useOpenedPending } from "@/lib/proposals/store";
 import { realtime } from "@/lib/realtime";
 import { ApiErrorResponse, type LeftNote, transport } from "@/lib/transport";
@@ -37,8 +43,8 @@ import { ConflictDialog } from "./ConflictDialog";
 import { EmptyQueue, FilterHidden } from "./EmptyQueue";
 import { DEFAULT_FILTER_STATE, FilterBar } from "./FilterBar";
 import { LandedOutsideCard } from "./LandedOutsideCard";
-import { keptAfterUndoMessage, leftNoteMessage, takeCarried, UNDO_TIMEOUT_MS } from "./left-note";
-import { ProposalCard } from "./ProposalCard";
+import { afterUndoMessage, leftNoteMessage, takeCarried, UNDO_TIMEOUT_MS } from "./left-note";
+import { canAccept, ProposalCard } from "./ProposalCard";
 import { filterBarOpen, reviewFilter, setFilterBarOpen, setReviewFilter } from "./review-filter";
 import { ShortcutsPanel } from "./ShortcutsPanel";
 
@@ -64,13 +70,14 @@ const loadErrorOf = (err: unknown): LoadError =>
   err instanceof ApiErrorResponse && err.code === "not_authenticated" ? "unauthorized" : "network";
 
 /** A proposal by its note, as a person knows it: never by its id. */
-function proposalName(item: { proposal: { path?: string | null } } | undefined): string {
-  const path = item?.proposal.path?.trim();
+function proposalName(item: Pick<DecryptedProposal, "proposal"> | undefined): string {
+  const path = (item?.proposal.path ?? item?.proposal.moving?.name)?.trim();
   return path ? `"${path}"` : "a proposal";
 }
 
 /** How many resolved proposals the server returns for History: the most
- *  recently resolved. Older ones are not listed, so cannot be undone from here. */
+ *  recently resolved of those it still keeps (30 days). Older ones are not
+ *  listed, so cannot be undone from here. */
 export const HISTORY_LIMIT = 200;
 
 /** The resolved proposals History lists, opened and named. The bridges are
@@ -103,7 +110,7 @@ export function ReviewingPanel(props: Props) {
   const heading = createMemo(() => (isHistory() ? "History" : "Pending review"));
   const subtitle = createMemo(() =>
     isHistory()
-      ? "Proposals you've accepted or discarded, and new notes declined because their folder is private."
+      ? "Proposals accepted or discarded in the last 30 days, and new notes declined because their folder is private. A proposal goes sooner if its note is erased."
       : "Changes your agents proposed, waiting for you.",
   );
 
@@ -122,7 +129,7 @@ export function ReviewingPanel(props: Props) {
     !isHistory() && unlocked
       ? useOpenedPending((list, known) => projectProposals(list, known))
       : null;
-  const [history, { refetch: refetchHistory }] = createResource(
+  const [history, { refetch: refetchHistory, mutate: setHistory }] = createResource(
     () => (isHistory() && unlocked ? true : null),
     () => loadHistory(bridges),
   );
@@ -131,7 +138,45 @@ export function ReviewingPanel(props: Props) {
   // undefined, and the load error is shown (or, for an ended session, routed)
   // below instead.
   const heldHistory = heldLatest<LoadResult | undefined>(history, undefined);
+  // Erasing a note erases its proposals, and the row of a new note's does not
+  // name the note. So the server says which are left, and the other cards go;
+  // those that stay are not loaded again, which would lose the reader's place.
+  // A read that fails is owed until the next list of notes.
+  if (isHistory() && unlocked) {
+    let owed = false;
+    onCleanup(
+      onNotesListed((_, gone) => {
+        owed ||= gone;
+        if (!owed) return;
+        owed = false;
+        // The last load failed, so the cards shown are old: load them again.
+        if (history.state === "errored") {
+          void refetchHistory();
+          return;
+        }
+        transport.proposals.list("resolved").then(
+          (left) => {
+            // Being read again: that read may be from before the note went.
+            if (history.state !== "ready") {
+              owed = true;
+              return;
+            }
+            const ids = new Set(left.map((p) => p.proposal_id));
+            setHistory((shown) => shown?.filter((item) => ids.has(item.proposal.proposal_id)));
+          },
+          () => {
+            owed = true;
+          },
+        );
+      }),
+    );
+  }
   const proposals = (): LoadResult | undefined => (pending ? pending.opened() : heldHistory());
+  // Kept once reached: cards that go later do not mean the rest are all listed.
+  const historyLimited = createMemo<boolean>(
+    (was) => was || (isHistory() && (proposals()?.length ?? 0) >= HISTORY_LIMIT),
+    false,
+  );
   const loading = () => (pending ? pending.loading() : history.loading);
   /** Read the list again, and resolve once it has landed. */
   const reload = (): Promise<unknown> =>
@@ -149,6 +194,11 @@ export function ReviewingPanel(props: Props) {
   const [hidden, setHidden] = createStore<Record<string, boolean>>({});
   const [busy, setBusy] = createStore<Record<string, boolean>>({});
   const [selected, setSelected] = createStore<Record<string, boolean>>({});
+  // Where the person typed for a move to go instead. Held here, so that Accept by
+  // key and a card made again after a reload both have it.
+  const [destinations, setDestinations] = createStore<Record<string, string>>({});
+  // Which moves can be accepted as they stand, as their cards found.
+  const [movable, setMovable] = createStore<Record<string, boolean>>({});
   // The queue's filter outlives the page: see `review-filter`. History lists
   // everything resolved, newest first.
   const filter = () => (isHistory() ? DEFAULT_FILTER_STATE : reviewFilter());
@@ -156,7 +206,11 @@ export function ReviewingPanel(props: Props) {
   // Select mode: a checkbox on each card, for selecting several without a
   // Shift key (a phone, a keyboard).
   const [selecting, setSelecting] = createSignal(false);
-  const [focusedIndex, setFocusedIndex] = createSignal(0);
+  // The card the keys act on, by id, and the place it had: where the focus
+  // stays when that card goes.
+  const [focused, setFocused] = createSignal<{ readonly id?: string; readonly index: number }>({
+    index: 0,
+  });
   // Single-active conflict dialog. v1 funnels conflicts one-at-a-time
   // through this dialog; bulk-conflict surfaces are out of scope.
   const [conflict, setConflict] = createSignal<{ proposalId: string } | null>(null);
@@ -164,6 +218,7 @@ export function ReviewingPanel(props: Props) {
   /** Tell the person something they must read, until they close it. */
   const tellLeftMessage = (message: string) =>
     toasts.push({ message, tone: "warning", durationMs: Number.POSITIVE_INFINITY });
+  const tellLinksLeft = () => toasts.push(LINKS_LEFT);
   /** Tell the person about a note a discard left, until they close it. */
   const tellLeft = (left: LeftNote | null) => {
     if (left) tellLeftMessage(leftNoteMessage(left));
@@ -327,11 +382,11 @@ export function ReviewingPanel(props: Props) {
   async function undoAction(proposalId: string): Promise<void> {
     setBusy(proposalId, true);
     try {
-      const kept = await transport.proposals.undo(proposalId);
-      if (kept) tellLeftMessage(keptAfterUndoMessage(kept));
-      // An undone new note's note goes, or loses the origin its accept
-      // recorded. Refetch now so the drawer shows it at once, without waiting
-      // for the event.
+      const left = await transport.proposals.undo(proposalId, tellLinksLeft);
+      if (left) tellLeftMessage(afterUndoMessage(left));
+      // An undone move's note goes back. An undone new note's note goes, or
+      // loses the origin its accept recorded. Refetch now so the drawer shows it
+      // at once, without waiting for the event.
       refetchNotes();
       // An undone accept takes back what it stored. (An undone discard
       // stored nothing; it costs one spare request.)
@@ -362,7 +417,13 @@ export function ReviewingPanel(props: Props) {
         // sent and the accept cannot regress frontmatter the reviewer was not
         // shown. New notes still take the proposal's own frontmatter; edits
         // leave the file's frontmatter alone.
-        await transport.proposals.accept(item);
+        const to = item.proposal.move ? destinations[proposalId]?.trim() : undefined;
+        await transport.proposals.accept(
+          item,
+          item.proposal.move
+            ? { ...(to ? { path: to } : {}), onLinksLeft: tellLinksLeft }
+            : undefined,
+        );
       },
       () => {
         refetchNotes();
@@ -436,10 +497,13 @@ export function ReviewingPanel(props: Props) {
     }
   });
 
-  // O(1) per-read once derived. Recomputes only when `selected`
-  // mutates, not on every Card render. Used by JSX (BulkActionBar's
-  // `count={...}`) + the Shift+D + Escape handlers.
-  const selectedIds = createMemo(() => Object.keys(selected).filter((id) => selected[id]));
+  // O(1) per-read once derived. Recomputes only when `selected` or the shown
+  // cards change, not on every Card render. Used by JSX (BulkActionBar's
+  // `count={...}`) + the Shift+D + Escape handlers. From the cards shown: one
+  // that left the list is neither counted nor sent by a bulk action.
+  const selectedIds = createMemo(() =>
+    visibleItems().flatMap(({ proposal: { proposal_id: id } }) => (selected[id] ? [id] : [])),
+  );
 
   // Set to true while a bulk action is in flight so the BulkActionBar
   // can disable its buttons. Distinct from per-proposal `busy[id]`
@@ -529,49 +593,38 @@ export function ReviewingPanel(props: Props) {
     });
   }
 
-  // Single source of truth for "which card is virtually focused."
-  // Visual ring + handler dispatch + DOM-focus effect all read from
-  // this so a stale focusedIndex (e.g. items shrank below it) can't
-  // produce divergent UI.
+  // Single source of truth for "which card is virtually focused": the visual
+  // ring and the keys both read from this. A card that arrives above does not
+  // move it to another proposal.
   const clampedFocusedIndex = createMemo(() => {
     const items = visibleItems();
     if (items.length === 0) return -1;
-    return Math.max(0, Math.min(items.length - 1, focusedIndex()));
+    const { id, index } = focused();
+    const at = items.findIndex((item) => item.proposal.proposal_id === id);
+    return at === -1 ? Math.max(0, Math.min(items.length - 1, index)) : at;
+  });
+  createEffect(() => {
+    const index = clampedFocusedIndex();
+    const id = visibleItems()[index]?.proposal.proposal_id;
+    if (id !== undefined) setFocused({ id, index });
   });
 
-  function focusedItem() {
-    const items = visibleItems();
-    const idx = clampedFocusedIndex();
-    if (idx < 0) return null;
-    return items[idx] ?? null;
-  }
+  const focusedItem = () => visibleItems()[clampedFocusedIndex()] ?? null;
 
+  // Per-li refs by proposal id, collected via a callback ref.
+  const liRefs = new Map<string, HTMLLIElement>();
+
+  /** Move the ring, and real DOM focus with it: without that, screen readers
+   *  announce nothing on navigation. Only here, so that a change in the list
+   *  never takes the focus from where the person has it. */
   function moveFocus(delta: 1 | -1) {
     const items = visibleItems();
-    if (items.length === 0) return;
-    const next = clampedFocusedIndex() + delta;
-    setFocusedIndex(Math.max(0, Math.min(items.length - 1, next)));
+    const index = Math.max(0, Math.min(items.length - 1, clampedFocusedIndex() + delta));
+    const id = items[index]?.proposal.proposal_id;
+    if (id === undefined) return;
+    setFocused({ id, index });
+    liRefs.get(id)?.focus();
   }
-
-  // Per-li refs keyed by index. Solid's For doesn't expose a
-  // ref-by-index API; we collect them via a callback ref. Indexes are
-  // stable across visibleItems mutations because For uses keyed
-  // reconciliation by reference, so the array grows/shrinks at the
-  // tail and the ref Map matches what the user sees.
-  const liRefs = new Map<number, HTMLLIElement>();
-  let userKeyboardFocused = false;
-
-  // Move real DOM focus to the virtually-focused card whenever the
-  // user navigates with j/k. Without this, screen readers announce
-  // nothing on navigation — the ring is purely visual. We track
-  // whether the user has used the keyboard to drive focus to avoid
-  // stealing focus from the rest of the page on initial mount.
-  createEffect(() => {
-    const idx = clampedFocusedIndex();
-    if (!userKeyboardFocused || idx < 0) return;
-    const el = liRefs.get(idx);
-    el?.focus();
-  });
 
   // Register the shortcut scope unconditionally so the scope's
   // lifetime tracks the component's mount, not the value of
@@ -587,7 +640,6 @@ export function ReviewingPanel(props: Props) {
       group: "Navigation",
       handler: () => {
         if (isHistory()) return;
-        userKeyboardFocused = true;
         moveFocus(1);
       },
     },
@@ -598,7 +650,6 @@ export function ReviewingPanel(props: Props) {
       group: "Navigation",
       handler: () => {
         if (isHistory()) return;
-        userKeyboardFocused = true;
         moveFocus(-1);
       },
     },
@@ -609,7 +660,9 @@ export function ReviewingPanel(props: Props) {
       handler: () => {
         if (isHistory()) return;
         const item = focusedItem();
-        if (item && item.body !== null) onAccept(item.proposal.proposal_id);
+        if (!item) return;
+        const id = item.proposal.proposal_id;
+        if (!busy[id] && canAccept(item, movable[id])) onAccept(id);
       },
     },
     {
@@ -619,7 +672,7 @@ export function ReviewingPanel(props: Props) {
       handler: () => {
         if (isHistory()) return;
         const item = focusedItem();
-        if (item && item.body !== null) onOpen(item.proposal.proposal_id);
+        if (item && item.body !== null && !item.proposal.move) onOpen(item.proposal.proposal_id);
       },
     },
     {
@@ -830,18 +883,22 @@ export function ReviewingPanel(props: Props) {
             }
           >
             <ul class="flex flex-col gap-4 list-none pl-0" data-testid="proposal-queue">
-              <For each={visibleItems()}>
+              {/* By id, so a card, and a field being typed in, outlives the list
+                  being read again. */}
+              <Key each={visibleItems()} by={(item) => item.proposal.proposal_id}>
                 {(item, index) => {
+                  const id = item().proposal.proposal_id;
                   const isFocused = () => !isHistory() && index() === clampedFocusedIndex();
                   return (
                     <li
                       ref={(el) => {
-                        liRefs.set(index(), el);
+                        liRefs.set(id, el);
+                        onCleanup(() => liRefs.delete(id));
                       }}
                       tabindex={isHistory() ? undefined : -1}
-                      data-item={item.proposal.proposal_id}
+                      data-item={id}
                       data-focused={isFocused() ? "true" : undefined}
-                      data-selected={selected[item.proposal.proposal_id] ? "true" : undefined}
+                      data-selected={selected[id] ? "true" : undefined}
                       class="rounded-md focus:outline-none list-none"
                       classList={{
                         "ring-2 ring-accent-ink ring-offset-2 ring-offset-page list-none":
@@ -849,27 +906,31 @@ export function ReviewingPanel(props: Props) {
                       }}
                     >
                       <ProposalCard
-                        item={item}
+                        item={item()}
                         mode={isHistory() ? "readonly" : "actionable"}
                         onAccept={isHistory() ? undefined : onAccept}
                         onDiscard={isHistory() ? undefined : onDiscard}
                         onOpen={isHistory() ? undefined : onOpen}
                         onUndo={isHistory() ? (id) => void undoAction(id) : undefined}
+                        destination={destinations[id]}
+                        onDestination={setDestinations}
+                        movable={movable[id]}
+                        onMovable={setMovable}
                         onShiftSelect={isHistory() ? undefined : toggleSelected}
                         onToggleSelect={!isHistory() && selecting() ? toggleSelected : undefined}
-                        selected={selected[item.proposal.proposal_id]}
-                        busy={busy[item.proposal.proposal_id]}
+                        selected={selected[id]}
+                        busy={busy[id]}
                       />
                     </li>
                   );
                 }}
-              </For>
+              </Key>
             </ul>
           </Show>
-          <Show when={isHistory() && (proposals()?.length ?? 0) >= HISTORY_LIMIT}>
+          <Show when={historyLimited()}>
             <p class="font-sans text-caption text-fg-tertiary" data-testid="history-limit">
-              History shows the newest {HISTORY_LIMIT} resolved proposals. Older ones are not
-              listed, so they cannot be undone from here.
+              History shows the newest {HISTORY_LIMIT} proposals settled in the last 30 days. Older
+              ones are not listed, so they cannot be undone from here.
             </p>
           </Show>
         </Match>

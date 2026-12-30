@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { ArmedButton } from "@/components/primitives/ArmedButton";
 import { createArmedAction } from "@/lib/ui/armed-action";
 
-function setup(idleVariant?: "secondary" | "ghost") {
+function setup() {
   let finish: () => void = () => {};
   const ran: string[] = [];
   render(() => {
@@ -25,7 +25,6 @@ function setup(idleVariant?: "secondary" | "ghost") {
         <ArmedButton
           action={action}
           id="a"
-          idleVariant={idleVariant}
           label="Revoke"
           armedLabel="Confirm"
           pendingLabel="Revoking…"
@@ -40,17 +39,12 @@ function setup(idleVariant?: "secondary" | "ghost") {
 }
 
 describe("ArmedButton", () => {
-  it("rests with its label in the idle variant, small", () => {
+  it("rests with its label as an outline button, small", () => {
     setup();
     const button = screen.getByRole("button", { name: "Revoke" });
     expect(button).toHaveAttribute("data-variant", "secondary");
     expect(button).toHaveAttribute("data-size", "sm");
     expect(button).toBeEnabled();
-  });
-
-  it("takes the idle variant it is given", () => {
-    setup("ghost");
-    expect(screen.getByRole("button", { name: "Revoke" })).toHaveAttribute("data-variant", "ghost");
   });
 
   it("arms on the first click and runs on the second", async () => {

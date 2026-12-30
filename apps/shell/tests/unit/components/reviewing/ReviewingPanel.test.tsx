@@ -5,8 +5,9 @@
  */
 
 import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
-import { createRoot } from "solid-js";
+import { createRoot, Suspense } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { NoteTabs } from "@/components/chrome/NoteTabs";
 import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
 import { WorkspaceShell } from "@/components/chrome/WorkspaceShell";
 import { createToastStack } from "@/components/primitives/Toast";
@@ -15,10 +16,12 @@ import { carryToQueue } from "@/components/reviewing/left-note";
 import { HISTORY_LIMIT, ReviewingPanel } from "@/components/reviewing/ReviewingPanel";
 import { resetReviewFilter, setReviewFilter } from "@/components/reviewing/review-filter";
 import { ApiErrorResponse } from "@/lib/api/errors";
+import type { Proposal } from "@/lib/api/types";
 import { _resetShortcutRegistryForTests } from "@/lib/keyboard/registry";
 import { _resetNotesStoreForTests, createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
 import { _resetKeyMovesForTests } from "@/lib/proposals/key-moved";
 import { projectProposals } from "@/lib/proposals/proposal-data";
+import { pendingProposals } from "@/lib/proposals/store";
 import { _resetMockBusForTests, publish } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
 import { createTabChannel } from "@/lib/session/other-tabs";
@@ -455,13 +458,54 @@ describe("ReviewingPanel — history", () => {
     expect(screen.queryByText(/Proposed new note: error handling spec/)).not.toBeInTheDocument();
   });
 
+  it("drops an erased note's proposals, and reads nothing for any other change", async () => {
+    await unlockForTest();
+    // An edit of note-002, an edit of another note, and a new note's.
+    for (const id of ["prop-001", "prop-002", "prop-003"]) resolveInStore(id, "accepted");
+    const made = await transport.notes.createNote({ body: "made by an agent" });
+    (store.proposals.get("prop-002") as { made_note_id?: string }).made_note_id = made.note_id;
+    for (const row of store.proposals.values()) row.auto_accepted = row.target_note_id !== null;
+    render(() => <ReviewingPanel view="history" />);
+    renderRouted(() => <NoteTabs />, "/welcome");
+    await waitFor(() => expect(screen.getAllByTestId("proposal-card")).toHaveLength(3), {
+      timeout: 5000,
+    });
+    const stays = screen.getByRole("heading", { name: /paragraph rewrite/ });
+    const lists = vi.spyOn(transport.proposals, "list");
+    const notes = vi.spyOn(transport.notes, "list");
+
+    await transport.notes.delete("note-002");
+    await waitFor(() => expect(notes).toHaveBeenCalledTimes(1));
+    await notes.mock.results[0]?.value;
+    expect(lists).not.toHaveBeenCalled();
+
+    // A read that fails is owed until a later list of notes.
+    lists.mockRejectedValueOnce(new TypeError("offline"));
+    await transport.notes.purge("note-002");
+    await waitFor(() => expect(lists).toHaveBeenCalledTimes(1));
+    await transport.notes.purge(made.note_id);
+    await waitFor(() => expect(screen.getAllByTestId("proposal-card")).toHaveLength(1));
+    // The card left is the one that was there: no reload, no lost place.
+    expect(screen.getByRole("heading", { name: /paragraph rewrite/ })).toBe(stays);
+    expect(lists).toHaveBeenCalledTimes(2);
+
+    // When a reload failed, the list on screen is old: the next note to go
+    // loads it again.
+    lists.mockRejectedValueOnce(new TypeError("offline"));
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(lists).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(screen.getAllByTestId("proposal-card")).toHaveLength(1));
+    await transport.notes.purge("note-001");
+    await waitFor(() => expect(screen.queryByTestId("proposal-card")).toBeNull());
+  });
+
   it("renders the history empty state when nothing is resolved", async () => {
     await unlockForTest();
     render(() => <ReviewingPanel view="history" />);
     await waitFor(() => expect(screen.getByTestId("empty-queue")).toBeInTheDocument(), {
       timeout: 5000,
     });
-    expect(screen.getByText(/Nothing resolved yet/)).toBeInTheDocument();
+    expect(screen.getByText(/Nothing here now/)).toBeInTheDocument();
   });
 
   it("shows a hint only on the card whose proposal read text the note no longer holds", async () => {
@@ -1080,8 +1124,9 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     expect(within(screen.getByTestId("bulk-action-bar")).getByText(more)).toBeInTheDocument();
   });
 
-  it("bulk discard from the action bar hides all selected cards and toasts once", async () => {
+  it("bulk discard takes the selected cards still listed, and toasts once", async () => {
     await unlockForTest();
+    const dismissed = vi.spyOn(transport.proposals, "dismiss");
     render(() => <ReviewingPanel />);
     const first = await waitFor(
       () =>
@@ -1096,8 +1141,17 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     fireEvent.click(within(first).getByTestId("proposal-card"), { shiftKey: true });
     fireEvent.click(within(second).getByTestId("proposal-card"), { shiftKey: true });
 
+    const third = screen
+      .getAllByTestId("proposal-card")
+      .find((c) => !first.contains(c) && !second.contains(c)) as HTMLElement;
+    fireEvent.click(third, { shiftKey: true });
+
     const bar = screen.getByTestId("bulk-action-bar");
-    expect(bar).toHaveTextContent("2 selected");
+    expect(bar).toHaveTextContent("3 selected");
+    // The third one's proposal goes, as when its note is erased.
+    store.proposals.delete("prop-003");
+    await pendingProposals.refresh();
+    await waitFor(() => expect(bar).toHaveTextContent("2 selected"));
     fireEvent.click(within(bar).getByRole("button", { name: /^Discard$/ }));
 
     await waitFor(() =>
@@ -1105,6 +1159,7 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     );
     expect(screen.queryByText(/Proposed new note: error handling spec/)).not.toBeInTheDocument();
     expect(await screen.findByTestId("toast")).toHaveTextContent("Discarded 2.");
+    expect(dismissed).toHaveBeenCalledTimes(2);
   });
 
   it("244: a bulk discard names a note one of them left", async () => {
@@ -1588,5 +1643,142 @@ describe("ReviewingPanel — live updates", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(screen.getAllByTestId("proposal-card")).toHaveLength(1);
+  });
+});
+
+describe("ReviewingPanel - a move an agent proposes", () => {
+  /** The queue holds one move of a trusted note to a shared folder, or History
+   *  one accepted; `refusedAt` cannot be moved to. `known`: this browser has the note. */
+  async function show(view: "pending" | "history", refusedAt = "", known = true) {
+    const seeded = (await transport.proposals.list("pending"))[0] as Proposal;
+    const settled = view === "history";
+    const move: Proposal = {
+      ...seeded,
+      proposal_id: "prop-move",
+      target_note_id: "note-002",
+      ...(known ? { path: "inbox/plan" } : { path: undefined }),
+      auto_accepted: false,
+      status: settled ? "accepted" : "pending",
+      resolved_at: settled ? nowIso() : null,
+      move: {},
+      moving: { ...(known ? { from: "inbox/plan", name: "plan" } : {}), to: "work/plan" },
+    };
+    vi.spyOn(transport.proposals, "list").mockResolvedValue([move]);
+    vi.spyOn(transport.proposals, "readBody").mockResolvedValue({ body: "Tidying up" });
+    vi.spyOn(transport.proposals, "reviewMove").mockImplementation(async (_p, to = "") => ({
+      from: "inbox/plan",
+      to,
+      refused: to === refusedAt ? "Agents can't use that folder." : null,
+      effect: to === "diary/plan" ? "now-private" : null,
+      before: "trusted",
+      after: to === "diary/plan" ? "private" : "shared",
+      links: 2,
+      linksComplete: true,
+      namedToAgents: to === "diary/plan",
+    }));
+    const accept = vi
+      .spyOn(transport.proposals, "accept")
+      .mockImplementation(async (_item, opts) => {
+        if (opts?.path) opts.onLinksLeft?.();
+        return "note-002";
+      });
+    // As the app does: a card that suspends takes the page away and puts it back.
+    render(() => (
+      <Suspense>
+        <ReviewingPanel view={view} onEditProposal={() => {}} />
+      </Suspense>
+    ));
+    const card = await screen.findByTestId("proposal-card");
+    return { card: within(card), accept };
+  }
+
+  it("shows both paths, the links and the access it changes, and accepts it there", async () => {
+    await unlockForTest();
+    const { card, accept } = await show("pending");
+    expect(card.getByTestId("move-from")).toHaveTextContent("inbox/plan");
+    expect(card.getByTestId("move-to")).toHaveTextContent("work/plan");
+    await waitFor(() => expect(card.getByRole("status")).toHaveTextContent(/2 links/));
+    expect(card.getByRole("status")).toHaveTextContent(/from Trusted to Shared/);
+    // There is no text to open or compare.
+    expect(card.queryByRole("button", { name: /Open/ })).toBeNull();
+    fireEvent.click(card.getByRole("button", { name: /Accept/ }));
+    await waitFor(() => expect(accept).toHaveBeenCalled());
+    expect(accept.mock.calls[0]?.[1]?.path).toBeUndefined();
+  });
+
+  it("names no note this browser does not know, in the bridge's words or its own, and offers no Accept", async () => {
+    await unlockForTest();
+    const { card } = await show("pending", "", false);
+    await waitFor(() => expect(card.getByRole("status")).toHaveTextContent(/2 links/));
+    expect(card.getByRole("heading")).not.toHaveTextContent(/plan|Tidying/);
+    expect(card.getByTestId("move-from")).toHaveTextContent("Not known");
+    expect(card.getByRole("button", { name: /Accept/ })).toBeDisabled();
+  });
+
+  it("holds Accept, by button and by key, until a refused move is sent somewhere else", async () => {
+    await unlockForTest();
+    const { card, accept } = await show("pending", "work/plan");
+    expect(await card.findByText(/Agents can't use that folder/)).toBeInTheDocument();
+    expect(card.getByRole("button", { name: /Accept/ })).toBeDisabled();
+    fireEvent.keyDown(document, { key: "a" });
+    expect(accept).not.toHaveBeenCalled();
+    // The field takes the note's name too, and says what comes of what is typed.
+    fireEvent.input(card.getByRole("textbox", { name: /new folder and name/i }), {
+      target: { value: "diary/plan" },
+    });
+    await waitFor(() =>
+      expect(card.getByRole("status")).toHaveTextContent(/named plan, in the folder diary/),
+    );
+    // Not made yet, so nothing is said as done.
+    expect(card.getByRole("status")).toHaveTextContent(/will become private/);
+    expect(card.getByRole("status")).not.toHaveTextContent(/is now|stayed/);
+    expect(card.getByRole("status")).toHaveTextContent(/agents will see its new name/);
+    await waitFor(() => expect(card.getByRole("button", { name: /Accept/ })).toBeEnabled());
+    fireEvent.keyDown(document, { key: "a" });
+    await waitFor(() => expect(accept).toHaveBeenCalled());
+    expect(accept.mock.calls[0]?.[1]).toMatchObject({ path: "diary/plan" });
+    expect(await screen.findByText(/links in other notes were left/)).toBeInTheDocument();
+  });
+
+  it("keeps the field being typed in when the queue is read again, whatever else comes or goes", async () => {
+    await unlockForTest();
+    const { card, accept } = await show("pending");
+    const list = vi.mocked(transport.proposals.list);
+    const [move] = (await list("pending")) as [Proposal];
+    const other = { ...move, move: undefined, moving: undefined, target_note_id: null };
+    const queue = async (...rows: Proposal[]) => {
+      list.mockResolvedValue(rows);
+      publish({ type: "proposal.created", proposal: move });
+      await waitFor(() => expect(screen.getAllByTestId("proposal-card")).toHaveLength(rows.length));
+    };
+    // `j` has moved the focus ring to the last card.
+    await queue({ ...move }, { ...other, proposal_id: "prop-old", created_at: "2020-01-01" });
+    fireEvent.keyDown(document, { key: "j" });
+    const field = card.getByRole("textbox") as HTMLInputElement;
+    field.focus();
+    fireEvent.input(field, { target: { value: "dia" } });
+    field.setSelectionRange(1, 1);
+    await queue(
+      { ...other, proposal_id: "prop-new", created_at: "2099-01-01" } as Proposal,
+      { ...move, proposal_id: "prop-move-2" },
+      { ...move },
+      { ...other, proposal_id: "prop-old", created_at: "2020-01-01" } as Proposal,
+    );
+    // A newer one above does not move the ring, or the keys would act on another.
+    expect(document.querySelector("[data-focused]")).toHaveAttribute("data-item", "prop-old");
+    await queue({ ...move });
+    expect(screen.getByRole("textbox")).toBe(field);
+    expect(document.activeElement).toBe(field);
+    expect([field.value, field.selectionStart]).toEqual(["dia", 1]);
+    expect(accept).not.toHaveBeenCalled();
+  });
+
+  // Only the notice shown just after an accept can undo it, as for an edit.
+  it("lists an accepted one in History, with nothing to change and no Undo", async () => {
+    await unlockForTest();
+    const { card } = await show("history");
+    expect(card.getByTestId("move-to")).toHaveTextContent("work/plan");
+    expect(card.queryByRole("textbox")).toBeNull();
+    expect(card.queryByRole("button", { name: /Undo/ })).toBeNull();
   });
 });

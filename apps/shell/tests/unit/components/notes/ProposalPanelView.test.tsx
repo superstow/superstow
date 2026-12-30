@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fireEvent, render, screen } from "@solidjs/testing-library";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ProposalPanelView } from "@/components/notes/ProposalPanelView";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -92,7 +92,79 @@ describe("ProposalPanelView", () => {
     const toggle = screen.getByRole("button", { name: "Saved order" });
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByTestId("note-proposal-diff")).toHaveAttribute("dir", "ltr");
+    expect(screen.getByTestId("note-proposal-diff").querySelector("bdi")).toHaveAttribute(
+      "dir",
+      "ltr",
+    );
+  });
+
+  it("says there is more for as long as its text is cut off, and opens all of it", () => {
+    // jsdom does no layout: the sizes are set here, and told of as a browser would.
+    const seen = new Map<Element, () => void>();
+    class Observer {
+      constructor(private readonly tell: () => void) {}
+      observe = (el: Element) => void seen.set(el, this.tell);
+      disconnect = () => {};
+    }
+    vi.stubGlobal("ResizeObserver", Observer);
+    render(() => (
+      <ProposalPanelView
+        agent="Agent"
+        when="now"
+        before="a"
+        after="b"
+        reviewHref="/reviewing/edit/p1"
+        canAccept
+        onAccept={() => {}}
+        onDiscard={() => {}}
+      />
+    ));
+    vi.unstubAllGlobals();
+    const box = screen.getByTestId("note-proposal-diff");
+    const all = () => screen.queryByRole("link", { name: "See all the changes" });
+    const sized = (el: Element | null, shows: number, holds: number) => {
+      Object.defineProperty(box, "clientHeight", { configurable: true, value: shows });
+      Object.defineProperty(box, "scrollHeight", { configurable: true, value: holds });
+      if (el) seen.get(el)?.();
+    };
+    expect(all()).toBeNull();
+    // Its text grows, then the box does.
+    sized(box.firstElementChild, 256, 300);
+    expect(all()).toHaveAttribute("href", "/reviewing/edit/p1");
+    expect(box).not.toContainElement(all());
+    box.scrollTop = 44;
+    fireEvent.scroll(box);
+    expect(all()).toBeInTheDocument();
+    sized(box, 300, 300);
+    expect(all()).toBeNull();
+  });
+
+  it.each([
+    ["many lines", "**a** line\n".repeat(60_000), 200],
+    ["one long line", "word ".repeat(320_000), 1],
+    ["many places", null, 200],
+  ])("draws only the start of a huge proposal, and leads to the rest: %s", (_name, text, most) => {
+    const kept = Array.from({ length: 5000 }, (_, i) => `kept ${i}`);
+    render(() => (
+      <ProposalPanelView
+        agent="A"
+        when="now"
+        before={text === null ? kept.join("\n") : "a"}
+        after={text === null ? kept.join("\nnew\n") : `a\n${text}`}
+        reviewHref="/reviewing/1"
+        canAccept
+        onAccept={() => {}}
+        onDiscard={() => {}}
+      />
+    ));
+    const panel = screen.getByTestId("note-proposal");
+    const rows = panel.querySelectorAll("[data-diff]");
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.length).toBeLessThanOrEqual(most);
+    expect(panel.textContent?.length).toBeLessThan(25_000);
+    // No layout here, so nothing is cut off: it shows for what was not drawn.
+    expect(screen.getByText(/more than fits here/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "See all the changes" })).toBeInTheDocument();
   });
 
   it("copies the change without the words a screen reader hears", () => {

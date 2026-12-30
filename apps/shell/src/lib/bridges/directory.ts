@@ -10,14 +10,25 @@ import { createSharedQuery, type MountRead } from "@/lib/ui/shared-query";
  * again when a bridge connects or disconnects, when the connection missed
  * events, and when an event names a bridge it does not hold yet.
  *
- * For labels only. The transport reads the list afresh wherever sealing or
- * sharing turns on it, and never through this. A name it does not hold is
- * `UNKNOWN_BRIDGE` (`./label`).
+ * For labels, and the notice of a newer bridge, only. The transport reads the
+ * list afresh wherever sealing or sharing turns on it, and never through this.
+ * A name it does not hold is `UNKNOWN_BRIDGE` (`./label`).
  */
 
-/** What a label is made of: a read that changes none of it changes nothing shown. */
+/** What a label is made of, and what says a bridge in use is out of date (the
+ *  day it was last used, not the moment, which every call moves): a read that
+ *  changes none of it changes nothing shown. */
 const labelled = (list: ReadonlyArray<Bridge>) =>
-  JSON.stringify(list.map((b) => [b.bridge_id, b.label, b.fingerprint, b.revoked_at]));
+  JSON.stringify(
+    list.map((b) => [
+      b.bridge_id,
+      b.label,
+      b.fingerprint,
+      b.revoked_at,
+      b.client_version,
+      b.last_used_at?.slice(0, 10),
+    ]),
+  );
 
 const directory = createSharedQuery<ReadonlyArray<Bridge>>(() => transport.bridges.list(), {
   equals: (a, b) => labelled(a) === labelled(b),

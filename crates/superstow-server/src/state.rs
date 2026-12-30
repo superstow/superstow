@@ -12,8 +12,8 @@ use tokio::sync::mpsc;
 use crate::billing::DodoConfig;
 use crate::event_bus::EventBus;
 use crate::push::{
-    dispatcher, Clock, Dispatcher, HttpSender, Presence, PushConfig, PushSender, PushService,
-    SystemClock,
+    dispatcher, enqueue, Clock, Dispatcher, HttpSender, Presence, PushConfig, PushQueue,
+    PushSender, PushService, SystemClock,
 };
 use crate::rate_limit::{IpRateLimiter, RateLimiter};
 use crate::write_allowance::WriteAllowance;
@@ -69,13 +69,9 @@ fn signups_per_hour_from(value: Option<&str>) -> u32 {
         .unwrap_or(DEFAULT_SIGNUPS_PER_HOUR)
 }
 
-/// Where the engine's events go besides the realtime connection: the push
-/// dispatcher's queue, when push is on.
-type PushQueue = mpsc::Sender<(String, Arc<String>)>;
-
 /// Build an [`Engine`] whose live event fan-out is bound to `event_bus`, so a
 /// write committed through the engine reaches the same subscribers the WS layer
-/// serves.
+/// serves, and `push`, the push dispatcher's queue, when push is on.
 fn engine_for(db: DbPool, event_bus: &Arc<EventBus>, push: Option<PushQueue>) -> Engine {
     let bus = event_bus.clone();
     Engine::new(db, Arc::new(LiveSink { bus, push }), auth_policy())
@@ -95,13 +91,7 @@ impl EventSink for LiveSink {
     fn emit(&self, account_id: &str, payload: Arc<String>) {
         if let Some(push) = &self.push {
             if payload.contains("\"bridge_id\"") {
-                if let Err(err) = push.try_send((account_id.to_string(), payload.clone())) {
-                    let why = match err {
-                        mpsc::error::TrySendError::Full(_) => "its queue is full",
-                        mpsc::error::TrySendError::Closed(_) => "it has stopped",
-                    };
-                    eprintln!("push: an event did not reach the dispatcher, {why}");
-                }
+                enqueue(push, account_id, payload.clone());
             }
         }
         self.bus.publish(account_id, payload)
@@ -192,7 +182,7 @@ impl AppState {
         let (push_queue, push_events) = match push_setup {
             Ok(config) => {
                 let (tx, rx) = mpsc::channel(dispatcher::QUEUE);
-                (Some(tx), Some((Arc::new(config), rx)))
+                (Some(tx.clone()), Some((Arc::new(config), tx, rx)))
             }
             Err(_) => (None, None),
         };
@@ -206,7 +196,7 @@ impl AppState {
             .with_plan_limits(plan_limits)
             .with_payments(dodo.is_some());
         let presence = Arc::new(Presence::new());
-        let push = push_events.map(|(config, events)| {
+        let push = push_events.map(|(config, queue, events)| {
             let sender: Arc<dyn PushSender> = Arc::new(HttpSender::new(&config));
             let dispatcher = Dispatcher::new(
                 events,
@@ -217,7 +207,7 @@ impl AppState {
                 config.clone(),
             );
             tokio::spawn(dispatcher.run());
-            Arc::new(PushService::new(config, sender))
+            Arc::new(PushService::new(config, sender, queue))
         });
         Self {
             event_bus,
@@ -291,7 +281,7 @@ impl AppState {
     ) -> (Self, Dispatcher) {
         let mut state = Self::for_tests(db.clone());
         let (tx, rx) = mpsc::channel(dispatcher::QUEUE);
-        state.engine = engine_for(db, &state.event_bus, Some(tx));
+        state.engine = engine_for(db, &state.event_bus, Some(tx.clone()));
         let config = Arc::new(config);
         let dispatcher = Dispatcher::new(
             rx,
@@ -301,7 +291,7 @@ impl AppState {
             clock,
             config.clone(),
         );
-        state.push = Some(Arc::new(PushService::new(config, sender)));
+        state.push = Some(Arc::new(PushService::new(config, sender, tx)));
         (state, dispatcher)
     }
 }

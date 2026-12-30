@@ -10,9 +10,11 @@
 //!   queries filter on the note's level and key, not on anything the bridge
 //!   sends.
 //! - **The signed-in browser** (the normal session): find a request by its
-//!   fingerprint, approve it, list, rename and revoke bridges. There is no deny: a
-//!   request belongs to no account until one approves it, and anyone who has
-//!   seen the code can find it, so a deny from them must not reach the bridge.
+//!   fingerprint, approve it, list, rename and revoke bridges. There is no deny:
+//!   anyone who has seen the code can find a request, so a deny from them must
+//!   not reach the bridge. A request from a bridge connected before can be
+//!   approved only by the account it was connected to; any other, by whichever
+//!   account approves it first.
 //!   The browser just drops a request it refuses, and it expires.
 //!
 //! A bridge token is not a session: the session middleware accepts only
@@ -30,7 +32,7 @@ use axum::{
 use serde::Deserialize;
 use superstow_db::bridges::BridgeRow;
 use superstow_engine::bridges::{BridgeProposalInput, PollOutcome};
-use superstow_engine::HeadReader;
+use superstow_engine::{EngineResult, HeadReader};
 
 use super::notes::{client_origin, take_heads, HeadsInput};
 use crate::auth::AuthContext;
@@ -49,8 +51,9 @@ use crate::write_allowance::MeteredJson;
 /// test checks it), so bumping that version means the next server deploy
 /// announces it. Push the `bridge-v<version>` tag and confirm the package is
 /// on npm before that server is released: a bridge told to move to a version
-/// npm does not have yet cannot follow the advice.
-pub const LATEST_BRIDGE_VERSION: &str = "0.2.3";
+/// npm does not have yet cannot follow the advice. The notification about it
+/// goes once for each version, so a wrong order cannot be put right by a second.
+pub const LATEST_BRIDGE_VERSION: &str = "0.3.0";
 
 /// The longest `User-Agent` read for a version; anything longer is ignored.
 const MAX_BRIDGE_USER_AGENT: usize = 40;
@@ -79,6 +82,54 @@ pub(crate) fn client_version_from_ua(ua: &str) -> Option<String> {
         }
     }
     Some(version.to_string())
+}
+
+/// Whether `version` is an older release than `latest`, by the rules the
+/// bridge and the app use: a suffix is ignored, and one that does not parse is
+/// never older.
+fn is_older(version: &str, latest: &str) -> bool {
+    fn parse(version: &str) -> Option<[u64; 3]> {
+        let core = version.split(['-', '+']).next()?;
+        let numbers: Result<Vec<u64>, _> = core.split('.').map(str::parse).collect();
+        numbers.ok()?.try_into().ok()
+    }
+    matches!((parse(version), parse(latest)), (Some(v), Some(l)) if v < l)
+}
+
+/// Have the account's devices told, once for each version, that this bridge is
+/// older than the latest. Best effort: the app's bell says it too, and the
+/// bridge's call goes on whatever happens here.
+async fn tell_if_outdated(state: &AppState, bridge: &BridgeRow, version: Option<&str>) {
+    let Some(push) = &state.push else { return };
+    if !version.is_some_and(|v| is_older(v, LATEST_BRIDGE_VERSION)) {
+        return;
+    }
+    match claim_update(state, &bridge.account_id).await {
+        Ok(true) => push.tell_of_update(&bridge.account_id, &bridge.pairing_id),
+        Ok(false) => {}
+        Err(err) => eprintln!("push: could not see to a bridge update's notification: {err}"),
+    }
+}
+
+/// Use up the account's one notification about the latest bridge, if it has a
+/// device to go to: one that wants it and does not have the app in front. With
+/// none it is kept for a later call.
+async fn claim_update(state: &AppState, account_id: &str) -> EngineResult<bool> {
+    let engine = &state.engine;
+    if !engine
+        .bridge_update_untold(account_id, LATEST_BRIDGE_VERSION)
+        .await?
+    {
+        return Ok(false);
+    }
+    let devices = engine.push_subscriptions(account_id).await?;
+    let reachable = devices
+        .iter()
+        .any(|d| d.wants_bridge_updates() && !state.presence.is_looking(d));
+    Ok(reachable
+        && engine
+            .claim_bridge_update(account_id, LATEST_BRIDGE_VERSION)
+            .await?)
 }
 
 /// The approved bridge making this request.
@@ -115,6 +166,7 @@ pub async fn middleware(
         .bridge_limiter
         .try_acquire(bridge.pairing_id.clone())
         .map_err(|wait| ApiError::rate_limited_for("too many requests from this bridge", wait))?;
+    tell_if_outdated(&state, &bridge, client_version.as_deref()).await;
     req.extensions_mut().insert(BridgeContext { bridge });
     Ok(next.run(req).await)
 }
@@ -133,7 +185,12 @@ pub async fn create_request(
         .map_err(|wait| ApiError::rate_limited_for("too many bridge requests", wait))?;
     let created = state
         .engine
-        .create_bridge_request(&req.public_key, &req.label, Some(&client_ip.to_string()))
+        .create_bridge_request(
+            &req.public_key,
+            &req.label,
+            req.previous_bridge.as_deref(),
+            Some(&client_ip.to_string()),
+        )
         .await?;
     Ok((
         StatusCode::CREATED,
@@ -142,6 +199,7 @@ pub async fn create_request(
             poll_secret: created.poll_secret,
             fingerprint: created.row.fingerprint,
             expires_at: created.row.expires_at,
+            account_gone: created.account_gone,
         }),
     ))
 }
@@ -407,7 +465,7 @@ pub async fn revoke(
 
 #[cfg(test)]
 mod tests {
-    use super::{client_version_from_ua, network_of, LATEST_BRIDGE_VERSION};
+    use super::{client_version_from_ua, is_older, network_of, LATEST_BRIDGE_VERSION};
 
     /// The bridge crate's version, from its Cargo.toml.
     fn bridge_crate_version() -> String {
@@ -463,6 +521,22 @@ mod tests {
         }
         let long = format!("superstow-bridge/1.2.3-{}", "x".repeat(40));
         assert_eq!(client_version_from_ua(&long), None);
+    }
+
+    #[test]
+    fn only_a_release_before_the_latest_is_older() {
+        for (version, latest, older) in [
+            ("0.2.3", "0.3.0", true),
+            ("0.9.0", "0.10.0", true),
+            ("0.2.0-rc.1", "0.3.0", true),
+            ("0.3.0", "0.3.0", false),
+            ("0.3.0-dev", "0.3.0", false),
+            ("1.0.0", "0.9.9", false),
+            ("99999999999999999999999.0.0", "0.3.0", false),
+            ("0.2", "0.3.0", false),
+        ] {
+            assert_eq!(is_older(version, latest), older, "{version} to {latest}");
+        }
     }
 
     #[test]

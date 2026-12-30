@@ -29,7 +29,7 @@ use crate::{now_iso, Engine};
 /// the status the caller read inside its transaction. No row changed means
 /// another write resolved the proposal first: a conflict, and the caller's
 /// transaction is dropped unwritten.
-async fn set_status_from(
+pub(crate) async fn set_status_from(
     tx: &mut sqlx::Transaction<'static, sqlx::Sqlite>,
     proposal_id: &str,
     account_id: &str,
@@ -60,7 +60,7 @@ async fn set_status_from(
 /// The proposal row as it stands after a status transition, built in-memory from
 /// `base` with exactly the columns `proposals::update_status` writes. Matches a
 /// post-write re-read (nothing else on the row changes during a resolve).
-fn resolved_row(
+pub(crate) fn resolved_row(
     base: &ProposalRow,
     status: ProposalStatus,
     resolved_at: Option<String>,
@@ -81,7 +81,7 @@ pub const RESOLVED_LIST_LIMIT: i64 = 200;
 
 /// Which slice of the review queue to read. `Resolved` means "any status other
 /// than pending", at most `RESOLVED_LIST_LIMIT` of them. There is no "every
-/// status": each resolved row holds a full sealed body and none is ever deleted.
+/// status": each resolved row holds a full sealed body, and is kept 30 days.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProposalStatusFilter {
     Pending,
@@ -225,6 +225,51 @@ fn origin_of(proposal: &ProposalRow) -> notes::NoteOrigin<'_> {
     }
 }
 
+/// Refuse to settle a move here. It is accepted and undone only in the batch that
+/// moves the note (see [`crate::moves`]): here, an app from before moves would mark
+/// it accepted, or write its body over the note's, and move nothing.
+async fn refuse_move(
+    tx: &mut sqlx::Transaction<'static, sqlx::Sqlite>,
+    account_id: &str,
+    proposal_id: &str,
+) -> EngineResult<()> {
+    if proposals::is_move(&mut **tx, proposal_id, account_id).await? {
+        return Err(EngineError::invalid_input(
+            "this proposal moves a note; reload the app to review it",
+        ));
+    }
+    Ok(())
+}
+
+/// Refuse to undo a proposal sealed under a shared key that has moved on.
+/// Reopened, it would look to the browser like a bridge kept on an old key,
+/// which it never lands.
+pub(crate) async fn ensure_key_has_not_moved(
+    tx: &mut sqlx::Transaction<'static, sqlx::Sqlite>,
+    account_id: &str,
+    proposal_id: &str,
+) -> EngineResult<()> {
+    let seal = bridges::proposal_seal_key(&mut **tx, account_id, proposal_id).await?;
+    if seal > 0 && seal < bridges::shared_key_version(&mut **tx, account_id).await? {
+        return Err(EngineError::invalid_input(
+            "the shared key has changed since this was proposed, so it cannot be undone. Edit the note instead",
+        ));
+    }
+    Ok(())
+}
+
+/// Refuse to undo a person's accept made longer than ten seconds ago.
+pub(crate) fn ensure_undo_window(resolved_at: &str) -> EngineResult<()> {
+    let resolved = OffsetDateTime::parse(resolved_at, &Rfc3339)
+        .map_err(|_| EngineError::invalid_input("invalid resolved_at timestamp"))?;
+    if (OffsetDateTime::now_utc() - resolved).whole_seconds() > 10 {
+        return Err(EngineError::invalid_input(
+            "undo window has expired (10 seconds)",
+        ));
+    }
+    Ok(())
+}
+
 /// Whether a note was made at or after a proposal: the one way the server can
 /// tell a note made for the proposal from one that was there before it. A
 /// time that does not parse counts as not.
@@ -296,6 +341,7 @@ impl Engine {
         if proposal.status != ProposalStatus::Pending {
             return Err(EngineError::ProposalSettled);
         }
+        refuse_move(&mut tx, account_id, proposal_id).await?;
 
         if let Some(note_id) = &proposal.target_note_id {
             let note = notes::get_by_id(&mut *tx, note_id, account_id)
@@ -405,7 +451,13 @@ impl Engine {
                     op_count: 0,
                     created_at: now.clone(),
                 };
-                snapshots::insert(&mut *tx, &snapshot_row).await?;
+                snapshots::insert_from_agent(
+                    &mut *tx,
+                    &snapshot_row,
+                    &proposal.pairing_id,
+                    proposal.model.as_deref(),
+                )
+                .await?;
                 notes::touch_updated_at(&mut *tx, note_id, account_id, &now).await?;
             }
         }
@@ -433,6 +485,9 @@ impl Engine {
             None,
         )
         .await?;
+        if let Some(note_id) = &input.note_id {
+            proposals::set_created_note(&mut *tx, proposal_id, note_id).await?;
+        }
 
         let updated = resolved_row(&proposal, ProposalStatus::Accepted, Some(now.clone()), None);
         let payload_str = proposal_event("proposal.resolved", None, &updated)?;
@@ -562,6 +617,9 @@ impl Engine {
         if proposal.status == ProposalStatus::Pending {
             return Ok(proposal);
         }
+        if proposal.status == ProposalStatus::Accepted {
+            refuse_move(&mut tx, account_id, proposal_id).await?;
+        }
 
         // An auto-accepted *new* note is a normal note now; reversing it means
         // deleting that note, not re-queuing the proposal.
@@ -571,14 +629,7 @@ impl Engine {
             ));
         }
 
-        // Reopened under a key that has moved on, it would look to the browser like a
-        // bridge kept on an old key, which it never lands.
-        let seal = bridges::proposal_seal_key(&mut *tx, account_id, proposal_id).await?;
-        if seal > 0 && seal < bridges::shared_key_version(&mut *tx, account_id).await? {
-            return Err(EngineError::invalid_input(
-                "the shared key has changed since this was proposed, so it cannot be undone. Edit the note instead",
-            ));
-        }
+        ensure_key_has_not_moved(&mut tx, account_id, proposal_id).await?;
 
         let resolved_at = proposal
             .resolved_at
@@ -600,16 +651,10 @@ impl Engine {
 
         // The ten-second undo window applies only to interactive accepts;
         // auto-accepts had no human present, so the wall-clock window is
-        // meaningless there (they stay reversible from History).
+        // meaningless there (they stay reversible from History until they
+        // are deleted, 30 days on).
         if !proposal.auto_accepted {
-            let resolved = OffsetDateTime::parse(resolved_at, &Rfc3339)
-                .map_err(|_| EngineError::invalid_input("invalid resolved_at timestamp"))?;
-            let window = OffsetDateTime::now_utc() - resolved;
-            if window.whole_seconds() > 10 {
-                return Err(EngineError::invalid_input(
-                    "undo window has expired (10 seconds)",
-                ));
-            }
+            ensure_undo_window(resolved_at)?;
         }
 
         let now = now_iso();
@@ -691,7 +736,7 @@ impl Engine {
         filter: ProposalStatusFilter,
     ) -> EngineResult<Vec<ProposalWithTarget>> {
         // In SQL, so a pending list costs what is pending, not the account's whole
-        // history: nothing deletes a resolved proposal, and each holds a full body.
+        // history: a resolved proposal is kept for 30 days, and each holds a full body.
         let filtered: Vec<ProposalRow> = match filter {
             ProposalStatusFilter::Pending => {
                 proposals::list_for_account(&self.db, account_id, Some(ProposalStatus::Pending))
@@ -1745,6 +1790,88 @@ mod tests {
             origin_on(&engine, ACCOUNT, "note-made").await,
             the_proposals_origin()
         );
+    }
+
+    /// The browser removes the note once its accept is undone. The proposal
+    /// waits again and does not go with it, whether or not the undo named the
+    /// note; accepted once more, it goes when the note does.
+    #[tokio::test]
+    async fn an_undone_new_note_goes_without_its_proposal() {
+        for named in [Some("note-made".to_string()), None] {
+            let engine = queue_fixture().await;
+            let id = insert_agent_proposal(&engine, EARLY).await;
+            let purge = || async {
+                let gone = superstow_db::sealed::purge_note(&engine.db, ACCOUNT, "note-made", 0);
+                assert!(gone.await.unwrap());
+            };
+            let accept = || async {
+                insert_made_note(&engine, ACCOUNT, "note-made", LATE, None).await;
+                engine
+                    .accept_proposal(ACCOUNT, &id, accept_naming("note-made"))
+                    .await
+                    .unwrap();
+            };
+
+            accept().await;
+            let input = ProposalUndoInput {
+                note_id: named.clone(),
+            };
+            engine.undo_proposal(ACCOUNT, &id, input).await.unwrap();
+            purge().await;
+            assert_eq!(
+                status_of(&engine, &id).await,
+                ProposalStatus::Pending,
+                "{named:?}"
+            );
+
+            accept().await;
+            assert_eq!(
+                origin_on(&engine, ACCOUNT, "note-made").await,
+                the_proposals_origin()
+            );
+            purge().await;
+            let left = proposals::get_by_id(&engine.db, &id, ACCOUNT).await;
+            assert!(left.unwrap().is_none(), "{named:?}");
+        }
+    }
+
+    /// History names the agent on the version its accepted edit wrote: not
+    /// once that is undone, and again when the edit is accepted again.
+    #[tokio::test]
+    async fn an_undone_edit_lands_again_and_history_names_its_agent() {
+        let engine = queue_fixture().await;
+        insert_note(&engine, "note-e", EARLY).await;
+        insert_snapshot(&engine, "note-e", "mine", EARLY).await;
+        let id = insert_proposal(&engine, Some("note-e"), ProposalStatus::Pending, LATE).await;
+        let listed = || async {
+            let history = engine.note_history(ACCOUNT, "note-e").await.unwrap();
+            let rows = history.unwrap().versions.into_iter();
+            rows.map(|v| (v.snapshot_id, v.author.map(|a| a.pairing_id)))
+                .collect::<Vec<_>>()
+        };
+        for snapshot_id in ["edit1", "edit2"] {
+            let input = ProposalAcceptInput {
+                materialized_snapshot: Some(crate::input::MaterializedSnapshotInput {
+                    snapshot_id: snapshot_id.into(),
+                    seal_key: None,
+                    payload: "bmV3".into(),
+                }),
+                ..Default::default()
+            };
+            engine.accept_proposal(ACCOUNT, &id, input).await.unwrap();
+            assert_eq!(
+                listed().await,
+                [
+                    (snapshot_id.to_string(), Some("pair-q".to_string())),
+                    ("mine".to_string(), None)
+                ]
+            );
+            engine
+                .undo_proposal(ACCOUNT, &id, Default::default())
+                .await
+                .unwrap();
+            assert_eq!(listed().await, [("mine".to_string(), None)]);
+        }
     }
 
     #[tokio::test]

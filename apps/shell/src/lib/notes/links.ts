@@ -25,6 +25,11 @@ import { leafName, nextFreePath, parentFolder, TakenPaths } from "@/lib/notes/pa
  * the top level: `[[/Plan]]` is the top-level or unfiled Plan even from a
  * folder that holds a Plan of its own. A trashed note never matches, and no
  * match means unresolved, which is normal rather than an error.
+ *
+ * A folder, or an older note, may be named with the characters links use (`C#`).
+ * No link the app writes holds one: it would end the link there, and the rest of
+ * the name would go on as text in whatever note links to it. The link has `-` in
+ * its place (`[[C-/Plan]]`), which finds that note when no other has the name.
  */
 
 /** One parsed link. */
@@ -141,6 +146,9 @@ export function nameRefusal(name: string): string | null {
   return LINK_SYNTAX.test(name) ? NAME_HAS_LINK_SYNTAX : null;
 }
 
+/** A path or name as a link to it is written (see the top of the file). */
+const linkSpelling = (name: string): string => name.replace(/[[\]#|]/g, "-");
+
 /** A link found in frontmatter, and the key it is under. */
 export type FrontmatterLink = { readonly key: string; readonly link: Link };
 
@@ -171,6 +179,13 @@ export function linkName(note: LinkNote): string | null {
   return displayNameFromPath(note.path) ?? note.unfiled_name ?? null;
 }
 
+/** What a link could name `note` by, shortest first: its name, its path, and
+ *  that anchored at the top level. */
+function targetsOf(note: LinkNote, name: string): ReadonlyArray<string> {
+  const at = note.path ?? name;
+  return at === name ? [name, `/${name}`] : [name, at, `/${at}`];
+}
+
 /** Live notes by lower-cased path, by lower-cased name, by the name of those
  *  at the top level (a top-level path, or unfiled), and by id. */
 export type LinkIndex = {
@@ -178,6 +193,9 @@ export type LinkIndex = {
   readonly byName: ReadonlyMap<string, ReadonlyArray<LinkNote>>;
   readonly byRootName: ReadonlyMap<string, ReadonlyArray<LinkNote>>;
   readonly byId: ReadonlyMap<string, LinkNote>;
+  /** Those whose path or name a link cannot hold, by every target that spells
+   *  it (`linkSpelling`), lower-cased. */
+  readonly bySpelling: ReadonlyMap<string, ReadonlyArray<LinkNote>>;
 };
 
 /** One index per notes list: the lists the app holds keep their identity
@@ -193,6 +211,7 @@ export function linkIndex(notes: ReadonlyArray<LinkNote>): LinkIndex {
   const byName = new Map<string, LinkNote[]>();
   const byRootName = new Map<string, LinkNote[]>();
   const byId = new Map<string, LinkNote>();
+  const bySpelling = new Map<string, LinkNote[]>();
   for (const note of notes) {
     if (note.deleted_at !== null) continue;
     byId.set(note.note_id, note);
@@ -201,9 +220,13 @@ export function linkIndex(notes: ReadonlyArray<LinkNote>): LinkIndex {
     if (name) {
       pushInto(byName, name.toLowerCase(), note);
       if (parentFolder(note.path) === null) pushInto(byRootName, name.toLowerCase(), note);
+      for (const target of targetsOf(note, name)) {
+        const spelling = linkSpelling(target);
+        if (spelling !== target) pushInto(bySpelling, spelling.toLowerCase(), note);
+      }
     }
   }
-  const index: LinkIndex = { byPath, byName, byRootName, byId };
+  const index: LinkIndex = { byPath, byName, byRootName, byId, bySpelling };
   indexes.set(notes, index);
   return index;
 }
@@ -377,8 +400,12 @@ export function resolveInner(
   return note ? { kind: "note", note, heading: link.heading } : { kind: "missing", link };
 }
 
-/** The notes a cleaned, lower-cased target could name. */
-function candidatesFor(key: string, index: LinkIndex): ReadonlyArray<LinkNote> | undefined {
+/** The notes a cleaned, lower-cased target could name: those that have it for
+ *  their path or name, else those it spells. */
+const candidatesFor = (key: string, index: LinkIndex): ReadonlyArray<LinkNote> | undefined =>
+  named(key, index) ?? index.bySpelling.get(key);
+
+function named(key: string, index: LinkIndex): ReadonlyArray<LinkNote> | undefined {
   if (!key.startsWith("/")) return (key.includes("/") ? index.byPath : index.byName).get(key);
   const rest = key.slice(1);
   return (rest.includes("/") ? index.byPath : index.byRootName).get(rest);
@@ -403,8 +430,9 @@ function before(a: LinkNote, b: LinkNote, home: string | null): boolean {
  * The shortest target that resolves to `note` from a note at `fromPath`: its
  * bare name when that does, else its full path, else the same anchored at the
  * top level (a top-level or unfiled note whose name the linking note's own
- * folder also holds). Null when no form reaches it: a note with no name to
- * link by, or one sharing its path with another.
+ * folder also holds). Never one holding link syntax: that is spelt around
+ * (`linkSpelling`). Null when no form reaches it: a note with no name to link
+ * by, or one sharing its path with another.
  */
 export function linkTargetFor(
   note: LinkNote,
@@ -413,8 +441,7 @@ export function linkTargetFor(
 ): string | null {
   const name = linkName(note);
   if (name === null) return null;
-  const at = note.path ?? name;
-  for (const target of [name, at, `/${at}`]) {
+  for (const target of targetsOf(note, name).map(linkSpelling)) {
     if (resolveLink(target, fromPath, index)?.note_id === note.note_id) return target;
   }
   return null;
@@ -489,12 +516,14 @@ function exposesPrivate(
  * read to a private note that only its path would reach: the path would tell
  * them where it is, so the link keeps its old text, even if that now points
  * elsewhere or nowhere. An embed is rewritten as a link is, keeping its `!`.
- * Keyed by note id; only notes that change are in it.
+ * Keyed by note id; only notes that change are in it. `onLeft` is called for each
+ * link the change breaks and leaves so.
  */
 export function planLinkRewrites(
   before: ReadonlyArray<LinkSource>,
   after: ReadonlyArray<LinkSource>,
   rules: ReadonlyArray<AccessRule>,
+  onLeft?: () => void,
 ): ReadonlyMap<string, Frontmatter> {
   const was = linkIndex(before);
   const now = linkIndex(after);
@@ -507,7 +536,7 @@ export function planLinkRewrites(
     const next = mapStrings(note.frontmatter, (value) => {
       const embed = parseEmbed(value);
       const link = embed ?? parseLink(value);
-      const next = link && relinkTarget(link, prior.path, note.path, was, now, rules);
+      const next = link && relinkTarget(link, prior.path, note.path, was, now, rules, onLeft);
       return link && next !== null ? `${embed ? "!" : ""}${formatLink(next, link)}` : value;
     });
     if (next) out.set(note.note_id, next);
@@ -520,7 +549,8 @@ export function planLinkRewrites(
  * and `notePath` after: the moved note's shortest target when the link
  * resolved to it before and would not now; null to leave the link. Also null
  * when that target is a private note's path and the linking note is one
- * agents can read, by `rules` (see `planLinkRewrites`).
+ * agents can read, by `rules` (see `planLinkRewrites`). `onLeft` is called when the
+ * link no longer reaches the note and is left all the same.
  */
 function relinkTarget(
   link: Link,
@@ -529,6 +559,7 @@ function relinkTarget(
   was: LinkIndex,
   now: LinkIndex,
   rules: ReadonlyArray<AccessRule>,
+  onLeft?: () => void,
 ): string | null {
   const meant = resolveLink(link.target, priorPath, was);
   if (!meant) return null;
@@ -541,8 +572,11 @@ function relinkTarget(
   // through to another note while it was gone return to it.
   if (reached && !was.byId.has(reached.note_id)) return null;
   const next = linkTargetFor(target, notePath, now);
-  if (next === null) return null;
-  if (next !== linkName(target) && exposesPrivate(notePath, target.path, rules)) return null;
+  const named = next === linkSpelling(linkName(target) ?? "");
+  if (next === null || (!named && exposesPrivate(notePath, target.path, rules))) {
+    onLeft?.();
+    return null;
+  }
   return next;
 }
 
@@ -562,9 +596,13 @@ export type LinkMove = {
  * `move`, how to rewrite each link or embed written in it, by the same rules
  * as a frontmatter link (a heading and shown text are kept, and a private
  * note's path is never written into a note agents can read). Null for a note
- * no link of which could need it: trashed, or new since.
+ * no link of which could need it: trashed, or new since. `onLeft`: see
+ * `planLinkRewrites`.
  */
-export function textRelinker(move: LinkMove): (note: LinkNote) => Relink | null {
+export function textRelinker(
+  move: LinkMove,
+  onLeft?: () => void,
+): (note: LinkNote) => Relink | null {
   const was = linkIndex(move.before);
   const now = linkIndex(move.after);
   const prior = new Map(move.before.map((n) => [n.note_id, n]));
@@ -573,7 +611,7 @@ export function textRelinker(move: LinkMove): (note: LinkNote) => Relink | null 
     if (!from || note.deleted_at !== null) return null;
     return (inner) => {
       const link = parseInner(inner);
-      const next = link && relinkTarget(link, from.path, note.path, was, now, move.rules);
+      const next = link && relinkTarget(link, from.path, note.path, was, now, move.rules, onLeft);
       return link && next !== null ? formatInner(next, link) : null;
     };
   };

@@ -23,11 +23,19 @@ import {
 } from "@/lib/proposals/frontmatter-changes";
 import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import type { ApiClient, KeySession, NoteChanges, SealedVault, SessionState } from "./context";
-import { ALREADY_SETTLED, keptBehindMessage, UNDO_OLDER_KEY, UNDO_REFUSED } from "./errors";
+import {
+  ALREADY_SETTLED,
+  keptBehindMessage,
+  PROPOSAL_GONE,
+  UNDO_GONE,
+  UNDO_OLDER_KEY,
+  UNDO_REFUSED,
+} from "./errors";
 import { type NoteBodies, sealedHead, wasResealed } from "./note-bodies";
+import { createNoteMoves } from "./note-moves";
 import { liveNoteIn, type NoteWrites } from "./note-writes";
 import { OLDER_KEY_MESSAGE, type Writer } from "./sealed-vault";
-import type { DeclinedProposal, LeftNote, ProposalBodyResult, Transport } from "./types";
+import type { AfterUndo, DeclinedProposal, LeftNote, ProposalBodyResult, Transport } from "./types";
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -59,7 +67,16 @@ interface ProposalsContext {
     "bodies" | "acceptedTargets" | "openedChanges" | "acceptedChanges" | "firstHeads" | "openedMade"
   >;
   readonly bodies: Pick<NoteBodies, "bodyRefusal" | "sealSnapshot">;
-  readonly writes: Pick<NoteWrites, "updateMeta" | "createHeld" | "stampMade" | "purgePlan">;
+  readonly writes: Pick<
+    NoteWrites,
+    | "updateMeta"
+    | "createHeld"
+    | "stampMade"
+    | "purgePlan"
+    | "movingPlan"
+    | "textsLanded"
+    | "linksFollowing"
+  >;
 }
 
 export function createProposalsGateway({
@@ -87,6 +104,14 @@ export function createProposalsGateway({
     return waiting?.some((p) => p.proposal_id === proposalId) ?? null;
   }
 
+  /** What to say of a refused accept or dismiss. A not_found can be the
+   *  proposal's or that of a note the accept needs: the queue tells which. Any
+   *  other refusal, or one the queue cannot settle, stays as it is. */
+  async function saidIfGone(err: unknown, proposalId: string): Promise<unknown> {
+    if (!(err instanceof ApiErrorResponse) || err.code !== "not_found") return err;
+    return (await isWaiting(proposalId)) === false ? personRefusal(PROPOSAL_GONE) : err;
+  }
+
   /** Never landed, whichever surface asks. Its text goes no further than the screen. */
   async function refuseKeptBehind(proposal: Proposal): Promise<void> {
     const verdict = vault.keptBehind(proposal);
@@ -102,6 +127,15 @@ export function createProposalsGateway({
       `${keptBehindMessage(label ?? "The bridge that filed it")} Nothing was accepted.`,
     );
   }
+
+  const moves = createNoteMoves({
+    vault,
+    session,
+    writes,
+    saidIfGone,
+    listed,
+    wasRefused,
+  });
 
   /**
    * A note an earlier try at an accept made, now that the accept has landed. In
@@ -187,7 +221,8 @@ export function createProposalsGateway({
   }
 
   /** How History lists a settled proposal, or undefined when it is not listed
-   *  or the list did not load. */
+   *  (it is not settled, or was long enough ago to be deleted) or the list did
+   *  not load. */
   async function settledAs(proposalId: string): Promise<Proposal["status"] | undefined> {
     const resolved = await listed("resolved");
     return resolved?.find((p) => p.proposal_id === proposalId)?.status;
@@ -241,10 +276,11 @@ export function createProposalsGateway({
   async function dropAcceptedNote(
     noteId: string,
     acceptedAt: string | null,
-  ): Promise<LeftNote | null> {
-    const kept = async (): Promise<LeftNote | null> => {
+  ): Promise<AfterUndo | null> {
+    const kept = async (): Promise<AfterUndo | null> => {
       const note = vault.peek(noteId);
-      return note && !note.origin && note.deleted_at === null ? { noteId, path: note.path } : null;
+      const stays = note && !note.origin && note.deleted_at === null;
+      return stays ? { kind: "kept", noteId, path: note.path } : null;
     };
     return (
       vault
@@ -348,6 +384,10 @@ export function createProposalsGateway({
   const changesOf = (p: Proposal) => (p.seal_key ? (proposalMeta(p)?.changes ?? []) : []);
 
   function openProposal(p: Proposal): Proposal {
+    if (p.move) {
+      openedChanges.set(p.proposal_id, null);
+      return moves.openRow(p);
+    }
     const m = proposalMeta(p);
     openedChanges.set(
       p.proposal_id,
@@ -446,9 +486,12 @@ export function createProposalsGateway({
       // From the same documents, read before the rows like the check below.
       const isPrivate = vault.privateRuleDecides();
       // Whether a proposal is behind is this page's word, and never the server's.
-      const rows = (await api.proposals.list(status)).map(({ kept_behind: _, ...row }) =>
-        openProposal(row),
-      );
+      const read = await api.proposals.list(status);
+      // A move is shown against where its note is now.
+      if (read.some((p) => p.move && !vault.peek(p.target_note_id ?? ""))) {
+        await vault.listNotes();
+      }
+      const rows = read.map(({ kept_behind: _, moving: _moving, ...row }) => openProposal(row));
       if (status !== "pending") return rows;
       // A proposal that was waiting before the rules last changed may have come
       // before its folder went private: it stays, marked, and the person decides.
@@ -485,10 +528,20 @@ export function createProposalsGateway({
       return row;
     },
     dismiss: async (proposalId: string) => {
-      await api.proposals.dismiss(proposalId);
+      try {
+        await api.proposals.dismiss(proposalId);
+      } catch (err) {
+        throw await saidIfGone(err, proposalId);
+      }
       return dropUnansweredTry(proposalId);
     },
-    undo: async (proposalId: string) => {
+    undo: async (proposalId: string, onLinksLeft?: () => void): Promise<AfterUndo | null> => {
+      const row = (await listed("resolved"))?.find((p) => p.proposal_id === proposalId);
+      if (row?.move && row.status === "accepted") {
+        const older = proposals.cannotUndo(row);
+        if (older) throw personRefusal(older);
+        return moves.undo(row, onLinksLeft);
+      }
       // Read while it is still settled: the undo puts it back in the queue.
       const fm = await changesToUndo(proposalId);
       const target = acceptedTargets.get(proposalId);
@@ -498,12 +551,13 @@ export function createProposalsGateway({
       // edit (one accepted before a reload or in another tab).
       const key = session.getKey();
       const made = target === undefined && key ? await noteIdForProposal(key, proposalId) : null;
-      const row = (await listed("resolved"))?.find((p) => p.proposal_id === proposalId);
       try {
         await api.proposals.undo(proposalId, made ? { note_id: made } : undefined);
       } catch (err) {
         // The server's words are not the person's: say why in theirs.
-        if (!(err instanceof ApiErrorResponse) || err.code !== "invalid_input") throw err;
+        if (!(err instanceof ApiErrorResponse)) throw err;
+        if (err.code === "not_found") throw personRefusal(UNDO_GONE);
+        if (err.code !== "invalid_input") throw err;
         throw personRefusal(row && proposals.cannotUndo(row) ? UNDO_OLDER_KEY : UNDO_REFUSED);
       }
       // The head went back to an earlier snapshot this tab has no id for.
@@ -535,6 +589,7 @@ export function createProposalsGateway({
         declinedListeners.delete(listener);
       };
     },
+    reviewMove: moves.review,
     cannotUndo: (p: Proposal) =>
       p.seal_key && p.seal_key < vault.gate.version() ? UNDO_OLDER_KEY : null,
 
@@ -542,7 +597,8 @@ export function createProposalsGateway({
       const ad = adForProposal(proposal.proposal_id, proposal.pairing_id);
       // A bridge's proposal whose sealed target disagrees with the server's is
       // shown as unreadable, so it can never be accepted onto the wrong note.
-      if (proposal.seal_key && proposalMeta(proposal) === null) {
+      const opens = proposal.move ? moves.openMove(proposal) : proposalMeta(proposal);
+      if ((proposal.seal_key || proposal.move) && opens === null) {
         return { decryptError: "ad_mismatch" };
       }
       try {
@@ -559,12 +615,19 @@ export function createProposalsGateway({
 
     async accept(
       item: DecryptedProposal,
-      opts?: { frontmatter?: Record<string, unknown>; path?: string; body?: string; base?: string },
+      opts?: {
+        frontmatter?: Record<string, unknown>;
+        path?: string;
+        body?: string;
+        base?: string;
+        onLinksLeft?: () => void;
+      },
     ): Promise<string> {
       if (item.body === null) {
         throw new Error("Proposal body could not be decrypted — cannot accept.");
       }
       const { proposal } = item;
+      if (proposal.move) return moves.accept(proposal, opts?.path, opts?.onLinksLeft);
       const body = opts?.body ?? item.body;
       const contentKey = requireKey();
 
@@ -597,22 +660,26 @@ export function createProposalsGateway({
               "accept",
             );
             sent = sealKey;
-            await api.proposals.accept(proposal.proposal_id, {
-              ...(opts?.base ? { base_snapshot_id: opts.base } : {}),
-              edited_ops: [
-                {
-                  kind: "replace_body",
-                  payload_ciphertext: opCiphertext,
-                  nonce: "",
-                  associated_data: "",
+            try {
+              await api.proposals.accept(proposal.proposal_id, {
+                ...(opts?.base ? { base_snapshot_id: opts.base } : {}),
+                edited_ops: [
+                  {
+                    kind: "replace_body",
+                    payload_ciphertext: opCiphertext,
+                    nonce: "",
+                    associated_data: "",
+                  },
+                ],
+                materialized_snapshot: {
+                  snapshot_id: snapshotId,
+                  payload: ciphertext,
+                  seal_key: sealKey,
                 },
-              ],
-              materialized_snapshot: {
-                snapshot_id: snapshotId,
-                payload: ciphertext,
-                seal_key: sealKey,
-              },
-            });
+              });
+            } catch (err) {
+              throw await saidIfGone(err, proposal.proposal_id);
+            }
             return { snapshotId, sealKey };
           }, wasResealed);
           // This tab wrote the new head. Its body is read fresh next time (the
@@ -702,9 +769,12 @@ export function createProposalsGateway({
         // purge: a bridge can then file its own note under it. Refused before the
         // accept, which could not be taken back. An earlier try's accept that
         // landed with no answer has given the note an origin too, its agent's:
-        // that proposal is settled, and is said to be.
+        // that proposal is settled, and is said to be. So is one in neither
+        // list: the server deletes a settled one in time.
         if (kept?.origin) {
-          if ((await settledAs(proposal.proposal_id)) === "accepted") {
+          const id = proposal.proposal_id;
+          const status = await settledAs(id);
+          if (status === "accepted" || (!status && (await isWaiting(id)) === false)) {
             throw acceptRefused(ALREADY_SETTLED);
           }
           throw acceptRefused(
@@ -727,7 +797,7 @@ export function createProposalsGateway({
           if (made && (settled === false || (settled && (await settledWithoutNote(id))))) {
             await dropUntouched(w, noteId).catch(() => undefined);
           }
-          if (!settled) throw err;
+          if (!settled) throw await saidIfGone(err, id);
           throw acceptRefused(ALREADY_SETTLED);
         }
         // Made where no rule covers it, it takes the default level, as any new note.

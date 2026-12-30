@@ -1,11 +1,11 @@
 //! Web Push: a system notification on a person's devices, with the app
 //! closed, when an agent proposes something that waits for review or writes
-//! something that lands without it.
+//! something that lands without it, and once when a newer bridge is out.
 //!
 //! - [`PushConfig`]: the server's VAPID key and where notifications link to,
 //!   from the environment. Without a key, push is off.
 //! - [`message`]: what a notification says. It names the bridge and a count,
-//!   never anything from a note.
+//!   or a newer bridge's version, never anything from a note.
 //! - [`dispatcher`]: hears the same events the realtime connection gets and
 //!   turns a burst of agent work into one notification per device.
 //! - [`sender`]: encrypts a notification for one browser and posts it to that
@@ -21,7 +21,9 @@ pub mod sender;
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde_json::json;
 use superstow_crypto::webpush::VapidKey;
+use tokio::sync::mpsc;
 
 use crate::rate_limit::RateLimiter;
 
@@ -111,10 +113,26 @@ const TESTS_PER_MINUTE: u64 = 5;
 /// switches, and the resend after an unlock.
 const SAVES_PER_MINUTE: u64 = 10;
 
+/// The dispatcher's queue: an account and an event of its, as JSON.
+pub type PushQueue = mpsc::Sender<(String, Arc<String>)>;
+
+/// Hand the dispatcher an event without waiting: a full queue drops it rather
+/// than hold up the caller.
+pub fn enqueue(queue: &PushQueue, account_id: &str, payload: Arc<String>) {
+    if let Err(err) = queue.try_send((account_id.to_string(), payload)) {
+        let why = match err {
+            mpsc::error::TrySendError::Full(_) => "its queue is full",
+            mpsc::error::TrySendError::Closed(_) => "it has stopped",
+        };
+        eprintln!("push: an event did not reach the dispatcher, {why}");
+    }
+}
+
 /// Push as the routes see it: on, with its configuration and a way to send.
 pub struct PushService {
     pub config: Arc<PushConfig>,
     pub sender: Arc<dyn PushSender>,
+    queue: PushQueue,
     /// Test notifications per session.
     pub test_limiter: RateLimiter<String>,
     /// Subscription saves per session.
@@ -122,13 +140,22 @@ pub struct PushService {
 }
 
 impl PushService {
-    pub fn new(config: Arc<PushConfig>, sender: Arc<dyn PushSender>) -> Self {
+    pub fn new(config: Arc<PushConfig>, sender: Arc<dyn PushSender>, queue: PushQueue) -> Self {
         Self {
             config,
             sender,
+            queue,
             test_limiter: RateLimiter::new(TESTS_PER_MINUTE, Duration::from_secs(60)),
             save_limiter: RateLimiter::new(SAVES_PER_MINUTE, Duration::from_secs(60)),
         }
+    }
+
+    /// Have the account's devices told that a newer bridge is out, `bridge_id`
+    /// being an older one. The event goes to the dispatcher alone: no browser
+    /// hears it.
+    pub fn tell_of_update(&self, account_id: &str, bridge_id: &str) {
+        let event = json!({ "type": dispatcher::BRIDGE_OUTDATED, "bridge_id": bridge_id });
+        enqueue(&self.queue, account_id, Arc::new(event.to_string()));
     }
 }
 

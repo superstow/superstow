@@ -40,6 +40,7 @@ import type {
   Bridge,
   Folder,
   FolderSetting,
+  MoveSettle,
   NoteChange,
   NoteMetadata,
   NoteRecord,
@@ -132,9 +133,41 @@ export type NoteEdit = {
   /** The person keeps a note a bridge filed outside a trusted folder: write
    *  its level and stop holding it. */
   readonly keep?: boolean;
+  /** An undo puts the note back at a path it had, whatever that holds. */
+  readonly had?: boolean;
   /** The head the caller checked this change against. A re-seal it causes moves
    *  only that head, and refuses the change on any other. */
   readonly head?: string;
+};
+
+/** A note's text as a change rewrites it, over the head it was read from. */
+export type TextEdit = {
+  readonly noteId: string;
+  readonly body: string;
+  /** The head it was read from, and the key that was under. */
+  readonly from: string;
+  readonly fromKey: number;
+  /** The new head's. */
+  readonly opCount: number;
+};
+
+/** A `TextEdit` as it was sent: the head it makes, if it lands. */
+export type SentText = TextEdit & {
+  readonly snapshotId: string;
+  readonly key: number;
+  /** The change took the note to that key: otherwise it was there already. */
+  readonly rekeyed: boolean;
+};
+
+/** The text a change rewrites with it, in the same batch. */
+type Texts = {
+  /** Work out each new text. Read on every try, so a try after a refusal goes by
+   *  the text as it is by then. */
+  read(): Promise<ReadonlyArray<TextEdit>>;
+  /** What is about to be sent. */
+  sending(texts: ReadonlyArray<SentText>): void;
+  /** It has landed, and this page's own state says so. */
+  landed(): void;
 };
 
 /** What a plan asks for. Absent documents are left as they are. */
@@ -158,10 +191,16 @@ type Mutation = {
   /** The rule the person just set to shared or trusted: notes it decides
    *  take its level, even where the rules already said so. */
   readonly shares?: { readonly key: string; readonly kind: FolderSetting["kind"] };
+  /** Notes' text to change with it. A note whose text cannot be written now keeps
+   *  it, as one whose metadata cannot be does. */
+  readonly texts?: Texts;
   /** Only the documents named: no level is worked out and no note is re-sealed. */
   readonly docsAlone?: true;
   /** Part of Re-secure sharing, the person's own way out of O1. */
   readonly resecure?: true;
+  /** The agent's move of `noteId` this change carries out or takes back. The two
+   *  land together, so the note is never left out of the batch. */
+  readonly settle?: { readonly noteId: string; readonly move: MoveSettle };
 };
 
 /** Whether `asked` changes any of the settings from `now`. */
@@ -202,7 +241,12 @@ const raises = (from: Access | undefined, to: Access) =>
 /** How many times a refused batch is re-planned before giving up. Each retry
  *  means another writer landed in between; three in a row is not contention
  *  a person can see, it is something wrong. */
-const MAX_ATTEMPTS = 3;
+export const MAX_ATTEMPTS = 3;
+/** The most one batch carries, in characters of what is sealed in it: under the
+ *  server's limit on a request (32 MiB), with room for the rest of it. */
+export const MAX_BATCH_CHARS = 31 * 1024 * 1024;
+/** The most notes one batch changes, as the server has it. */
+export const MAX_BATCH_NOTES = 10_000;
 /** How long a plain read may reuse the documents with nothing announced since:
  *  a stream that is open but has stopped delivering does not keep them forever. */
 const DOCS_REUSE_MS = 5 * 60_000;
@@ -459,6 +503,8 @@ export function createSealedVault({
   // was read from, to the re-seal and its key. Only ever this tab's own writes: a
   // head a listing names is not here, whatever key it claims.
   const resealedHeads = new Map<string, Map<string, ResealedHead>>();
+  // The batch being sent, until this page's state says what became of it.
+  let onTheWire: Promise<void> = Promise.resolve();
   // Each bridge as the Agents card last showed it, from the newest list a
   // disconnect was settled against: what a message names it by.
   const shownAs = new Map<string, string>();
@@ -1034,7 +1080,7 @@ export function createSealedVault({
    *
    * Its phases, each an inner function, run in this order: `refuseIfBlocked`,
    * `needWritten`, `notesToPlan` and `planLevels` (with `keepOnlyMovesMade`
-   * while refused), `confirmFiled`, `planKeys`, `resealHeads`,
+   * while refused), `confirmFiled`, `planKeys`, `rewriteTexts`, `resealHeads`,
    * `waitingProposals`, `markBeforeSending`, the record's sync, `refuseIfMoved`,
    * `noteChanges`, `docWrites`, `send` and `applyLanded`.
    */
@@ -1102,6 +1148,9 @@ export function createSealedVault({
     const owner = gate.owner();
     const nextVersion = gate.keyFor("shared", rotating);
     const edits = new Map((m.notes ?? []).map((e) => [e.noteId, e]));
+    /** Whether a note that cannot take its part of this may be left as it is: in a
+     *  change that reaches further, and never the note an agent's move is of. */
+    const mayStay = (id: string) => (edits.size > 1 || !!m.folders) && id !== m.settle?.noteId;
 
     /** The notes this plans levels and keys for. */
     function notesToPlan(): ReadonlyMap<string, OpenNote> {
@@ -1274,11 +1323,65 @@ export function createSealedVault({
     }
     const { reseal, released, stays } = planKeys();
 
+    /**
+     * The key a note's new text goes under, or null to leave the text as it is: it
+     * can't be written on this device now, or would take text that was private
+     * under a shared key.
+     */
+    function keyForText({ noteId: id, fromKey }: TextEdit): number | null {
+      const record = seen.notes.get(id)?.record;
+      if (!record || stays.has(id)) return null;
+      const have = record.seal_key ?? 0;
+      const want = reseal.get(id);
+      if (want !== undefined) {
+        const refused = want > 0 && (gate.isQuarantined(id) || (have > 0 && fromKey === 0));
+        return refused ? null : want;
+      }
+      const under = gate.note(id);
+      if (!under.ok) {
+        // Paid, or read again, and tried once more. Not where this takes notes away
+        // from agents, which never waits for a rotation.
+        const passes = under.refusal.code === "rotate_first" || under.refusal.code === "stale_key";
+        if (passes && ![...reseal.values()].includes(0)) {
+          throw refusalError(under.refusal, seen.notes.get(id)?.meta.path ?? id);
+        }
+        return null;
+      }
+      if (under.key !== have) throw personConflict("A note changed key meanwhile. Try again.");
+      return under.key > 0 && fromKey === 0 ? null : under.key;
+    }
+    /** Each text the change rewrites, sealed, by note. */
+    async function rewriteTexts(): Promise<Map<string, SentText & { payload: string }>> {
+      const out = new Map<string, SentText & { payload: string }>();
+      for (const text of (await m.texts?.read()) ?? []) {
+        still();
+        const id = text.noteId;
+        const key = keyForText(text);
+        if (key === null) continue;
+        const planned = edits.get(id)?.head;
+        if (planned !== undefined && planned !== text.from) {
+          throw new PlanError("conflict", "The note changed while this was being prepared.");
+        }
+        gate.observeKey(text.fromKey);
+        const snapshotId = crypto.randomUUID();
+        const payload = encryptEnvelope(
+          new TextEncoder().encode(text.body),
+          keyFor(key),
+          adForSnapshot(id, snapshotId),
+        );
+        out.set(id, { ...text, snapshotId, key, rekeyed: reseal.has(id), payload });
+      }
+      return out;
+    }
+    const texts = await rewriteTexts();
+
     /** Each re-sealed head, by note. One that will not open drops its note from
      *  `reseal` and `levels`, and from a rotation altogether. */
     async function resealHeads(): Promise<Map<string, NoteChange["snapshot"]>> {
       const resealed = new Map<string, NoteChange["snapshot"]>();
-      await eachLimited([...reseal], RESEAL_CONCURRENCY, async ([id, want]) => {
+      // One whose text the change rewrites is sealed already.
+      const same = [...reseal].filter(([id]) => !texts.has(id));
+      await eachLimited(same, RESEAL_CONCURRENCY, async ([id, want]) => {
         still();
         const snap = await resealHead(
           id,
@@ -1389,13 +1492,18 @@ export function createSealedVault({
     function noteChanges() {
       const changes: NoteChange[] = [];
       const placed = new Map<string, string | null>();
-      for (const id of new Set([...edits.keys(), ...levels.keys(), ...reseal.keys()])) {
+      for (const id of new Set([
+        ...edits.keys(),
+        ...levels.keys(),
+        ...reseal.keys(),
+        ...texts.keys(),
+      ])) {
         const current = seen.notes.get(id);
         if (!current) throw new PlanError("not_found", "note not found");
         const refused = stays.get(id);
         if (refused) {
           // Rule Q: a change that reaches further lands for every other note.
-          if (edits.size > 1 || m.folders) continue;
+          if (mayStay(id)) continue;
           throw refused;
         }
         const edit = edits.get(id);
@@ -1433,7 +1541,7 @@ export function createSealedVault({
           // note is healthy, and would be left behind its folder with nobody told.
           const { code } = under.refusal;
           const staysPut = code === "quarantined" || code === "older_key" || code === "no_record";
-          if (staysPut && (edits.size > 1 || m.folders)) continue;
+          if (staysPut && mayStay(id)) continue;
           throw refusalError(under.refusal, current.meta.path ?? id);
         }
         // Metadata goes on a row that keeps its key, so the row's own key has to
@@ -1448,16 +1556,39 @@ export function createSealedVault({
         }
         // G9 takes a note's last private place from this device's own writes only.
         if (meta && under?.key === 0) placed.set(id, meta.path);
+        const heldPath = edit?.had ? meta?.path : current.meta.path;
+        const text = texts.get(id);
+        const snapshot = text
+          ? {
+              snapshot_id: text.snapshotId,
+              payload: text.payload,
+              previous_snapshot_id: text.from,
+              edited: true as const,
+            }
+          : resealed.get(id);
         changes.push({
           note_id: id,
           expected_version,
-          ...(meta && under ? { meta: sealMeta(id, meta, under.key, current.meta.path) } : {}),
+          ...(meta && under ? { meta: sealMeta(id, meta, under.key, heldPath) } : {}),
           ...(levels.has(id)
             ? { access: levels.get(id), ...(held.has(id) ? { level_confirmed: false } : {}) }
             : {}),
           ...(edit?.trashed !== undefined ? { trashed: edit.trashed } : {}),
-          ...(newKey !== undefined ? { seal_key: newKey, snapshot: resealed.get(id) } : {}),
+          ...(newKey !== undefined ? { seal_key: newKey } : {}),
+          ...(newKey !== undefined || snapshot ? { snapshot } : {}),
         });
+      }
+      if (texts.size > 0) {
+        const size = changes.reduce(
+          (sum, c) => sum + (c.snapshot?.payload.length ?? 0) + (c.meta?.length ?? 0),
+          0,
+        );
+        if (size > MAX_BATCH_CHARS || changes.length > MAX_BATCH_NOTES) {
+          throw new PlanError(
+            "invalid",
+            `Links in ${texts.size} notes have to change with this, and together they are too much to save at once. Nothing was changed.`,
+          );
+        }
       }
       return { changes, placed };
     }
@@ -1563,16 +1694,33 @@ export function createSealedVault({
           docs,
           doc_checks,
           ...(rotation ? { rotation } : {}),
+          ...(m.settle ? { settle_move: m.settle.move } : {}),
         })
         .catch((err: unknown) => {
           throw rotation ? (refusedOverRevoked(err) ?? err) : err;
         });
     }
     if (m.rules) rulesSent = true;
-    const res = await send();
+    const sent = changes.flatMap((c) => texts.get(c.note_id) ?? []);
+    m.texts?.sending(sent);
+    // For a save this batch overtakes: it is refused before the answer is here.
+    let answered = () => {};
+    onTheWire = new Promise((resolve) => {
+      answered = resolve;
+    });
+    try {
+      const res = await send();
+      applyLanded(res);
+      // After the answer: a mark for something that did not land would refuse an honest
+      // server. A crash here loses nothing a read of the server would not give back.
+      await flushRecord();
+      return res;
+    } finally {
+      answered();
+    }
 
     /** What lands in this page once the batch is answered. */
-    function applyLanded(): void {
+    function applyLanded(res: BatchResponse): void {
       // A number other than the one the document was bound to will not open.
       const written = new Map(
         docs.filter((d) => !overReplay.has(d.name)).map((d) => [d.name, d.expected_version + 1]),
@@ -1589,6 +1737,11 @@ export function createSealedVault({
           reseal,
           res,
           written,
+          new Map(
+            changes.flatMap(({ note_id, snapshot }) =>
+              snapshot ? [[note_id, snapshot.snapshot_id] as const] : [],
+            ),
+          ),
         );
         if (rotating) {
           for (const [id, snap] of resealed) {
@@ -1622,15 +1775,14 @@ export function createSealedVault({
           if (chosen(id)) gate.release(id);
         }
         for (const [id, path] of placed) if (!reseal.has(id)) gate.wrote(id, 0, path);
+        for (const { noteId: id, key } of sent) {
+          if (!reseal.has(id) && !placed.has(id)) gate.wrote(id, key);
+        }
         for (const id of released) gate.release(id);
         if (rotating) onKeyMoved(nextVersion);
+        m.texts?.landed();
       }
     }
-    applyLanded();
-    // After the answer: a mark for something that did not land would refuse an honest
-    // server. A crash here loses nothing a read of the server would not give back.
-    await flushRecord();
-    return res;
   }
 
   /** The pins to write back: never one revoked since the page loaded, though the
@@ -1762,6 +1914,7 @@ export function createSealedVault({
     reseal: ReadonlyMap<string, number>,
     res: BatchResponse,
     written: ReadonlyMap<VaultDocName, number>,
+    heads: ReadonlyMap<string, string>,
   ): void {
     const stamp = new Date().toISOString();
     const edits = new Map((m.notes ?? []).map((e) => [e.noteId, e]));
@@ -1789,12 +1942,11 @@ export function createSealedVault({
             ? !held.has(note_id)
             : current.record.level_confirmed,
           seal_key: reseal.get(note_id) ?? current.record.seal_key,
-          // A re-seal wrote a new head this tab has no id for.
-          head_snapshot_id: reseal.has(note_id) ? null : current.record.head_snapshot_id,
+          head_snapshot_id: heads.get(note_id) ?? current.record.head_snapshot_id,
           deleted_at,
-          // The server moves `updated_at` only when the metadata changes, and not
-          // for a rotation. The next list corrects this one.
-          updated_at: edit?.meta || reseal.has(note_id) ? stamp : current.record.updated_at,
+          // The server moves `updated_at` only when the metadata or the text changes,
+          // and not for a rotation. The next list corrects this one.
+          updated_at: edit?.meta || heads.has(note_id) ? stamp : current.record.updated_at,
         },
         meta: edit?.meta ?? current.meta,
         ...(current.undecodable ? { undecodable: true as const } : {}),
@@ -2430,6 +2582,9 @@ export function createSealedVault({
       }
       return false;
     },
+
+    /** Resolves once the batch on the wire, if any, is answered and applied here. */
+    batchSettled: (): Promise<void> => onTheWire,
 
     /** Record a head this tab moved itself (the server does not echo a tab's
      *  own writes), or forget it (`null`) after a change it cannot see. */

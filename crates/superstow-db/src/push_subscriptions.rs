@@ -29,6 +29,14 @@ pub struct PushSubscriptionRow {
     pub failures: i64,
 }
 
+impl PushSubscriptionRow {
+    /// Whether the device is told of a newer bridge. That has no switch of its
+    /// own: it goes wherever either of the two is on.
+    pub fn wants_bridge_updates(&self) -> bool {
+        self.notify_waiting || self.notify_landed
+    }
+}
+
 /// A subscription being saved. A switch left `None` keeps what the device had.
 #[derive(Debug, Clone)]
 pub struct NewSubscription<'a> {
@@ -219,6 +227,43 @@ pub async fn record_failure(
     .await?;
     tx.commit().await?;
     Ok(removed.rows_affected() > 0)
+}
+
+/// Whether the account's one notification about bridge `version` is still to be
+/// used. Every call from an older bridge asks, so it only reads: an update
+/// takes the database's write lock even when it changes nothing.
+pub async fn bridge_update_untold(
+    pool: &DbPool,
+    account_id: &str,
+    version: &str,
+) -> Result<bool, DbError> {
+    let untold: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM accounts WHERE account_id = ? AND bridge_update_told IS NOT ?",
+    )
+    .bind(account_id)
+    .bind(version)
+    .fetch_optional(pool)
+    .await?;
+    Ok(untold.is_some())
+}
+
+/// Use up that notification: true for the one call that does, which is to
+/// send it.
+pub async fn claim_bridge_update(
+    pool: &DbPool,
+    account_id: &str,
+    version: &str,
+) -> Result<bool, DbError> {
+    let claimed = sqlx::query(
+        "UPDATE accounts SET bridge_update_told = ? \
+         WHERE account_id = ? AND bridge_update_told IS NOT ?",
+    )
+    .bind(version)
+    .bind(account_id)
+    .bind(version)
+    .execute(pool)
+    .await?;
+    Ok(claimed.rows_affected() == 1)
 }
 
 #[cfg(test)]

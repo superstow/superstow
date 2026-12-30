@@ -1,4 +1,4 @@
-import type { LeftNote } from "@/lib/transport";
+import type { AfterUndo, LeftNote } from "@/lib/transport";
 
 /** How long an accept or discard can be undone: the server refuses an undo
  *  after this. */
@@ -10,10 +10,12 @@ export function leftNoteMessage(left: LeftNote): string {
   return `The note an earlier accept of this proposal made is still in your notes${at}. Delete it if you do not want it.`;
 }
 
-/** What the person is told when an undone accept leaves the note it made,
- *  because the note changed after the accept. */
-export function keptAfterUndoMessage(left: LeftNote): string {
+/** What the person is told of the note after an undo, when it is not as it was. */
+export function afterUndoMessage(left: AfterUndo): string {
   const at = left.path ? `, at ${left.path}` : "";
+  if (left.kind === "still-private") {
+    return `Undone. The note is back${at}, and still private: accepting the move had made it so. Agents could read it before. To let them again, change its sharing.`;
+  }
   return `Undone. The note this accept made changed after it, so it stays in your notes${at}. Delete it if you do not want it.`;
 }
 

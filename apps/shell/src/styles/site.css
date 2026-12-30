@@ -223,11 +223,14 @@
   }
 }
 
-/* The headline's rolling agent name (HeroDrum). One line tall; the track
-   slides up a word at a time and snaps back without a transition. */
+/* The headline's rolling agent name (HeroDrum). The track slides
+   up a word at a time and snaps back without a transition. The window is taller
+   than its line, so letters that reach below the line show whole; the negative
+   margin keeps the heading's spacing as it was. */
 .hero-drum {
   display: inline-block;
-  height: 1.1em;
+  height: 1.4em;
+  margin-bottom: -0.3em;
   overflow: hidden;
   line-height: 1.1;
   vertical-align: bottom;

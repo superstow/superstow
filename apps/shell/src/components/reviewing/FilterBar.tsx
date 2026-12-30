@@ -27,6 +27,7 @@ type Props = {
 const BADGE_OPTIONS: ReadonlyArray<{ value: ProposalBadge; label: string }> = [
   { value: "new", label: "new note" },
   { value: "edit", label: "edit" },
+  { value: "move", label: "move" },
 ];
 
 const SORT_OPTIONS: ReadonlyArray<{ value: SortOrder; label: string }> = [
@@ -37,7 +38,7 @@ const SORT_OPTIONS: ReadonlyArray<{ value: SortOrder; label: string }> = [
 
 /**
  * Triple filter: source (multi-select against the bridges proposals came from), type
- * (new/edit multi-select), sort order (single-select). State
+ * (new/edit/move multi-select), sort order (single-select). State
  * lives in the parent so the queue can re-derive its visible items
  * reactively; this component is presentation-only.
  */

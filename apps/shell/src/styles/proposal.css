@@ -1,6 +1,6 @@
 /* ── Proposal panel ──────────────────────────────────────────────────────────
  * An agent's proposal for the open note, above the text: a plain bordered
- * panel, with the change shown as an inline diff (struck out, underlined in).
+ * panel, with the changed lines marked as in marked.css.
  * The review queue lists the same proposals. */
 .note-proposal {
   border: 1px solid var(--hairline-2);
@@ -60,26 +60,10 @@
    * every line the panel scrolls away, and stretch it into blank space. */
   position: relative;
 }
-/* A changed part is set apart from the text around it, so the parts show in
- * the order they are saved in. */
-.note-proposal__added,
-.note-proposal__removed {
-  unicode-bidi: isolate;
-}
-.note-proposal__added {
-  color: var(--color-text);
-  text-decoration: underline;
-  text-decoration-color: var(--accent-ink);
-  text-underline-offset: 3px;
-}
-.note-proposal__removed {
-  color: var(--color-text-tertiary);
-  text-decoration: line-through;
-  text-decoration-color: var(--ink-32);
-}
 /* What a proposal changes, each side apart: "Yours", then "Agent's", each
  * line under its label. The panel above a note and the queue's cards. */
 .changed-lines {
+  --margin-mark: 0.5rem;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -106,14 +90,21 @@
 .changed-lines__lines {
   flex: 1;
   min-width: 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 .changed-lines__more {
   margin: 0;
   font-family: var(--font-sans);
   font-size: var(--type-caption);
   color: var(--color-text-tertiary);
+}
+/* Said while the text above is cut off. The line sets it apart from the text. */
+.note-proposal__more {
+  margin: 0;
+  padding: 8px 20px 12px;
+  border-top: 1px solid var(--hairline-2);
+  font-family: var(--font-sans);
+  font-size: var(--type-caption);
+  color: var(--color-text-secondary);
 }
 .note-proposal__foot {
   display: flex;

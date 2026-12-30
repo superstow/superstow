@@ -31,6 +31,9 @@
 //!   written after it, so they can reach down through a run of accept-written
 //!   snapshots at the top of the note (two auto-accepts in a row, undone in
 //!   turn from History), as far as the first snapshot written another way.
+//!   Each such snapshot carries the agent it came from, so what lies under it
+//!   stays the same once its proposal is deleted (30 days after the accept). A
+//!   base is read from the proposal, so it is held only while that exists.
 //!
 //! A version whose snapshot is protected counts as kept, so its newest
 //! snapshot stays too. Snapshots younger than the keep-everything window are
@@ -158,10 +161,14 @@ struct SnapshotTime {
     snapshot_id: String,
     created_at: String,
     body: String,
+    /// The agent whose edit wrote it, by an accept or landing without review.
+    origin_pairing_id: Option<String>,
+    origin_model: Option<String>,
 }
 
-/// An accepted proposal on one of the account's notes. Whether it can still
-/// be undone depends on what was written to the note since (see `to_remove`).
+/// An accepted proposal on one of the account's notes, read for its base only.
+/// Whether it can still be undone depends on what was written to the note since
+/// (see `to_remove`).
 #[derive(Debug, FromRow)]
 struct Accepted {
     target_note_id: String,
@@ -243,7 +250,8 @@ async fn prune_account(
 /// would read every payload too.
 fn snapshot_times_sql(n: usize) -> String {
     format!(
-        "SELECT note_id, snapshot_id, created_at, COALESCE(body_of, snapshot_id) AS body \
+        "SELECT note_id, snapshot_id, created_at, COALESCE(body_of, snapshot_id) AS body, \
+                origin_pairing_id, origin_model \
          FROM snapshots WHERE note_id IN ({}) ORDER BY note_id, created_at, rowid",
         placeholders(n)
     )
@@ -285,19 +293,12 @@ async fn delete_batch(
         .rows_affected())
 }
 
-/// Whether an accepted proposal wrote snapshot `$alias`: one on its note
-/// resolved at the instant the snapshot was written, which is how an accept
-/// stamps both. A literal, so a statement can `concat!` it in; found through
-/// `idx_proposals_target`.
+/// Whether an agent's accepted edit wrote snapshot `$alias`: it carries that
+/// agent. Never asked of the proposals, which are deleted in time while what
+/// they wrote stays. A literal, so a statement can `concat!` it in.
 macro_rules! accept_wrote {
     ($alias:literal) => {
-        concat!(
-            "EXISTS (SELECT 1 FROM proposals q WHERE q.target_note_id = ",
-            $alias,
-            ".note_id AND q.status = 'accepted' AND q.resolved_at = ",
-            $alias,
-            ".created_at)"
-        )
+        concat!("(", $alias, ".origin_pairing_id IS NOT NULL)")
     };
 }
 
@@ -378,14 +379,6 @@ pub struct VersionAuthor {
     pub model: Option<String>,
 }
 
-#[derive(Debug, FromRow)]
-struct AcceptedEdit {
-    resolved_at: String,
-    base_snapshot_id: Option<String>,
-    pairing_id: String,
-    model: Option<String>,
-}
-
 /// The versions of `account_id`'s note `note_id` that the history rule keeps
 /// as of `now`, newest first. With `retention` the list is what the sweep
 /// would leave if it ran now, decided by the same rule and guards (see
@@ -416,16 +409,6 @@ pub async fn list_versions(
         .bind(note_id)
         .fetch_all(pool)
         .await?;
-    let accepted: Vec<AcceptedEdit> = sqlx::query_as(
-        "SELECT resolved_at, base_snapshot_id, pairing_id, model FROM proposals \
-         WHERE account_id = ? AND target_note_id = ? AND status = 'accepted' \
-           AND resolved_at IS NOT NULL",
-    )
-    .bind(account_id)
-    .bind(note_id)
-    .fetch_all(pool)
-    .await?;
-
     let mut kept_by = None;
     let mut doomed: HashSet<&str> = HashSet::new();
     if let Some(retention) = retention {
@@ -441,15 +424,16 @@ pub async fn list_versions(
         .fetch_all(pool)
         .await?;
         let protected: HashSet<String> = pending.into_iter().map(|(id,)| id).collect();
-        let accepts: Vec<Accepted> = accepted
-            .iter()
-            .map(|a| Accepted {
-                target_note_id: note_id.to_string(),
-                resolved_at: a.resolved_at.clone(),
-                base_snapshot_id: a.base_snapshot_id.clone(),
-            })
-            .collect();
-        let accepts: Vec<&Accepted> = accepts.iter().collect();
+        let accepted: Vec<Accepted> = sqlx::query_as(
+            "SELECT target_note_id, resolved_at, base_snapshot_id FROM proposals \
+             WHERE account_id = ? AND target_note_id = ? AND status = 'accepted' \
+               AND resolved_at IS NOT NULL",
+        )
+        .bind(account_id)
+        .bind(note_id)
+        .fetch_all(pool)
+        .await?;
+        let accepts: Vec<&Accepted> = accepted.iter().collect();
         let rule = Rule {
             thinning: if free {
                 &retention.free
@@ -464,10 +448,6 @@ pub async fn list_versions(
     }
 
     let head_body = rows.last().map(|r| r.body.as_str());
-    let authors: HashMap<&str, &AcceptedEdit> = accepted
-        .iter()
-        .map(|a| (a.resolved_at.as_str(), a))
-        .collect();
     // One entry per body id, in the order its oldest kept snapshot was
     // written; each takes its newest kept snapshot to open from.
     let mut versions: Vec<ListedVersion> = Vec::new();
@@ -488,13 +468,16 @@ pub async fn list_versions(
         });
         let version = &mut versions[at];
         version.snapshot_id = row.snapshot_id.clone();
-        // What an accept wrote is the snapshot it stamped with its own time;
-        // a re-seal of that text is not the agent's write.
+        // Only the snapshot the agent's edit wrote carries the agent; a
+        // re-seal of that text is not the agent's write.
         if row.snapshot_id == row.body {
-            version.author = authors.get(row.created_at.as_str()).map(|a| VersionAuthor {
-                pairing_id: a.pairing_id.clone(),
-                model: a.model.clone(),
-            });
+            version.author = row
+                .origin_pairing_id
+                .as_ref()
+                .map(|pairing_id| VersionAuthor {
+                    pairing_id: pairing_id.clone(),
+                    model: row.origin_model.clone(),
+                });
         }
     }
     versions.reverse();
@@ -533,17 +516,18 @@ fn to_remove<'a>(
     let mut pinned: Vec<bool> = rows.iter().map(|r| r.body == rows[head].body).collect();
     // Accepts are undone newest first, each only while nothing was written
     // after it, and each undo deletes what its accept wrote. So walk down from
-    // the head while each snapshot is one an accept wrote (stamped with its
-    // `resolved_at`): the snapshot below each is what its undo restores. The
-    // first snapshot written another way ends what undo can reach.
-    let accepted_at: HashSet<&str> = accepts.iter().map(|a| a.resolved_at.as_str()).collect();
+    // the head while each snapshot is one an accept wrote (it carries the
+    // agent): the snapshot below each is what its undo restores. The first
+    // snapshot written another way ends what undo can reach. These stay once
+    // the proposal is deleted and its undo with it: each is the text an
+    // agent's edit replaced, often the person's own.
+    let accept_wrote = |row: &SnapshotTime| row.origin_pairing_id.is_some();
     let mut top = head;
-    while top > 0 && accepted_at.contains(rows[top].created_at.as_str()) {
+    while top > 0 && accept_wrote(&rows[top]) {
         top -= 1;
         pinned[top] = true;
     }
-    let reach = (!accepted_at.contains(rows[top].created_at.as_str()))
-        .then(|| rows[top].created_at.as_str());
+    let reach = (!accept_wrote(&rows[top])).then(|| rows[top].created_at.as_str());
     // An accept that can still be undone reopens its proposal, which needs its
     // base: one with nothing at or after it written another way. Times compare
     // as text, as the undo's own check does.
@@ -762,24 +746,9 @@ pub(crate) mod tests {
         prune(pool, &RETENTION, now()).await.unwrap()
     }
 
+    /// A proposal on the free account's own note: see `proposal_on`.
     async fn proposal(pool: &DbPool, id: &str, status: &str, base: &str, resolved_at: &str) {
-        sqlx::query(
-            "INSERT INTO proposals (proposal_id, account_id, target_note_id, pairing_id, \
-                                    body_ciphertext, status, created_at, resolved_at, \
-                                    base_snapshot_id) \
-             VALUES (?, ?, ?, ?, 'p', ?, ?, ?, ?)",
-        )
-        .bind(id)
-        .bind(FREE)
-        .bind(note_of(FREE))
-        .bind(PAIRING)
-        .bind(status)
-        .bind(ago(Duration::days(200)))
-        .bind((status != "pending").then_some(resolved_at))
-        .bind(snapshot_id(FREE, base))
-        .execute(pool)
-        .await
-        .unwrap();
+        proposal_on(pool, id, status, "note", base, resolved_at).await;
     }
 
     #[tokio::test]
@@ -1183,7 +1152,8 @@ pub(crate) mod tests {
         .unwrap();
     }
 
-    /// A proposal on `note` of the free account, written against `base`.
+    /// A proposal on `note` of the free account, written against `base`. An
+    /// accepted one marks the snapshot saved at `at` as its own, as an accept does.
     async fn proposal_on(pool: &DbPool, id: &str, status: &str, note: &str, base: &str, at: &str) {
         sqlx::query(
             "INSERT INTO proposals (proposal_id, account_id, target_note_id, pairing_id, \
@@ -1202,6 +1172,17 @@ pub(crate) mod tests {
         .execute(pool)
         .await
         .unwrap();
+        if status == "accepted" {
+            sqlx::query(
+                "UPDATE snapshots SET origin_pairing_id = ? WHERE note_id = ? AND created_at = ?",
+            )
+            .bind(PAIRING)
+            .bind(format!("{FREE}-{note}"))
+            .bind(at)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
     }
 
     /// The delete itself refuses what must stay, whatever the plan read
@@ -1365,21 +1346,18 @@ pub(crate) mod tests {
     async fn an_accept_during_the_sweep_keeps_what_its_undo_restores() {
         let pool = pool_with(&[(FREE, None)]).await;
         save(&pool, FREE, "old_head", &ago(Duration::days(10))).await;
-        // The sweep read the accepts it must respect: none yet.
+        // The sweep read the accepts whose bases it must respect: none yet.
         let undoable: Vec<&Accepted> = Vec::new();
         // The accept lands.
         let accepted_at = iso(OffsetDateTime::now_utc());
         save(&pool, FREE, "accepted", &accepted_at).await;
         proposal(&pool, "p", "accepted", "old_head", &accepted_at).await;
         // The sweep reads the note and decides with what it read before.
-        let rows: Vec<SnapshotTime> = sqlx::query_as(
-            "SELECT note_id, snapshot_id, created_at, COALESCE(body_of, snapshot_id) AS body \
-             FROM snapshots WHERE note_id = ? ORDER BY created_at, rowid",
-        )
-        .bind(note_of(FREE))
-        .fetch_all(&pool)
-        .await
-        .unwrap();
+        let rows: Vec<SnapshotTime> = sqlx::query_as(&snapshot_times_sql(1))
+            .bind(note_of(FREE))
+            .fetch_all(&pool)
+            .await
+            .unwrap();
         let rule = Rule {
             thinning: &RETENTION.free,
             keep_all: RETENTION.keep_all,
@@ -1387,8 +1365,10 @@ pub(crate) mod tests {
             now: now(),
         };
         let doomed = to_remove(&rows, &HashSet::new(), &undoable, &rule);
-        assert_eq!(doomed, [snapshot_id(FREE, "old_head")]);
-        let gone = delete_batch(&pool, FREE, &doomed, &ago(RETENTION.keep_all))
+        assert!(doomed.is_empty(), "{doomed:?}");
+        // The delete refuses it too, whatever the plan named.
+        let old_head = snapshot_id(FREE, "old_head");
+        let gone = delete_batch(&pool, FREE, &[&old_head], &ago(RETENTION.keep_all))
             .await
             .unwrap();
         assert_eq!(gone, 0);
@@ -1428,17 +1408,16 @@ pub(crate) mod tests {
         );
     }
 
-    /// The delete's check for an accept on the note finds it by note, not by
-    /// reading every proposal for each snapshot it deletes.
+    /// The delete's checks for what an accept wrote read the same index, never
+    /// a payload, and never every proposal for each snapshot it deletes.
     #[tokio::test]
-    async fn the_delete_finds_accepts_by_note() {
+    async fn the_delete_finds_what_accepts_wrote_from_the_index() {
         let pool = test_pool().await;
         let plan = query_plan(&pool, &delete_sql(2), 2 + 3).await;
-        assert!(
-            plan.contains("SEARCH q USING COVERING INDEX idx_proposals_target"),
-            "{plan}"
-        );
-        assert!(!plan.contains("SCAN q"), "{plan}");
+        for alias in ["s3", "s4"] {
+            let read = format!("SEARCH {alias} USING COVERING INDEX idx_snapshots_note_history");
+            assert!(plan.contains(&read), "{plan}");
+        }
         assert!(!plan.contains("SCAN proposals"), "{plan}");
     }
 
@@ -1593,6 +1572,110 @@ pub(crate) mod tests {
                 prune(&pool, &RETENTION, now() + later).await.unwrap();
                 assert_eq!(left(&pool, account).await, kept, "{case}, {later}");
                 assert_eq!(dated(pool.clone(), now() + later).await, before, "{case}");
+            }
+        }
+    }
+
+    /// What is listed, who each version is by, and what the sweep keeps do not
+    /// depend on the proposals: they are the same once the timed clean-up has
+    /// deleted them. Above all, the person's own text under an agent's edit
+    /// stays, however old, while nothing was written over that edit.
+    #[tokio::test]
+    async fn deleting_settled_proposals_changes_no_version() {
+        enum By {
+            Person,
+            Agent,
+            ReSeal(&'static str),
+        }
+        // (snapshot, who wrote it, days ago)
+        type Row = (&'static str, By, i64);
+        // (case, rows, kept on the free rule, kept on the paid rule)
+        type Case = (
+            &'static str,
+            &'static [Row],
+            &'static [&'static str],
+            &'static [&'static str],
+        );
+        let cases: [Case; 4] = [
+            (
+                "an agent's edit on top",
+                &[("mine", By::Person, 100), ("edit", By::Agent, 31)],
+                &["mine", "edit"],
+                &["mine", "edit"],
+            ),
+            (
+                "a run of them",
+                &[
+                    ("mine", By::Person, 100),
+                    ("edit1", By::Agent, 40),
+                    ("edit2", By::Agent, 31),
+                ],
+                &["mine", "edit1", "edit2"],
+                &["mine", "edit1", "edit2"],
+            ),
+            (
+                "saved over since",
+                &[
+                    ("mine", By::Person, 100),
+                    ("edit", By::Agent, 31),
+                    ("later", By::Person, 5),
+                ],
+                &["later"],
+                &["edit", "later"],
+            ),
+            (
+                "re-sealed since",
+                &[
+                    ("mine", By::Person, 100),
+                    ("edit", By::Agent, 31),
+                    ("shared", By::ReSeal("edit"), 3),
+                ],
+                &["edit", "shared"],
+                &["edit", "shared"],
+            ),
+        ];
+        for (case, rows, free, paid) in cases {
+            for (paid_through, kept) in [(None, free), (Some("2099-01-01T00:00:00Z"), paid)] {
+                for deleted in [false, true] {
+                    let pool = pool_with(&[(FREE, paid_through.map(String::from))]).await;
+                    let mut base = "";
+                    for (id, by, days) in rows {
+                        let at = ago(Duration::days(*days));
+                        match by {
+                            By::ReSeal(of) => reseal(&pool, FREE, id, of, &at).await,
+                            _ => save(&pool, FREE, id, &at).await,
+                        }
+                        if matches!(by, By::Agent) {
+                            proposal(&pool, id, "accepted", base, &at).await;
+                        }
+                        base = id;
+                    }
+                    let before = history(&pool, FREE, Some(&RETENTION)).await;
+                    if deleted {
+                        let cutoff = ago(Duration::days(30));
+                        crate::proposals::delete_settled_batch(&pool, &cutoff, 100)
+                            .await
+                            .unwrap();
+                        let (left,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM proposals")
+                            .fetch_one(&pool)
+                            .await
+                            .unwrap();
+                        assert_eq!(left, 0, "{case}");
+                    }
+                    let what = format!("{case}, paid {paid_through:?}, deleted {deleted}");
+                    assert_eq!(
+                        history(&pool, FREE, Some(&RETENTION)).await,
+                        before,
+                        "{what}"
+                    );
+                    run(&pool).await;
+                    assert_eq!(left(&pool, FREE).await, kept, "{what}");
+                    assert_eq!(
+                        history(&pool, FREE, Some(&RETENTION)).await,
+                        before,
+                        "{what}"
+                    );
+                }
             }
         }
     }

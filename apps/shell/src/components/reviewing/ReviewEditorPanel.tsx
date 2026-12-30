@@ -94,6 +94,7 @@ type Loaded = {
 type LoadFail =
   | { readonly kind: "not_found" }
   | { readonly kind: "unreadable" }
+  | { readonly kind: "move" }
   | { readonly kind: "network" }
   | { readonly kind: "unauthorized" };
 type LoadState = Loaded | LoadFail;
@@ -146,6 +147,8 @@ async function loadForReview(
   }
   const proposal = listed.find((p) => p.proposal_id === proposalId);
   if (!proposal) return { kind: "not_found" };
+  // It has no text to review. The queue shows where the note would go.
+  if (proposal.move) return { kind: "move" };
   // Its place in the queue as the queue shows it: filtered and sorted. One the
   // filter hides, opened from elsewhere, counts in the whole queue.
   const filtered = queueOrder(listed, bridges.bridges(), reviewFilter());
@@ -308,12 +311,17 @@ function ReviewLoadFailure(props: { kind: LoadFail["kind"] }) {
       case "not_found":
         return {
           title: "This proposal is no longer pending.",
-          body: "It may have already been accepted, discarded, or handled in another tab.",
+          body: "It may have been accepted or discarded already, here or in another tab, or its note may have been erased.",
         };
       case "unreadable":
         return {
           title: "Couldn't decrypt this proposal.",
           body: "The proposal body could not be decrypted, so it can't be edited here.",
+        };
+      case "move":
+        return {
+          title: "This proposal moves a note.",
+          body: "It changes where the note is and none of its text. Accept or discard it in the queue.",
         };
       case "network":
         return {
@@ -748,7 +756,7 @@ function ReviewEditorMounted(props: {
         </Show>
         <Show when={isNewNote}>
           <Button
-            variant="ghost"
+            variant="secondary"
             size="sm"
             disabled={busy()}
             aria-pressed={ui?.infoOpen()}
@@ -772,7 +780,7 @@ function ReviewEditorMounted(props: {
           </Button>
         </Show>
         <div class="flex items-center gap-3">
-          <Button variant="ghost" size="sm" disabled={busy()} onClick={() => void onDiscard()}>
+          <Button variant="secondary" size="sm" disabled={busy()} onClick={() => void onDiscard()}>
             Discard
           </Button>
           <Button

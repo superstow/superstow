@@ -120,8 +120,13 @@ applies no plan limits.
    unless anyone may sign up.
 3. Put a reverse proxy in front, with everything on one HTTPS address:
    - `/api/` goes to `superstow-server`, WebSocket upgrades included.
-   - Every other path is a file from `apps/shell/.output/public/`, or its
-     `index.html` when there is no such file.
+   - Every other path is a file from `apps/shell/.output/public/`. For a folder,
+     that is the `index.html` in it: `/pricing` is `pricing/index.html`.
+   - `/notes/<id>` and `/reviewing/edit/<id>` have no file of their own: answer
+     them with the top `index.html`.
+   - Answer anything else with the top `index.html` too, which shows a "not
+     found" page, and the status 404. A plain 200 also works, but search engines
+     may then list addresses that do not exist.
    - The proxy must replace any `X-Forwarded-For` a visitor sends with the
      visitor's real address (Caddy does by default). The rate limits rely on it.
    - Send these two headers with every response:

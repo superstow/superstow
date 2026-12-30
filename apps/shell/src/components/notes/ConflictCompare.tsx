@@ -1,10 +1,7 @@
-import { createMemo, createResource, Match, Switch } from "solid-js";
-import { compactDiff } from "@/lib/diff/compact";
-import { diffInline } from "@/lib/diff/inline";
-import { DiffParts } from "./DiffParts";
-
-/** Unchanged text kept either side of a change, as in the history diff. */
-const DIFF_CONTEXT = 120;
+import { createMemo, createResource, createSignal, Match, Show, Switch } from "solid-js";
+import { DirectionNote } from "@/components/reviewing/hidden-marks";
+import { diffLines, type LineDiff, rowMixes } from "@/lib/diff/lines";
+import { createPages, MarkedNote } from "./MarkedNote";
 
 /**
  * The conflict card's two versions side by side as one diff, so choosing
@@ -15,10 +12,10 @@ export function ConflictCompare(props: {
   readonly versions: () => Promise<{ mine: string; theirs: string }>;
 }) {
   const [texts] = createResource(() => props.versions());
-  const parts = createMemo(() => {
+  const diff = createMemo(() => {
     // Only once read: reading it sooner takes the whole page away until then.
     const t = texts.state === "ready" ? texts() : undefined;
-    return t ? compactDiff(diffInline(t.mine, t.theirs), DIFF_CONTEXT) : [];
+    return t ? diffLines(t.mine, t.theirs) : null;
   });
   return (
     <section
@@ -37,15 +34,31 @@ export function ConflictCompare(props: {
             Their version could not be loaded. Check your connection and try again.
           </p>
         </Match>
-        <Match when={parts().every((p) => p.kind === "equal")}>
-          <p class="m-0 text-caption text-fg-tertiary">The two versions have the same text.</p>
+        <Match when={diff()?.hunks === 0}>
+          <p class="m-0 text-caption text-fg-tertiary">
+            {diff()?.lineEndings
+              ? "Only line endings differ."
+              : "The two versions have the same text."}
+          </p>
         </Match>
-        <Match when={true}>
-          <div class="whitespace-pre-wrap break-words">
-            <DiffParts parts={parts()} />
-          </div>
+        <Match when={diff()} keyed>
+          {(d) => <Compared diff={d} />}
         </Match>
       </Switch>
     </section>
+  );
+}
+
+function Compared(props: { readonly diff: LineDiff }) {
+  const pages = createPages(() => props.diff);
+  const [saved, setSaved] = createSignal(false);
+  const mixed = createMemo(() => props.diff.sections.some((s) => s.rows.some(rowMixes)));
+  return (
+    <>
+      <Show when={mixed()}>
+        <DirectionNote pressed={saved()} onToggle={() => setSaved((on) => !on)} class="mb-2" />
+      </Show>
+      <MarkedNote pages={pages} hunks={props.diff.hunks} saved={saved()} />
+    </>
   );
 }

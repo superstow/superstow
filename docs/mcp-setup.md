@@ -23,7 +23,7 @@ keep running.
 
    ```text
    Add Superstow as a local (stdio) MCP server called superstow, for all my projects.
-   Command: npx -y superstow-bridge@0.2.3
+   Command: npx -y superstow-bridge@0.3.0
    About it: https://www.npmjs.com/package/superstow-bridge
    Tell me if you need a restart to see it. Then use it once, so I can approve it.
    ```
@@ -32,13 +32,13 @@ keep running.
 
    ```sh
    # Claude Code
-   claude mcp add --scope user superstow -- npx -y superstow-bridge@0.2.3
+   claude mcp add --scope user superstow -- npx -y superstow-bridge@0.3.0
    # Codex
-   codex mcp add superstow -- npx -y superstow-bridge@0.2.3
+   codex mcp add superstow -- npx -y superstow-bridge@0.3.0
    # Grok Build
-   grok mcp add superstow -- npx -y superstow-bridge@0.2.3
+   grok mcp add superstow -- npx -y superstow-bridge@0.3.0
    # OpenCode
-   opencode mcp add superstow --global -- npx -y superstow-bridge@0.2.3
+   opencode mcp add superstow --global -- npx -y superstow-bridge@0.3.0
    ```
 
    Claude Desktop takes it as a config entry instead. In **Settings**,
@@ -50,7 +50,7 @@ keep running.
      "mcpServers": {
        "superstow": {
          "command": "npx",
-         "args": ["-y", "superstow-bridge@0.2.3"]
+         "args": ["-y", "superstow-bridge@0.3.0"]
        }
      }
    }
@@ -99,12 +99,17 @@ command.
 
 ### Updating the bridge
 
-The connect line pins an exact version (`superstow-bridge@0.2.3`), on
+The connect line pins an exact version (`superstow-bridge@0.3.0`), on
 purpose: the bridge holds your shared key, so it never changes under you
 without your say. That also means it never updates by itself.
 
-When a newer bridge is out, you are told in two places:
+When a newer bridge is out, you are told in four places:
 
+- **The bell** in the top bar says which bridges used in the last 30 days are
+  out of date (it names up to three), until you update them or dismiss it. It
+  has a prompt to copy.
+- **A notification**, once for each new version, on devices where you turned
+  notifications on.
 - **Settings**, **Agents**, **Bridges** shows, under each older bridge, its
   version and the one available.
 - **The agent** is told once each time it starts, ahead of its first answer
@@ -112,6 +117,8 @@ When a newer bridge is out, you are told in two places:
 
 To update:
 
+- **Ask the agent:** choose **Copy update prompt** under the bell or in
+  Settings, paste it into the agent, then restart the agent.
 - **Installed with npx:** in the agent's MCP config, change
   `superstow-bridge@<old>` to `superstow-bridge@<new>`, then restart the
   agent.
@@ -131,7 +138,18 @@ updated yet, you will not see the notice.
 - **What it writes is a proposal** in **To review**, unless it is a note or
   folder you marked **Trusted** and you have paid time or run your own server:
   then an edit lands at once, if nobody changed the note since the agent read
-  it, and stays undoable from history.
+  it. You can undo an edit from **Review history**, the button beside the bell,
+  for up to 30 days, unless the note's text, its sharing or your shared key has
+  changed since. It lists the newest 200 proposals accepted or discarded, so an
+  older one cannot be undone from there. A note's own History restores earlier
+  versions; it has no Undo. A new note that lands can be deleted instead.
+- **It can ask to move or rename a note**, only to a place you share with agents.
+  Every move waits in **To review**, trusted folders included: you see where the
+  note would go, how many links follow it and what happens to its access, and can
+  send it somewhere else instead. When you accept it, your browser moves the note,
+  never the bridge or the server, and rewrites the links to it in your other
+  notes, private ones included. You can undo it only from the notice shown just
+  after.
 - **It never deletes.**
 - **Disconnecting a bridge rotates the shared key.** Your shared notes move to
   a new key, wrapped only for the bridges you still have, so with an honest
@@ -158,6 +176,7 @@ updated yet, you will not see the notice.
 | `search_notes` | Searches the shared notes, on your machine; a search that stopped at its limit says so and ends with a `next_cursor` to search on from |
 | `propose_note` | A new note at a path. One in a private folder is turned away, and so is one at the top level or in a folder with no level when Root proposals, under Settings, Agent access, is set to Block |
 | `propose_edit` | A replacement body for a note, naming the snapshot it read, and optionally its new frontmatter. Only the frontmatter keys the agent changed are applied, and never one you changed after the agent read the note: on a trusted note such an edit waits for your review instead of landing at once |
+| `propose_move` | From bridge 0.3.0. A new path for a note, folder and title: a rename is a move within its folder. It names the snapshot it read and says why in a line. One to a private folder, to a place no level covers, to a path a shared note already has, or to one holding `[`, `]`, `#`, `\|` or `^` is turned away |
 
 ### Where it keeps its key
 
@@ -167,9 +186,15 @@ The bridge keeps its private key and token in one file readable only by you:
 `%APPDATA%\superstow-bridge\state.json` on Windows (or `$SUPERSTOW_BRIDGE_HOME`).
 `superstow-bridge status` shows where it points; `superstow-bridge forget` deletes
 it. An agent already running goes on using the bridge until you also
-disconnect it in the web app, under Settings, Agents, or restart the agent.
+disconnect it in the web app, under Settings, Bridges, or restart the agent.
 To move a bridge to another account of yours, run `superstow-bridge forget`
-and connect it again: it refuses an approval from any account but the one it
-first connected to.
+and connect it again: only the account it first connected to can approve it.
+If you deleted that account there is usually nothing to run: restart the agent
+if it was running when you deleted it, then approve the bridge once from your
+new account. It uses the next account to approve it, and its first answer to
+the agent names that account. A bridge that never connected on a version that
+remembers its own id (any after 0.2.3) cannot be sure the account is gone: run
+`forget`, restart the agent, and then approve it. If you keep the bridge's
+file somewhere else with `--home`, give `forget` the same `--home`.
 Stop running agents before `forget`: one saving at that moment can put the
 file straight back.

@@ -1,9 +1,9 @@
 //! What a notification says, and the headers it travels with.
 //!
 //! A notification names the bridge (as the person approved or renamed it,
-//! which the server already holds in clear) and a count. Nothing from a note
-//! can reach one: the builders here take no note, path or proposal, only a
-//! kind, a count, a bridge name and a tag.
+//! which the server already holds in clear) and a count, or the version of a
+//! newer bridge. Nothing from a note can reach one: the builders here take no
+//! note, path or proposal, only a kind, a count, a bridge name and a tag.
 //!
 //! The payload is in the declarative Web Push shape, so a browser that shows
 //! it without the app's service worker (Safari 18.4 and later) still can.
@@ -15,13 +15,17 @@ use icu_properties::{props::GeneralCategory, CodePointMapData};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-/// What a burst of agent work was.
+use crate::routes::bridge::LATEST_BRIDGE_VERSION;
+
+/// What a notification is about: a burst of agent work, or the bridge itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     /// Proposals that wait in the review queue.
     Waiting,
     /// Writes to trusted notes that landed without review.
     Landed,
+    /// A newer bridge is out than one the account uses.
+    Update,
 }
 
 impl Kind {
@@ -30,6 +34,7 @@ impl Kind {
         match self {
             Kind::Waiting => "waiting",
             Kind::Landed => "landed",
+            Kind::Update => "update",
         }
     }
 }
@@ -55,6 +60,8 @@ pub const UNKNOWN_BRIDGE: &str = "a bridge";
 
 const WAITING_TTL: Duration = Duration::from_secs(12 * 3600);
 const LANDED_TTL: Duration = Duration::from_secs(6 * 3600);
+/// Sent once for each version, so it outlasts a weekend with the device off.
+const UPDATE_TTL: Duration = Duration::from_secs(3 * 24 * 3600);
 /// A test notification that arrives much later only confuses.
 const TEST_TTL: Duration = Duration::from_secs(10 * 60);
 
@@ -85,7 +92,9 @@ fn shown_name(bridge: &str) -> String {
     }
 }
 
-/// The title and body for a burst, as the app words its notices.
+/// The title and body for a burst, as the app words its notices. An update is
+/// the account's, whichever bridge showed it, so it names none; its body says
+/// where to go, for a service worker too old to know where its tap leads.
 pub fn burst_text(kind: Kind, count: i64, bridge: &str) -> (String, &'static str) {
     let bridge = shown_name(bridge);
     match kind {
@@ -107,6 +116,10 @@ pub fn burst_text(kind: Kind, count: i64, bridge: &str) -> (String, &'static str
                 "Saved to trusted notes without review. You can undo them in History.",
             ),
         ),
+        Kind::Update => (
+            format!("Superstow bridge {LATEST_BRIDGE_VERSION} is out"),
+            "One of your bridges is older. To update it, open Settings, Agents, Bridges.",
+        ),
     }
 }
 
@@ -115,6 +128,7 @@ pub fn path_for(kind: Kind) -> &'static str {
     match kind {
         Kind::Waiting => "/reviewing",
         Kind::Landed => "/reviewing/history",
+        Kind::Update => "/settings#bridges",
     }
 }
 
@@ -132,6 +146,7 @@ pub fn burst_message(
     let (ttl, urgency) = match kind {
         Kind::Waiting => (WAITING_TTL, "normal"),
         Kind::Landed => (LANDED_TTL, "low"),
+        Kind::Update => (UPDATE_TTL, "low"),
     };
     build(
         public_url,

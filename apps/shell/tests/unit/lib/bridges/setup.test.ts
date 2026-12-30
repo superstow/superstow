@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { type AgentClient, agentSetup } from "@/lib/bridges/setup";
+import { type AgentClient, agentSetup, BRIDGE_VERSION, UPDATE_PROMPT } from "@/lib/bridges/setup";
 
 describe("agentSetup", () => {
   // The trailing slash must not reach the command.
   const { prompt, clients } = agentSetup("https://notes.example/");
-  const command = "npx -y superstow-bridge@0.2.3 --server https://notes.example";
+  const command = "npx -y superstow-bridge@0.3.0 --server https://notes.example";
   const [npx, ...args] = command.split(" ");
 
   it("the prompt names the local server, its whole command and the approval", () => {
@@ -48,11 +48,19 @@ describe("agentSetup on the server the bridge uses by default", () => {
   });
 });
 
+describe("UPDATE_PROMPT", () => {
+  it("names the pinned package and changes nothing else in the config", () => {
+    expect(UPDATE_PROMPT).toContain(`npx -y superstow-bridge@${BRIDGE_VERSION} instead`);
+    expect(UPDATE_PROMPT).toMatch(/Keep every other option.*--server and --home/);
+    expect(UPDATE_PROMPT).toMatch(/do not change any other server/);
+    expect(UPDATE_PROMPT).toMatch(/If you do not find it, change nothing/);
+  });
+});
+
 describe("BRIDGE_VERSION", () => {
   it("is the bridge crate's version, so the app pins what the release built", async () => {
     const { readFileSync } = await import("node:fs");
     const { resolve } = await import("node:path");
-    const { BRIDGE_VERSION } = await import("@/lib/bridges/setup");
     const cargo = readFileSync(
       resolve(process.cwd(), "../../crates/superstow-bridge/Cargo.toml"),
       "utf8",

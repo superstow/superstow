@@ -52,7 +52,7 @@ function assertSameNote(snap: NoteSnapshot, noteId: string): void {
 /** How many notes one request for bodies asks for (the server's limit). */
 const BODIES_PER_REQUEST = 100;
 /** How many of those requests run at once. */
-export const BODY_REQUESTS_AT_ONCE = 4;
+const BODY_REQUESTS_AT_ONCE = 4;
 
 /** Whether the server refused a write because the note was re-sealed since
  *  this tab read it. The key it names is never used. */
@@ -157,6 +157,9 @@ export function createNoteBodies({ api, vault, session, state }: NoteBodiesConte
   const sawHead = (snapshotId: string, key: number): void => {
     headKeys.set(snapshotId, Math.min(headKeys.get(snapshotId) ?? key, key));
   };
+
+  /** The key a head this page opened was under, or 0 for one it did not. */
+  const headKey = (snapshotId: string): number => headKeys.get(snapshotId) ?? 0;
 
   /** The cached body, if it was read from the note's current head. */
   function cached(noteId: string): { readonly snap: DecryptedSnapshot | null } | undefined {
@@ -338,6 +341,9 @@ export function createNoteBodies({ api, vault, session, state }: NoteBodiesConte
         previous_snapshot_id: vault.rebased(noteId, input.previousSnapshotId),
       });
     } catch (err) {
+      // Refused, it may be, by a batch of this page's own that wrote the note's text:
+      // whoever asked can tell once that is applied here.
+      if (isApiStatus(err, 409)) await vault.batchSettled();
       // Refused as stale: whatever this tab holds for it is not the head.
       bodies.delete(noteId);
       // A revoke landed that this page did not see, as a DELETE with no answer
@@ -395,6 +401,7 @@ export function createNoteBodies({ api, vault, session, state }: NoteBodiesConte
     bodyRefusal,
     sealSnapshot,
     sawHead,
+    headKey,
     cached,
     keep,
     loadBodies,

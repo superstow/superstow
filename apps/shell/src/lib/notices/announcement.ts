@@ -10,7 +10,7 @@ import { useBillingSummary } from "@/lib/billing/use-billing-summary";
 import { applyDismissedAnnouncement, getDismissedAnnouncement } from "@/lib/theme";
 
 /** The day the change takes effect (UTC). The one place it is written. */
-const EFFECTIVE_FROM = "2027-01-06";
+const EFFECTIVE_FROM = "2026-12-30";
 
 /** How long after that day it still shows, for someone who was away. */
 const SHOWN_AFTER_MS = 28 * 24 * 60 * 60 * 1000;

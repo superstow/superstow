@@ -1,6 +1,7 @@
 import type { Access } from "@/lib/api/types";
 import { onceTimeOnSale } from "@/lib/billing/plans";
 import { type AccessState, mayRead } from "@/lib/folders/sharing";
+import { displayNameFromPath, folderLabel } from "@/lib/notes/display-name";
 import type { DefaultLevelPreview } from "@/lib/transport/types";
 import type { MoveEffect, NarrowerLevel } from "./plan";
 
@@ -48,6 +49,50 @@ export function levelInfo(access: Access): AccessLevelInfo {
   return BY_ACCESS.get(access) as AccessLevelInfo;
 }
 
+/**
+ * What a move or restore of the item at `path` into `dest` (null: the top level)
+ * is news of, or null for nothing. Trusted is not news without paid time:
+ * changes still wait for review. `ahead`: the move is not made yet.
+ */
+export function moveNews(
+  effect: MoveEffect | null,
+  path: string,
+  dest: string | null,
+  paid: boolean,
+  ahead = false,
+): string | null {
+  if (effect === null || (effect === "now-trusted" && !paid)) return null;
+  const name = displayNameFromPath(path) ?? path;
+  const say = ahead ? moveAhead : moveNotice;
+  return say(effect, name, dest === null ? null : folderLabel(dest));
+}
+
+/** What a move not made yet would do to an item's level: `moveNotice`, said ahead. */
+function moveAhead(effect: MoveEffect, name: string, dest: string | null): string {
+  switch (effect) {
+    case "stayed-private":
+      return dest === null
+        ? `"${name}" will stay private.`
+        : `"${name}" will stay private in "${dest}", which agents can read.`;
+    case "now-private":
+      return dest === null
+        ? `"${name}" will become private. It is shared by the folder it leaves.`
+        : `"${name}" will become private, because "${dest}" is private.`;
+    case "inside-now-private":
+      return `Everything in "${name}" will become private, because "${dest}" is private.`;
+    case "now-trusted":
+      return `"${name}" will become trusted, like "${dest}". Agents' changes to it will land without review.`;
+    case "note-now-private":
+      return noteGivesWay(name, dest, "private");
+    case "note-now-shared":
+      return noteGivesWay(name, dest, "shared");
+    case "folder-now-private":
+      return folderGivesWay(name, dest, "private");
+    case "folder-now-shared":
+      return folderGivesWay(name, dest, "shared");
+  }
+}
+
 /** What to tell the person after a move or restore changed or held an item's level. */
 export function moveNotice(effect: MoveEffect, name: string, dest: string | null): string {
   switch (effect) {
@@ -86,14 +131,25 @@ function undoNarrowing(item: "note" | "folder", level: NarrowerLevel): string {
   return `Rename one of them, then ${again}.`;
 }
 
+const inFolder = (dest: string | null) => (dest === null ? "" : ` in "${dest}"`);
+
+/** The same two, before the move. */
+function noteGivesWay(name: string, dest: string | null, level: NarrowerLevel): string {
+  return `The note "${name}" will become ${level}, because the folder "${name}"${inFolder(dest)} is ${level}.`;
+}
+
+function folderGivesWay(name: string, dest: string | null, level: NarrowerLevel): string {
+  return `The folder "${name}"${inFolder(dest)} will become ${level}, because the note "${name}" is ${level}.`;
+}
+
 /** A note narrowed to the level of the folder of its name. */
 function noteGaveWay(name: string, dest: string | null, level: NarrowerLevel): string {
-  return `The note "${name}" is now ${level}, because the folder "${name}" kept its ${level} level${dest === null ? "" : ` in "${dest}"`}. ${undoNarrowing("note", level)}`;
+  return `The note "${name}" is now ${level}, because the folder "${name}" kept its ${level} level${inFolder(dest)}. ${undoNarrowing("note", level)}`;
 }
 
 /** A folder narrowed to the level of the note of its name. */
 function folderGaveWay(name: string, dest: string | null, level: NarrowerLevel): string {
-  return `The folder "${name}" is now ${level}, because the note "${name}"${dest === null ? "" : ` in "${dest}"`} is ${level}. ${undoNarrowing("folder", level)}`;
+  return `The folder "${name}" is now ${level}, because the note "${name}"${inFolder(dest)} is ${level}. ${undoNarrowing("folder", level)}`;
 }
 
 /** What a row shows for its access: the mark's level, whether it is

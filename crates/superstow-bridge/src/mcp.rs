@@ -43,7 +43,7 @@ const INSTRUCTIONS: &str =
     "superstow is the user's notes. You can read only the notes they shared \
 with agents, and what you write is a proposal: on a note or folder they marked trusted it can land \
 at once, depending on their plan, otherwise it waits for them to review it. Read a note before \
-proposing an edit to it, and pass the snapshot_id you read as base_snapshot_id.";
+proposing an edit to it or a move, and pass the snapshot_id you read as base_snapshot_id.";
 
 fn tools() -> Value {
     json!([
@@ -122,6 +122,21 @@ fn tools() -> Value {
                     "model": { "type": "string" }
                 },
                 "required": ["note", "base_snapshot_id", "body"]
+            }
+        },
+        {
+            "name": "propose_move",
+            "description": "Propose moving a shared note to another folder shared with you, or renaming it: a rename is a move that keeps the folder. Links to the note in the user's other notes follow it. Every move waits for the user to review it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "note": { "type": "string", "description": "A note id or exact path." },
+                    "base_snapshot_id": { "type": "string", "description": "The snapshot_id read_note returned." },
+                    "to": { "type": "string", "description": "The whole new path, folder and title, e.g. research/llm-evals. It must be in a folder shared with you. A path another note has is refused, and so is one holding [ ] # | or ^." },
+                    "summary": { "type": "string", "description": "One line on why, shown to the reviewer." },
+                    "model": { "type": "string" }
+                },
+                "required": ["note", "base_snapshot_id", "to"]
             }
         }
     ])
@@ -263,6 +278,7 @@ fn run_tool(
         "search_notes" => search_notes(vault, args),
         "propose_note" => propose_note(vault, args),
         "propose_edit" => propose_edit(vault, args),
+        "propose_move" => propose_move(vault, args),
         other => Err(VaultError::Invalid(format!("unknown tool {other}"))),
     }
 }
@@ -496,6 +512,21 @@ fn propose_edit(vault: &mut Vault, args: &Map<String, Value>) -> Result<String, 
     Ok(describe(
         &res,
         note.path.as_deref().unwrap_or(&note.note_id),
+    ))
+}
+
+/// `propose_move`: propose a new path for a shared note.
+fn propose_move(vault: &mut Vault, args: &Map<String, Value>) -> Result<String, VaultError> {
+    let wanted = required(args, "note")?;
+    let base = required(args, "base_snapshot_id")?;
+    let to = required(args, "to")?;
+    let note = vault.find(wanted)?;
+    vault.propose_move(&note, base, to, arg_str(args, "summary"), &provenance(args))?;
+    let from = note.path.as_deref().unwrap_or(&note.note_id);
+    // The agent is told which path to go on using.
+    Ok(format!(
+        "Proposed moving {from} to {to}. It waits in the user's review queue; until they \
+         accept it, the note is still at {from}."
     ))
 }
 
@@ -1402,7 +1433,8 @@ mod tests {
                 "read_note",
                 "search_notes",
                 "propose_note",
-                "propose_edit"
+                "propose_edit",
+                "propose_move"
             ]
         );
     }

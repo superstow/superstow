@@ -13,6 +13,9 @@
  *     surface shortcuts. The one exception is Escape: editable
  *     elements get to handle Escape themselves first, but if they
  *     don't prevent the default the registry still falls through.
+ *   - Skip the rest of typing whose field lost the focus on its own (it went
+ *     from the page, or the page was drawn again): the next keys land on `body`.
+ *     Until a pause, or a press or a key that says the person is done.
  *   - Skip while any dialog is open (any `aria-modal="true"` element
  *     in the document), wherever focus is. Focus can fall to `body`
  *     when the person clicks a dialog's plain text; the dialog still
@@ -81,6 +84,29 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return false;
 }
 
+/** How long after a key typed in a field the next, outside it, is still typing. */
+const TYPING_CARRIES_MS = 3_000;
+const DONE_TYPING = new Set(["Enter", "Escape", "Tab"]);
+/** When a field was last typed in, until the person is done with it. */
+let typedAt: number | null = null;
+
+const doneTyping = (): void => {
+  typedAt = null;
+};
+
+/** Whether `event` belongs to typing: in a field, or in one that lost the focus
+ *  without the person leaving it. */
+function isTyping(event: KeyboardEvent): boolean {
+  if (isEditableTarget(event.target)) {
+    typedAt = DONE_TYPING.has(event.key) ? null : Date.now();
+    return true;
+  }
+  if (typedAt === null || event.metaKey || event.ctrlKey || event.altKey) return false;
+  const carries = Date.now() - typedAt < TYPING_CARRIES_MS && !DONE_TYPING.has(event.key);
+  typedAt = carries ? Date.now() : null;
+  return carries;
+}
+
 /**
  * True while any dialog is open. Every document-level key handler checks this,
  * not where the key landed: focus falls to `body` when a dialog's plain text is
@@ -123,7 +149,7 @@ function onKeydown(event: KeyboardEvent): void {
   // Suppress when the user is typing into a form control or editing
   // contenteditable content. Escape still gets a chance to escape
   // text inputs at the browser level; we don't intercept it here.
-  if (isEditableTarget(event.target)) return;
+  if (isTyping(event)) return;
   // Suppress while a dialog is open, wherever focus is: the dialog owns
   // its own keyboard story via the Modal primitive.
   if (isDialogOpen()) return;
@@ -141,6 +167,7 @@ function ensureListener(): void {
   if (listenerInstalled) return;
   if (typeof document === "undefined") return;
   document.addEventListener("keydown", onKeydown);
+  document.addEventListener("pointerdown", doneTyping, true);
   listenerInstalled = true;
 }
 
@@ -186,8 +213,10 @@ export function activeShortcuts(): ReadonlyArray<ShortcutDef> {
  */
 export function _resetShortcutRegistryForTests(): void {
   scopes.length = 0;
+  typedAt = null;
   if (listenerInstalled && typeof document !== "undefined") {
     document.removeEventListener("keydown", onKeydown);
+    document.removeEventListener("pointerdown", doneTyping, true);
     listenerInstalled = false;
   }
 }

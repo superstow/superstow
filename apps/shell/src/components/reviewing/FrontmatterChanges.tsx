@@ -55,7 +55,7 @@ export function FrontmatterChanges(props: {
               <span
                 dir="auto"
                 class="min-w-0 [overflow-wrap:anywhere] text-fg-tertiary"
-                classList={{ "line-through": !moved(c) }}
+                classList={{ "marked-removed": !moved(c) }}
               >
                 {showText(before(c))}
               </span>
@@ -66,8 +66,8 @@ export function FrontmatterChanges(props: {
               <span class="sr-only">to</span>
               <span
                 dir="auto"
-                class="min-w-0 [overflow-wrap:anywhere] text-accent-ink"
-                classList={{ "line-through": moved(c) }}
+                class="min-w-0 [overflow-wrap:anywhere] text-fg"
+                classList={{ "marked-added": !moved(c), "marked-removed": moved(c) }}
               >
                 {Object.hasOwn(c, "to") ? showText(shown(true, c.to)) : "removed"}
               </span>

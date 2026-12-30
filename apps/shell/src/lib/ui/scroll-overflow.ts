@@ -98,3 +98,26 @@ export function createScrollOverflow(el: () => HTMLElement | undefined) {
 
   return { edges, refresh, page };
 }
+
+/**
+ * Whether a box that scrolls down holds more than fits, wherever it is
+ * scrolled to. `el` is the box: its one child is what it holds. Followed by
+ * size alone, so whatever changes either size counts: the window, a font that
+ * loads, a theme, the text.
+ */
+export function createCutOff(el: () => HTMLElement | undefined) {
+  const [cut, setCut] = createSignal(false);
+  createEffect(() => {
+    const box = el();
+    const refresh = () => {
+      setCut(!!box && box.scrollHeight > box.clientHeight + SLACK_PX);
+    };
+    refresh();
+    if (!box || typeof ResizeObserver === "undefined") return;
+    const resize = new ResizeObserver(refresh);
+    resize.observe(box);
+    if (box.firstElementChild) resize.observe(box.firstElementChild);
+    onCleanup(() => resize.disconnect());
+  });
+  return cut;
+}

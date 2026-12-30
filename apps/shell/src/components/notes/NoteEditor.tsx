@@ -53,6 +53,8 @@ type Props = {
   beforeBody?: JSX.Element;
   /** When the note was last written, until this editor saves it. */
   lastSavedAt?: Date | null;
+  /** The note's new name is still being saved. */
+  savingName?: boolean;
   /** Told whether everything typed has been saved, as that changes. */
   onSavedStateChange?: (allSaved: boolean) => void;
   onSaved?: (snapshot: DecryptedSnapshot) => void;
@@ -144,8 +146,8 @@ export function NoteEditor(props: Props) {
     toolbar.attach(editor);
     // A rename elsewhere in this tab rewrites links here, in the doc, where
     // the next save carries it with any typing not saved yet.
-    releaseOpen = registerOpenEditor(props.initialSnapshot.noteId, (relink) => {
-      saver.automatically(() => editor?.relink(relink));
+    releaseOpen = registerOpenEditor(props.initialSnapshot.noteId, (relink, written) => {
+      saver.relinked(() => editor?.relink(relink), written);
     });
     const heading = props.openAtHeading;
     if (heading) requestAnimationFrame(() => editor?.scrollToHeading(heading));
@@ -178,6 +180,7 @@ export function NoteEditor(props: Props) {
   const drafts = createDraftOffers(props.initialSnapshot.noteId, () => props.initialSnapshot.body);
   const offeredDraft = () => (keptEdit() === undefined ? drafts.offer() : null);
   const allSaved = () => saver.state() === "idle" || saver.state() === "saved";
+  const status = () => (props.savingName && allSaved() ? "saving" : saver.state());
   const draftDetail = (draft: NoteDraft) => {
     const typed = `Typed ${relativeTime(new Date(draft.updatedAt).toISOString())}.`;
     if (!allSaved()) return `${typed} You can restore it once your latest changes are saved.`;
@@ -223,7 +226,7 @@ export function NoteEditor(props: Props) {
       markdown={markdown()}
       headerEnd={
         <Button
-          variant="ghost"
+          variant="secondary"
           size="sm"
           aria-pressed={markdown() !== null}
           title="Show the text as markdown, read-only"
@@ -238,13 +241,11 @@ export function NoteEditor(props: Props) {
         // embeds) it stays with the editor.
         <Show
           when={ui?.statusMount()}
-          fallback={
-            <SaveStatus state={saver.state()} stalled={saver.stalled()} savedAt={savedAt()} />
-          }
+          fallback={<SaveStatus state={status()} stalled={saver.stalled()} savedAt={savedAt()} />}
         >
           {(mount) => (
             <Portal mount={mount()}>
-              <SaveStatus state={saver.state()} stalled={saver.stalled()} savedAt={savedAt()} />
+              <SaveStatus state={status()} stalled={saver.stalled()} savedAt={savedAt()} />
             </Portal>
           )}
         </Show>
@@ -277,7 +278,7 @@ export function NoteEditor(props: Props) {
               </Show>
               <Show when={saver.askShare() === null}>
                 <Button
-                  variant="ghost"
+                  variant="secondary"
                   size="sm"
                   aria-expanded={comparing()}
                   onClick={() => setComparing((open) => !open)}

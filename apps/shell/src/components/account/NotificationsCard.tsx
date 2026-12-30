@@ -53,7 +53,8 @@ const WHERE_THEY_WORK: readonly string[] = [
 type Outcome = { readonly tone: "error" | "status"; readonly text: string } | null;
 
 /**
- * Settings, Preferences, Notifications: what agents did, told in two places.
+ * Settings, Preferences, Notifications: what agents did, and that a newer
+ * bridge version is out, told in two places.
  * In the app is the bell in the top bar; on this device is Web Push, which
  * reaches the person with Superstow closed.
  */
@@ -63,8 +64,8 @@ export function NotificationsCard() {
       title="Notifications"
       description={
         <>
-          What agents did, told in two places. Each names the agent's bridge and a count, never
-          anything from a note.
+          What agents did, and when a bridge is out of date, told in two places. A notification
+          about agents names the agent's bridge and a count, never anything from a note.
         </>
       }
       id="notifications"
@@ -198,7 +199,8 @@ function DevicePush() {
     <>
       <p class="m-0 font-sans text-caption text-fg-tertiary">
         A notification from this device's system when an agent sends something for review or saves
-        to a trusted note. Each device is set up on its own, and stops when it signs out.
+        to a trusted note, and once when a newer bridge is out. Each device is set up on its own,
+        and stops when it signs out.
       </p>
       <Switch>
         <Match when={support() === "home-screen-only"}>
@@ -223,7 +225,7 @@ function DevicePush() {
                     Send a test
                   </Button>
                   <Button
-                    variant="ghost"
+                    variant="secondary"
                     size="sm"
                     disabled={busy()}
                     onClick={() => void turnOff()}

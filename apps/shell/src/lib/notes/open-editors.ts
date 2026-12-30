@@ -3,11 +3,21 @@ import type { Relink } from "@/lib/notes/links";
 /**
  * The notes open in an editor in this tab, so a change made elsewhere in the
  * tab that rewrites a note's links (a rename or a move) lands in the open doc,
- * unsaved typing and all, and is saved with it, rather than being written
- * under the editor, where its next save would meet it as a conflict.
+ * unsaved typing and all, and its next save goes over the text that change
+ * wrote, rather than meeting it as a conflict.
  */
 
-type Apply = (relink: Relink) => void;
+/** The note's saved text as that change rewrote it: the head it was read from and
+ *  the one it made, and whether the note went to another key with it. */
+export type RewrittenText = {
+  readonly from: string;
+  readonly snapshotId: string;
+  readonly opCount: number;
+  readonly body: string;
+  readonly rekeyed: boolean;
+};
+
+type Apply = (relink: Relink, written: RewrittenText | null) => void;
 
 const open = new Map<string, Set<Apply>>();
 
@@ -27,11 +37,12 @@ export function registerOpenEditor(noteId: string, apply: Apply): () => void {
   };
 }
 
-/** Hand `relink` to the editors `noteId` is open in. False when it is open
- *  in none, and the caller rewrites the saved text instead. */
-export function relinkOpenEditor(noteId: string, relink: Relink): boolean {
-  const set = open.get(noteId);
-  if (!set || set.size === 0) return false;
-  for (const apply of set) apply(relink);
-  return true;
+/** Hand `relink` to the editors `noteId` is open in, if any. `written`: the note's
+ *  text as saved, where that held such a link too. */
+export function relinkOpenEditor(
+  noteId: string,
+  relink: Relink,
+  written: RewrittenText | null,
+): void {
+  for (const apply of open.get(noteId) ?? []) apply(relink, written);
 }

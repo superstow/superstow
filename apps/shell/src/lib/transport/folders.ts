@@ -21,7 +21,7 @@ import {
 import type { SealedVault } from "./context";
 import { type NoteWrites, planNotes, restored, restoreNoteEdits } from "./note-writes";
 import type { VaultState } from "./sealed-vault";
-import type { FoldersGateway, Restored, StampDefault } from "./types";
+import type { FoldersGateway, LinksFollowed, Restored, StampDefault } from "./types";
 
 const nowIso = () => new Date().toISOString();
 
@@ -126,8 +126,8 @@ export function createFoldersGateway({
         );
         return restored({ folder_path: folderPath, deleted_at: null }, narrowed);
       },
-      async move(from: string, to: string): Promise<Folder> {
-        await mutateMoving(
+      async move(from: string, to: string): Promise<Folder & LinksFollowed> {
+        const followed = await mutateMoving(
           (s) => {
             const plan = planFolderMove(planNotes(s), s.folders, s.rules, from, to);
             return {
@@ -142,10 +142,10 @@ export function createFoldersGateway({
           },
           { fresh: true },
         );
-        return { folder_path: to, deleted_at: null };
+        return { folder_path: to, deleted_at: null, ...followed };
       },
-      async fileUnfiled(folderPath: string): Promise<Folder> {
-        await mutateMoving(
+      async fileUnfiled(folderPath: string): Promise<Folder & LinksFollowed> {
+        const followed = await mutateMoving(
           (s) => {
             const plan = planFileUnfiled(planNotes(s), s.folders, s.rules, folderPath);
             return {
@@ -160,7 +160,7 @@ export function createFoldersGateway({
           },
           { fresh: true },
         );
-        return { folder_path: folderPath, deleted_at: null };
+        return { folder_path: folderPath, deleted_at: null, ...followed };
       },
       async purge(folderPath, opts): Promise<void> {
         // One write: the marker and its notes go together or not at all. It only

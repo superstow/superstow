@@ -9,6 +9,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/te
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { BillingSummary, WsEvent } from "@/lib/api/types";
 import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
+import { BRIDGE_VERSION } from "@/lib/bridges/setup";
 import { shortDate } from "@/lib/format/datetime";
 import { ANNOUNCEMENT } from "@/lib/notices/announcement";
 import { _resetNoticesForTests, setNoticesEnabled } from "@/lib/notices/store";
@@ -610,6 +611,105 @@ describe("the announcement", () => {
     expect(screen.queryByText(/^Nothing new/)).toBeNull();
     dismiss();
     // The bell goes too, so focus moves to the control beside it.
+    expect(screen.queryByRole("button", { name: /^Notifications/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Search or run a command" })).toHaveFocus();
+  });
+});
+
+describe("the notice of a newer bridge", () => {
+  const TITLE = "A newer bridge is available";
+  const shown = () => screen.queryByRole("region", { name: TITLE });
+  const dismiss = (title: string) =>
+    fireEvent.click(screen.getByRole("button", { name: `Dismiss: ${title}` }));
+  const setBridge = (over: Partial<FakePairing>) =>
+    store.pairings.set("pair-001", {
+      ...(store.pairings.get("pair-001") as FakePairing),
+      client_version: "0.0.9",
+      ...over,
+    });
+  const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+
+  /** Render the bar, let the bridges be read, and open the bell if it is there. */
+  async function openBell() {
+    const app = renderBar();
+    await new Promise((r) => setTimeout(r, 10));
+    const bell = screen.queryByRole("button", { name: /^Notifications/ });
+    if (bell) fireEvent.click(bell);
+    return app;
+  }
+
+  it.each<[string, Partial<FakePairing>, boolean]>([
+    ["an older bridge", {}, true],
+    ["the latest bridge", { client_version: BRIDGE_VERSION }, false],
+    ["a build after the latest", { client_version: "99.0.0" }, false],
+    ["a bridge that has reported no version", { client_version: undefined }, false],
+    ["a disconnected bridge", { revoked_at: daysAgo(1) }, false],
+    ["a bridge not used for a month", { last_used_at: daysAgo(31) }, false],
+    ["a bridge named with hidden marks", { label: "Claude\u202E  Code\u200B (dev)" }, true],
+  ])("for %s", async (_, over, says) => {
+    setBridge(over);
+    await openBell();
+    expect(shown() !== null).toBe(says);
+    // Opening the list is not dismissing it, so the count stays.
+    expect(button()).toHaveAccessibleName(says ? "Notifications, 1 new" : "Notifications");
+    if (says) expect(shown()?.textContent).toContain("Claude Code (dev) is on");
+  });
+
+  it.each([
+    { notices: "on", focused: () => button() },
+    {
+      notices: "off",
+      focused: () => screen.getByRole("button", { name: "Search or run a command" }),
+    },
+  ])("goes, and leaves focus in the bar, once the bridge updated and the page is looked at again, notices $notices", async ({
+    notices,
+    focused,
+  }) => {
+    setNoticesEnabled(notices === "on");
+    setBridge({});
+    await openBell();
+    within(shown() as HTMLElement)
+      .getByRole("button", { name: "Copy update prompt" })
+      .focus();
+    setBridge({ client_version: BRIDGE_VERSION });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await waitFor(() => expect(shown()).toBeNull());
+    expect(focused()).toHaveFocus();
+  });
+
+  it("comes for a bridge taken up again while the page is open", async () => {
+    setBridge({ last_used_at: daysAgo(31) });
+    await openBell();
+    fireEvent.click(button());
+    setBridge({ last_used_at: daysAgo(0) });
+    // Opening the list reads the bridges again.
+    fireEvent.click(button());
+    await waitFor(() => expect(shown()).toBeInTheDocument());
+  });
+
+  it("stays dismissed on this device, without saying so readably in storage", async () => {
+    setBridge({});
+    const first = await openBell();
+    dismiss(TITLE);
+    expect(shown()).toBeNull();
+    expect(button()).toHaveFocus();
+    first.unmount();
+    await openBell();
+    expect(shown()).toBeNull();
+    expect(JSON.stringify({ ...localStorage })).not.toContain(BRIDGE_VERSION);
+  });
+
+  it("shows beside the announcement while notices of agents' work are off", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse(ANNOUNCEMENT.effectiveFrom));
+    applyDismissedAnnouncement("an earlier one");
+    setNoticesEnabled(false);
+    setBridge({ last_used_at: daysAgo(1) });
+    await openBell();
+    expect(button()).toHaveAccessibleName("Notifications, 2 new");
+    dismiss(TITLE);
+    expect(button()).toHaveFocus();
+    dismiss(ANNOUNCEMENT.title);
+    // The bell goes with the last of them, so focus moves beside it.
     expect(screen.queryByRole("button", { name: /^Notifications/ })).toBeNull();
     expect(screen.getByRole("button", { name: "Search or run a command" })).toHaveFocus();
   });

@@ -1,15 +1,65 @@
-import { createMemo, createUniqueId, For, Show } from "solid-js";
-import type { ChangedBlock } from "@/lib/diff/lines";
-import { DiffParts } from "./DiffParts";
+import { createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
+import { DirectionNote } from "@/components/reviewing/hidden-marks";
+import { type ChangedBlock, type DiffRow, rowMixes } from "@/lib/diff/lines";
+import { MarkedRow } from "./MarkedRow";
+
+/** The most of a proposal a card draws, in lines and in characters: far past
+ *  what its box shows at once, and quick however large the proposal is. */
+const CARD_ROWS = 200;
+const CARD_CHARS = 20_000;
+/** The same for one line. */
+const CARD_LINE = 5000;
+
+type Start = {
+  readonly blocks: ReadonlyArray<ChangedBlock>;
+  /** There is more in `blocks` than this, or in one of its lines. */
+  readonly cut: boolean;
+};
+
+const lengthOf = (row: DiffRow) =>
+  Math.max(row.text.length, row.kind === "edited" ? row.removed.length : 0);
+
+/** As much of the start of a proposal's changes as a card draws. */
+export function cardStart(blocks: ReadonlyArray<ChangedBlock>): Start {
+  let rows = CARD_ROWS;
+  let chars = CARD_CHARS;
+  let cut = false;
+  // `share` keeps the lines there now from leaving no room for the agent's.
+  const take = (from: ReadonlyArray<DiffRow>, share: number) => {
+    let [lines, room] = [Math.ceil(rows * share), chars * share];
+    const out: DiffRow[] = [];
+    for (const row of from) {
+      if (lines <= 0 || room <= 0) break;
+      out.push(row);
+      const size = lengthOf(row);
+      if (size > CARD_LINE) cut = true;
+      const used = Math.min(size, CARD_LINE);
+      lines--;
+      room -= used;
+      rows--;
+      chars -= used;
+    }
+    if (out.length < from.length) cut = true;
+    return out;
+  };
+  const out: ChangedBlock[] = [];
+  for (const block of blocks) {
+    if (rows <= 0 || chars <= 0) break;
+    const removed = take(block.removed, block.added.length > 0 ? 0.5 : 1);
+    out.push({ removed, added: take(block.added, 1) });
+  }
+  return { blocks: out, cut: cut || out.length < blocks.length };
+}
 
 /**
  * What a proposal changes, place by place, with each side apart: the note's
  * lines there now under "Yours", then the agent's under "Agent's", the changed
  * words marked within each (struck out on yours, underlined on the agent's).
- * Each side reads as a sentence; a word diff run together put the two
- * people's words one between the other.
+ * The marks are the review queue's; the sides stay apart here, where whose
+ * words are whose is the question.
  *
- * `limit` shows only the first places, and says how many more there are.
+ * `limit` shows only the first places, and says how many more there are. Only
+ * the start of a large proposal is drawn (see `cardStart`).
  */
 export function ChangedLines(props: {
   readonly blocks: ReadonlyArray<ChangedBlock>;
@@ -18,20 +68,30 @@ export function ChangedLines(props: {
   const shown = createMemo(() =>
     props.limit === undefined ? props.blocks : props.blocks.slice(0, props.limit),
   );
-  const more = () => props.blocks.length - shown().length;
+  const start = createMemo(() => cardStart(shown()));
+  const more = () => props.blocks.length - start().blocks.length;
+  const [saved, setSaved] = createSignal(false);
+  const mixed = createMemo(() =>
+    start().blocks.some((block) => block.removed.some(rowMixes) || block.added.some(rowMixes)),
+  );
   return (
     <div class="changed-lines">
-      <For each={shown()}>
+      <Show when={mixed()}>
+        <DirectionNote pressed={saved()} onToggle={() => setSaved((on) => !on)} />
+      </Show>
+      <For each={start().blocks}>
         {(block) => (
           <div class="changed-lines__block">
-            <Side label="Yours" kind="removed" rows={block.removed} />
-            <Side label="Agent's" kind="added" rows={block.added} />
+            <Side label="Yours" side="before" rows={block.removed} saved={saved()} />
+            <Side label="Agent's" side="after" rows={block.added} saved={saved()} />
           </div>
         )}
       </For>
-      <Show when={more() > 0}>
+      <Show when={props.limit !== undefined && (more() > 0 || start().cut)}>
         <p class="changed-lines__more">
-          {more()} more {more() === 1 ? "change" : "changes"}. Open it to see them all.
+          {more() > 0
+            ? `${more()} more ${more() === 1 ? "change" : "changes"}. Open it to see them all.`
+            : "There is more than fits here. Open it to see it all."}
         </p>
       </Show>
     </div>
@@ -40,8 +100,9 @@ export function ChangedLines(props: {
 
 function Side(props: {
   readonly label: string;
-  readonly kind: "removed" | "added";
-  readonly rows: ChangedBlock["removed"] | ChangedBlock["added"];
+  readonly side: "before" | "after";
+  readonly rows: ReadonlyArray<DiffRow>;
+  readonly saved: boolean;
 }) {
   const labelId = createUniqueId();
   return (
@@ -55,14 +116,7 @@ function Side(props: {
         <div class="changed-lines__lines">
           <For each={props.rows}>
             {(row) => (
-              <div class="changed-lines__line">
-                <Show
-                  when={row.text !== ""}
-                  fallback={<span class="text-fg-tertiary select-none">(empty line)</span>}
-                >
-                  <DiffParts parts={row.words ?? [{ kind: props.kind, text: row.text }]} />
-                </Show>
-              </div>
+              <MarkedRow row={row} side={props.side} saved={props.saved} most={CARD_LINE} />
             )}
           </For>
         </div>

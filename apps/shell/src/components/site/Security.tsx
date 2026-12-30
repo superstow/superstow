@@ -104,6 +104,7 @@ export function Security() {
             notifications are encrypted to, and which of the two kinds it wants. While the app is
             open, whether it is in front of you, held in memory only.
           </li>
+          <li>The bridge version we last set out to notify your devices about.</li>
         </ul>
         <p>
           Because every record is sealed with a key the server does not hold, it can't change your
@@ -148,11 +149,19 @@ export function Security() {
         <p>
           Marking a note or folder Trusted takes paid time
           {SOURCE_PUBLIC ? " or a self-hosted server" : ""}. An agent's edit there lands without
-          review, recorded and undoable. At most 240 of a bridge's writes land this way in any hour;
-          past that, they wait for your review. If paid time runs out, the mark stays and edits come
-          to you for review like any other until you add more. That trust is enforced by the server
-          for edits; for a new note placed in a trusted folder it rests on the bridge, because the
-          server cannot see your folders. A bridge can never delete.
+          review. It is recorded, and you can undo it from History on the review page for up to 30
+          days, unless the note's text, its sharing or your shared key has changed since. A new note
+          an agent adds there can be deleted instead. At most 240 of a bridge's writes land this way
+          in any hour; past that, they wait for your review. If paid time runs out, the mark stays
+          and edits come to you for review like any other until you add more. That trust is enforced
+          by the server for edits; for a new note placed in a trusted folder it rests on the bridge,
+          because the server cannot see your folders. A bridge can never delete.
+        </p>
+        <p>
+          An agent can also ask to move or rename a note it can read. Every move waits for your
+          review, in trusted folders too. When you accept one, your browser makes the move, never
+          the bridge or the server. The server sees that a proposal is a move, and never where from
+          or where to.
         </p>
 
         <h2 id="web-browser" class="scroll-mt-20">
@@ -215,10 +224,10 @@ export function Security() {
           device, and an opaque tag, made from the agent's bridge but not showing its name, that
           lets a newer notification replace an older one. Every notification is padded to the same
           size and encrypted for that device, so the push service cannot read it. A notification
-          holds the name of the agent's bridge and a count, never anything from a note: with
-          Superstow closed, nothing on your device holds the key that opens your notes. Once shown,
-          it appears like any other notification, on the lock screen and in the notification
-          history, unless your device's settings hide it.
+          holds the name of the agent's bridge and a count, or the number of a newer bridge version,
+          never anything from a note: with Superstow closed, nothing on your device holds the key
+          that opens your notes. Once shown, it appears like any other notification, on the lock
+          screen and in the notification history, unless your device's settings hide it.
         </p>
 
         <h2>Hosting and source</h2>

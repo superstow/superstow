@@ -322,6 +322,39 @@ async fn trusted_edits_land_and_everything_else_waits_for_review() {
     assert!(ids.contains(&"prop_t2") && ids.contains(&"prop_s1"));
     assert_eq!(pending[0]["seal_key"], json!(1));
     assert_eq!(pending[0]["meta"], json!("bWV0YQ"));
+
+    // History names the agent on the edit it landed. A new note's first
+    // version names nobody: the note itself says which agent made it.
+    let get = |uri: String| {
+        let (app, session) = (app.clone(), session.clone());
+        async move {
+            send(&app, Method::GET, &uri, Auth::Session(&session), None)
+                .await
+                .1
+        }
+    };
+    let edited = get("/api/v1/notes/note_trusted01/versions".into()).await;
+    let authors = |page: &Value| -> Vec<Value> {
+        let versions = page["versions"].as_array().unwrap().iter();
+        versions.map(|v| v["author"]["model"].clone()).collect()
+    };
+    assert_eq!(authors(&edited), [json!("test-model"), Value::Null]);
+    let made = get("/api/v1/notes/note_new01/versions".into()).await;
+    assert_eq!(authors(&made), [Value::Null]);
+
+    // Erasing the new note erases the proposal it was made from, and only that.
+    let resolved = || async {
+        let list = get("/api/v1/account/proposals?status=resolved".into()).await;
+        let ids = list.as_array().unwrap().iter();
+        let mut ids: Vec<String> = ids
+            .map(|p| p["proposal_id"].as_str().unwrap().to_string())
+            .collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(resolved().await, ["prop_n1", "prop_t1"]);
+    change(&app, &session, "note_new01", json!({ "purge": true })).await;
+    assert_eq!(resolved().await, ["prop_t1"]);
 }
 
 /// The listing names each note's head, so a bridge holding that head's body
@@ -1300,6 +1333,125 @@ async fn another_account_cannot_deny_a_bridge_and_the_source_ip_lives_only_while
         .await
         .unwrap();
     assert_eq!(ips, vec![None]);
+}
+
+/// A bridge connected before waits for the account it was connected to. Another
+/// account's approve connects nothing there and says why, to both sides, and
+/// whether or not that account has room for a bridge; the bridge's own account
+/// can still approve the same request. Once its account is deleted, any account
+/// may approve it, and the bridge is told so.
+#[tokio::test]
+async fn a_bridge_connected_before_waits_for_its_own_account() {
+    let mut state = test_state().await;
+    state.engine = state.engine.clone().with_plan_limits(true);
+    let app = build_router(state);
+    let mine = signup_with_door(&app).await;
+    let theirs = signup_with_door(&app).await;
+    let (_, token) = approved_bridge(&app, &mine.session, &mine.account).await;
+    let first = bridge_id_of(&token);
+    let list = |session: String| {
+        let app = app.clone();
+        async move {
+            let (_, listed) = send(
+                &app,
+                Method::GET,
+                "/api/v1/bridges",
+                Auth::Session(&session),
+                None,
+            )
+            .await;
+            let listed = listed.as_array().unwrap().clone();
+            listed.iter().filter(|b| b["revoked_at"].is_null()).count()
+        }
+    };
+    let pair = BridgeKeyPair::generate();
+    let ask = || {
+        let body = json!({ "public_key": URL_SAFE_NO_PAD.encode(pair.public),
+                           "label": "again", "previous_bridge": first });
+        send(
+            &app,
+            Method::POST,
+            "/api/v1/bridge/requests",
+            Auth::None,
+            Some(body),
+        )
+    };
+    let approve = |by: &Signup, request: &Value, id: &str| {
+        let wrap = seal_to(&pair.public, &[1; 32], &ad_for_bridge_wrap(&by.account, 1)).unwrap();
+        let uri = format!(
+            "/api/v1/bridges/requests/{}/approve",
+            request["request_id"].as_str().unwrap()
+        );
+        let body = json!({ "bridge_id": id, "wrapped_shared_key": wrap, "shared_key_version": 1 });
+        let (app, session) = (app.clone(), by.session.clone());
+        async move {
+            send(
+                &app,
+                Method::POST,
+                &uri,
+                Auth::Session(&session),
+                Some(body),
+            )
+            .await
+        }
+    };
+    send(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/bridges/{first}"),
+        Auth::Session(&mine.session),
+        None,
+    )
+    .await;
+
+    // Full, so a refusal for want of room would show if it came first.
+    let (_, full) = approved_bridge(&app, &theirs.session, &theirs.account).await;
+    let (_, request) = ask().await;
+    assert_eq!(request.get("account_gone"), None, "{request}");
+    let (status, body) = approve(&theirs, &request, "pair_theirs1").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["details"]["other_account"], json!(true), "{body}");
+    assert_eq!(list(theirs.session.clone()).await, 1, "only its own");
+    let (_, polled) = send(
+        &app,
+        Method::POST,
+        &format!(
+            "/api/v1/bridge/requests/{}/poll",
+            request["request_id"].as_str().unwrap()
+        ),
+        Auth::None,
+        Some(json!({ "poll_secret": request["poll_secret"] })),
+    )
+    .await;
+    assert_eq!(
+        polled,
+        json!({ "status": "pending", "blocked_reason": "other_account" })
+    );
+    let (status, body) = approve(&mine, &request, "pair_mine1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = send(
+        &app,
+        Method::DELETE,
+        "/api/v1/account",
+        Auth::Session(&mine.session),
+        Some(json!({ "passphrase_hash": FAKE_HASH })),
+    )
+    .await;
+    assert!(status.is_success(), "{status} {body}");
+    send(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/bridges/{}", bridge_id_of(&full)),
+        Auth::Session(&theirs.session),
+        None,
+    )
+    .await;
+    let (_, request) = ask().await;
+    assert_eq!(request["account_gone"], json!(true), "{request}");
+    let (status, body) = approve(&theirs, &request, "pair_theirs2").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(list(theirs.session.clone()).await, 1);
 }
 
 /// Each approval hands a bridge the shared key, so approvals are bounded per
@@ -2655,23 +2807,6 @@ async fn a_proposal_under_a_key_that_moved_on_cannot_be_undone() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-}
-
-/// A bridge's session read with a chosen `User-Agent`, or none.
-async fn session_as(app: &axum::Router, token: &str, user_agent: Option<&str>) -> Value {
-    let mut req = request(
-        Method::GET,
-        "/api/v1/bridge/session",
-        Auth::Bridge(token),
-        None,
-    );
-    if let Some(ua) = user_agent {
-        req.headers_mut()
-            .insert(header::USER_AGENT, ua.parse().unwrap());
-    }
-    let res = app.clone().oneshot(req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    read_json(res.into_body()).await
 }
 
 async fn listed_client_version(app: &axum::Router, session: &str) -> Value {

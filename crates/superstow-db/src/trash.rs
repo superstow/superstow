@@ -13,7 +13,7 @@ pub struct SweepResult {
 
 /// Permanently delete all notes whose `deleted_at` timestamp is older than
 /// `before_when` (an ISO 8601 cutoff). FK cascades drop snapshots and ops for
-/// purged notes.
+/// purged notes, and a trigger drops their proposals.
 pub async fn sweep(pool: &DbPool, before_when: &str) -> Result<SweepResult, DbError> {
     let notes_purged = notes::purge_expired(pool, before_when).await?;
     Ok(SweepResult { notes_purged })

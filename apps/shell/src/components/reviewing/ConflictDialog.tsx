@@ -34,7 +34,7 @@ export function ConflictDialog(props: Props) {
         </p>
       </ModalBody>
       <ModalFooter>
-        <Button autofocus variant="ghost" size="sm" onClick={props.onCancel}>
+        <Button autofocus variant="secondary" size="sm" onClick={props.onCancel}>
           Cancel
         </Button>
         <Button variant="danger" size="sm" onClick={props.onDiscard}>

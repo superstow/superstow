@@ -326,6 +326,7 @@ export function Sidebar(props: Props) {
     restoreTrashNote,
     restoreTrashFolder,
     purgeRows,
+    saving,
   } = createExplorerActions({
     store,
     liveNotes,
@@ -848,6 +849,13 @@ export function Sidebar(props: Props) {
           <p class="px-3 py-2 font-sans text-caption text-danger">{mutationError()}</p>
         </Show>
       </div>
+
+      {/* A move shows as done before it is saved. */}
+      <Show when={saving()}>
+        <p role="status" class="m-0 px-4 py-1.5 font-mono text-[11px] text-fg-tertiary">
+          Saving...
+        </p>
+      </Show>
 
       {/* ── Instrument status line ── */}
       <InstrumentStatusLine

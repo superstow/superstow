@@ -9,19 +9,20 @@ import type {
 } from "@/lib/api/types";
 import { mayMarkTrusted } from "@/lib/billing/plans";
 import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
-import { moveNotice } from "@/lib/folders/access-levels";
+import { moveNews, moveNotice } from "@/lib/folders/access-levels";
 import {
   type FolderRestoreScope,
   fileUnfiledPaths,
   folderMovePaths,
   type MoveEffect,
   planFolderMoveRules,
-  planNoteMoveRules,
   type SamePathNarrowing,
 } from "@/lib/folders/plan";
 import { type AccessRule, mayRead, resolveAccess, rulesFrom } from "@/lib/folders/sharing";
 import { displayNameFromPath, folderLabel, noteDisplayName } from "@/lib/notes/display-name";
 import { nameRefusal, noteAlreadyThere, takenPath } from "@/lib/notes/links";
+import { LINKS_LEFT, planNoteMove } from "@/lib/notes/move-note";
+import { createMoveSaving } from "@/lib/notes/move-saving";
 import {
   copyPath,
   isInSubtree,
@@ -46,7 +47,7 @@ import { purgeSteps } from "@/lib/notes/trash";
 import { type TrashItem, UNFILED } from "@/lib/notes/tree";
 import { pathError } from "@/lib/notes/validate";
 import { noteHref, WORKSPACE_HOME } from "@/lib/routes";
-import { transport } from "@/lib/transport";
+import { type LinksFollowed, transport } from "@/lib/transport";
 
 /** A row the explorer's menu, or its rename box, acts on. */
 export type MenuTarget =
@@ -89,6 +90,7 @@ export type ExplorerDeps = {
     push(toast: {
       message: string;
       durationMs: number;
+      tone?: "warning";
       action?: { label: string; onAct: () => void };
     }): unknown;
   };
@@ -123,6 +125,8 @@ export function createExplorerActions(deps: ExplorerDeps) {
     moveOpenFolders,
     moveFolderBookmarks,
   } = deps;
+
+  const { saving, hold } = createMoveSaving();
 
   /** Say why a write is refused, and stop it: true when there is a reason. */
   function refused(reason: string | null): boolean {
@@ -217,8 +221,9 @@ export function createExplorerActions(deps: ExplorerDeps) {
       return;
     }
     const held = mayRead(resolveAccess(name, accessRules(), "folder"));
-    await transport.folders.dirs.fileUnfiled(name);
+    const filed = await hold(() => transport.folders.dirs.fileUnfiled(name));
     openFolder(name);
+    announceLinksLeft(filed);
     refetchNotes();
     void refetchFolders();
     if (held) {
@@ -270,7 +275,7 @@ export function createExplorerActions(deps: ExplorerDeps) {
       const path = withLeaf(target.currentPath, leaf);
       if (path === target.currentPath) return;
       if (refused(pathError(path))) return;
-      await transport.notes.updateMetadata(target.noteId, { path });
+      announceLinksLeft(await hold(() => transport.notes.updateMetadata(target.noteId, { path })));
       refetchNotes();
     });
   }
@@ -290,15 +295,9 @@ export function createExplorerActions(deps: ExplorerDeps) {
         : moveNotePath(note.path ?? noteDisplayName(note), targetFolder);
     if (next === note.path) return; // already there
     const move = planMove((rules) =>
-      planNoteMoveRules(rules, store.allNotes(), noteId, note.path, next),
+      planNoteMove({ notes: store.allNotes(), rules }, noteId, note.path, next),
     );
-    if (
-      move === undefined ||
-      refused(pathError(next)) ||
-      refused(takenPathRefusal(new Map([[noteId, next]])))
-    ) {
-      return;
-    }
+    if (move === undefined) return;
     // The links the move would break are rewritten with it, here as in the write.
     const overlaid = applyPathChanges(
       store.allNotes(),
@@ -311,11 +310,12 @@ export function createExplorerActions(deps: ExplorerDeps) {
     await attempt(
       "Move failed.",
       async () => {
-        await transport.notes.updateMetadata(noteId, { path: next });
+        const written = await hold(() => transport.notes.updateMetadata(noteId, { path: next }));
         // No refetchNotes on success: the overlay stays until a fresh list of
         // what was written lands, which keeps the move flash-free.
         reconcileNotes(overlaid);
         announceMove(move.effect, next ?? noteDisplayName(note), targetFolder);
+        announceLinksLeft(written);
       },
       () => {
         clearNoteOverlays(overlaid);
@@ -341,18 +341,15 @@ export function createExplorerActions(deps: ExplorerDeps) {
     }
   }
 
-  // A move can change what agents may do with the item, so say so. Trusted is
-  // not news when paid time has lapsed: changes still wait for review.
+  // A move can change what agents may do with the item, so say so.
   function announceMove(effect: MoveEffect | null, path: string, dest: string | null) {
-    if (effect === null || (effect === "now-trusted" && !mayMarkTrusted(billing()))) return;
-    moveToasts.push({
-      message: moveNotice(
-        effect,
-        displayNameFromPath(path) ?? path,
-        dest === null ? null : folderLabel(dest),
-      ),
-      durationMs: 8000,
-    });
+    const message = moveNews(effect, path, dest, mayMarkTrusted(billing()));
+    if (message !== null) moveToasts.push({ message, durationMs: 8000 });
+  }
+
+  // The links to it follow, except in a note that would not open or be written.
+  function announceLinksLeft({ linksLeft }: LinksFollowed) {
+    if (linksLeft) moveToasts.push(LINKS_LEFT);
   }
 
   // Move a folder and all its descendant notes onto a target folder (null =
@@ -419,10 +416,11 @@ export function createExplorerActions(deps: ExplorerDeps) {
         // overlays above keep the tree current until a fresh list of what was
         // written replaces them; refetchFolders reflects the moved marker
         // (flash-free via folderMarkers).
-        await transport.folders.dirs.move(srcPath, newFolderPath);
+        const written = await hold(() => transport.folders.dirs.move(srcPath, newFolderPath));
         reconcileNotes(overlaid);
         void refetchFolders();
         announceMove(move.effect, newFolderPath, targetFolder);
+        announceLinksLeft(written);
       },
       () => {
         clearNoteOverlays(overlaid);
@@ -448,7 +446,7 @@ export function createExplorerActions(deps: ExplorerDeps) {
   function moveTo(source: Clipboard, targetFolder: string | null, createFirst?: string) {
     return attempt("Move failed.", async () => {
       if (createFirst !== undefined) {
-        await transport.folders.dirs.create(createFirst);
+        await hold(() => transport.folders.dirs.create(createFirst));
         void refetchFolders();
       }
       await resolveAndMove(source, targetFolder);
@@ -647,5 +645,7 @@ export function createExplorerActions(deps: ExplorerDeps) {
     restoreTrashNote,
     restoreTrashFolder,
     purgeRows,
+    /** Whether a move or rename is taking a while to save. */
+    saving,
   };
 }

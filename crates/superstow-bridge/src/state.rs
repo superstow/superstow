@@ -48,6 +48,20 @@ pub struct State {
     /// A file written before this field existed has none, and binds then.
     #[serde(default)]
     pub account_id: Option<String>,
+    /// The id superstow gave this bridge on that account, recorded only once its
+    /// session has opened there, so it never names a bridge on any other. Sent
+    /// with a new request, so that only that account can approve it.
+    #[serde(default)]
+    pub bridge_id: Option<String>,
+    /// `bridge_id` was read from the token of a file that kept none. That token may
+    /// have come from another account and never been opened, so the id can say
+    /// whose approval to wait for, but not that this bridge's account is gone.
+    #[serde(default)]
+    pub id_from_token: bool,
+    /// The server said that account has been deleted. The next account to approve
+    /// this bridge is then taken, as on a first connection.
+    #[serde(default)]
+    pub account_gone: bool,
     /// Bound, but the agent has not yet been told which account: kept on
     /// disk so a bridge that stops before its first tool result still says.
     #[serde(default)]
@@ -83,6 +97,9 @@ impl State {
             pending: None,
             token: None,
             account_id: None,
+            bridge_id: None,
+            id_from_token: false,
+            account_gone: false,
             notice_owed: false,
             highest_key_version: 0,
             highest_rules_version: 0,
@@ -167,11 +184,12 @@ pub fn save(dir: &Path, state: &State) -> Result<(), StateError> {
     fs::rename(&tmp, state_path(dir)).map_err(io)
 }
 
-/// Forget the bridge entirely: its key, its token, its server.
-pub fn remove(dir: &Path) -> Result<(), StateError> {
+/// Forget the bridge entirely: its key, its token, its server. False when there
+/// was none here.
+pub fn remove(dir: &Path) -> Result<bool, StateError> {
     match fs::remove_file(state_path(dir)) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(source) => Err(StateError::Io {
             path: state_path(dir),
             source,
@@ -226,7 +244,8 @@ mod tests {
             back.key_pair().unwrap().public,
             state.key_pair().unwrap().public
         );
-        remove(dir.path()).unwrap();
+        assert!(remove(dir.path()).unwrap());
+        assert!(!remove(dir.path()).unwrap(), "nothing left to forget");
         assert!(load(dir.path()).unwrap().is_none());
     }
 

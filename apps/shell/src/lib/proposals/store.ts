@@ -1,6 +1,7 @@
 import { type Accessor, createEffect, createSignal, on, untrack } from "solid-js";
 import type { Bridge, Proposal } from "@/lib/api/types";
 import { refreshBridgeDirectory, useBridgeDirectory } from "@/lib/bridges/directory";
+import { onNotesListed } from "@/lib/notes/store";
 import { realtime } from "@/lib/realtime";
 import { transport } from "@/lib/transport";
 import { createSharedQuery } from "@/lib/ui/shared-query";
@@ -17,6 +18,9 @@ import "./declined";
  * the page is shown again: a tab in the background may have missed another
  * tab's accept or discard (its connection dropped, or the browser froze it),
  * and would otherwise keep counting what is gone until the next event.
+ *
+ * Erasing a note erases its proposals, and no event names them. So one more
+ * read follows a notes list that lacks the note a proposal here is for.
  */
 export const pendingProposals = createSharedQuery<ReadonlyArray<Proposal>>(
   () => transport.proposals.list("pending"),
@@ -31,12 +35,17 @@ export const pendingProposals = createSharedQuery<ReadonlyArray<Proposal>>(
           query.invalidate();
         }
       });
+      const stopNotes = onNotesListed((listed) => {
+        const targets = (query.value() ?? []).flatMap((p) => p.target_note_id ?? []);
+        if (targets.some((id) => !listed.has(id))) query.invalidate();
+      });
       const onVisible = () => {
         if (document.visibilityState === "visible") query.invalidate();
       };
       document.addEventListener("visibilitychange", onVisible);
       return () => {
         stopEvents();
+        stopNotes();
         document.removeEventListener("visibilitychange", onVisible);
       };
     },
