@@ -31,6 +31,13 @@ export function showHidden(parts: ReadonlyArray<Revealed>): JSX.Element {
   });
 }
 
+/** Notes on an element that stands for `text` without showing it, so that a
+ *  copy still has it. */
+export function standsFor(text: string): { readonly "data-hidden": string } {
+  hookCopy();
+  return { "data-hidden": encode(text) };
+}
+
 /** An agent's text with its hidden characters drawn as marks. */
 export function showText(text: string, options?: RevealOptions): JSX.Element {
   return showHidden(revealer(text, options)());
@@ -118,10 +125,13 @@ function hookCopy(): void {
 
 const BLOCKS = new Set(["DIV", "P", "LI", "UL", "OL", "SECTION", "ARTICLE"]);
 
+/** A line of a diff with its old words and its new ones in one. */
+const EDITED = '[data-diff="edited"]';
+
 /** A copied piece of the page as plain text: marks as their characters, and
- *  what a copy leaves out (line numbers, signs, words for a screen reader)
- *  left out. */
-function plainText(node: Node, out: string[]): void {
+ *  what a copy leaves out (labels, words for a screen reader) left out. An
+ *  edited line copies as it would be, without the words it loses. */
+function plainText(node: Node, out: string[], edited: boolean): void {
   for (const child of node.childNodes) {
     if (child.nodeType === Node.TEXT_NODE) {
       out.push(child.textContent ?? "");
@@ -136,12 +146,15 @@ function plainText(node: Node, out: string[]): void {
     if (
       child.getAttribute("aria-hidden") === "true" ||
       child.classList.contains("select-none") ||
-      child.classList.contains("sr-only")
+      child.classList.contains("sr-only") ||
+      (edited && child.tagName === "DEL")
     ) {
       continue;
     }
-    plainText(child, out);
-    if (BLOCKS.has(child.tagName) && !out.at(-1)?.endsWith("\n")) out.push("\n");
+    plainText(child, out, edited || child.matches(EDITED));
+    // A line of a diff ends as one even when it is empty.
+    if (child.hasAttribute("data-diff")) out.push("\n");
+    else if (BLOCKS.has(child.tagName) && !out.at(-1)?.endsWith("\n")) out.push("\n");
   }
 }
 
@@ -156,17 +169,17 @@ function copyOriginal(event: ClipboardEvent): void {
     const range = selection.getRangeAt(r);
     const within = range.commonAncestorContainer;
     // A selection inside one mark's name copies its characters.
-    const mark = (within instanceof Element ? within : within.parentElement)?.closest(
-      "[data-hidden]",
-    );
+    const element = within instanceof Element ? within : within.parentElement;
+    const mark = element?.closest("[data-hidden]");
     if (mark) {
       out.push(decode(mark.getAttribute("data-hidden") ?? ""));
       marked = true;
       continue;
     }
     const piece = range.cloneContents();
-    marked ||= piece.querySelector("[data-hidden]") !== null;
-    plainText(piece, out);
+    const edited = !!element?.closest(EDITED);
+    marked ||= edited || piece.querySelector(`[data-hidden], ${EDITED}`) !== null;
+    plainText(piece, out, edited);
   }
   // Without marks, the browser's own copy is the same text and keeps more.
   if (!marked) return;
