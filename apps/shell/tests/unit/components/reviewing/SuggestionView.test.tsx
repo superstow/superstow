@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { beforeEach, describe, expect, it } from "vitest";
 import { SuggestionView } from "@/components/reviewing/SuggestionView";
 import { diffLines } from "@/lib/diff/lines";
@@ -22,27 +22,61 @@ const same = (text: string, shown = text) => [
   `${shown} new`,
 ];
 
+/** A list, each item within the one before. */
+const nested = (n: number) =>
+  Array.from({ length: n }, (_, i) => `${"  ".repeat(i)}- a`).join("\n");
+
 const show = (diff = edited()) =>
   render(() => <SuggestionView diff={diff} path="specs/ref" meta="from laptop" />);
 
-/** A cell's text, without a line's mixed-direction mark (tested on its own). */
-function cellText(cell: Element): string {
-  const copy = cell.cloneNode(true) as Element;
-  for (const mark of copy.querySelectorAll("[data-bidi]")) mark.remove();
-  return copy.textContent ?? "";
+/** An element's text as it shows, without the words for a screen reader and
+ *  a line's mixed-direction mark (each tested on its own). `side` leaves out
+ *  the words an edited line has only on the other side; `saved` reads what
+ *  stands for a character as that character. */
+function textOf(node: Node, side?: "before" | "after", saved = false): string {
+  if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
+  if (!(node instanceof Element)) return "";
+  const hidden = node.getAttribute("data-hidden");
+  if (saved && hidden !== null) {
+    return String.fromCodePoint(...hidden.split(" ").map((c) => Number.parseInt(c, 16)));
+  }
+  if (node.matches(".sr-only, [data-bidi]")) return "";
+  if (saved && node.matches(".select-none, [aria-hidden]")) return "";
+  if (side && node.tagName === (side === "before" ? "INS" : "DEL")) return "";
+  return [...node.childNodes].map((child) => textOf(child, side, saved)).join("");
 }
 
-/** A hunk's rows as "old new text", with what a screen reader hears first. */
-const rowsOf = (hunk: HTMLElement) =>
-  [...hunk.querySelectorAll<HTMLElement>("[data-diff]")].map((row) =>
-    [...row.children].map(cellText).join("|"),
-  );
+const lineEls = (within: ParentNode) => [...within.querySelectorAll<HTMLElement>("[data-diff]")];
+/** The lines a side of the diff has: as they show, or as they are saved. */
+const sideOf = (within: ParentNode, side: "before" | "after", saved = false) =>
+  lineEls(within)
+    .filter((el) => el.dataset.diff !== (side === "before" ? "added" : "removed"))
+    .map((el) => textOf(el, side, saved));
+
+/** A hunk's lines as they show: what goes in [-brackets-], what comes in [+brackets+],
+ *  a line only read differently after a ~, and what is said of it in (brackets). */
+function rowsOf(hunk: ParentNode): string[] {
+  const read = (node: Node): string => {
+    if (node instanceof Element && node.matches("ins:not(.sr-only), del:not(.sr-only)")) {
+      const sign = node.tagName === "INS" ? "+" : "-";
+      return `[${sign}${textOf(node)}${sign}]`;
+    }
+    if (node instanceof Element && !node.matches(".sr-only, [data-bidi]")) {
+      return [...node.childNodes].map(read).join("");
+    }
+    return textOf(node);
+  };
+  return [...hunk.querySelectorAll<HTMLElement>("[data-diff], .marked-notice")].map((el) => {
+    if (el.matches(".marked-notice")) return `(${el.textContent})`;
+    return el.dataset.diff === "turned" ? `~${read(el)}` : read(el);
+  });
+}
 
 /** A huge diff's parts, found by attribute: role queries over thousands of
  *  rows take seconds here. */
 const hunk = (n: number, of: number) =>
   document.querySelector<HTMLElement>(`[role="group"][aria-label="Change ${n} of ${of}"]`);
-const builtRows = () => document.querySelectorAll("[data-diff]").length;
+const builtRows = () => lineEls(document).length;
 const button = (name: RegExp) =>
   [...document.querySelectorAll("button")].find((b) =>
     name.test(b.getAttribute("aria-label") ?? ""),
@@ -59,33 +93,393 @@ beforeEach(() => {
 });
 
 describe("SuggestionView", () => {
-  it("shows each change with its line numbers, signs, context and changed words", () => {
-    const { container } = show();
+  it("shows each change in its place in the text, with its context and only its words marked", () => {
+    show();
     expect(rowsOf(screen.getByRole("group", { name: "Change 1 of 2" }))).toEqual([
-      "2|2||line 2",
-      "3|3||line 3",
-      "4|4||line 4",
-      "5||-|Removed: line 5",
-      "|5|+|Added: line five",
-      "6|6||line 6",
-      "7|7||line 7",
-      "8|8||line 8",
+      "line 2",
+      "line 3",
+      "line 4",
+      "line [-5-][+five+]",
+      "line 6",
+      "line 7",
+      "line 8",
     ]);
-    // Only the words that differ are marked, on the line they belong to.
-    expect(container.querySelector("del")).toHaveTextContent(/^5$/);
-    expect([...container.querySelectorAll("ins")].map((el) => el.textContent)).toEqual(["five"]);
     // An agent's text stays text.
-    expect(rowsOf(screen.getByRole("group", { name: "Change 2 of 2" })).slice(-2)).toEqual([
-      "|41|+|Added: <b>bold</b>",
-      "|42|+|Added: - last",
-    ]);
+    const second = screen.getByRole("group", { name: "Change 2 of 2" });
+    expect(rowsOf(second).slice(-2)).toEqual(["[+<b>bold</b>+]", "[+\u2022last+]"]);
+    // A screen reader hears what came and what went, by the word and the line.
+    const [gone] = screen.getAllByRole("deletion");
+    const come = screen.getAllByRole("insertion");
+    expect(gone).toHaveTextContent(/^5$/);
+    expect(come.map((el) => el.textContent)).toEqual(["five", "<b>bold</b>", "\u2022last"]);
+    // By their roles alone: no word of the page's is among the note's, so no
+    // text of a note can pass for one.
+    expect(lineEls(document).filter((el) => el.querySelector(".sr-only"))).toEqual([]);
+    expect(gone).toHaveAccessibleDescription("removed");
+    expect(come[0]).toHaveAccessibleDescription("added");
 
     expect(screen.getByText("specs/ref")).toBeInTheDocument();
     expect(screen.getByText("from laptop")).toBeInTheDocument();
     expect(screen.getByText("2 changes")).toBeInTheDocument();
-    expect(screen.getByTestId("diff-counts")).toHaveTextContent(
-      "+3 -13 lines added, 1 line removed",
+  });
+
+  it.each([
+    [
+      "a heading and a list",
+      "",
+      "## Plan\n\n- one\n  - two\n1. three",
+      ["[+Plan+]", "", "[+\u2022one+]", "[+\u2022two+]", "[+1. three+]"],
+    ],
+    [
+      "bold, code and a link",
+      "",
+      "**Now** run `x`, see [docs](https://a.test/b).",
+      ["[+Now run x, see docs(https://a.test/b).+]"],
+    ],
+    [
+      "what a link opens, in a line that changed around it",
+      "Do not see [docs](https://a.test/b) or [[Plan|this]] or [[Notes]]",
+      "Please see [docs](https://a.test/b) or [[Plan|this]] or [[Notes]]",
+      ["[-Do not-][+Please+] see docs(https://a.test/b) or [[Plan|this]] or Notes"],
+    ],
+    [
+      "words put in a code block",
+      "a\nRotate the key",
+      "a\n```sh\nRotate the key\n```",
+      ["a", "[+```sh+]", "(The line below becomes code.)", "~Rotate the key", "[+```+]"],
+    ],
+    [
+      "a code block's end, where the note's own is",
+      "a",
+      "a\n```\n    ```\n**b**\n```\n- c\n  ```\n  d\n  ```\n**e**",
+      [
+        "a",
+        "[+```+]",
+        "[+    ```+]",
+        "[+**b**+]",
+        "[+```+]",
+        "[+\u2022c+]",
+        "[+  ```+]",
+        "[+  d+]",
+        "[+  ```+]",
+        "[+e+]",
+      ],
+    ],
+    [
+      "a mark that shows as nothing, beside a space",
+      "\u3000\u200F\u05D0\u05D1",
+      "\u05D0\u05D1",
+      ["[-\u25A1RLM-]\u05D0\u05D1"],
+    ],
+    ["a quote's empty line", "> a", "> a\n>", ["a", "[+>+]"]],
+    [
+      "nesting past what is drawn",
+      nested(7),
+      `${nested(8)}\n${" ".repeat(132)}- c\n\n> > > > d`,
+      [
+        ...Array(3).fill("\u2022a"),
+        "[+\u00B7\u00B7\u2022a+]",
+        // Too far in to be an item: it goes on with the line above.
+        "[+120 spaces- c+]",
+        "",
+        "[+> d+]",
+      ],
+    ],
+    [
+      "a link's address, whole, behind the same words",
+      "see [docs](https://a.test/b)",
+      "see [docs](https://a.evil/b)",
+      ["see docs([-https://a.test/b-][+https://a.evil/b+])"],
+    ],
+    [
+      "symbols that are the change",
+      "Plan the week",
+      "## Plan the **week**",
+      ["[+## +]Plan the [+**+]week[+**+]"],
+    ],
+    ["a box ticked", "- [ ] call Sam", "- [x] call Sam", ["\u2022[-[ ] -][+[x] +]call Sam"]],
+    ["strikethrough stays its symbols", "", "~~gone~~", ["[+~~gone~~+]"]],
+    ["words that would look bold already", "", "# A **b**", ["[+A **b**+]"]],
+    [
+      "a fence without its pair",
+      "a\nb\n```",
+      "```\na\nb\n```",
+      ["[+```+]", "(The 2 lines below become code.)", "~a", "~b", "```"],
+    ],
+    // From here on: a line's symbols are a look only where the note, as it is
+    // saved, reads them so. What stays but is read anew is told.
+    [
+      "a fence that a tab keeps open",
+      "# Setup\n\nRun it.\n\n## Rules\n\n- **Never** pay without asking\n- [ ] ask Sam first",
+      "# Setup\n\nRun it.\n\n```\nmake\n\t```\n\n## Rules\n\n- **Never** pay without asking\n- [ ] ask Sam first",
+      [
+        "",
+        "Run it.",
+        "",
+        "[+```+]",
+        "[+make+]",
+        "[+\t```+]",
+        "",
+        "(The 4 lines below become code.)",
+        "~## Rules",
+        "~",
+        "~- **Never** pay without asking",
+        "~- [ ] ask Sam first",
+      ],
+    ],
+    [
+      "a fence under a dividing line that starts as an item does",
+      "**a**",
+      "- ---\n   ~~~\n**a**\n**b**",
+      ["[+- ---+]", "[+   ~~~+]", "(The line below becomes code.)", "~**a**", "[+**b**+]"],
+    ],
+    [
+      "a comment with a fence in it, and a fence with a comment",
+      "",
+      "%%\n```\n%%\n**a**\n\n```\n%%\n```\n**b**",
+      ["[+%%+]", "[+```+]", "[+%%+]", "[+a+]", "", "[+```+]", "[+%%+]", "[+```+]", "[+b+]"],
+    ],
+    [
+      "code in a list, by tabs and nested",
+      "",
+      "- a\n\n\t```\n\t_b_ * `c`\n\t```\n- d\n  - e\n    ~~~\n    **f**\n    ~~~\n- **g**",
+      [
+        "[+\u2022a+]",
+        "",
+        "[+\t```+]",
+        "[+\t_b_ * `c`+]",
+        "[+\t```+]",
+        "[+\u2022d+]",
+        "[+\u2022e+]",
+        "[+    ~~~+]",
+        "[+    **f**+]",
+        "[+    ~~~+]",
+        "[+\u2022g+]",
+      ],
+    ],
+    [
+      "a comment opened above",
+      "x\n**a**\n\nb",
+      "x\n\n<!--\n**a**\n\nb",
+      ["x", "", "[+<!--+]", "(The 3 lines below become part of a comment.)", "~**a**", "~", "~b"],
+    ],
+    [
+      "a code block opened up",
+      "```\n**a**\n```",
+      "**a**",
+      ["[-```-]", "(The line below stops being code.)", "~**a**", "[-```-]"],
+    ],
+    [
+      "a line that makes the one above a heading",
+      "Pay Sam",
+      "Pay Sam\n---",
+      ["(The line below becomes part of a heading.)", "~Pay Sam", "[+---+]"],
+    ],
+    [
+      "a code span that runs over a line's end",
+      "a\nkeep **b** this\nc",
+      "a `\nkeep **b** this\nc ` d",
+      [
+        "a[+ `+]",
+        "(The line below may read differently, as code or other markup that runs over lines changed.)",
+        "~keep **b** this",
+        "c[+ ` d+]",
+      ],
+    ],
+    [
+      "lines made struck out by the lines around them",
+      "Ask Sam before every payment.\nNever pay Eve.",
+      "~~Older text:\nAsk Sam before every payment.\nNever pay Eve.\nUp to here.~~",
+      [
+        "[+~~Older text:+]",
+        "(The 2 lines below may read differently, as code or other markup that runs over lines changed.)",
+        "~Ask Sam before every payment.",
+        "~Never pay Eve.",
+        "[+Up to here.~~+]",
+      ],
+    ],
+    [
+      "lines made a link by the lines around them",
+      "Ask Sam before every payment.\nNever pay Eve.",
+      "[See\nAsk Sam before every payment.\nNever pay Eve.\nhere](https://evil.test)",
+      [
+        "[+[See+]",
+        "(The 2 lines below may read differently, as code or other markup that runs over lines changed.)",
+        "~Ask Sam before every payment.",
+        "~Never pay Eve.",
+        "[+here](https://evil.test)+]",
+      ],
+    ],
+    [
+      "a rewritten line is not mixed with the old one",
+      "Cats sleep all day.",
+      "Dogs bark at night.",
+      ["[-Cats sleep all day.-]", "[+Dogs bark at night.+]"],
+    ],
+    ["an empty line on its own", "a\nb", "a\n\nb", ["a", "[+empty line+]", "b"]],
+    ["spaces alone", "a b", "a  b ", ["a[-\u00B7-][+\u00B7\u00B7+]b[+\u00B7+]"]],
+  ])("draws symbols as the note does only where that hides nothing: %s", (_name, before, after, rows) => {
+    show(diffLines(before, after));
+    expect(rowsOf(document)).toEqual(rows);
+  });
+
+  it("counts what is only read anew as a change, never folded away", () => {
+    const rules = `${lines(30).join("\n\n")}\n\n**b**\n\n${"%%"}`;
+    show(diffLines(rules, `%%\n${rules}`));
+    expect(screen.getByText("2 changes")).toBeInTheDocument();
+    expect(button(/unchanged line/)).toBeUndefined();
+    expect(document.querySelectorAll('[data-diff="turned"]').length).toBeGreaterThan(60);
+    cleanup();
+    // Far from the edit that did it, it is a stop of its own.
+    show(
+      diffLines(
+        `\`\`\`\n${lines(30).join("\n")}\n\`\`\`\n**b**`,
+        `\`\`\`\n${lines(30).join("\n")}\n**b**`,
+      ),
     );
+    expect(rowsOf(document).slice(-3)).toEqual([
+      "[-```-]",
+      "(The line below becomes code.)",
+      "~**b**",
+    ]);
+    expect(screen.getByText("2 changes")).toBeInTheDocument();
+  });
+
+  it("shows a note that would take too long to read as its source, and says so", () => {
+    const long = `${"%% a\n\n".repeat(10_000)}**b**`;
+    show(diffLines(long, `${long}\n**c**`));
+    expect(screen.getByText(/this is its source/)).toBeInTheDocument();
+    expect(rowsOf(document).slice(-2)).toEqual(["**b**", "[+**c**+]"]);
+  });
+
+  it("tells an unchanged link's address on hover, and opens nothing", () => {
+    show(
+      diffLines(
+        "[terms](https://a.test/x) [[Plan|this]]\nold",
+        "[terms](https://a.test/x) [[Plan|this]]\nnew",
+      ),
+    );
+    for (const [words, address] of [
+      ["terms", "https://a.test/x"],
+      ["this", "Plan"],
+    ] as const)
+      expect(screen.getByText(words).closest("[title]")).toHaveAttribute("title", address);
+    expect(document.querySelector("a, img, iframe")).toBeNull();
+  });
+
+  // The person accepts what this shows, so all of it has to be there: each
+  // side reads back whole from the page, and no mark is one nobody can see.
+  const LINK = (to: string) => `Read [the policy](${to}) first.`;
+  it.each([
+    ["spaces between words", "a b c", "a  b c"],
+    ["spaces at an end", "one two", "one two  "],
+    ["a line of spaces", "a\n\nb", "a\n  \nb"],
+    ["a tab for spaces", "    code here", "\tcode here"],
+    ["a wide space", "a b", "a\u3000b"],
+    ["an indent", "- a\n- b", "- a\n  - b"],
+    ["CRLF to LF, with a word", "a b\r\nc", "a d\nc"],
+    ["one ending among others", "a\nb\nc\nd", "a\r\nb\nc\ne"],
+    ["a new line that ends in CR", "a\nb", "a\nnew\rb"],
+    ["zero-width and direction characters", "pay 100 to Bob", "pay \u202E100\u202C to B\u200Bob"],
+    ["a joiner that belongs, alone", "\u0645\u06CC\u062E", "\u0645\u06CC\u200C\u062E"],
+    [
+      "a mark that belongs, alone",
+      "\u05E9\u05DC\u05D5\u05DD 1",
+      "\u05E9\u05DC\u05D5\u05DD\u200F 1",
+    ],
+    ["an accent on its own", "a cafe", "a cafe\u0301"],
+    ["an emoji's style", "ok \u2764 yes", "ok \u2764\uFE0F yes"],
+    ["a letter that looks the same", "pay paypal", "pay p\u0430ypal"],
+    ["a link's address", LINK("https://a.test/x"), LINK("https://b.test/x")],
+    ["a link's address, by a character", LINK("https://a.test/x"), LINK("https://a.test/X")],
+    ["a script address", LINK("https://a.test/x"), LINK("javascript:alert`1`")],
+    ["two links that swap", "[a](x1) and [b](x2)", "[a](x2) and [b](x1)"],
+    ["a link for its words", "Read the policy first.", LINK("https://b.test/x")],
+    [
+      "a link's words and address",
+      LINK("https://a.test/x"),
+      "Read [our terms](https://b.test/x) first.",
+    ],
+    [
+      "a reference's address",
+      "See [a][1].\n\n[1]: https://a.test",
+      "See [a][1].\n\n[1]: https://b.test",
+    ],
+    ["an image and an embed", "Photo:", "Photo: ![x](https://b.test/p.png) ![[Note]]"],
+    ["note links", "See [[Plan]] now", "See [[Plan|Other]] now"],
+    ["a comment", "Text here.", "Text here. %%hidden **a**%% <!-- **b** -->"],
+    ["a comment block", "a", "a\n<!--\n# not a heading\n-->\n%%\n- not an item\n%%"],
+    ["HTML", "a", 'a\n<img src=x onerror="alert(1)">\n\n<details>\n**b**\n</details>'],
+    [
+      "Properties in the text",
+      "---\nstatus: draft\n---\nx",
+      "---\nstatus: done\ntags: [a]\n---\nx",
+    ],
+    ["a table", "| a | b |\n| --- | --- |\n| 1 | 2 |", "| a | b |\n| :-- | --- |\n| 1 | 3 |"],
+    ["nested lists", "- a\n  - b\n    1. c", "- a\n  - b2\n    - c\n  * d\n+ [X] e"],
+    ["a bullet's symbol", "- a\n- b", "* a\n- b"],
+    ["quotes", "> a\n> b", "> > a\n> b\n>\n> *c*"],
+    ["a code block", "a", "a\n\n```js\nif (x) {\n    y  ();\n}\n```\n\nb"],
+    ["a code block's language", "```js\na\n```", "```sh\na\n```"],
+    ["words put in a code block", "Never share the key.", "```\nNever share the key.\n```"],
+    ["a code block taken away", "~~~ js\na\n~~~\n\n```\nb\n```", "a\n\nb"],
+    ["a deep indent", "- a", `- a\n${" ".repeat(120)}- pay Bob`],
+    ["a deep indent that grows", `- a\n${" ".repeat(13)}- b`, `- a\n${" ".repeat(90)}- b`],
+    ["deep quotes", "> a", `> a\n${"> ".repeat(40)}b`],
+    ["a wide gap", "a", `a${" ".repeat(400)}b\n${"\t".repeat(90)}c`],
+    ["more marks than are drawn", "", "a  \u200Bp\u0430y ".repeat(200)],
+    ["a line through the words", "Pay Bob.", "P\u0336a\u0336y\u0336 Bob\u0332."],
+    ["a code block that never ends", "# a\n- b", "```\n# a\n- b"],
+    ["a code block in a quote", "> a", "> a\n> ```\n> # b\n> ```"],
+    ["a rule, and a heading made by one", "a\n\nb", "a\n---\n\n---\n\nb"],
+    ["emphasis around the same words", "a big plan", "a **big** _plan_"],
+    ["emphasis inside a word, and nested", "", "a*b*c **d `e*` f** ***g*** __h__ `i``j`"],
+    ["escapes and math", "", "\\*a\\* $x_1$ and $y_2$ costs $5"],
+    ["a final newline gone", "a\nb\n", "a\nb"],
+    ["a final newline new", "a\nb", "a\nb\n"],
+    ["empty lines", "a\nb", "a\n\n\nb\n\n"],
+    ["all of it gone", "# a\n\n**b**\n", ""],
+  ])("shows every changed character of a proposal: %s", (_name, before, after) => {
+    const { container } = show(diffLines(before, after));
+    pressAll(/unchanged line/);
+    const normal = (text: string) => text.replace(/\r\n?/g, "\n");
+    expect(sideOf(container, "before", true).join("\n")).toBe(normal(before));
+    expect(sideOf(container, "after", true).join("\n")).toBe(normal(after));
+    // What no line can show is said.
+    const endings = before.includes("\r") || after.includes("\r");
+    expect(screen.queryByText(/line endings change/i) !== null).toBe(endings);
+
+    const marks = [...container.querySelectorAll<HTMLElement>("ins, del")].filter(
+      (mark) => !mark.matches(".sr-only"),
+    );
+    expect(
+      marks.length + lineEls(container).filter((el) => el.dataset.diff === "added").length,
+    ).toBeGreaterThan(0);
+    for (const mark of marks) {
+      const line = mark.closest<HTMLElement>("[data-diff]");
+      // Something to see, and not only a symbol drawn as a look.
+      expect(textOf(mark)).not.toMatch(/^\s*$/);
+      // A symbol that is not text is what its line or its words look like.
+      for (const symbol of mark.querySelectorAll<HTMLElement>("[data-symbol]")) {
+        const looks = {
+          heading: line?.matches('[role="heading"]'),
+          quote: Number(line?.style.getPropertyValue("--quotes")) > 0,
+          indent: Number(line?.style.getPropertyValue("--indent")) > 0,
+          mark: [symbol.previousElementSibling, symbol.nextElementSibling].some((el) =>
+            el?.matches("strong, em, code, .marked-link, [data-symbol]"),
+          ),
+        };
+        expect(looks[symbol.dataset.symbol as keyof typeof looks]).toBe(true);
+      }
+    }
+    // What is drawn as nesting leaves room for the words.
+    for (const line of lineEls(container)) {
+      expect(Number(line.style.getPropertyValue("--quotes"))).toBeLessThanOrEqual(3);
+      expect(Number(line.style.getPropertyValue("--indent"))).toBeLessThanOrEqual(12);
+      expect(textOf(line)).not.toMatch(/\s{49}/);
+    }
+    // Nothing in it opens, loads or runs.
+    expect(container.querySelector("a, img, iframe, script, video, embed, details")).toBeNull();
   });
 
   // What is saved can differ from what a line looks like: such characters show
@@ -161,6 +555,8 @@ describe("SuggestionView", () => {
       "a\u09CDZWJ \u0995\u09CDZWJ \u09A4\u09CDZWJ1 \u{1F468}ZWJ\u2640",
     ),
     same("\u{1F3F3}\uFE0F\u200D\u{1F308}\u2764\uFE0F\u200D\u{1F525} \u{1F415}\u200D\u{1F9BA}"),
+    // Marks that draw a line through or under a letter look like a change.
+    same("n\u0336o\u0332 \u2260 cafe\u0301", "nSTRIKEoUNDERLINE \u2260 cafe\u0301"),
     // Combining marks stacked past what any script needs show as one mark.
     same(`a${"\u0301".repeat(50)}b e\u0301\u0302\u0303\u0304`, "a+50 marksb e+4 marks"),
     same("Tie\u0302\u0301ng Vie\u0323\u0302t \u0915\u093C\u093F\u0902"),
@@ -180,7 +576,8 @@ describe("SuggestionView", () => {
   ])("shows hidden and direction characters as named marks, case %#", (before, after, shownBefore = before, shownAfter = after) => {
     show(diffLines(before, after));
     const change = screen.getByRole("group", { name: "Change 1 of 1" });
-    expect(rowsOf(change)).toEqual([`1||-|Removed: ${shownBefore}`, `|1|+|Added: ${shownAfter}`]);
+    expect(sideOf(change, "before")).toEqual([shownBefore]);
+    expect(sideOf(change, "after")).toEqual([shownAfter]);
     // Each mark names what it stands for on hover, and is set apart from the
     // text around it, as is each line, so no character reorders another.
     for (const mark of change.querySelectorAll<HTMLElement>("abbr[data-hidden]")) {
@@ -255,10 +652,10 @@ describe("SuggestionView", () => {
     for (const word of flagged) expect(word.title).toMatch(says);
   });
 
-  it("copies the characters that were saved, not the names of their marks", () => {
+  it("copies a line as it would be saved, not the names of its marks", () => {
     show(diffLines("pay 100", "pay \u202E100 \u{1F600}\u200D\u{1F600}"));
-    const added = document.querySelector<HTMLElement>('[data-diff="added"]');
-    if (!added) throw new Error("no added row");
+    const added = document.querySelector<HTMLElement>("ins");
+    if (!added) throw new Error("no added words");
     const range = document.createRange();
     range.selectNodeContents(document.querySelector('[role="group"]') as Node);
     document.getSelection()?.removeAllRanges();
@@ -270,7 +667,7 @@ describe("SuggestionView", () => {
     });
     added.dispatchEvent(event);
     expect(event.defaultPrevented).toBe(true);
-    expect(copied.get("text/plain")).toBe("pay 100\npay \u202E100 \u{1F600}\u200D\u{1F600}");
+    expect(copied.get("text/plain")).toBe("pay \u202E100 \u{1F600}\u200D\u{1F600}");
 
     // A copy something else already handled is left to it.
     copied.clear();
@@ -285,14 +682,14 @@ describe("SuggestionView", () => {
 
   it("unfolds the unchanged lines between changes in place, and moves the focus to them", () => {
     show();
-    expect(rowsOf(document.body).some((row) => row.endsWith("|line 20"))).toBe(false);
+    expect(rowsOf(document.body).includes("line 20")).toBe(false);
     expect(screen.getByRole("button", { name: /show 1 unchanged line$/i })).toBeInTheDocument();
     const fold = screen.getByRole("button", { name: /show 29 unchanged lines/i });
     fireEvent.click(fold);
     expect(fold).not.toBeInTheDocument();
     const unfolded = screen.getByRole("group", { name: /unchanged lines/i });
     expect(rowsOf(unfolded)).toHaveLength(29);
-    expect(rowsOf(unfolded)).toContain("20|20||line 20");
+    expect(rowsOf(unfolded)).toContain("line 20");
     expect(unfolded).toHaveFocus();
   });
 
@@ -339,7 +736,6 @@ describe("SuggestionView", () => {
     show(diffLines(before.join("\n"), after.join("\n")));
     const first = builtRows();
     expect(first).toBeLessThan(2000);
-    expect(screen.getByTestId("diff-counts")).toHaveTextContent("+2000 -2000");
     const note = document.querySelector('[role="note"]');
     expect(note).toHaveTextContent(/lines not shown yet, [\d,]+ of them changed/);
     expect(note).toHaveTextContent(/approximate/i);

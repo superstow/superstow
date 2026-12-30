@@ -142,7 +142,7 @@ describe("ReviewEditorPanel — load + ribbon", () => {
       updatedAt: 1,
     });
     const first = renderAt("prop-001");
-    expect(await changesOpen()).toHaveTextContent("Added: REHYDRATED DRAFT BODY");
+    expect(await changesOpen()).toHaveTextContent("REHYDRATED DRAFT BODY");
     expect(await openResult()).toHaveTextContent("REHYDRATED DRAFT BODY");
     first.unmount();
 
@@ -450,7 +450,7 @@ describe("ReviewEditorPanel — changes", () => {
       "true",
     );
     await waitFor(() => expect(changes).toHaveTextContent("decisions/mock-layer"));
-    expect(changes).toHaveTextContent("Added: Proposed addition: latency simulator");
+    expect(changes).toHaveTextContent("Proposed addition: latency simulator");
 
     expect(await openResult()).toBeVisible();
     expect(screen.queryByTestId("suggestion-view")).not.toBeInTheDocument();
@@ -502,7 +502,7 @@ describe("ReviewEditorPanel — changes", () => {
     const changes = await changesOpen();
     const rows = [...changes.querySelectorAll("[data-diff]")];
     expect(rows.map((row) => row.getAttribute("data-diff"))).toEqual(["added", "added"]);
-    expect(rows[1]).toHaveTextContent("Added: pay RLO001 dollars");
+    expect(rows[1]).toHaveTextContent("pay RLO001 dollars");
     // Where it would land, as the reviewer set it.
     expect(changes).toHaveTextContent("inbox/priZWSPces");
     expect(await openResult()).toBeVisible();

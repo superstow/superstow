@@ -44,9 +44,11 @@ export type RevealOptions = {
 };
 
 /** Characters that may be hidden: formats, controls, ignorables, the Braille
- *  blank, and every space but the plain and the ideographic one. */
+ *  blank, and every space but the plain and the ideographic one. With them,
+ *  the combining marks that draw a line through or under a letter: a run of
+ *  them looks like text struck out or underlined, as a change is. */
 const HIDDEN_CLASS =
-  "[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Cs}\\p{Default_Ignorable_Code_Point}\\u2800]|[^\\P{Zs} \\u3000]";
+  "[\\u0332\\u0333\\u0335-\\u0338\\u0347\\u035F\\u20D2\\u20D3\\u20D8-\\u20DA\\u20E5\\u20E6\\u20EA\\u20EB\\uFE2B-\\uFE2D\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Cs}\\p{Default_Ignorable_Code_Point}\\u2800]|[^\\P{Zs} \\u3000]";
 const HIDDEN = new RegExp(HIDDEN_CLASS, "u");
 const HIDDEN_SCAN = new RegExp(HIDDEN_CLASS, "gu");
 
@@ -56,6 +58,12 @@ const NAMES: ReadonlyMap<number, readonly [string, string]> = new Map([
   [0xa0, ["NBSP", "no-break space"]],
   [0xad, ["SHY", "soft hyphen"]],
   [0x34f, ["CGJ", "combining grapheme joiner"]],
+  [0x332, ["UNDERLINE", "combining low line"]],
+  [0x333, ["UNDERLINE", "combining double low line"]],
+  [0x335, ["STRIKE", "combining short stroke"]],
+  [0x336, ["STRIKE", "combining long stroke"]],
+  [0x337, ["STRIKE", "combining short slash"]],
+  [0x338, ["STRIKE", "combining long slash"]],
   [0x61c, ["ALM", "Arabic letter mark"]],
   [0x200b, ["ZWSP", "zero-width space"]],
   [0x200c, ["ZWNJ", "zero-width non-joiner"]],
@@ -455,7 +463,9 @@ function markFor(cp: number): HiddenMark {
     ? "unusual space"
     : /\p{Cc}/u.test(text)
       ? "control character"
-      : "invisible character";
+      : MARK.test(text)
+        ? "combining line"
+        : "invisible character";
   return { kind: "hidden", label: hex(cp), title: `${what} (${hex(cp)})`, text };
 }
 
@@ -573,6 +583,22 @@ export function revealer(
     if (shown < to) plain(shown, to);
     return out;
   };
+}
+
+const UNSEEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/u;
+/** Nothing in it but those, and the spaces between them. */
+const SHOWS_NOTHING = /^[\s\p{Cf}\p{Default_Ignorable_Code_Point}]+$/u;
+
+/**
+ * A changed part of a text as marks, when it holds nothing but characters
+ * that show as nothing and spaces, or null. Plain spaces stay as text. Where such a character belongs it is not
+ * marked, but when it is the whole of a change the change would not show.
+ */
+export function unseenChange(text: string): ReadonlyArray<string | HiddenMark> | null {
+  if (!SHOWS_NOTHING.test(text) || !UNSEEN.test(text)) return null;
+  return Array.from(text, (char) =>
+    /[ \t\u3000]/.test(char) ? char : markFor(char.codePointAt(0) ?? 0),
+  );
 }
 
 /** The index of the first of `sorted` at or after `at`, by halving. */

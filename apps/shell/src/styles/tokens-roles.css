@@ -39,8 +39,8 @@
 
   /* ── Status ────────────────────────────────────────────────────
      Achromatic except warning (and the diff's own tones, which are not a
-     status). A state that is not a warning is carried
-     by label and placement, not by colour. */
+     status). A state that is not a warning is carried by label and
+     placement, not by colour. */
   --color-danger: var(--t1);
   --color-danger-soft: var(--hair);
   --color-success: var(--t2);

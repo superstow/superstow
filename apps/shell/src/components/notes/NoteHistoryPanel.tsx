@@ -20,9 +20,8 @@ import { errorText, isConflict } from "@/lib/api/errors";
 import type { AgentProvenance } from "@/lib/api/types";
 import { onceTimeOnSale } from "@/lib/billing/plans";
 import { useBridgeDirectory } from "@/lib/bridges/directory";
-import { changeCount, compactDiff } from "@/lib/diff/compact";
 import { mixesDirections } from "@/lib/diff/hidden";
-import { diffInline } from "@/lib/diff/inline";
+import { diffLines, rowMixes } from "@/lib/diff/lines";
 import { editingSessions, limitConcurrency, versionTime, withNewest } from "@/lib/notes/history";
 import { bridgeName } from "@/lib/notes/origin";
 import {
@@ -33,7 +32,7 @@ import {
   type NoteVersion,
   transport,
 } from "@/lib/transport";
-import { DiffParts } from "./DiffParts";
+import { createPages, MarkedNote } from "./MarkedNote";
 
 type Props = {
   readonly noteId: string;
@@ -54,8 +53,6 @@ const SESSIONS_SHOWN = 25;
 const OPENS_AT_ONCE = 3;
 /** How long the note's head stays put before the list is read again. */
 const HEAD_SETTLE_MS = 2000;
-/** Unchanged text kept either side of a change in a version's diff. */
-const DIFF_CONTEXT = 120;
 
 const VIEW_OPTIONS = [
   { value: "changes", label: "Changes" },
@@ -163,8 +160,8 @@ export function NoteHistoryPanel(props: Props) {
     const key = `${below.snapshotId}>${version.snapshotId}`;
     let count = counts.get(key);
     if (!count) {
-      count = Promise.all([textOf(below), textOf(version)]).then(([before, now]) =>
-        changeCount(diffInline(before, now)),
+      count = Promise.all([textOf(below), textOf(version)]).then(
+        ([before, now]) => diffLines(before, now).hunks,
       );
       count.catch(() => counts.delete(key));
       counts.set(key, count);
@@ -412,19 +409,13 @@ function VersionView(props: {
   // Only once read: reading it sooner takes the whole page away until then.
   const opened = () => (text.state === "ready" ? text() : undefined);
   // Read from the note now to this version: what restoring it would do.
-  const parts = createMemo(() => {
-    const t = opened();
-    return t === undefined ? [] : compactDiff(diffInline(props.current.body, t), DIFF_CONTEXT);
-  });
-  const same = () => opened() !== undefined && parts().every((p) => p.kind === "equal");
+  const diff = createMemo(() => diffLines(props.current.body, opened() ?? props.current.body));
+  const pages = createPages(diff);
+  const same = () => diff().hunks === 0;
   // Whether the text shown has lines whose words may show out of saved order.
   const mixed = createMemo(() =>
     view() === "changes"
-      ? mixesDirections(
-          parts()
-            .map((p) => (p.kind === "gap" ? "\n" : p.text))
-            .join(""),
-        )
+      ? diff().sections.some((section) => section.rows.some(rowMixes))
       : mixesDirections(opened() ?? ""),
   );
   const [saved, setSaved] = createSignal(false);
@@ -534,16 +525,18 @@ function VersionView(props: {
             </div>
           }
         >
-          <div
-            class={`note-history__text ${savedOrder(saved()).class}`}
-            dir={savedOrder(saved()).dir}
-            data-testid="history-version-text"
-          >
+          <div class="note-history__text" data-testid="history-version-text">
             <Show
               when={!same()}
-              fallback={<span class="text-fg-tertiary">Same text as the note now.</span>}
+              fallback={
+                <span class="text-fg-tertiary">
+                  {diff().lineEndings
+                    ? "Only line endings differ from the note now."
+                    : "Same text as the note now."}
+                </span>
+              }
             >
-              <DiffParts parts={parts()} />
+              <MarkedNote pages={pages} hunks={diff().hunks} saved={saved()} />
             </Show>
           </div>
         </Show>

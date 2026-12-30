@@ -1,9 +1,9 @@
-import { createMemo, createSignal, type JSX, Show } from "solid-js";
+import { createMemo, createSignal, type JSX, onCleanup, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
-import { DirectionNote, savedOrder, showText } from "@/components/reviewing/hidden-marks";
-import { mixesDirections } from "@/lib/diff/hidden";
+import { showText } from "@/components/reviewing/hidden-marks";
 import { changedBlocks } from "@/lib/diff/lines";
-import { ChangedLines } from "./ChangedLines";
+import { createCutOff } from "@/lib/ui/scroll-overflow";
+import { ChangedLines, cardStart } from "./ChangedLines";
 
 /**
  * An agent's proposal for the open note, as it looks above the text: who
@@ -47,14 +47,11 @@ export function ProposalPanelView(props: {
     props.after === null ? [] : changedBlocks(props.before, props.after),
   );
   const changes = () => blocks().length;
-  const mixed = createMemo(() =>
-    mixesDirections(
-      blocks()
-        .flatMap((block) => [...block.removed, ...block.added].map((row) => row.text))
-        .join("\n"),
-    ),
-  );
-  const [saved, setSaved] = createSignal(false);
+  const [body, setBody] = createSignal<HTMLElement>();
+  const cutOff = createCutOff(body);
+  // Past what the card draws there is more, however tall its box is.
+  const bounded = createMemo(() => cardStart(blocks()).cut);
+  const cut = () => bounded() || cutOff();
 
   return (
     <section
@@ -115,21 +112,34 @@ export function ProposalPanelView(props: {
         <Show when={props.noUndo}>
           {(why) => <p class="note-proposal__summary text-warning">{why()}</p>}
         </Show>
-        <Show when={changes() > 0 && mixed()}>
-          <DirectionNote
-            pressed={saved()}
-            onToggle={() => setSaved((on) => !on)}
-            class="mx-5 mt-3"
-          />
-        </Show>
         <Show when={changes() > 0}>
           <div
-            class={`note-proposal__body ${savedOrder(saved()).class}`}
-            dir={savedOrder(saved()).dir}
+            ref={(el) => {
+              setBody(el);
+              onCleanup(() => setBody(undefined));
+            }}
+            class="note-proposal__body"
             data-testid="note-proposal-diff"
           >
             <ChangedLines blocks={blocks()} />
           </div>
+          {/* Outside what scrolls, so the agent's text can neither push it
+              away nor pass for it. */}
+          <Show when={cut()}>
+            <p class="note-proposal__more">
+              There is more than fits here.{" "}
+              <Show
+                when={props.reviewHref}
+                fallback={bounded() ? "This is only the start of it." : "Scroll to read it all."}
+              >
+                {(href) => (
+                  <a href={href()} class="text-accent-ink underline underline-offset-3 focus-ring">
+                    See all the changes
+                  </a>
+                )}
+              </Show>
+            </p>
+          </Show>
         </Show>
       </Show>
 

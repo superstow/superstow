@@ -161,7 +161,7 @@ describe.each(["superstow-dark", "superstow-light"])("%s clears WCAG AA", (theme
     }
   });
 
-  it("diff signs are legible on the canvas and on their rows, and so is the rows' text", () => {
+  it("a diff's text and marks are legible on its tints", () => {
     const colour = (token: string, over: Rgb) => resolveColour(tokens[token] as string, over);
     const atLeast = (token: string, on: string, bg: Rgb, minimum: number) => {
       const ratio = contrast(colour(token, bg), bg);
@@ -172,17 +172,17 @@ describe.each(["superstow-dark", "superstow-light"])("%s clears WCAG AA", (theme
     };
     for (const surface of SURFACES) {
       const canvas = parseHex(tokens[surface] as string);
-      // The text of a row: added lines in the primary ink, removed in the secondary.
-      for (const [sign, ink] of [
-        ["--color-diff-add", "--t1"],
-        ["--color-diff-remove", "--t2"],
-      ] as const) {
-        const band = colour(`${sign}-soft`, canvas);
-        atLeast(sign, surface, canvas, 4.5);
-        atLeast(sign, `${sign}-soft over ${surface}`, band, 4.5);
-        atLeast(ink, `${sign}-soft over ${surface}`, band, 4.5);
-        atLeast(ink, `${sign}-strong over ${surface}`, colour(`${sign}-strong`, band), 4.5);
-        atLeast("--t3", `${sign}-soft over ${surface}`, band, 3);
+      for (const mark of ["--color-diff-add", "--color-diff-remove"]) {
+        atLeast(mark, surface, canvas, 3);
+        for (const tint of [`${mark}-soft`, `${mark}-strong`]) {
+          const bg = colour(tint, canvas);
+          const on = `${tint} over ${surface}`;
+          // Words and quieter words; then the bar and the lines.
+          for (const ink of ["--t1", "--t2"]) atLeast(ink, on, bg, 4.5);
+          atLeast(mark, on, bg, 3);
+          // The words stay legible while they are selected.
+          atLeast("--t1", `selected ${on}`, colour("--color-accent-sel", bg), 4.5);
+        }
       }
     }
   });
