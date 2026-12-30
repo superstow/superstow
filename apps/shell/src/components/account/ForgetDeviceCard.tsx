@@ -58,7 +58,7 @@ export function ForgetDeviceCard() {
         when={confirming()}
         fallback={
           <div>
-            <Button variant="ghost" size="sm" onClick={() => setConfirming(true)}>
+            <Button variant="secondary" size="sm" onClick={() => setConfirming(true)}>
               Forget this device
             </Button>
           </div>
@@ -74,7 +74,12 @@ export function ForgetDeviceCard() {
           <Button variant="danger" size="sm" disabled={busy()} onClick={() => void forget()}>
             {busy() ? "Forgetting…" : "Forget and lock"}
           </Button>
-          <Button variant="ghost" size="sm" disabled={busy()} onClick={() => setConfirming(false)}>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={busy()}
+            onClick={() => setConfirming(false)}
+          >
             Cancel
           </Button>
         </div>

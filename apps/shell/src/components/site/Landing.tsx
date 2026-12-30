@@ -95,7 +95,7 @@ export function Landing() {
           {/* Null until the source is public (see `SOURCE_PUBLIC`). */}
           <Show when={SITE.sourceUrl}>
             {(url) => (
-              <LinkButton href={url()} external size="lg" variant="ghost">
+              <LinkButton href={url()} external size="lg" variant="secondary">
                 Read the source
               </LinkButton>
             )}

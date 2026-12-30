@@ -85,7 +85,7 @@ function ErrorCard(props: {
               >
                 {props.action.label}
               </Button>
-              <Button variant="ghost" size="sm" onClick={() => props.onHome()}>
+              <Button variant="secondary" size="sm" onClick={() => props.onHome()}>
                 Go home
               </Button>
             </div>

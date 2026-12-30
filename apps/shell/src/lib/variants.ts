@@ -8,12 +8,12 @@
  * Example:
  *   const button = cva("inline-flex items-center rounded-md text-sm", {
  *     variants: {
- *       variant: { primary: "bg-accent text-page", ghost: "bg-transparent" },
+ *       variant: { primary: "bg-accent text-page", secondary: "bg-transparent" },
  *       size:    { sm: "h-7 px-3", md: "h-9 px-4" },
  *     },
  *     defaults: { variant: "primary", size: "md" },
  *   });
- *   button({ variant: "ghost" });  // → "inline-flex … bg-transparent h-9 px-4"
+ *   button({ variant: "secondary" });  // → "inline-flex … bg-transparent h-9 px-4"
  */
 
 type VariantMap = Record<string, Record<string, string>>;

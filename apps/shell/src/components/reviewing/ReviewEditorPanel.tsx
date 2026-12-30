@@ -756,7 +756,7 @@ function ReviewEditorMounted(props: {
         </Show>
         <Show when={isNewNote}>
           <Button
-            variant="ghost"
+            variant="secondary"
             size="sm"
             disabled={busy()}
             aria-pressed={ui?.infoOpen()}
@@ -780,7 +780,7 @@ function ReviewEditorMounted(props: {
           </Button>
         </Show>
         <div class="flex items-center gap-3">
-          <Button variant="ghost" size="sm" disabled={busy()} onClick={() => void onDiscard()}>
+          <Button variant="secondary" size="sm" disabled={busy()} onClick={() => void onDiscard()}>
             Discard
           </Button>
           <Button

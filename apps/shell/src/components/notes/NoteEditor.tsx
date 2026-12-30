@@ -226,7 +226,7 @@ export function NoteEditor(props: Props) {
       markdown={markdown()}
       headerEnd={
         <Button
-          variant="ghost"
+          variant="secondary"
           size="sm"
           aria-pressed={markdown() !== null}
           title="Show the text as markdown, read-only"
@@ -278,7 +278,7 @@ export function NoteEditor(props: Props) {
               </Show>
               <Show when={saver.askShare() === null}>
                 <Button
-                  variant="ghost"
+                  variant="secondary"
                   size="sm"
                   aria-expanded={comparing()}
                   onClick={() => setComparing((open) => !open)}

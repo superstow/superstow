@@ -211,7 +211,7 @@ function BridgeRow(props: {
       <Show when={!renaming()}>
         <div class="flex items-center gap-2 shrink-0">
           <Button
-            variant="ghost"
+            variant="secondary"
             size="sm"
             // Opening it would hide a disconnect under way.
             disabled={props.action.pendingId() === id()}
@@ -223,7 +223,6 @@ function BridgeRow(props: {
           <ArmedButton
             action={props.action}
             id={id()}
-            idleVariant="ghost"
             label={props.bridge.revoke_unconfirmed ? "Retry" : "Disconnect"}
             armedLabel="Confirm"
             pendingLabel="Disconnecting…"
@@ -306,7 +305,7 @@ function RenameBridge(props: {
             </Button>
             <Button
               type="button"
-              variant="ghost"
+              variant="secondary"
               size="sm"
               disabled={saving()}
               onClick={props.onCancel}

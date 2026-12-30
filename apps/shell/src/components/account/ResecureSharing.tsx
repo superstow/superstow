@@ -101,7 +101,7 @@ export function ResecureSharing(props: {
         when={choices()}
         fallback={
           <div>
-            <Button variant="ghost" size="sm" onClick={open}>
+            <Button variant="secondary" size="sm" onClick={open}>
               Re-secure sharing
             </Button>
           </div>
@@ -158,7 +158,7 @@ export function ResecureSharing(props: {
                 {pending() ? "Re-securing…" : "Re-secure now"}
               </Button>
               <Button
-                variant="ghost"
+                variant="secondary"
                 size="sm"
                 disabled={pending()}
                 onClick={() => setChoices(null)}

@@ -197,7 +197,7 @@ function AddTimeDialog(props: {
         </Show>
       </ModalBody>
       <ModalFooter>
-        <Button variant="ghost" size="sm" disabled={busy()} onClick={props.onClose}>
+        <Button variant="secondary" size="sm" disabled={busy()} onClick={props.onClose}>
           Cancel
         </Button>
         <Button size="sm" disabled={busy()} onClick={() => void pay()}>

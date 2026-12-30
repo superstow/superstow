@@ -660,7 +660,7 @@ function PreviewState(props: {
 
       <div class="flex items-center gap-2">
         {/* While it runs, Cancel stops it after the note in hand. */}
-        <Button variant="ghost" size="sm" onClick={props.onCancel}>
+        <Button variant="secondary" size="sm" onClick={props.onCancel}>
           {props.busy ? "Stop" : "Cancel"}
         </Button>
         <span class="flex-1" />
@@ -875,7 +875,7 @@ function FailureList(props: { failures: ReadonlyArray<ImportFailure> }) {
       <Show when={total() > FAILURE_ROWS_SHOWN}>
         <div>
           <Button
-            variant="ghost"
+            variant="secondary"
             size="sm"
             aria-expanded={expanded()}
             aria-controls={listId}

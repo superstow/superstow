@@ -111,7 +111,7 @@ export function LandedOutsideCard(props: Props) {
 
       <div class="flex justify-end gap-2 pt-2 border-t border-hairline-3">
         <Button
-          variant="ghost"
+          variant="secondary"
           size="sm"
           disabled={props.busy}
           onClick={() => props.onRemove(props.note.note_id)}

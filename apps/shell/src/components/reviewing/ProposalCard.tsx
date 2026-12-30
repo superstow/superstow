@@ -321,7 +321,7 @@ export function ProposalCard(props: Props) {
               proposals shouldn't be stranded in the queue. */}
           <Show when={props.onDiscard}>
             <Button
-              variant="ghost"
+              variant="secondary"
               size="sm"
               disabled={props.busy}
               onClick={() => props.onDiscard?.(props.item.proposal.proposal_id)}
@@ -377,7 +377,7 @@ export function ProposalCard(props: Props) {
       >
         <div class="flex justify-end pt-2 border-t border-hairline-3">
           <Button
-            variant="ghost"
+            variant="secondary"
             size="sm"
             disabled={props.busy}
             onClick={() => props.onUndo?.(props.item.proposal.proposal_id)}
