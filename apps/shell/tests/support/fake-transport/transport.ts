@@ -442,9 +442,9 @@ function writeFrontmatter(rewrites: ReadonlyMap<string, LinkSource["frontmatter"
   }
 }
 
-/** Run a change of paths, names or trash state, and rewrite the links it
- *  would break, as the web transport does: frontmatter in the same batch, then
- *  the text of each note (an open editor's doc for a note open in one). */
+/** Run a change of paths, names or trash state, and rewrite the links it would
+ *  break, as the web transport does: frontmatter and text with it, and the doc of
+ *  each note open in an editor. */
 function keepingLinks<T>(change: () => T): T {
   const before = linkSources();
   const result = change();
@@ -454,10 +454,14 @@ function keepingLinks<T>(change: () => T): T {
   const relinker = textRelinker({ before, after, rules });
   for (const source of after) {
     const relink = relinker(source);
-    if (!relink || relinkOpenEditor(source.note_id, relink)) continue;
-    const note = store.notes.get(source.note_id);
-    const body = note && relinkText(note.body, relink);
-    if (note && body) writeBody(note, body);
+    const note = relink && store.notes.get(source.note_id);
+    if (!note) continue;
+    const from = note.snapshot_id;
+    const body = relinkText(note.body, relink);
+    if (body) writeBody(note, body);
+    const { snapshot_id: snapshotId, op_count: opCount } = note;
+    const written = body ? { from, snapshotId, opCount, body, rekeyed: false } : null;
+    relinkOpenEditor(source.note_id, relink, written);
   }
   return result;
 }
@@ -727,6 +731,9 @@ export function createFakeTransport(): Transport {
           declinedListeners.delete(listener);
         };
       },
+      // Moves are sealed in the real transport's own terms: a test that shows one
+      // says what its review is.
+      reviewMove: methodNotModelled("reviewing a move"),
       async reject(proposalId) {
         return resolveProposal(getProposal(proposalId), "rejected");
       },
@@ -755,7 +762,7 @@ export function createFakeTransport(): Transport {
           publish({ type: "note.updated", note_id: made.note_id });
           return null;
         }
-        return { noteId: made.note_id, path: made.path };
+        return { kind: "kept", noteId: made.note_id, path: made.path };
       },
       cannotUndo(proposal) {
         const sealed = store.proposals.get(proposal.proposal_id)?.seal_key;

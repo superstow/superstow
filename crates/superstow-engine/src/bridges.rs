@@ -456,7 +456,7 @@ impl Engine {
         &self,
         account_id: &str,
         proposal_ids: &[&str],
-    ) -> EngineResult<std::collections::HashMap<String, (i64, Option<String>)>> {
+    ) -> EngineResult<std::collections::HashMap<String, bridges::ProposalSeal>> {
         Ok(bridges::proposal_seals(&self.db, account_id, proposal_ids).await?)
     }
 
@@ -499,6 +499,10 @@ pub struct BridgeProposalInput {
     /// sealed. The server decides; anything that does not qualify is queued.
     #[serde(default)]
     pub apply: Option<BridgeApplyInput>,
+    /// A proposal to move or rename the target. It always waits for review, so
+    /// this never comes with `apply`.
+    #[serde(default, rename = "move")]
+    pub is_move: bool,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -589,6 +593,17 @@ impl Engine {
                         "an edit's apply.note_meta needs the apply.meta_version it replaces",
                     ));
                 }
+            }
+        }
+
+        if input.is_move {
+            if input.apply.is_some() {
+                return Err(EngineError::invalid_input(
+                    "a move waits for review; send it without apply",
+                ));
+            }
+            if input.target_note_id.is_none() {
+                return Err(EngineError::invalid_input("a move needs a target_note_id"));
             }
         }
 
@@ -792,6 +807,9 @@ impl Engine {
             EngineError::conflict("proposal_id already in use", serde_json::Value::Null)
         })?;
         bridges::set_proposal_seal(&mut *tx, &row.proposal_id, version, &input.meta).await?;
+        if input.is_move {
+            proposals::set_move(&mut *tx, &row.proposal_id).await?;
+        }
         if let Some(note_id) = &created_note {
             proposals::set_created_note(&mut *tx, &row.proposal_id, note_id).await?;
         }

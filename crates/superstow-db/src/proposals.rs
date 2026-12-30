@@ -219,6 +219,49 @@ pub async fn set_created_note(
     Ok(())
 }
 
+/// Whether a proposal is one to move a note.
+pub async fn is_move(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    proposal_id: &str,
+    account_id: &str,
+) -> Result<bool, DbError> {
+    let found: Option<bool> = sqlx::query_scalar(
+        "SELECT is_move FROM proposals WHERE proposal_id = ? AND account_id = ?",
+    )
+    .bind(proposal_id)
+    .bind(account_id)
+    .fetch_optional(executor)
+    .await?;
+    Ok(found.unwrap_or(false))
+}
+
+/// Record that a proposal is a move, in the transaction that files it.
+pub async fn set_move(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    proposal_id: &str,
+) -> Result<(), DbError> {
+    sqlx::query("UPDATE proposals SET is_move = 1 WHERE proposal_id = ?")
+        .bind(proposal_id)
+        .execute(executor)
+        .await?;
+    Ok(())
+}
+
+/// Record what an undo of a move needs, in the transaction that accepts it, or
+/// nothing once it waits again.
+pub async fn set_move_undo(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    proposal_id: &str,
+    undo_meta: Option<&str>,
+) -> Result<(), DbError> {
+    sqlx::query("UPDATE proposals SET undo_meta = ? WHERE proposal_id = ?")
+        .bind(undo_meta)
+        .bind(proposal_id)
+        .execute(executor)
+        .await?;
+    Ok(())
+}
+
 /// Every condition is in the delete itself, so a proposal an undo reopens as
 /// the clean-up runs is not taken. Written as `idx_proposals_settled` is, or it
 /// would not be used.
@@ -500,6 +543,10 @@ mod tests {
                     if let Some(made) = made {
                         set_created_note(&pool, &id, made).await.unwrap();
                     }
+                    if status == Accepted && target.is_some() {
+                        set_move(&pool, &id).await.unwrap();
+                        set_move_undo(&pool, &id, Some("undo")).await.unwrap();
+                    }
                 }
             }
 
@@ -572,7 +619,9 @@ mod tests {
         .await
         .unwrap();
 
-        crate::pool::run_migrations(&pool).await.unwrap();
+        crate::pool::run_migrations_through(&pool, 48)
+            .await
+            .unwrap();
 
         let stamped: Vec<(String, String, String)> = sqlx::query_as(
             "SELECT snapshot_id, origin_pairing_id, origin_model FROM snapshots \
@@ -607,6 +656,53 @@ mod tests {
         assert_eq!(
             crate::billing::stored_usage(&pool, "A").await.unwrap(),
             crate::billing::storage_bytes(&pool, "A").await.unwrap()
+        );
+    }
+
+    /// What was filed before moves existed is no move, waits or not as it did,
+    /// and costs what it did.
+    #[tokio::test]
+    async fn the_move_migration_leaves_what_is_there_alone() {
+        let pool = crate::pool::tests::bare_pool().await;
+        crate::pool::run_migrations_through(&pool, 48)
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO accounts (account_id, passphrase_hash, kdf_params, created_at) \
+               VALUES ('A', 'h', '{}', 't'); \
+             INSERT INTO mcp_pairings (pairing_id, account_id, label, created_at) \
+               VALUES ('p', 'A', 'l', 't'); \
+             INSERT INTO notes (note_id, account_id, created_at, updated_at) \
+               VALUES ('n', 'A', '1', '1'); \
+             INSERT INTO proposals (proposal_id, account_id, pairing_id, target_note_id, \
+                                    body_ciphertext, meta, seal_key, status, created_at, \
+                                    resolved_at, auto_accepted) VALUES \
+               ('landed', 'A', 'p', 'n', 'body', 'meta', 1, 'accepted', '1', '2', 1), \
+               ('waiting', 'A', 'p', 'n', 'body', 'meta', 1, 'pending', '1', NULL, 0);",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        const ROWS: &str = "SELECT proposal_id, status, meta, auto_accepted, resolved_at \
+                            FROM proposals ORDER BY proposal_id";
+        type Row = (String, String, String, bool, Option<String>);
+        let before: Vec<Row> = sqlx::query_as(ROWS).fetch_all(&pool).await.unwrap();
+        let stored = crate::billing::stored_usage(&pool, "A").await.unwrap();
+
+        crate::pool::run_migrations(&pool).await.unwrap();
+
+        let after: Vec<Row> = sqlx::query_as(ROWS).fetch_all(&pool).await.unwrap();
+        assert_eq!(after, before);
+        for id in ["landed", "waiting"] {
+            assert!(!is_move(&pool, id, "A").await.unwrap());
+        }
+        assert_eq!(
+            crate::billing::stored_usage(&pool, "A").await.unwrap(),
+            stored
+        );
+        assert_eq!(
+            crate::billing::storage_bytes(&pool, "A").await.unwrap(),
+            stored
         );
     }
 

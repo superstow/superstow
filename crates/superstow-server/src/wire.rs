@@ -345,6 +345,16 @@ pub struct Proposal {
     /// A bridge proposal's path, frontmatter and summary, sealed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub meta: Option<String>,
+    /// Present on a proposal to move the note, rather than to write one.
+    #[serde(rename = "move", skip_serializing_if = "Option::is_none")]
+    pub moves: Option<ProposalMove>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProposalMove {
+    /// What undoes an accepted one, sealed by the browser that accepted it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub undo_meta: Option<String>,
 }
 
 /* ─────────────────────── Bridges ─────────────────────── */
@@ -665,6 +675,7 @@ impl From<&ProposalRow> for Proposal {
             base_snapshot_id: row.base_snapshot_id.clone(),
             seal_key: 0,
             meta: None,
+            moves: None,
         }
     }
 }

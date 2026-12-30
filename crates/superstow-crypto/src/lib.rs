@@ -28,8 +28,9 @@ mod crockford;
 pub mod webpush;
 
 pub use ad::{
-    ad_for_bridge_wrap, ad_for_key_wrap, ad_for_note_meta, ad_for_op_under_proposal,
-    ad_for_proposal, ad_for_proposal_meta, ad_for_snapshot, ad_for_vault_doc,
+    ad_for_bridge_wrap, ad_for_key_wrap, ad_for_move_meta, ad_for_note_meta,
+    ad_for_op_under_proposal, ad_for_proposal, ad_for_proposal_meta, ad_for_snapshot,
+    ad_for_vault_doc,
 };
 pub use envelope::{decrypt_envelope, encrypt_envelope, EnvelopeError};
 pub use ids::{

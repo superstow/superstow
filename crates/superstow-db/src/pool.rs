@@ -549,6 +549,10 @@ mod migration_immutability {
                 "048_erase_settled_proposals.sql",
                 "b63177cfefb97544383f28b17738491d0eaca36e7806867bc1c1ea45d45e1df6",
             ),
+            (
+                "049_move_proposals.sql",
+                "8aaecd0763ead585ef75aa9f7d04b58dd467209feedadc563bde464cb5ef0b0d",
+            ),
         ])
     }
 

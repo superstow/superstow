@@ -11,7 +11,9 @@ import { EditChanges } from "./EditChanges";
 import { FrontmatterChanges } from "./FrontmatterChanges";
 import { DirectionMark, showText } from "./hidden-marks";
 import { KeptBehindNotice } from "./KeptBehindNotice";
+import { MoveDetails } from "./MoveDetails";
 import { ProposalHint } from "./ProposalHint";
+import { ProposalPath } from "./ProposalPath";
 
 type Props = {
   item: DecryptedProposal;
@@ -36,9 +38,21 @@ type Props = {
    * and the item is one, a readonly card shows an Undo button.
    */
   onUndo?: (id: string) => void;
+  /** Where the person would have a move's note go instead, as typed. */
+  destination?: string;
+  onDestination?: (id: string, path: string) => void;
+  /** Whether a move can be accepted as it stands, by what its details found. */
+  movable?: boolean;
+  onMovable?: (id: string, movable: boolean) => void;
   /** When true, this card's action handlers are mid-flight. */
   busy?: boolean;
 };
+
+/** Whether a waiting proposal can be accepted from its card, by button or by key. */
+export const canAccept = ({ body, proposal }: DecryptedProposal, movable: boolean | undefined) =>
+  body !== null &&
+  !proposal.kept_behind &&
+  (!proposal.move || (movable === true && proposal.moving?.from !== undefined));
 
 /**
  * What the card leads with: the note's name (the last part of its path), or
@@ -67,11 +81,18 @@ export function cardHeadline(
 const BADGE_LABEL: Record<DecryptedProposal["badge"], string> = {
   new: "new note",
   edit: "edit",
+  move: "move",
   "auto-accepted": "auto-accepted (trusted)",
 };
 
 export function ProposalCard(props: Props) {
-  const headline = createMemo(() => cardHeadline(props.item.proposal.path, props.item.body ?? ""));
+  // A move leads with the name this browser has for its note, and never with text
+  // the bridge wrote.
+  const headline = createMemo(() => {
+    const { move, moving, path } = props.item.proposal;
+    if (move) return { title: moving?.name ?? "A note this browser can't open", excerpt: "" };
+    return cardHeadline(path, props.item.body ?? "");
+  });
   /** The note an edit changes, and the version to read its changes against,
    *  or null where the card shows the proposal's text instead. */
   const editChanges = createMemo(() => {
@@ -186,16 +207,32 @@ export function ProposalCard(props: Props) {
         {/* An edit shows what it changes, not the top of the note it would
             become: waiting, against the note now; settled, against the version
             the agent read. A new note, or a settled edit with no version
-            named, shows its text. */}
-        <Show when={editChanges()} fallback={excerptView()}>
-          {(edit) => (
-            <EditChanges
-              noteId={edit().noteId}
-              body={props.item.body ?? ""}
-              {...(edit().against === undefined ? {} : { against: edit().against })}
-              fallback={excerptView()}
+            named, shows its text. A move has no text: it shows its two places. */}
+        <Show
+          when={!props.item.proposal.move}
+          fallback={
+            <MoveDetails
+              proposal={props.item.proposal}
+              destination={props.destination}
+              onDestination={
+                (props.mode ?? "actionable") === "actionable" && !props.item.proposal.kept_behind
+                  ? (path) => props.onDestination?.(props.item.proposal.proposal_id, path)
+                  : undefined
+              }
+              onVerdict={(ok) => props.onMovable?.(props.item.proposal.proposal_id, ok)}
             />
-          )}
+          }
+        >
+          <Show when={editChanges()} fallback={excerptView()}>
+            {(edit) => (
+              <EditChanges
+                noteId={edit().noteId}
+                body={props.item.body ?? ""}
+                {...(edit().against === undefined ? {} : { against: edit().against })}
+                fallback={excerptView()}
+              />
+            )}
+          </Show>
         </Show>
       </Show>
 
@@ -213,13 +250,15 @@ export function ProposalCard(props: Props) {
             </>
           )}
         </Show>
-        <Show when={props.item.proposal.target_note_id}>
+        <Show when={props.item.proposal.target_note_id && !props.item.proposal.moving}>
           <span aria-hidden="true">·</span>
           <span>target</span>
           {/* The note's path when the proposal carried it (a bridge seals it
               with the proposal); its id otherwise. */}
           <span class="text-fg-secondary truncate">
-            <Path text={props.item.proposal.path ?? props.item.proposal.target_note_id ?? ""} />
+            <ProposalPath
+              text={props.item.proposal.path ?? props.item.proposal.target_note_id ?? ""}
+            />
           </span>
         </Show>
         {/* Where a new note would land. Triaging from the queue meant deciding
@@ -229,7 +268,7 @@ export function ProposalCard(props: Props) {
           <span aria-hidden="true">·</span>
           <span>to</span>
           <span class="text-fg-secondary truncate" data-testid="proposal-destination">
-            <Path text={props.item.proposal.path ?? "Unfiled"} />
+            <ProposalPath text={props.item.proposal.path ?? "Unfiled"} />
           </span>
         </Show>
       </div>
@@ -290,7 +329,8 @@ export function ProposalCard(props: Props) {
               Discard
             </Button>
           </Show>
-          <Show when={props.onOpen}>
+          {/* A move has no text to open. */}
+          <Show when={props.onOpen && !props.item.proposal.move}>
             <Button
               variant="secondary"
               size="sm"
@@ -302,9 +342,9 @@ export function ProposalCard(props: Props) {
           </Show>
           <Show when={props.onAccept && !props.item.proposal.kept_behind}>
             {(() => {
-              const cannotAccept = () => props.item.body === null;
+              const cannotAccept = () => !canAccept(props.item, props.movable);
               const disabledTitle = () =>
-                cannotAccept()
+                props.item.body === null
                   ? "Can't accept a proposal whose body failed to decrypt."
                   : undefined;
               return (
@@ -347,16 +387,5 @@ export function ProposalCard(props: Props) {
         </div>
       </Show>
     </Card>
-  );
-}
-
-/** An agent's path, with its hidden characters marked, apart from the text
- *  around it, and marked when its words may show out of saved order. */
-function Path(props: { text: string }) {
-  return (
-    <>
-      {mixesDirections(props.text) && <DirectionMark />}
-      <bdi>{showText(props.text)}</bdi>
-    </>
   );
 }

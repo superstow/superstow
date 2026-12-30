@@ -21,6 +21,7 @@ import { installLockQueue } from "../../../support/web-locks";
 import { type FakeServer, installFakeServer } from "../../lib/transport/fake-server";
 import {
   contentKey,
+  intercept,
   TEST_KDF as KDF,
   unlockedHttpTransport as webTab,
 } from "../../lib/transport/harness";
@@ -32,6 +33,12 @@ function typeInEditor(text: string) {
   if (!editable) throw new Error("editor contenteditable not found");
   editable.textContent = (editable.textContent ?? "") + text;
   fireEvent.input(editable, { bubbles: true });
+}
+
+/** Type at the end of the note's last line, which keeps the link above it. */
+function typeOn(text: string) {
+  const line = [...document.querySelectorAll("[contenteditable] p")].at(-1);
+  (line?.firstChild as Text).data += text;
 }
 
 /** The text the editor shows. */
@@ -122,6 +129,65 @@ describe("Keep mine on the web", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /keep mine/i }));
     await waitFor(async () => expect(await headBody(theirs, noteId)).toBe("Hello mine"), SAVE_WAIT);
+  });
+
+  // A move elsewhere on the page rewrites the links in this note, as saved, in the
+  // same write. What the editor holds has the same rewrite, so it is no conflict.
+  it.each<[string, boolean, () => Promise<void>]>([
+    ["nothing typed", false, async () => {}],
+    ["typing not sent yet", true, async () => typeOn(" mine")],
+    [
+      "a save on its way that the move overtakes",
+      true,
+      async () => {
+        let late = false;
+        let landed = () => {};
+        const moved = new Promise<void>((resolve) => {
+          landed = resolve;
+        });
+        intercept(async (method, path, _body, send) => {
+          if (path === "/notes/batch") {
+            const answer = await send();
+            landed();
+            // The save is refused before the move's own answer is here.
+            await new Promise((r) => setTimeout(r, 100));
+            expect(screen.queryByText(/still here, unsaved/i)).toBeNull();
+            return answer;
+          }
+          if (late || method !== "PATCH") return null;
+          late = true;
+          await moved;
+          return send();
+        });
+        typeOn(" mine");
+        await waitFor(() => expect(late).toBe(true), SAVE_WAIT);
+      },
+    ],
+  ])("follows a link rewritten under the editor, with %s", async (_what, typed, type) => {
+    const target = (await mine.notes.createNote({ body: "", path: "Plan" })).note_id;
+    noteId = (await mine.notes.createNote({ body: "See [[Plan]].\n\nHello", path: "Open" }))
+      .note_id;
+    const opened = await mine.notes.readBody(noteId, { opened: true });
+    render(() => <NoteEditor initialSnapshot={opened} onConflictReload={vi.fn()} />);
+    await type();
+    const overtake = mine.notes.updateMetadata(target, { path: "Plan B" });
+    // Whatever closes the page now, the saved text has its links.
+    await waitFor(async () => expect(await headBody(theirs, noteId)).toContain("[[Plan B]]"));
+    await overtake;
+    if (typed) {
+      const both = async () =>
+        expect(await headBody(theirs, noteId)).toBe("See [[Plan B]].\n\nHello mine");
+      await waitFor(both, SAVE_WAIT);
+    } else {
+      await new Promise((r) => setTimeout(r, 1_800));
+      expect(vi.mocked(transport.notes.patchBody)).not.toHaveBeenCalled();
+      typeOn(" mine");
+      await waitFor(
+        async () => expect(await headBody(theirs, noteId)).toContain("mine"),
+        SAVE_WAIT,
+      );
+    }
+    expect(screen.queryByText(/still here, unsaved/i)).toBeNull();
   });
 
   async function openAndConflict() {
@@ -687,12 +753,6 @@ describe("text typed while its note was private, put back on a note shown as sha
     await putBack("Put it back");
   });
 
-  /** Type at the end of the note's last line, which keeps the link above it. */
-  function typeOn(text: string) {
-    const line = [...document.querySelectorAll("[contenteditable] p")].at(-1);
-    (line?.firstChild as Text).data += text;
-  }
-
   /** The editor over a note with a link in it, and a way to bring it a newer head. */
   async function openLinked() {
     const head = await mine.notes.readBody(noteId, { fresh: true });
@@ -738,7 +798,7 @@ describe("text typed while its note was private, put back on a note shown as sha
     await pause(1800);
   }
   const goOnline = () => window.dispatchEvent(new Event("online"));
-  const relink = () => relinkOpenEditor(noteId, () => "renamed");
+  const relink = () => relinkOpenEditor(noteId, () => "renamed", null);
 
   // What the person did last, and what this app then does on its own.
   const byNobody = [

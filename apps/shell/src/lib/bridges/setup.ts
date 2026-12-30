@@ -14,7 +14,7 @@ export const BRIDGE_PACKAGE = "superstow-bridge";
  * never quietly runs whatever was published last: that process holds the
  * shared key. Bumped with each release of the bridge.
  */
-export const BRIDGE_VERSION = "0.2.3";
+export const BRIDGE_VERSION = "0.3.0";
 /** The package's page, for an app that is not listed. */
 export const BRIDGE_PAGE = `https://www.npmjs.com/package/${BRIDGE_PACKAGE}`;
 

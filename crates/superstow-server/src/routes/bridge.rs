@@ -52,7 +52,7 @@ use crate::write_allowance::MeteredJson;
 /// announces it. Push the `bridge-v<version>` tag and confirm the package is
 /// on npm before that server is released: a bridge told to move to a version
 /// npm does not have yet cannot follow the advice.
-pub const LATEST_BRIDGE_VERSION: &str = "0.2.3";
+pub const LATEST_BRIDGE_VERSION: &str = "0.3.0";
 
 /// The longest `User-Agent` read for a version; anything longer is ignored.
 const MAX_BRIDGE_USER_AGENT: usize = 40;

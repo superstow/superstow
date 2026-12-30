@@ -4,7 +4,7 @@
  * a create. Every one plans against the sealed vault and commits through it.
  */
 
-import { ApiErrorResponse, isConflict, isStaleDoc } from "@/lib/api/errors";
+import { ApiErrorResponse, isStaleDoc, personConflict } from "@/lib/api/errors";
 import type {
   Access,
   FolderSetting,
@@ -25,43 +25,78 @@ import {
 import {
   PlanError,
   type PlanNote,
-  planNoteMoveRules,
   planNotesRestore,
   type SamePathNarrowing,
 } from "@/lib/folders/plan";
-import { rulesFrom } from "@/lib/folders/sharing";
+import { mayRead, resolveAccess, rulesFrom } from "@/lib/folders/sharing";
 import { displayNameFromPath } from "@/lib/notes/display-name";
 import { frontmatterError } from "@/lib/notes/frontmatter-yaml";
 import {
   freePath,
   type LinkMove,
   type LinkSource,
-  noteAlreadyThere,
   planLinkRewrites,
-  type Relink,
-  takenPath,
   textRelinker,
 } from "@/lib/notes/links";
+import { planNoteMove } from "@/lib/notes/move-note";
 import { relinkOpenEditor } from "@/lib/notes/open-editors";
 import { firstFreePath, TakenPaths, withAncestors } from "@/lib/notes/paths";
 import type { NoteMeta } from "@/lib/notes/sealed-meta";
-import { eachLimited } from "@/lib/notes/search";
 import { relinkText } from "@/lib/notes/text-links";
 import type { ApiClient, SealedVault, SessionState } from "./context";
-import { BODY_REQUESTS_AT_ONCE, type NoteBodies } from "./note-bodies";
-import type { NoteEdit, OpenNote, VaultState, Writer } from "./sealed-vault";
-import type { Restored, Transport } from "./types";
+import type { NoteBodies } from "./note-bodies";
+import {
+  MAX_ATTEMPTS,
+  MAX_BATCH_CHARS,
+  MAX_BATCH_NOTES,
+  type NoteEdit,
+  type OpenNote,
+  type SentText,
+  type VaultState,
+  type Writer,
+} from "./sealed-vault";
+import type { DecryptedSnapshot, LinksFollowed, Restored } from "./types";
 
 /** How long a read of the plan answers whether a new note takes the default. */
 const PAID_REUSE_MS = 60_000;
 
-/** How many times a link rewrite in a note's text is tried against a note
- *  that keeps changing under it before it is left as it is. */
-const RELINK_TRIES = 3;
+/** What a moving write is about to do to links: the notes either side of the last
+ *  plan run, the text of other notes sent with it, and whether some note keeps a link
+ *  the move breaks, or may: it could not be opened or written, or the new link would
+ *  show agents where a private note is. */
+type MoveTrack = {
+  move: LinkMove | null;
+  sent: ReadonlyArray<SentText>;
+  left: boolean;
+  /** How many texts the last plan run found to rewrite; null when it did not find out. */
+  wanted: number | null;
+  /** How many times the plan has run. */
+  runs: number;
+  /** Which of the texts must go with the move: all, or it is not made; those that can;
+   *  or none, once it was refused with them. */
+  texts: "all" | "some" | "none";
+};
 
-/** The notes either side of a change a plan made, for `relinkTexts`. The
- *  last plan run is the one that landed. */
-type MoveTrack = { move: LinkMove | null };
+export const newMoveTrack = (texts: MoveTrack["texts"] = "all"): MoveTrack => ({
+  move: null,
+  sent: [],
+  left: false,
+  wanted: null,
+  runs: 0,
+  texts,
+});
+
+/** About how much of a batch a text takes, in characters: sealed, then as base64. */
+const sealedSize = (body: string) => Math.ceil((textEncoder.encode(body).length * 4) / 3) + 100;
+/** The most the texts of a move take of a batch, which has the notes' metadata too. */
+const MAX_TEXT_CHARS = MAX_BATCH_CHARS - 2 * 1024 * 1024;
+
+const textEncoder = new TextEncoder();
+
+const TEXTS_UNREAD =
+  "Some notes could not be read, so the links in them could not be updated. Nothing was changed. Try again.";
+const TEXTS_CHANGED =
+  "Notes were changing while the links in them were being updated. Nothing was changed. Try again.";
 
 type Mutation = ReturnType<Parameters<SealedVault["mutate"]>[0]>;
 type MutateOptions = Parameters<SealedVault["mutate"]>[1];
@@ -220,20 +255,33 @@ export function patchMeta(current: NoteMeta, patch: Record<string, unknown>): No
   return next;
 }
 
+/** How many values differ between two versions of a note's frontmatter with the
+ *  same keys, counting each item of a list. */
+function changedValues(before: Frontmatter, after: Frontmatter): number {
+  let changed = 0;
+  for (const [key, value] of Object.entries(after)) {
+    const was = before[key];
+    if (Array.isArray(value) && Array.isArray(was)) {
+      changed += value.filter((item, i) => item !== was[i]).length;
+    } else if (value !== was) changed++;
+  }
+  return changed;
+}
+
 interface NoteWritesContext {
   readonly api: ApiClient;
   readonly vault: SealedVault;
   readonly state: Pick<SessionState, "paidRead">;
-  readonly bodies: Pick<NoteBodies, "generation" | "cached" | "loadBodies">;
-  /** The notes gateway, which a link rewrite reads and saves through, as any
-   *  caller would. Asked for when used: it is made after these writes. */
-  readonly notes: () => Pick<Transport["notes"], "readBody" | "patchBody">;
+  readonly bodies: Pick<
+    NoteBodies,
+    "generation" | "cached" | "keep" | "loadBodies" | "sawHead" | "headKey"
+  >;
 }
 
 export type NoteWrites = ReturnType<typeof createNoteWrites>;
 
-export function createNoteWrites({ api, vault, state, bodies, notes }: NoteWritesContext) {
-  const { generation, cached, loadBodies } = bodies;
+export function createNoteWrites({ api, vault, state, bodies }: NoteWritesContext) {
+  const { generation, cached, keep, loadBodies, sawHead, headKey } = bodies;
 
   /** Whether new metadata can be sealed on this note now. A trash asks before it
    *  adds any, since it has to land without it when the gate would refuse. */
@@ -278,7 +326,7 @@ export function createNoteWrites({ api, vault, state, bodies, notes }: NoteWrite
    * it again. `rules` are the access rules the batch leaves, which decide
    * which notes agents can read. Nothing is added when no path, name or trash
    * state changes. `track` is told the notes either side, for the links in
-   * notes' text, which `relinkTexts` rewrites once the batch has landed.
+   * notes' text (`textRewrites`), and of any rewrite left out.
    */
   function withLinkRewrites(
     s: VaultState,
@@ -312,9 +360,18 @@ export function createNoteWrites({ api, vault, state, bodies, notes }: NoteWrite
     const access = rulesFrom(rules);
     if (track) track.move = moved ? { before, after, rules: access } : null;
     if (!moved) return [...edits];
-    const rewritten = frontmatterEdits(s, planLinkRewrites(before, after, access), byId);
-    if (rewritten.length === 0) return [...edits];
+    const rewrites = planLinkRewrites(before, after, access, () => {
+      if (track) track.left = true;
+    });
+    const rewritten = frontmatterEdits(s, rewrites, byId);
     const replaced = new Map(rewritten.map((e) => [e.noteId, e]));
+    if (track) {
+      track.left ||= after.some(
+        ({ note_id: id, deleted_at }) =>
+          deleted_at === null && rewrites.has(id) && !replaced.has(id),
+      );
+    }
+    if (rewritten.length === 0) return [...edits];
     return [
       ...edits.map((e) => replaced.get(e.noteId) ?? e),
       ...rewritten.filter((e) => !byId.has(e.noteId)),
@@ -322,67 +379,112 @@ export function createNoteWrites({ api, vault, state, bodies, notes }: NoteWrite
   }
 
   /**
-   * After a change of paths, names or trash state has landed: every link in a
-   * note's text that it broke, rewritten as `withLinkRewrites` rewrote the
-   * frontmatter. A note open in an editor here takes the rewrite into its
-   * doc, unsaved typing and all, and saves it with the rest. Any other is
-   * read, rewritten and saved over the head it was read from; one changed
-   * meanwhile is read again and tried again. One that cannot be read or
-   * saved keeps its text: a link left behind is better than a move that
-   * reads as failed. Code is never rewritten (see `relinkText`).
+   * Every live note whose text holds a link `move` breaks, with the text as it has
+   * to be and how many links in it change. Read as they are now, from the cache
+   * where it is current. `failed`: a read did not come back. `behind`: a note's text
+   * is on a head this page has not listed. `left`: some link stays broken, or may,
+   * since its note will not open here or the new link would show agents a private path.
    */
-  async function relinkTexts(track: MoveTrack): Promise<void> {
-    const move = track.move;
-    if (!move) return;
-    // The change itself has landed: nothing here may make it read as failed.
-    await relinkMoved(move).catch(() => undefined);
-  }
-
-  async function relinkMoved(move: LinkMove): Promise<void> {
+  async function brokenTexts(move: LinkMove) {
     const gen = generation();
-    const relinker = textRelinker(move);
-    const pending: Array<{ readonly noteId: string; readonly relink: Relink }> = [];
-    for (const note of move.after) {
+    let left = false;
+    const relinker = textRelinker(move, () => {
+      left = true;
+    });
+    const reads = move.after.flatMap((note) => {
       const relink = relinker(note);
-      if (!relink || relinkOpenEditor(note.note_id, relink)) continue;
-      pending.push({ noteId: note.note_id, relink });
-    }
-    await loadBodies(
-      pending.map((p) => p.noteId),
+      // A note with no text yet has none to read, and no links.
+      return relink && vault.headOf(note.note_id) !== null ? [{ id: note.note_id, relink }] : [];
+    });
+    const complete = await loadBodies(
+      reads.map((r) => r.id),
       gen,
     );
-    const changed = pending.filter(({ noteId, relink }) => {
-      const body = cached(noteId)?.snap?.body;
-      return body !== undefined && relinkText(body, relink) !== null;
-    });
-    await eachLimited(changed, BODY_REQUESTS_AT_ONCE, async ({ noteId, relink }) => {
-      if (gen !== generation()) return;
-      await relinkSaved(noteId, relink, gen).catch(() => undefined);
-    });
+    const texts: Array<{ snap: DecryptedSnapshot; body: string; links: number }> = [];
+    let behind = false;
+    for (const { id, relink } of reads) {
+      const hit = cached(id);
+      if (!hit) behind = true;
+      else if (hit.snap === null) left = true;
+      else {
+        let links = 0;
+        const body = relinkText(hit.snap.body, (inner) => {
+          const next = relink(inner);
+          if (next !== null) links++;
+          return next;
+        });
+        if (body !== null) texts.push({ snap: hit.snap, body, links });
+      }
+    }
+    return { texts, failed: !complete, behind, left };
   }
 
-  /** Rewrite the links in one note's saved text, over the head it was read
-   *  from, a few times at most when it moves under the write. */
-  async function relinkSaved(noteId: string, relink: Relink, gen: number): Promise<void> {
-    let snap = cached(noteId)?.snap ?? (await notes().readBody(noteId));
-    for (let tries = 0; tries < RELINK_TRIES; tries++) {
-      if (gen !== generation()) return;
-      const body = relinkText(snap.body, relink);
-      if (body === null) return;
-      try {
-        await notes().patchBody(noteId, {
+  /**
+   * The links in notes' text that a moving write breaks, rewritten in its own batch
+   * as `withLinkRewrites` rewrites the frontmatter: they change with the move, or
+   * nothing does, unless the move may go without some (`MoveTrack.texts`). Worked out
+   * on every try, so a note saved meanwhile is read again.
+   * A text that will not open here, or cannot be written now, stays as it is, as
+   * frontmatter does. Code is never rewritten (see `relinkText`).
+   */
+  function textRewrites(track: MoveTrack, notes: number): NonNullable<Mutation["texts"]> {
+    /** Those there is room for beside the `notes` the batch changes anyway. */
+    const fitting = <T extends { readonly body: string }>(texts: ReadonlyArray<T>) => {
+      let chars = 0;
+      let count = notes;
+      return texts.filter(({ body }) => {
+        const size = sealedSize(body);
+        if (chars + size > MAX_TEXT_CHARS || count >= MAX_BATCH_NOTES) return false;
+        chars += size;
+        count++;
+        return true;
+      });
+    };
+    return {
+      async read() {
+        if (!track.move) return [];
+        const { texts, failed, behind, left } = await brokenTexts(track.move);
+        const all = track.texts === "all";
+        if (failed && all) throw new PlanError("invalid", TEXTS_UNREAD);
+        // As the server would refuse it: read again, and tried again.
+        if (behind && !failed && (all || track.runs < MAX_ATTEMPTS)) {
+          throw personConflict(TEXTS_CHANGED);
+        }
+        track.left ||= left || failed || behind;
+        track.wanted = texts.length;
+        return (all ? texts : fitting(texts)).map(({ snap, body }) => ({
+          noteId: snap.noteId,
           body,
-          previousSnapshotId: snap.snapshotId,
+          from: snap.snapshotId,
+          fromKey: headKey(snap.snapshotId),
           opCount: snap.opCount + 1,
-        });
-        return;
-      } catch (err) {
-        if (!isConflict(err)) return;
-        if (err.details?.sharing_changed === true) return;
-      }
-      // Opened here meanwhile: the editor takes it from now on.
-      if (relinkOpenEditor(noteId, relink)) return;
-      snap = await notes().readBody(noteId, { fresh: true });
+        }));
+      },
+      sending(texts) {
+        track.sent = texts;
+        track.left ||= texts.length < (track.wanted ?? 0);
+      },
+      landed: () => textsLanded(track),
+    };
+  }
+
+  /**
+   * The text a moving write sent is each note's text now. A note open in an editor
+   * here takes the rewrite into its doc, unsaved typing and all, and saves over the
+   * new head from then on.
+   */
+  function textsLanded({ move, sent }: MoveTrack): void {
+    if (!move) return;
+    const gen = generation();
+    for (const { noteId, snapshotId, body, opCount, key } of sent) {
+      sawHead(snapshotId, key);
+      keep(noteId, snapshotId, gen, { noteId, snapshotId, opCount, body });
+    }
+    const written = new Map(sent.map((text) => [text.noteId, text]));
+    const relinker = textRelinker(move);
+    for (const note of move.after) {
+      const relink = relinker(note);
+      if (relink) relinkOpenEditor(note.note_id, relink, written.get(note.note_id) ?? null);
     }
   }
 
@@ -490,51 +592,108 @@ export function createNoteWrites({ api, vault, state, bodies, notes }: NoteWrite
   }
 
   /**
-   * A write that changes paths, names or trash state. Each try's note edits
-   * take the frontmatter link rewrites they call for, in the same batch (see
-   * `withLinkRewrites`), and once the write has landed the links in notes'
-   * text follow (`relinkTexts`). A plan that returns null writes nothing.
+   * `plan` as the vault takes it: each try's note edits with the link rewrites they
+   * call for, in frontmatter and in text, in the same batch.
    */
-  async function mutateMoving(
+  function movingPlan(
     plan: (s: VaultState) => MovingPlan | null,
-    opts?: MutateOptions,
-  ): Promise<void> {
-    const track: MoveTrack = { move: null };
-    await vault.mutate((s) => {
+    track: MoveTrack = newMoveTrack(),
+  ): (s: VaultState) => Mutation {
+    return (s) => {
+      track.move = null;
+      track.sent = [];
+      track.left = track.texts === "none";
+      track.wanted = null;
+      track.runs++;
       const planned = plan(s);
       if (planned === null) return {};
       const { notes, rules, rest } = planned;
+      const edits = withLinkRewrites(s, notes, rules, track);
       return {
-        notes: withLinkRewrites(s, notes, rules, track),
+        notes: edits,
+        ...(track.move && track.texts !== "none"
+          ? { texts: textRewrites(track, edits.length) }
+          : {}),
         ...(rules !== s.rules ? { rules } : {}),
         ...rest,
       };
-    }, opts);
-    await relinkTexts(track);
+    };
+  }
+
+  /** A write of the person's that changes paths, names or trash state: see
+   *  `movingPlan`. A plan that returns null writes nothing. Links in text never stop
+   *  it: those that cannot go with it are left, and the result says so. */
+  async function mutateMoving(
+    plan: (s: VaultState) => MovingPlan | null,
+    opts?: MutateOptions,
+  ): Promise<LinksFollowed> {
+    const track = newMoveTrack("some");
+    try {
+      await vault.mutate(movingPlan(plan, track), opts);
+    } catch (err) {
+      // Refused, so nothing of it landed, and maybe for the texts in it.
+      const refused = err instanceof ApiErrorResponse && err.status < 500;
+      if (!refused || !track.move || track.wanted === 0) throw err;
+      track.texts = "none";
+      await vault.mutate(movingPlan(plan, track), { ...opts, fresh: true });
+    }
+    return track.left ? { linksLeft: true } : {};
+  }
+
+  /**
+   * How many links in notes other than `noteId` a move of it would rewrite, in
+   * their frontmatter and their text, worked out as the write works them out.
+   * `complete` is false when some links would be left, or may be; `agentsRead` is
+   * true when any of the links is in a note agents can read once it has moved.
+   */
+  async function linksFollowing(
+    s: VaultState,
+    noteId: string,
+    { notes: edits, rules }: MovingPlan,
+  ): Promise<{
+    readonly links: number;
+    readonly complete: boolean;
+    readonly agentsRead: boolean;
+  }> {
+    const track = newMoveTrack();
+    const after = rulesFrom(rules);
+    let links = 0;
+    let agentsRead = false;
+    const count = (id: string, changed: number) => {
+      links += changed;
+      const path = s.notes.get(id)?.meta.path ?? null;
+      agentsRead ||= changed > 0 && mayRead(resolveAccess(path, after));
+    };
+    for (const edit of withLinkRewrites(s, edits, rules, track)) {
+      const was = s.notes.get(edit.noteId)?.meta.frontmatter;
+      if (edit.noteId === noteId || !edit.meta || !was) continue;
+      count(edit.noteId, changedValues(was, edit.meta.frontmatter));
+    }
+    if (!track.move) return { links, complete: true, agentsRead };
+    const { texts, failed, behind, left } = await brokenTexts(track.move);
+    for (const text of texts) if (text.snap.noteId !== noteId) count(text.snap.noteId, text.links);
+    return { links, complete: !failed && !behind && !left && !track.left, agentsRead };
   }
 
   /** Change one note's metadata: its own rule follows a path change. */
-  async function updateMeta(noteId: string, patch: Record<string, unknown>): Promise<NoteMetadata> {
-    await mutateMoving((s) => {
+  async function updateMeta(
+    noteId: string,
+    patch: Record<string, unknown>,
+  ): Promise<NoteMetadata & LinksFollowed> {
+    const followed = await mutateMoving((s) => {
       const current = liveNoteIn(s, noteId);
       const meta = patchMeta(current.meta, patch);
       // Every single-note save that changes a path comes through here, so this
-      // is where two live notes are kept from sharing one, compared ignoring
-      // case. A folder move or unfile refuses taken paths in its own plan.
-      if (meta.path !== null && meta.path !== current.meta.path) {
-        const taken = takenPath(planNotes(s), new Map([[noteId, meta.path]]));
-        if (taken !== null) throw new PlanError("conflict", noteAlreadyThere(taken));
-      }
-      const { rules } = planNoteMoveRules(
-        s.rules,
-        planNotes(s),
-        noteId,
-        current.meta.path,
-        meta.path,
-      );
+      // is where two live notes are kept from sharing one. A folder move or
+      // unfile refuses taken paths in its own plan.
+      const from = current.meta.path;
+      const rules =
+        meta.path === from
+          ? s.rules
+          : planNoteMove({ notes: planNotes(s), rules: s.rules }, noteId, from, meta.path).rules;
       return { notes: [{ noteId, meta }], rules };
     });
-    return written(noteId);
+    return { ...written(noteId), ...followed };
   }
 
   /**
@@ -599,6 +758,9 @@ export function createNoteWrites({ api, vault, state, bodies, notes }: NoteWrite
     canCarryMeta,
     frontmatterEdits,
     mutateMoving,
+    movingPlan,
+    textsLanded,
+    linksFollowing,
     written,
     defaultLevelOf,
     stampContext,

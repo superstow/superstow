@@ -567,7 +567,8 @@ describe("Sidebar rename", () => {
     expect(folderRow("choices")).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(screen.getByTestId("bookmark-folder:choices/inner"));
     await waitFor(() => expect(folderRow("choices")).toHaveAttribute("aria-expanded", "true"));
-    expect(folderRow("inner")).toHaveAttribute("aria-expanded", "true");
+    // An empty folder moves on screen once the write has landed.
+    await waitFor(() => expect(folderRow("inner")).toHaveAttribute("aria-expanded", "true"));
   });
 
   it("files Unfiled's notes in a folder of the name it is given", async () => {

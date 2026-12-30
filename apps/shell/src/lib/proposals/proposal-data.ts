@@ -11,7 +11,7 @@ import { UNKNOWN_BRIDGE, UNKNOWN_BRIDGE_OPENING } from "@/lib/bridges/label";
 import { transport } from "@/lib/transport";
 import type { BridgeNaming, EnvelopeErrorCode } from "@/lib/transport/errors";
 
-export type ProposalBadge = "new" | "edit" | "auto-accepted";
+export type ProposalBadge = "new" | "edit" | "move" | "auto-accepted";
 
 export type DecryptedProposal = {
   readonly proposal: Proposal;
@@ -32,11 +32,12 @@ export type DecryptedProposal = {
  * Infer the card badge from the proposal shape. Auto-accepted proposals
  * (committed by a trusted-folder rule, surfaced only in History) get a
  * distinct badge so the user can see which writes bypassed review. New
- * proposals have no target (the agent is creating a note); edits target an
- * existing note.
+ * proposals have no target (the agent is creating a note); moves and edits
+ * target an existing note.
  */
 function badgeFor(proposal: Proposal): ProposalBadge {
   if (proposal.auto_accepted) return "auto-accepted";
+  if (proposal.move) return "move";
   return proposal.target_note_id === null ? "new" : "edit";
 }
 
@@ -49,7 +50,8 @@ export type ProposalFilter = {
 
 /**
  * The ids of `proposals` in the order the queue shows them under `filter`,
- * without opening any: what the review editor counts its place in.
+ * without opening any: what the review editor counts its place in. Not moves,
+ * which have no text to review: the queue settles them.
  */
 export function queueOrder(
   proposals: ReadonlyArray<Proposal>,
@@ -57,11 +59,13 @@ export function queueOrder(
   filter: ProposalFilter,
 ): ReadonlyArray<string> {
   const labels = new Map(bridges.map((b) => [b.bridge_id, b.label]));
-  const items = proposals.map((proposal) => ({
-    proposal,
-    badge: badgeFor(proposal),
-    pairingLabel: labels.get(proposal.pairing_id) ?? UNKNOWN_BRIDGE,
-  }));
+  const items = proposals
+    .filter((proposal) => !proposal.move)
+    .map((proposal) => ({
+      proposal,
+      badge: badgeFor(proposal),
+      pairingLabel: labels.get(proposal.pairing_id) ?? UNKNOWN_BRIDGE,
+    }));
   return applyFilters(items, filter).map((item) => item.proposal.proposal_id);
 }
 

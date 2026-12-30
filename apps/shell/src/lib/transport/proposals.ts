@@ -32,9 +32,10 @@ import {
   UNDO_REFUSED,
 } from "./errors";
 import { type NoteBodies, sealedHead, wasResealed } from "./note-bodies";
+import { createNoteMoves } from "./note-moves";
 import { liveNoteIn, type NoteWrites } from "./note-writes";
 import { OLDER_KEY_MESSAGE, type Writer } from "./sealed-vault";
-import type { DeclinedProposal, LeftNote, ProposalBodyResult, Transport } from "./types";
+import type { AfterUndo, DeclinedProposal, LeftNote, ProposalBodyResult, Transport } from "./types";
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -66,7 +67,16 @@ interface ProposalsContext {
     "bodies" | "acceptedTargets" | "openedChanges" | "acceptedChanges" | "firstHeads" | "openedMade"
   >;
   readonly bodies: Pick<NoteBodies, "bodyRefusal" | "sealSnapshot">;
-  readonly writes: Pick<NoteWrites, "updateMeta" | "createHeld" | "stampMade" | "purgePlan">;
+  readonly writes: Pick<
+    NoteWrites,
+    | "updateMeta"
+    | "createHeld"
+    | "stampMade"
+    | "purgePlan"
+    | "movingPlan"
+    | "textsLanded"
+    | "linksFollowing"
+  >;
 }
 
 export function createProposalsGateway({
@@ -117,6 +127,15 @@ export function createProposalsGateway({
       `${keptBehindMessage(label ?? "The bridge that filed it")} Nothing was accepted.`,
     );
   }
+
+  const moves = createNoteMoves({
+    vault,
+    session,
+    writes,
+    saidIfGone,
+    listed,
+    wasRefused,
+  });
 
   /**
    * A note an earlier try at an accept made, now that the accept has landed. In
@@ -257,10 +276,11 @@ export function createProposalsGateway({
   async function dropAcceptedNote(
     noteId: string,
     acceptedAt: string | null,
-  ): Promise<LeftNote | null> {
-    const kept = async (): Promise<LeftNote | null> => {
+  ): Promise<AfterUndo | null> {
+    const kept = async (): Promise<AfterUndo | null> => {
       const note = vault.peek(noteId);
-      return note && !note.origin && note.deleted_at === null ? { noteId, path: note.path } : null;
+      const stays = note && !note.origin && note.deleted_at === null;
+      return stays ? { kind: "kept", noteId, path: note.path } : null;
     };
     return (
       vault
@@ -364,6 +384,10 @@ export function createProposalsGateway({
   const changesOf = (p: Proposal) => (p.seal_key ? (proposalMeta(p)?.changes ?? []) : []);
 
   function openProposal(p: Proposal): Proposal {
+    if (p.move) {
+      openedChanges.set(p.proposal_id, null);
+      return moves.openRow(p);
+    }
     const m = proposalMeta(p);
     openedChanges.set(
       p.proposal_id,
@@ -462,9 +486,12 @@ export function createProposalsGateway({
       // From the same documents, read before the rows like the check below.
       const isPrivate = vault.privateRuleDecides();
       // Whether a proposal is behind is this page's word, and never the server's.
-      const rows = (await api.proposals.list(status)).map(({ kept_behind: _, ...row }) =>
-        openProposal(row),
-      );
+      const read = await api.proposals.list(status);
+      // A move is shown against where its note is now.
+      if (read.some((p) => p.move && !vault.peek(p.target_note_id ?? ""))) {
+        await vault.listNotes();
+      }
+      const rows = read.map(({ kept_behind: _, moving: _moving, ...row }) => openProposal(row));
       if (status !== "pending") return rows;
       // A proposal that was waiting before the rules last changed may have come
       // before its folder went private: it stays, marked, and the person decides.
@@ -508,7 +535,13 @@ export function createProposalsGateway({
       }
       return dropUnansweredTry(proposalId);
     },
-    undo: async (proposalId: string) => {
+    undo: async (proposalId: string, onLinksLeft?: () => void): Promise<AfterUndo | null> => {
+      const row = (await listed("resolved"))?.find((p) => p.proposal_id === proposalId);
+      if (row?.move && row.status === "accepted") {
+        const older = proposals.cannotUndo(row);
+        if (older) throw personRefusal(older);
+        return moves.undo(row, onLinksLeft);
+      }
       // Read while it is still settled: the undo puts it back in the queue.
       const fm = await changesToUndo(proposalId);
       const target = acceptedTargets.get(proposalId);
@@ -518,7 +551,6 @@ export function createProposalsGateway({
       // edit (one accepted before a reload or in another tab).
       const key = session.getKey();
       const made = target === undefined && key ? await noteIdForProposal(key, proposalId) : null;
-      const row = (await listed("resolved"))?.find((p) => p.proposal_id === proposalId);
       try {
         await api.proposals.undo(proposalId, made ? { note_id: made } : undefined);
       } catch (err) {
@@ -557,6 +589,7 @@ export function createProposalsGateway({
         declinedListeners.delete(listener);
       };
     },
+    reviewMove: moves.review,
     cannotUndo: (p: Proposal) =>
       p.seal_key && p.seal_key < vault.gate.version() ? UNDO_OLDER_KEY : null,
 
@@ -564,7 +597,8 @@ export function createProposalsGateway({
       const ad = adForProposal(proposal.proposal_id, proposal.pairing_id);
       // A bridge's proposal whose sealed target disagrees with the server's is
       // shown as unreadable, so it can never be accepted onto the wrong note.
-      if (proposal.seal_key && proposalMeta(proposal) === null) {
+      const opens = proposal.move ? moves.openMove(proposal) : proposalMeta(proposal);
+      if ((proposal.seal_key || proposal.move) && opens === null) {
         return { decryptError: "ad_mismatch" };
       }
       try {
@@ -581,12 +615,19 @@ export function createProposalsGateway({
 
     async accept(
       item: DecryptedProposal,
-      opts?: { frontmatter?: Record<string, unknown>; path?: string; body?: string; base?: string },
+      opts?: {
+        frontmatter?: Record<string, unknown>;
+        path?: string;
+        body?: string;
+        base?: string;
+        onLinksLeft?: () => void;
+      },
     ): Promise<string> {
       if (item.body === null) {
         throw new Error("Proposal body could not be decrypted — cannot accept.");
       }
       const { proposal } = item;
+      if (proposal.move) return moves.accept(proposal, opts?.path, opts?.onLinksLeft);
       const body = opts?.body ?? item.body;
       const contentKey = requireKey();
 

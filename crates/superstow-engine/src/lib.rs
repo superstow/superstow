@@ -22,6 +22,7 @@ pub mod events;
 mod input;
 mod key_wraps;
 mod maintenance;
+pub mod moves;
 mod notes;
 mod ops;
 mod proposals;

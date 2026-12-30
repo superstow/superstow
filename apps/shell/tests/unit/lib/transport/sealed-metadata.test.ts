@@ -14,6 +14,8 @@ import type { Transport } from "@/lib/transport/types";
 import { type FakeServer, installFakeServer, reboundDoc } from "./fake-server";
 import {
   approveBridge,
+  intercept,
+  json,
   TEST_KDF as KDF,
   TEST_SECRET as SECRET,
   unlockedHttpTransport as unlocked,
@@ -174,48 +176,146 @@ describe("sealed metadata", () => {
     expect(server.calls.slice(reads).map((c) => c.method)).toEqual(["POST"]);
   });
 
-  it("hands a text rewrite to a note open in an editor rather than saving under it", async () => {
+  it("tells a note open in an editor of the text a move rewrote under it", async () => {
     const plan = await transport.notes.createNote({ body: "a", path: "Plan" });
-    const open = await transport.notes.createNote({ body: "[\u005bPlan]]", path: "Open" });
-    const taken: string[] = [];
-    const release = registerOpenEditor(open.note_id, (relink) => {
-      taken.push(relink("Plan") ?? "kept");
+    const open = await transport.notes.createNote({ body: "[[Plan]]", path: "Open" });
+    const before = await transport.notes.readBody(open.note_id, { fresh: true });
+    const taken: unknown[] = [];
+    const release = registerOpenEditor(open.note_id, (relink, written) => {
+      taken.push([relink("Plan"), written]);
     });
-    try {
-      const before = (await transport.notes.readBody(open.note_id, { fresh: true })).snapshotId;
-      await transport.notes.updateMetadata(plan.note_id, { path: "work/Plan B" });
-      expect(taken).toEqual(["Plan B"]);
-      const after = await transport.notes.readBody(open.note_id, { fresh: true });
-      expect(after.snapshotId).toBe(before);
-      expect(after.body).toBe("[\u005bPlan]]");
-    } finally {
-      release();
-    }
+    await transport.notes.updateMetadata(plan.note_id, { path: "work/Plan B" });
+    release();
+    const after = await transport.notes.readBody(open.note_id, { fresh: true });
+    expect(after.body).toBe("[[Plan B]]");
+    const { snapshotId, body } = after;
+    const written = expect.objectContaining({ from: before.snapshotId, snapshotId, body });
+    expect(taken).toEqual([["Plan B", written]]);
   });
 
-  it("tries a text rewrite again over a note that changed under it", async () => {
+  /** Before the first POST to `path` goes out, `act`: its answer, or null to send it. */
+  const beforeFirst = (path: string, act: () => Promise<Response | null>) => {
+    let done = false;
+    intercept(async (method, at) => {
+      if (done || method !== "POST" || at !== path) return null;
+      done = true;
+      return act();
+    });
+  };
+
+  it("works a text rewrite out again over a note that changed under it", async () => {
     const plan = await transport.notes.createNote({ body: "a", path: "Plan" });
-    const other = await transport.notes.createNote({ body: "[\u005bPlan]] one", path: "Other" });
-    const first = await transport.notes.readBody(other.note_id, { fresh: true });
-    // Another device writes the note after this tab read it.
-    const patch = transport.notes.patchBody.bind(transport.notes);
-    let raced = false;
-    const spy = vi.spyOn(transport.notes, "patchBody").mockImplementation(async (id, input) => {
-      if (!raced && id === other.note_id) {
-        raced = true;
-        await patch(id, {
-          body: "[\u005bPlan]] two",
-          previousSnapshotId: first.snapshotId,
-          opCount: first.opCount + 1,
-        });
-      }
-      return patch(id, input);
+    const other = await transport.notes.createNote({ body: "[[Plan]] one", path: "Other" });
+    const second = await unlocked();
+    beforeFirst("/notes/batch", async () => {
+      const head = await second.notes.readBody(other.note_id, { fresh: true });
+      await second.notes.patchBody(other.note_id, {
+        body: "[[Plan]] two",
+        previousSnapshotId: head.snapshotId,
+        opCount: head.opCount + 1,
+      });
+      return null;
     });
     await transport.notes.updateMetadata(plan.note_id, { path: "Plan B" });
-    spy.mockRestore();
+    second.lock();
     expect((await transport.notes.readBody(other.note_id, { fresh: true })).body).toBe(
-      "[\u005bPlan B]] two",
+      "[[Plan B]] two",
     );
+  });
+
+  // Links the person's own move cannot take are left as they are, and the person told:
+  // the move is made as if nothing linked to the note.
+  it.each<[string, string, number, boolean]>([
+    ["linking notes cannot be read", "/notes/heads", 500, true],
+    ["the batch is refused with them in it", "/notes/batch", 413, true],
+    ["the batch is refused while they keep changing", "/notes/batch", 409, false],
+    ["they are too much for one batch", "", 0, false],
+  ])("still makes the person's move when %s", async (_why, path, status, once) => {
+    const plan = await transport.notes.createNote({ body: "a", path: "Plan" });
+    const big = `[[Plan]]${path === "" ? "x".repeat(24 * 1024 * 1024) : ""}`;
+    const frontmatter = { of: "[[Plan]]" };
+    const other = await transport.notes.createNote({ body: big, path: "Other", frontmatter });
+    const small = await transport.notes.createNote({ body: "[[Plan]]", path: "Small" });
+    transport.lock();
+    transport = await unlocked();
+    const code = status === 409 ? "conflict" : "invalid_input";
+    const refuse = async () => json(status, { code, message: "no" });
+    if (once) beforeFirst(path, refuse);
+    else {
+      intercept(async (_m, at, body) =>
+        at === path && JSON.stringify(body).includes('"edited":true') ? refuse() : null,
+      );
+    }
+    const moved = await transport.notes.updateMetadata(plan.note_id, { path: "Plan B" });
+    expect(moved).toMatchObject({ path: "Plan B", linksLeft: true });
+    const listed = new Map((await transport.notes.list()).map((n) => [n.note_id, n]));
+    expect(listed.get(other.note_id)?.frontmatter).toEqual({ of: "[[Plan B]]" });
+    expect((await transport.notes.readBody(other.note_id)).body).toBe(big);
+    // What does fit goes with the move.
+    const fits = path === "" ? "[[Plan B]]" : "[[Plan]]";
+    expect((await transport.notes.readBody(small.note_id)).body).toBe(fits);
+  });
+
+  it("changes neither the path nor any link when the batch does not land", async () => {
+    const plan = await transport.notes.createNote({ body: "a", path: "Plan" });
+    const link = { body: "[[Plan]]", path: "Other", frontmatter: { of: "[[Plan]]" } };
+    const other = await transport.notes.createNote(link);
+    transport.lock();
+    transport = await unlocked();
+    beforeFirst("/notes/batch", async () => json(500, { code: "server_error", message: "down" }));
+    const move = transport.notes.updateMetadata(plan.note_id, { path: "Plan B" });
+    await expect(move).rejects.toThrow();
+    const listed = new Map((await transport.notes.list()).map((n) => [n.note_id, n]));
+    expect(listed.get(plan.note_id)?.path).toBe("Plan");
+    expect(listed.get(other.note_id)?.frontmatter).toEqual({ of: "[[Plan]]" });
+    expect((await transport.notes.readBody(other.note_id)).body).toBe("[[Plan]]");
+  });
+
+  // A note that will not open here, or that nothing new may be written to, would
+  // stop every move if it counted, so it keeps its links and the person is told.
+  it.each<[string, "text" | "of", "junk" | "older" | "held" | null, true | undefined, boolean?]>([
+    ["every link follows", "text", null, undefined],
+    ["a linking note's text will not open", "text", "junk", true],
+    ["the same, as its folder moves", "text", "junk", true, true],
+    // Served as it was before it was shared: private text, for a shared key.
+    ["a linking note's text cannot be written", "text", "older", true],
+    ["a linking note's frontmatter cannot be written", "of", "held", true],
+  ])("says whether links were left behind: %s", async (_why, where, wrong, left, whole) => {
+    const { createNote } = transport.notes;
+    const plan = await createNote({ body: "a", path: "work/Plan" });
+    const { note_id } = await createNote({
+      path: "work/Other",
+      body: where === "text" ? "[[Plan]]" : "",
+      frontmatter: where === "of" ? { of: "[[Plan]]" } : {},
+    });
+    const row = server.notes.get(note_id) as { snapshot: { payload: string } };
+    const asPrivate = row.snapshot;
+    await transport.folders.settings.set("work", "shared");
+    if (wrong === "older") row.snapshot = asPrivate;
+    if (wrong === "junk" || wrong === "held") row.snapshot = { ...row.snapshot, payload: "AQID" };
+    transport.lock();
+    transport = await unlocked();
+    if (wrong === "held") await transport.folders.settings.set("work", "private");
+    const { notes, folders } = transport;
+    const written = whole
+      ? await folders.dirs.move("work", "home")
+      : await notes.updateMetadata(plan.note_id, { path: "work/Plan B" });
+    expect(written.linksLeft).toBe(left);
+  });
+
+  it("moves a note hundreds of others link to in one batch", async () => {
+    const plan = await transport.notes.createNote({ body: "a", path: "Plan" });
+    const linking: string[] = [];
+    for (let i = 0; i < 450; i++) {
+      const made = await transport.notes.createNote({ body: "[[Plan]]", path: `n/${i}` });
+      linking.push(made.note_id);
+    }
+    const sent = server.calls.length;
+    await transport.notes.updateMetadata(plan.note_id, { path: "Plan B" });
+    const writes = server.calls.slice(sent).filter((c) => c.path !== "/notes/heads");
+    expect(writes.filter((c) => c.method !== "GET").map((c) => c.path)).toEqual(["/notes/batch"]);
+    const { bodies } = await transport.notes.textsForLinks(linking);
+    expect([...new Set(bodies.values())]).toEqual(["[[Plan B]]"]);
   });
 
   it("rewrites links into a folder that moves, and leaves ones that still resolve", async () => {

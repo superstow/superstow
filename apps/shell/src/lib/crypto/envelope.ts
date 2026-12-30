@@ -176,6 +176,8 @@ export const TAG_LOCAL_PREFS = 0x0e;
 // TAG_SNAPSHOT      = 0x0f;  a note snapshot; built in Rust, `adForSnapshot`
 // TAG_PROPOSAL      = 0x10;  a proposal body; built in Rust, `adForProposal`
 export const TAG_NOTE_DRAFT = 0x11;
+export const TAG_MOVE_META = 0x12;
+export const TAG_MOVE_UNDO = 0x13;
 
 /** UTF-8(value) followed by one tag byte: the layout of every single-field AD. */
 export function taggedAd(value: string, tag: number): Uint8Array {
@@ -302,4 +304,25 @@ export function adForWorkingCopy(proposalId: string): Uint8Array {
  */
 export function adForNoteDraft(noteId: string): Uint8Array {
   return taggedAd(noteId, TAG_NOTE_DRAFT);
+}
+
+/**
+ * AD for the sealed metadata of a proposal to move a note. A tag of its own, so
+ * a move never opens as an edit nor an edit as a move, whatever the server says.
+ *
+ * Encoding: UTF-8(proposal_id), then the byte 0x12. Mirrors Rust's `ad_for_move_meta`.
+ */
+export function adForMoveMeta(proposalId: string): Uint8Array {
+  return taggedAd(proposalId, TAG_MOVE_META);
+}
+
+/**
+ * AD for what undoes an accepted move: the paths it was between, sealed under
+ * the content key and kept with the proposal.
+ *
+ * Encoding: UTF-8(proposal_id), then the byte 0x13. No bridge reads one, so there is no Rust
+ * mirror; Rust only reserves the tag.
+ */
+export function adForMoveUndo(proposalId: string): Uint8Array {
+  return taggedAd(proposalId, TAG_MOVE_UNDO);
 }
