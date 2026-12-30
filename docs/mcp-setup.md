@@ -171,9 +171,15 @@ The bridge keeps its private key and token in one file readable only by you:
 `%APPDATA%\superstow-bridge\state.json` on Windows (or `$SUPERSTOW_BRIDGE_HOME`).
 `superstow-bridge status` shows where it points; `superstow-bridge forget` deletes
 it. An agent already running goes on using the bridge until you also
-disconnect it in the web app, under Settings, Agents, or restart the agent.
+disconnect it in the web app, under Settings, Bridges, or restart the agent.
 To move a bridge to another account of yours, run `superstow-bridge forget`
-and connect it again: it refuses an approval from any account but the one it
-first connected to.
+and connect it again: only the account it first connected to can approve it.
+If you deleted that account there is usually nothing to run: restart the agent
+if it was running when you deleted it, then approve the bridge once from your
+new account. It uses the next account to approve it, and its first answer to
+the agent names that account. A bridge that never connected on a version that
+remembers its own id (any after 0.2.3) cannot be sure the account is gone: run
+`forget`, restart the agent, and then approve it. If you keep the bridge's
+file somewhere else with `--home`, give `forget` the same `--home`.
 Stop running agents before `forget`: one saving at that moment can put the
 file straight back.

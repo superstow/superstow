@@ -32,6 +32,9 @@ use crate::{now_iso, Engine};
 
 /// Why a request's approval was refused: the plan connects no more bridges.
 pub const BRIDGE_LIMIT: &str = "bridge_limit";
+/// Why a request's approval was refused: the bridge was connected to another
+/// account before.
+pub const OTHER_ACCOUNT: &str = "other_account";
 /// How long a request waits for approval.
 pub const REQUEST_LIFETIME_MINUTES: i64 = 10;
 const LABEL_MAX_CHARS: usize = 64;
@@ -59,6 +62,8 @@ pub enum PollOutcome {
 pub struct NewRequest {
     pub row: BridgeRequestRow,
     pub poll_secret: String,
+    /// The bridge was connected before, to an account that has been deleted.
+    pub account_gone: bool,
 }
 
 fn hash_secret(secret: &str) -> String {
@@ -105,14 +110,31 @@ fn expiry_from_now() -> String {
 impl Engine {
     /// A bridge asks to be approved. Unauthenticated: the caller rate-limits.
     /// `source_ip` is shown on the approve page while the request waits.
+    ///
+    /// `previous_bridge` is the id it was last connected under: the request then
+    /// waits for that account alone. A disconnected bridge keeps its row for as
+    /// long as its account lasts, so an id with no row means the account is gone.
+    /// It is named by that id, never by account number, so that this cannot be
+    /// used to find out which account numbers exist.
     pub async fn create_bridge_request(
         &self,
         public_key: &str,
         label: &str,
+        previous_bridge: Option<&str>,
         source_ip: Option<&str>,
     ) -> EngineResult<NewRequest> {
         let key = decode_public_key(public_key)?;
         validate_label(label)?;
+        let account_id = match previous_bridge {
+            Some(id) => {
+                crate::validation::validate_client_id(id, "previous_bridge")?;
+                bridges::get_bridge(&self.db, id)
+                    .await?
+                    .map(|b| b.account_id)
+            }
+            None => None,
+        };
+        let account_gone = previous_bridge.is_some() && account_id.is_none();
         let now = now_iso();
         // Old requests go here rather than on a timer: requests are rare, and
         // this keeps the table bounded by what was made in the last ten minutes.
@@ -125,7 +147,7 @@ impl Engine {
             label: label.to_string(),
             poll_secret_hash: hash_secret(&poll_secret),
             status: "pending".into(),
-            account_id: None,
+            account_id,
             pairing_id: None,
             created_at: now,
             expires_at: expiry_from_now(),
@@ -133,7 +155,11 @@ impl Engine {
             blocked_reason: None,
         };
         bridges::insert_request(&self.db, &row).await?;
-        Ok(NewRequest { row, poll_secret })
+        Ok(NewRequest {
+            row,
+            poll_secret,
+            account_gone,
+        })
     }
 
     /// The bridge checks on its request with the secret only it holds. When
@@ -266,11 +292,26 @@ impl Engine {
                 serde_json::json!({ "already_connected": true }),
             ));
         }
-        // Last, so only an approval that would otherwise go through records a
-        // reason: an account that could not approve this request cannot mark
-        // it refused. Nothing else was written, so the request stays pending
-        // and the person can make room and approve the same code; the bridge
-        // is told why it waits.
+        // The bridge would refuse this account, and the approval would leave a
+        // bridge connected here that nothing uses. The request stays pending for
+        // its own account, and the bridge is told why it waits.
+        if request
+            .account_id
+            .as_deref()
+            .is_some_and(|own| own != account_id)
+        {
+            bridges::block_request(&mut *tx, request_id, OTHER_ACCOUNT, &now).await?;
+            tx.commit().await.map_err(DbError::from)?;
+            return Err(EngineError::conflict(
+                "this bridge was set up for another account",
+                serde_json::json!({ "other_account": true }),
+            ));
+        }
+        // Last, so the plan limit is recorded only for an approval that would
+        // otherwise go through: another account, a stale key or a taken id is
+        // refused above, whether or not there is room. Nothing else was
+        // written, so the request stays pending and the person can make room
+        // and approve the same code; the bridge is told why it waits.
         if let Err(refused) = self.check_bridges(&mut tx, account_id).await {
             if matches!(refused, EngineError::QuotaExceeded(_)) {
                 bridges::block_request(&mut *tx, request_id, BRIDGE_LIMIT, &now).await?;
