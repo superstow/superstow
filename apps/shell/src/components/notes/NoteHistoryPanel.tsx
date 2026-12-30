@@ -267,7 +267,7 @@ export function NoteHistoryPanel(props: Props) {
             <Show when={!loading() && (sessions().length > shown() || next() !== null)}>
               <div class="px-4 pb-2">
                 <Button
-                  variant="ghost"
+                  variant="secondary"
                   size="sm"
                   onClick={() => {
                     setShown((n) => n + SESSIONS_SHOWN);
@@ -453,7 +453,7 @@ function VersionView(props: {
       {/* Restore sits up here, by the way back, so it is in view without
           scrolling past a long version. */}
       <div class="flex items-center justify-between gap-2 px-2">
-        <Button variant="ghost" size="sm" onClick={() => props.onBack()}>
+        <Button variant="secondary" size="sm" onClick={() => props.onBack()}>
           <span class="i-iconoir-arrow-left icon-sm" aria-hidden="true" />
           All versions
         </Button>

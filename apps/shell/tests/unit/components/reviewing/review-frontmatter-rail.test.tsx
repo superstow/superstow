@@ -200,13 +200,13 @@ describe("ReviewEditorPanel frontmatter rail", () => {
       .filter((line) => /\[aria-pressed=["']?true["']?\]\s*\{/.test(line));
     expect(pressedRules.join("\n")).toContain("var(--color-accent-soft)");
     expect(pressedRules.join("\n")).toContain("var(--accent-ink)");
-    // A phone keeps :hover on a tapped button, so the ghost button's hover
+    // A phone keeps :hover on a tapped button, so the button's own hover
     // look must not cover the pressed one.
     const pressedHover = pressedRules.filter((line) => line.includes(":hover["));
     expect(pressedHover.join("\n")).toContain("var(--color-accent-soft)");
     expect(pressedHover.join("\n")).toContain("var(--accent-ink)");
 
-    // The rules also have to win. The toggle carries the ghost Button's own
+    // The rules also have to win. The toggle carries the Button's own
     // fill and ink (bg-transparent, hover:bg-surface and so on), so in each
     // pressed state the strongest rule for each property must be a pressed
     // one, and strictly stronger so no rule order can tip it.

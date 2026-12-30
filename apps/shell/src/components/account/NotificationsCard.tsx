@@ -223,7 +223,7 @@ function DevicePush() {
                     Send a test
                   </Button>
                   <Button
-                    variant="ghost"
+                    variant="secondary"
                     size="sm"
                     disabled={busy()}
                     onClick={() => void turnOff()}

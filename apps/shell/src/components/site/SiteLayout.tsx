@@ -66,7 +66,7 @@ export function SiteLayout(props: { readonly children: JSX.Element }) {
         </LinkButton>
       }
     >
-      <LinkButton href="/signin" variant="ghost" size="sm">
+      <LinkButton href="/signin" variant="secondary" size="sm">
         Sign in
       </LinkButton>
       <LinkButton href={SIGNUP_HREF} size="sm">

@@ -2,7 +2,7 @@ import { A } from "@solidjs/router";
 import { type JSX, Show, splitProps } from "solid-js";
 import { cva } from "@/lib/variants";
 
-export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
+export type ButtonVariant = "primary" | "secondary" | "danger";
 export type ButtonSize = "sm" | "md" | "lg";
 
 type ButtonProps = {
@@ -16,7 +16,6 @@ const sizedButtonClass = cva("btn-base", {
       primary: "bg-accent text-on-accent border-transparent hover:bg-accent-hi",
       secondary:
         "bg-transparent text-fg border-hairline-1 hover:bg-surface hover:border-fg-tertiary",
-      ghost: "bg-transparent text-fg-secondary border-transparent hover:bg-surface hover:text-fg",
       danger:
         "bg-transparent text-danger border-danger/60 hover:bg-danger-soft hover:border-danger",
     },

@@ -6,8 +6,6 @@ type ArmedButtonProps = {
   readonly action: Pick<ArmedAction<unknown>, "armedId" | "pendingId" | "click">;
   /** This row's id in that action. */
   readonly id: string;
-  /** The variant at rest; armed is always danger. Default secondary. */
-  readonly idleVariant?: "secondary" | "ghost";
   /** At rest, e.g. "Disconnect". */
   readonly label: string;
   /** Asking for the second click, e.g. "Confirm". */
@@ -26,7 +24,7 @@ export function ArmedButton(props: ArmedButtonProps) {
   const pending = () => props.action.pendingId() === props.id;
   return (
     <Button
-      variant={armed() ? "danger" : (props.idleVariant ?? "secondary")}
+      variant={armed() ? "danger" : "secondary"}
       size="sm"
       disabled={pending()}
       onClick={() => props.action.click(props.id)}

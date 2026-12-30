@@ -35,7 +35,7 @@ export function BulkActionBar(props: Props) {
           <span class="font-sans text-caption text-fg-tertiary max-md:hidden">
             {props.selecting ? "Tick more cards to select them" : "Shift-click to select more"}
           </span>
-          <Button variant="ghost" size="sm" disabled={props.busy} onClick={props.onClear}>
+          <Button variant="secondary" size="sm" disabled={props.busy} onClick={props.onClear}>
             Clear
           </Button>
           <Button variant="danger" size="sm" disabled={props.busy} onClick={props.onDiscard}>

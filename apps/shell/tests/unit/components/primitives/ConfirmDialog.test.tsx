@@ -57,7 +57,10 @@ describe("ConfirmDialog", () => {
       "data-variant",
       "primary",
     );
-    expect(screen.getByRole("button", { name: "Cancel" })).toHaveAttribute("data-variant", "ghost");
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveAttribute(
+      "data-variant",
+      "secondary",
+    );
   });
 
   it("draws the confirm button as danger for a dangerous step", () => {
