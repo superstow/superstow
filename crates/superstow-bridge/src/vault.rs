@@ -34,7 +34,7 @@ pub enum VaultError {
     KeyUnopenable,
     #[error(
         "this bridge cannot tell that the shared key the server sent came from your browser, \
-         so it is not using it. Disconnect this bridge in superstow, under Settings, Agents, then \
+         so it is not using it. Disconnect this bridge in superstow, under Settings, Bridges, then \
          try again and approve it when your browser asks."
     )]
     UnverifiedKey,
@@ -240,32 +240,41 @@ pub struct Vault {
     label: Option<String>,
 }
 
+/// What a bridge knows of the account it serves, before it opens.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Bound<'a> {
+    /// The account it is bound to; `None` before its first open.
+    pub account: Option<&'a str>,
+    /// That account has been deleted, so another may take its place.
+    pub gone: bool,
+    /// The highest shared key version it has opened there.
+    pub highest_key: u32,
+}
+
 impl Vault {
     /// Fetch this bridge's session and open its wrapped shared key.
     pub fn open(
         client: Client,
         pair: &BridgeKeyPair,
-        bound_account: Option<&str>,
-        highest_seen: u32,
+        bound: Bound<'_>,
         approval_secret: Option<&str>,
     ) -> Result<Self, VaultError> {
         let session = client.session()?;
         // The first account to approve a bridge is the one it serves. A
         // stranger who learned the code and approved it first is shown to
         // the user on the first tool result, and can never replace the
-        // account the bridge was bound to.
-        if let Some(bound) = bound_account {
-            if bound != session.account_id {
-                return Err(VaultError::OtherAccount {
-                    bound: account_hint(bound),
-                    offered: account_hint(&session.account_id),
-                });
-            }
+        // account the bridge was bound to while that account exists.
+        let other = bound.account.filter(|a| *a != session.account_id);
+        if let (Some(account), false) = (other, bound.gone) {
+            return Err(VaultError::OtherAccount {
+                bound: account_hint(account),
+                offered: account_hint(&session.account_id),
+            });
         }
         // Shared key versions only go up. A lower one than this bridge has
         // opened is an old wrap served again: a bridge that was disconnected
-        // since may hold that key.
-        if session.shared_key_version < highest_seen {
+        // since may hold that key. Another account's versions are its own.
+        if other.is_none() && session.shared_key_version < bound.highest_key {
             return Err(VaultError::OlderKey);
         }
         // The server can seal anything to this bridge's public key. Only a holder
@@ -334,6 +343,11 @@ impl Vault {
     /// The shared key version this vault opened, to record as the highest.
     pub fn key_version(&self) -> u32 {
         self.version
+    }
+
+    /// This bridge's id on that account.
+    pub fn bridge_id(&self) -> &str {
+        &self.bridge_id
     }
 
     /// The account this vault belongs to, to bind the bridge to.
@@ -893,7 +907,7 @@ impl Vault {
 
 /// An account's last four characters (an account number is a credential
 /// half; never print it whole).
-fn account_hint(account_id: &str) -> String {
+pub fn account_hint(account_id: &str) -> String {
     let tail: String = account_id.chars().rev().take(4).collect();
     format!("…{}", tail.chars().rev().collect::<String>())
 }
@@ -1259,8 +1273,11 @@ pub(crate) mod tests {
         Vault::open(
             Client::new(server, Some("pair_1.secret".into())).expect("loopback"),
             pair,
-            bound,
-            highest,
+            Bound {
+                account: bound,
+                gone: false,
+                highest_key: highest,
+            },
             secret,
         )
     }

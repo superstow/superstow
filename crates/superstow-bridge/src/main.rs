@@ -25,7 +25,7 @@ mod vault;
 mod version;
 
 use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -35,7 +35,7 @@ use superstow_crypto::bridge_wrap::{approval_code, fingerprint, new_approval_sec
 
 use crate::api::{ApiError, Client, PollResult};
 use crate::state::{PendingRequest, State};
-use crate::vault::{Vault, VaultError};
+use crate::vault::{Bound, Vault, VaultError};
 
 /// Where the hosted superstow lives, unless told otherwise.
 const DEFAULT_SERVER: &str = "https://superstow.com";
@@ -271,28 +271,69 @@ fn awaiting_approval(
     }
 }
 
-/// The command the person runs for `sub` (`connect`, `forget`), as this bridge
-/// was installed and for its server: an npx install has no `superstow-bridge`
-/// on its path.
-fn bridge_command(install: version::Install, server: &str, sub: &str) -> String {
-    match install {
-        version::Install::Npx => format!(
-            "npx -y superstow-bridge@{} --server {server} {sub}",
-            version::THIS_VERSION
-        ),
-        version::Install::Source => format!("superstow-bridge --server {server} {sub}"),
+/// `arg` as one word of a command the person pastes into a shell: as it is when
+/// nothing in it means anything to one, else quoted. On Windows the shell may be
+/// cmd, PowerShell or Git Bash, and nothing quotes these for all three: `None`.
+fn shell_word(arg: &str, windows: bool) -> Option<String> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-:+".contains(c);
+    if !arg.is_empty() && arg.chars().all(plain) {
+        Some(arg.to_string())
+    } else if !windows {
+        Some(format!("'{}'", arg.replace('\'', r"'\''")))
+    } else if arg.contains(['$', '`', '%', '!', '"']) || arg.contains(r"\\") {
+        None
+    } else {
+        // A backslash before the closing quote would escape it.
+        let end = if arg.ends_with('\\') { "\\" } else { "" };
+        Some(format!("\"{arg}{end}\""))
     }
+}
+
+/// The command the person runs for `sub` (`connect`, `forget`), as this bridge
+/// was installed, for its server and, when it is not the default one, its home:
+/// an npx install has no `superstow-bridge` on its path, and without its home the
+/// command would act on another bridge. One that cannot be quoted is described
+/// instead, between `<` and `>`, which no shell runs as it stands.
+fn bridge_command(
+    install: version::Install,
+    server: &str,
+    home: Option<&Path>,
+    sub: &str,
+) -> String {
+    let program = match install {
+        version::Install::Npx => format!("npx -y superstow-bridge@{}", version::THIS_VERSION),
+        version::Install::Source => "superstow-bridge".into(),
+    };
+    let word = |arg: &str, what: &str| {
+        shell_word(arg, cfg!(windows))
+            .unwrap_or_else(|| format!("<the {what} in the agent's settings for this bridge>"))
+    };
+    let home = home.map_or_else(String::new, |h| {
+        format!(" --home {}", word(&h.to_string_lossy(), "home folder"))
+    });
+    format!(
+        "{program} --server {}{home} {sub}",
+        word(server, "server address")
+    )
 }
 
 /// Why superstow refused to approve a waiting request, in the approval page's
 /// own words, for a reason this bridge knows. Any other reason is not shown:
-/// the server's words never go in front of the agent.
-fn refusal(reason: &str) -> Option<&'static str> {
+/// the server's words never go in front of the agent. `forget` is the command to
+/// forget this bridge.
+fn refusal(reason: &str, forget: &str) -> Option<String> {
     match reason {
         "bridge_limit" => Some(
             "The approval was refused. The free plan connects one bridge, which every app on \
-             one computer shares. Disconnect it to connect another.",
+             one computer shares. Disconnect it to connect another."
+                .into(),
         ),
+        "other_account" => Some(format!(
+            "The approval was refused: this bridge was set up for another superstow account. If \
+             the user wants it on the account they just tried, they can run `{forget}`, restart \
+             the agent, and approve it once more. If they did not just try to approve it, do not \
+             run that: they only need to approve it from their own account."
+        )),
         _ => None,
     }
 }
@@ -309,13 +350,42 @@ fn disconnected(connect: &str) -> String {
 }
 
 /// What the agent is told when an approval came from another account than the
-/// one this bridge belongs to.
+/// one this bridge belongs to, and the server let it through (an older one, or a
+/// bridge that no longer knows its id there): it is still listed on that account.
+/// The person may have two accounts, or someone else may have approved it: the
+/// bridge cannot tell, so it says what to do in each case.
 fn other_account(forget: &str) -> String {
     format!(
-        "This bridge was approved from a different superstow account than the user's, so it did \
-         not connect to it. Someone else may have seen its approval link. It has asked for a new \
-         approval. If that was you, on another account of yours, run `{forget}` and connect \
-         again."
+        "This bridge was set up for another superstow account, so it did not connect to the one \
+         that just approved it. If the user wants it on that account, they can disconnect it \
+         there under Settings, Bridges, run `{forget}`, restart the agent, and approve it once \
+         more. If they did not just approve it, do not run that: they only need to approve the \
+         new request from their own account."
+    )
+}
+
+/// Said with a request that any account may approve, since the one this bridge
+/// was set up for has been deleted.
+const ACCOUNT_GONE: &str = "The superstow account this bridge was set up for has been deleted, so \
+it will use the account that approves it now.";
+
+/// Said instead of asking for approval when the account seems to be deleted, going
+/// by an id this bridge cannot be sure was its own (see `State::id_from_token`).
+fn forget_first(forget: &str) -> String {
+    format!(
+        "The server has no record of the superstow account this bridge was set up for, which may \
+         have been deleted, so it is not asking to be approved. To use it with that account or \
+         another one, the user can run `{forget}`, restart the agent, and approve it once."
+    )
+}
+
+/// Said with a request that names no earlier connection, by a bridge that has one:
+/// superstow cannot turn another account away, and this bridge would refuse it.
+fn only_for(account: &str, forget: &str) -> String {
+    format!(
+        "This bridge was set up for superstow account {}. If the user wants it on another \
+         account, they need to run `{forget}` and restart the agent before approving it.",
+        vault::account_hint(account)
     )
 }
 
@@ -410,7 +480,7 @@ struct Live {
     start_check: StartCheck,
     /// Why superstow last refused to approve the request waiting now, in the
     /// approval page's words, if it did.
-    refused: Option<&'static str>,
+    refused: Option<String>,
     /// Run as `connect`: what it says is read by the person at the terminal, not
     /// by an agent.
     connecting: bool,
@@ -421,6 +491,10 @@ struct Live {
     /// This run has logged that a newer bridge is out, once, however often
     /// the vault is opened again.
     update_logged: bool,
+    /// The server told this run that this bridge's account is gone, going by an id
+    /// that may not be its own: it asks for nothing until `forget`. Not kept in the
+    /// file, so the next run asks the server again.
+    needs_forget: bool,
     /// The local address that leads a browser to the approval page, started
     /// the first time the agent is told of one; `None` inside if it could not.
     handoff: std::sync::OnceLock<Option<handoff::Handoff>>,
@@ -464,10 +538,20 @@ impl Live {
             return Ok(());
         }
         let s = &mut self.state;
-        s.highest_key_version = s.highest_key_version.max(saved.highest_key_version);
-        s.highest_rules_version = s.highest_rules_version.max(saved.highest_rules_version);
+        // Marks are an account's own: this run may just have moved to another, its
+        // old one being gone.
+        let same_account = match (&s.account_id, &saved.account_id) {
+            (Some(ours), Some(theirs)) => ours == theirs,
+            _ => true,
+        };
+        if same_account {
+            s.highest_key_version = s.highest_key_version.max(saved.highest_key_version);
+            s.highest_rules_version = s.highest_rules_version.max(saved.highest_rules_version);
+        }
         if s.account_id.is_none() {
             s.account_id = saved.account_id;
+            s.bridge_id = saved.bridge_id;
+            s.id_from_token = saved.id_from_token;
         }
         state::save(&self.dir, &self.state).map_err(|e| e.to_string())
     }
@@ -499,10 +583,17 @@ impl Live {
 
     /// Make a new approval request and open the browser on it.
     fn request(&mut self) -> Result<String, String> {
+        if self.needs_forget {
+            return Ok(forget_first(&self.command("forget")));
+        }
         let client = Client::new(&self.state.server, None).map_err(|e| e.to_string())?;
         let pair = self.state.key_pair().map_err(|e| e.to_string())?;
         let created = client
-            .create_request(&URL_SAFE_NO_PAD.encode(pair.public), &self.label)
+            .create_request(
+                &URL_SAFE_NO_PAD.encode(pair.public),
+                &self.label,
+                self.state.bridge_id.as_deref(),
+            )
             .map_err(|e| e.to_string())?;
         // The code comes from this bridge's own key, never from the server's
         // answer: a server that registered its own key would hand back that
@@ -519,6 +610,15 @@ impl Live {
             .get_or_insert_with(new_approval_secret)
             .clone();
         self.refused = None;
+        let gone = self.state.bridge_id.is_some() && created.account_gone;
+        self.state.account_gone = gone && !self.state.id_from_token;
+        self.needs_forget = gone && self.state.id_from_token;
+        if self.needs_forget {
+            // The request just made is shown to nobody, and expires.
+            self.state.pending = None;
+            self.save()?;
+            return Ok(forget_first(&self.command("forget")));
+        }
         self.state.pending = Some(PendingRequest {
             request_id: created.request_id,
             poll_secret: created.poll_secret,
@@ -554,6 +654,8 @@ impl Live {
         self.close_way_back();
         let old = std::mem::replace(&mut self.state, fresh);
         self.state.account_id = old.account_id.clone();
+        self.state.bridge_id = old.bridge_id.clone();
+        self.state.id_from_token = old.id_from_token;
         self.state.highest_key_version = old.highest_key_version;
         self.state.highest_rules_version = old.highest_rules_version;
         self.save_in_place_of(Some(&old))
@@ -561,7 +663,10 @@ impl Live {
 
     /// The command the person runs for `sub`, as this bridge was installed.
     fn command(&self, sub: &str) -> String {
-        bridge_command(self.install, &self.state.server, sub)
+        // Whole, since the person's terminal may be in another folder.
+        let home = (self.dir != state::default_dir())
+            .then(|| std::path::absolute(&self.dir).unwrap_or_else(|_| self.dir.clone()));
+        bridge_command(self.install, &self.state.server, home.as_deref(), sub)
     }
 
     /// What the agent is told while a request waits, or, under `connect`, the
@@ -585,9 +690,15 @@ impl Live {
                 way_back.as_deref(),
             )
         };
-        match self.refused {
+        match &self.refused {
             Some(why) => format!("{why} {waiting}"),
-            None => waiting,
+            None if self.state.account_gone => format!("{ACCOUNT_GONE} {waiting}"),
+            None => match (&self.state.account_id, &self.state.bridge_id) {
+                (Some(account), None) => {
+                    format!("{} {waiting}", only_for(account, &self.command("forget")))
+                }
+                _ => waiting,
+            },
         }
     }
 
@@ -668,12 +779,13 @@ impl Live {
             return match Vault::open(
                 client,
                 &pair,
-                self.state.account_id.as_deref(),
-                self.state.highest_key_version,
+                Bound {
+                    account: self.state.account_id.as_deref(),
+                    gone: self.state.account_gone,
+                    highest_key: self.state.highest_key_version,
+                },
                 self.state.approval_secret.as_deref(),
-            )
-            .map(|v| v.with_rules_floor(self.state.highest_rules_version))
-            {
+            ) {
                 Ok(v) => {
                     eprintln!(
                         "superstow-bridge: connected to account {}",
@@ -686,9 +798,24 @@ impl Live {
                     // Any later revoke is a Disconnect during this run.
                     self.start_check = StartCheck::Done(false);
                     let mut changed = false;
-                    if self.state.account_id.is_none() {
+                    if self.state.account_id.as_deref() != Some(v.account_id()) {
+                        // Its first account, or another once that one was deleted,
+                        // whose marks say nothing of this one.
+                        if self.state.account_id.is_some() {
+                            self.state.highest_key_version = 0;
+                            self.state.highest_rules_version = 0;
+                        }
                         self.state.account_id = Some(v.account_id().to_string());
                         self.state.notice_owed = true;
+                        changed = true;
+                    }
+                    if self.state.account_gone
+                        || self.state.id_from_token
+                        || self.state.bridge_id.as_deref() != Some(v.bridge_id())
+                    {
+                        self.state.account_gone = false;
+                        self.state.id_from_token = false;
+                        self.state.bridge_id = Some(v.bridge_id().to_string());
                         changed = true;
                     }
                     if v.key_version() > self.state.highest_key_version {
@@ -698,7 +825,7 @@ impl Live {
                     if changed {
                         self.save()?;
                     }
-                    self.vault = Some(v);
+                    self.vault = Some(v.with_rules_floor(self.state.highest_rules_version));
                     Ok(())
                 }
                 Err(VaultError::Api(ApiError::Unauthorised)) => {
@@ -715,18 +842,31 @@ impl Live {
                     // have exposed the old key pair. Asked again at once only
                     // when that happened before this run started.
                     let before_start = self.start_check.revoked();
+                    // A file from before ids were kept: the token names one.
+                    if self.state.account_id.is_some() && self.state.bridge_id.is_none() {
+                        self.state.bridge_id = self
+                            .state
+                            .token
+                            .as_deref()
+                            .and_then(|t| t.split_once('.'))
+                            .map(|(id, _)| id.to_string());
+                        self.state.id_from_token = self.state.bridge_id.is_some();
+                    }
                     self.start_over()?;
                     self.disconnected = !before_start;
                     Err(self.ask()?)
                 }
                 Err(VaultError::OtherAccount { .. }) => {
-                    // Approved from someone else's account: they had the link,
-                    // so its secret and key pair are spent. Refused as before,
-                    // and asked again, so the person's own approval still works
-                    // without `forget`.
+                    // Approved from another account, which had the link, so its
+                    // secret and key pair are spent. Refused, and asked again, so
+                    // the person's own approval still works without `forget`.
                     self.start_over()?;
-                    let told = other_account(&self.command("forget"));
-                    Err(format!("{told} {}", self.request()?))
+                    let asked = self.request()?;
+                    if self.state.pending.is_none() {
+                        return Err(asked);
+                    }
+                    self.refused = Some(other_account(&self.command("forget")));
+                    Err(self.awaiting())
                 }
                 Err(e) => Err(vault_message(&e, &self.command("forget"))),
             };
@@ -754,7 +894,9 @@ impl Live {
                 self.advance()
             }
             Ok(PollResult::Pending { blocked_reason }) => {
-                self.refused = blocked_reason.as_deref().and_then(refusal);
+                self.refused = blocked_reason
+                    .as_deref()
+                    .and_then(|why| refusal(why, &self.command("forget")));
                 Err(self.awaiting())
             }
             // Expired, gone, or collected by a response this bridge never got
@@ -906,9 +1048,17 @@ fn main() -> ExitCode {
 
     if matches!(cli.command, Some(Command::Forget)) {
         return match state::remove(&dir) {
-            Ok(()) => {
+            Ok(false) => {
                 eprintln!(
-                    "Forgotten. Revoke it in the web app too, under Settings, Agents: an agent \
+                    "There was no bridge to forget in {}. If the agent keeps it in another \
+                     folder, give the same --home.",
+                    dir.display()
+                );
+                ExitCode::SUCCESS
+            }
+            Ok(true) => {
+                eprintln!(
+                    "Forgotten. Disconnect it in the web app too, under Settings, Bridges: an agent \
                      already running goes on using it until then."
                 );
                 ExitCode::SUCCESS
@@ -949,6 +1099,7 @@ fn main() -> ExitCode {
         install: version::install_of(std::env::current_exe().ok().as_deref()), // nosemgrep: rust.lang.security.current-exe.current-exe
         update_told: false,
         update_logged: false,
+        needs_forget: false,
         handoff: std::sync::OnceLock::new(),
     };
 
@@ -979,7 +1130,7 @@ fn main() -> ExitCode {
                     }
                     Err(message) => {
                         eprintln!("{message}");
-                        if Instant::now() > deadline {
+                        if live.needs_forget || Instant::now() > deadline {
                             return ExitCode::FAILURE;
                         }
                         std::thread::sleep(Duration::from_secs(3));
@@ -1030,6 +1181,11 @@ mod tests {
                 json!({ "status": "pending", "blocked_reason": "bridge_limit" }),
                 "The free plan connects one bridge, which every app on one computer shares. \
                  Disconnect it to connect another.",
+            ),
+            (
+                true,
+                json!({ "status": "pending", "blocked_reason": "other_account" }),
+                "set up for another superstow account",
             ),
             // A reason this bridge does not know is not repeated to the agent.
             (
@@ -1091,8 +1247,9 @@ mod tests {
             assert!(!waiting.contains("ignore previous"), "{waiting}");
             // Also the way to the page when the address will not open.
             let connect = format!(
-                "`npx -y superstow-bridge@{} --server {server} connect`",
-                version::THIS_VERSION
+                "`npx -y superstow-bridge@{} --server {server} --home {} connect`",
+                version::THIS_VERSION,
+                dir.path().display()
             );
             assert!(waiting.contains(&connect), "{waiting}");
         }
@@ -1146,6 +1303,7 @@ mod tests {
             install: version::Install::Source,
             update_told: false,
             update_logged: false,
+            needs_forget: false,
             handoff: std::sync::OnceLock::new(),
         }
     }
@@ -1948,10 +2106,15 @@ mod tests {
                 format!("superstow-bridge --server {server} "),
             ),
         ] {
-            let connect = bridge_command(install, server, "connect");
-            let forget = bridge_command(install, server, "forget");
+            let connect = bridge_command(install, server, None, "connect");
+            let forget = bridge_command(install, server, None, "forget");
             assert_eq!(connect, format!("{runs}connect"));
             assert_eq!(forget, format!("{runs}forget"));
+            // Kept anywhere but the default place, it says where.
+            assert_eq!(
+                bridge_command(install, server, Some(Path::new("/srv/b")), "forget"),
+                format!("{runs}--home /srv/b forget")
+            );
             let way_back = Some("http://127.0.0.1:4100/token");
             for (told, names) in [
                 (disconnected(&connect), &connect),
@@ -1962,6 +2125,7 @@ mod tests {
                 (awaiting_approval(true, "BBBBB", &connect, None), &connect),
                 (awaiting_approval(false, "BBBBB", &connect, None), &connect),
                 (other_account(&forget), &forget),
+                (refusal("other_account", &forget).unwrap(), &forget),
                 (
                     approval_lines(url, code, typed, false, &connect).join("\n"),
                     &connect,
@@ -1992,6 +2156,52 @@ mod tests {
                 assert_eq!(bare, expected, "{told}");
             }
             assert!(!FORGOTTEN.contains("superstow-bridge"), "{FORGOTTEN}");
+        }
+    }
+
+    /// Whatever a folder is called, a shell reads its name in a command back as one
+    /// word, unchanged, and runs nothing in it.
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_reads_a_quoted_word_back_unchanged() {
+        for word in [
+            "/plain/path-1.x",
+            "/a b/it's",
+            "/$(id)/`id`;id&\"",
+            "~/*",
+            "",
+        ] {
+            let out = std::process::Command::new("sh")
+                .args([
+                    "-c",
+                    &format!("printf '%s|' {}", shell_word(word, false).unwrap()),
+                ])
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{word}|"));
+        }
+        assert_eq!(
+            shell_word("/plain/path-1.x", false).as_deref(),
+            Some("/plain/path-1.x")
+        );
+    }
+
+    /// Windows has three shells a command may be pasted into: Git Bash eats a bare
+    /// backslash and PowerShell splits at a bare comma, so both are quoted, and a
+    /// name no quoting carries through all three is not offered as a word at all.
+    #[test]
+    fn a_windows_word_is_quoted_for_every_shell_or_not_given() {
+        for (word, given) in [
+            ("https://superstow.com", Some("https://superstow.com")),
+            (r"C:\b", Some(r#""C:\b""#)),
+            (r"C:\a b\", Some(r#""C:\a b\\""#)),
+            ("C:/a,b", Some(r#""C:/a,b""#)),
+            (r"C:\$x", None),
+            (r"C:\%x%", None),
+            (r"C:\`x", None),
+            (r"\\host\share", None),
+        ] {
+            assert_eq!(shell_word(word, true).as_deref(), given, "{word}");
         }
     }
 
@@ -2178,6 +2388,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut state = waiting_state();
         state.account_id = Some("acct_00000mine".into());
+        state.bridge_id = Some("pair_before".into());
+        state.id_from_token = true;
         let first = state.key_pair().unwrap();
         let theirs = vault::tests::wrap_for(&first, "acct_0000them", 1);
         // The new request's key and secret, and whether its owner has approved it.
@@ -2219,16 +2431,14 @@ mod tests {
         let mut live = live(dir.path(), state);
 
         let refused = live.advance().unwrap_err();
-        assert!(refused.contains("different superstow account"), "{refused}");
-        assert!(refused.contains("new approval"), "{refused}");
+        assert!(refused.contains("another superstow account"), "{refused}");
         // Only for the person moving their own bridge to another account of theirs.
         assert!(
-            refused.contains(&format!(
-                "If that was you, on another account of yours, run `{}`",
-                live.command("forget")
-            )),
+            refused.contains(&format!("run `{}`", live.command("forget"))),
             "{refused}"
         );
+        // The id kept is still the one on its own account, never on theirs.
+        assert_eq!(live.state.bridge_id.as_deref(), Some("pair_before"));
         assert!(live.vault.is_none());
         assert_eq!(live.state.token, None, "their token is dropped");
         assert_eq!(live.state.account_id.as_deref(), Some("acct_00000mine"));
@@ -2261,6 +2471,154 @@ mod tests {
         live.advance().unwrap();
         assert!(live.vault.is_some());
         assert_eq!(live.state.token.as_deref(), Some("pair_mine.secret"));
+        // Opened on its own account, so the id is its own from here on.
+        let saved = state::load(dir.path()).unwrap().unwrap();
+        assert_eq!(saved.bridge_id.as_deref(), Some("pair_mine"));
+        assert!(!saved.id_from_token);
+    }
+
+    /// Another account takes the place of the one a bridge serves only when the
+    /// server says that one was deleted. The new one's keys and rules start from
+    /// their own first versions, and the agent is told which account it is. Any
+    /// other answer, an older server's refusal of the question included, leaves it
+    /// bound.
+    #[test]
+    fn a_bridge_moves_to_another_account_only_once_its_own_is_deleted() {
+        for (answer, gone) in [
+            ("deleted", true),
+            ("not said", false),
+            ("refused", false),
+            ("deleted, unasked", false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = State::new("https://127.0.0.1:1");
+            state.approval_secret = Some(vault::tests::APPROVED.into());
+            state.account_id = Some("acct_00000mine".into());
+            state.bridge_id = (answer != "deleted, unasked").then(|| "pair_before".into());
+            state.highest_key_version = 3;
+            state.highest_rules_version = 5;
+            let theirs = vault::tests::wrap_for(&state.key_pair().unwrap(), "acct_0000them", 1);
+            let (server, _) = api::fake::serve_with(move |_, path, whole| {
+                if path.ends_with("/bridge/requests") {
+                    let named = whole.contains(r#""previous_bridge":"pair_before""#);
+                    if answer == "refused" && named {
+                        return ("422 Unprocessable Entity", "unknown field".into());
+                    }
+                    let mut body: serde_json::Value =
+                        serde_json::from_str(&created_for(whole)).unwrap();
+                    assert_eq!(named, answer != "deleted, unasked" && answer != "refused");
+                    if answer.starts_with("deleted") {
+                        body["account_gone"] = json!(true);
+                    }
+                    return ("200 OK", body.to_string());
+                }
+                if path.ends_with("/poll") {
+                    let body = json!({ "status": "approved", "token": "pair_1.secret" });
+                    return ("200 OK", body.to_string());
+                }
+                let body = api::fake::session_json("acct_0000them", 1, &theirs);
+                ("200 OK", body.to_string())
+            });
+            state.server = server;
+            let mut live = live(dir.path(), state);
+            let asked = live.advance().unwrap_err();
+            assert_eq!(asked.contains(ACCOUNT_GONE), gone, "{answer}: {asked}");
+            // With no id to send, the server cannot turn another account away, so
+            // the person is warned before they approve.
+            let warned = only_for("acct_00000mine", &live.command("forget"));
+            let warns = answer == "deleted, unasked";
+            assert_eq!(asked.contains(&warned), warns, "{answer}: {asked}");
+
+            assert_eq!(live.advance().is_ok(), gone, "{answer}");
+            assert_eq!(live.vault.is_some(), gone, "{answer}");
+            let saved = state::load(dir.path()).unwrap().unwrap();
+            let bound = (saved.account_id.as_deref(), saved.bridge_id.as_deref());
+            let marks = (saved.highest_key_version, saved.highest_rules_version);
+            if gone {
+                assert_eq!(bound, (Some("acct_0000them"), Some("pair_1")));
+                assert_eq!(marks, (1, 0));
+                assert!(!saved.account_gone);
+                assert_eq!(live.vault.as_ref().unwrap().rules_version(), 0);
+                let notice = mcp::Backend::take_notice(&mut live).expect("says which");
+                assert!(notice.contains("them"), "{notice}");
+            } else {
+                let id = (answer != "deleted, unasked").then_some("pair_before");
+                assert_eq!(bound, (Some("acct_00000mine"), id));
+                assert_eq!(marks, (3, 5), "{answer}");
+            }
+        }
+    }
+
+    /// A state file from before bridge ids were kept, its token refused. The id in
+    /// the token names whose approval to wait for, so no other account is left with
+    /// a bridge it cannot use. But that token may never have opened the bridge's
+    /// account, so when the server says its account is gone, that alone moves the
+    /// bridge nowhere: it asks for no approval and says to run `forget` first.
+    #[test]
+    fn an_older_file_with_a_refused_token_waits_for_its_account_or_a_forget() {
+        use std::sync::{atomic::AtomicBool, atomic::Ordering, Arc};
+        for gone in [true, false] {
+            let unknown = Arc::new(AtomicBool::new(gone));
+            let answers = Arc::clone(&unknown);
+            let dir = tempfile::tempdir().unwrap();
+            let (server, seen) = api::fake::serve_with(move |_, path, whole| {
+                if path.ends_with("/bridge/session") {
+                    return ("401 Unauthorized", "{}".into());
+                }
+                let mut body: serde_json::Value =
+                    serde_json::from_str(&created_for(whole)).unwrap();
+                if answers.load(Ordering::SeqCst)
+                    && whole.contains(r#""previous_bridge":"pair_before""#)
+                {
+                    body["account_gone"] = json!(true);
+                }
+                ("200 OK", body.to_string())
+            });
+            let old = json!({ "server": server, "token": "pair_before.secret",
+                              "secret_key": URL_SAFE_NO_PAD.encode([9u8; 32]),
+                              "account_id": "acct_00000mine", "highest_key_version": 3,
+                              "approval_secret": vault::tests::APPROVED });
+            std::fs::write(dir.path().join("state.json"), old.to_string()).unwrap();
+            let state = state::load(dir.path()).unwrap().unwrap();
+            let mut first = live_opening(dir.path(), state, remember);
+            first.start_check = StartCheck::Done(true);
+            let before = opened().len();
+            let told = first.advance().unwrap_err();
+            let asks = || {
+                let seen = seen.lock().unwrap();
+                seen.iter()
+                    .filter(|r| r.contains(r#""previous_bridge":"pair_before""#))
+                    .count()
+            };
+            assert_eq!(asks(), 1);
+            assert_eq!(opened().len() - before, usize::from(!gone), "{told}");
+            assert_eq!(first.state.pending.is_some(), !gone);
+            assert_eq!(first.state.account_id.as_deref(), Some("acct_00000mine"));
+            assert!(
+                !first.state.account_gone,
+                "never on an id not proven its own"
+            );
+            let forget = format!("`{}`", first.command("forget"));
+            assert_eq!(told.contains(&forget), gone, "{told}");
+            if gone {
+                // Said again without asking, until a restart, which asks again.
+                assert_eq!(first.advance().unwrap_err(), told);
+                assert_eq!(asks(), 1);
+                let saved = state::load(dir.path()).unwrap().unwrap();
+                let mut again = live_opening(dir.path(), saved, remember);
+                assert_eq!(again.advance().unwrap_err(), told);
+                assert_eq!(asks(), 2);
+                assert_eq!(opened().len(), before);
+
+                // The server knows it after all: the next run asks for approval.
+                unknown.store(false, Ordering::SeqCst);
+                let saved = state::load(dir.path()).unwrap().unwrap();
+                let mut later = live_opening(dir.path(), saved, remember);
+                let told = later.advance().unwrap_err();
+                assert!(told.contains("not approved yet"), "{told}");
+                assert_eq!(opened().len() - before, 1);
+            }
+        }
     }
 
     /// A state file written by an approved bridge before accounts were bound

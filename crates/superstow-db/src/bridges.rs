@@ -19,13 +19,15 @@ pub struct BridgeRequestRow {
     pub label: String,
     pub poll_secret_hash: String,
     pub status: String,
+    /// Whose it is: while pending, the only account that may approve it, if the
+    /// bridge was connected to one before; then the account that approved it.
     pub account_id: Option<String>,
     pub pairing_id: Option<String>,
     pub created_at: String,
     pub expires_at: String,
     /// Where the request came from, while it is pending; `None` after.
     pub source_ip: Option<String>,
-    /// Why its last approval was refused (`bridge_limit`), if one was. Read
+    /// Why its last approval was refused (`bridge_limit`, `other_account`), if one was. Read
     /// only while the request is pending: an approved request's poll answers
     /// with its token, so a reason left from before is never shown. `None`
     /// from a database before the column.
