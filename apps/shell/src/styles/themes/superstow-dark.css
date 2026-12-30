@@ -12,7 +12,7 @@
  *
  * --warn is a dusty brick red, kept apart from the sand, and only for
  * warning / over-threshold states. The diff's muted green and red are only for
- * what a proposal adds and removes.
+ * what a change adds and removes.
  */
 
 :root,
@@ -60,14 +60,15 @@
   /* Status: the warning tint */
   --color-warning-soft: rgba(211, 137, 124, 0.12);
 
-  /* Diff: a muted green and red. The plain tone colours the + and - signs,
-     the soft one is a row's band, the strong one marks the changed words. */
+  /* Diff: a muted green and red. The plain tone is a mark: the bar in the
+     margin, the line under or through the words. The soft one is behind a
+     whole line, the strong one behind changed words. */
   --color-diff-add: #86b08d;
-  --color-diff-add-soft: rgba(134, 176, 141, 0.1);
-  --color-diff-add-strong: rgba(134, 176, 141, 0.28);
+  --color-diff-add-soft: rgba(134, 176, 141, 0.23);
+  --color-diff-add-strong: rgba(134, 176, 141, 0.38);
   --color-diff-remove: #cf8a84;
-  --color-diff-remove-soft: rgba(207, 138, 132, 0.08);
-  --color-diff-remove-strong: rgba(207, 138, 132, 0.26);
+  --color-diff-remove-soft: rgba(207, 138, 132, 0.22);
+  --color-diff-remove-strong: rgba(207, 138, 132, 0.36);
 
   /* Elevation: single-layer shadows for popovers, modals and the note
      paper sheet. */

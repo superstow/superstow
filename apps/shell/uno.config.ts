@@ -99,13 +99,6 @@ export default defineConfig({
       "success-soft": "var(--color-success-soft)",
       warning: "var(--color-warning)",
       "warning-soft": "var(--color-warning-soft)",
-      // The Changes view's rows: sign, band and changed words.
-      "diff-add": "var(--color-diff-add)",
-      "diff-add-soft": "var(--color-diff-add-soft)",
-      "diff-add-strong": "var(--color-diff-add-strong)",
-      "diff-remove": "var(--color-diff-remove)",
-      "diff-remove-soft": "var(--color-diff-remove-soft)",
-      "diff-remove-strong": "var(--color-diff-remove-strong)",
       // Ink washes: the foreground colour at a given opacity. Exposed as
       // colours so a wash is `bg-ink-08` rather than an inline
       // `bg-[rgba(255,255,255,0.08)]`, which is invisible on a light canvas.
