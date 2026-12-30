@@ -178,6 +178,8 @@ type VaultPrefs = {
   lastNote?: string;
   /** The announcement last dismissed on this device, by id. */
   dismissedAnnouncement?: string;
+  /** The bridge version whose notice was last dismissed on this device. */
+  dismissedBridgeUpdate?: string;
 };
 
 /** What older builds stored, read once to move or remove it. */
@@ -522,6 +524,16 @@ export function getDismissedAnnouncement(): string | null {
 /** Remember that the open account dismissed this announcement here. */
 export function applyDismissedAnnouncement(id: string): void {
   updateVaultPrefs({ dismissedAnnouncement: id });
+}
+
+/** The bridge version whose notice the open account last dismissed here, or null. */
+export function getDismissedBridgeUpdate(): string | null {
+  return readVaultPrefs().dismissedBridgeUpdate ?? null;
+}
+
+/** Remember that the open account dismissed the notice of this bridge version here. */
+export function applyDismissedBridgeUpdate(version: string): void {
+  updateVaultPrefs({ dismissedBridgeUpdate: version });
 }
 
 /** Stable identity for a bookmark, for comparison and keying. */

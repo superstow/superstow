@@ -104,6 +104,7 @@ export function Security() {
             notifications are encrypted to, and which of the two kinds it wants. While the app is
             open, whether it is in front of you, held in memory only.
           </li>
+          <li>The bridge version we last set out to notify your devices about.</li>
         </ul>
         <p>
           Because every record is sealed with a key the server does not hold, it can't change your
@@ -223,10 +224,10 @@ export function Security() {
           device, and an opaque tag, made from the agent's bridge but not showing its name, that
           lets a newer notification replace an older one. Every notification is padded to the same
           size and encrypted for that device, so the push service cannot read it. A notification
-          holds the name of the agent's bridge and a count, never anything from a note: with
-          Superstow closed, nothing on your device holds the key that opens your notes. Once shown,
-          it appears like any other notification, on the lock screen and in the notification
-          history, unless your device's settings hide it.
+          holds the name of the agent's bridge and a count, or the number of a newer bridge version,
+          never anything from a note: with Superstow closed, nothing on your device holds the key
+          that opens your notes. Once shown, it appears like any other notification, on the lock
+          screen and in the notification history, unless your device's settings hide it.
         </p>
 
         <h2>Hosting and source</h2>

@@ -2809,23 +2809,6 @@ async fn a_proposal_under_a_key_that_moved_on_cannot_be_undone() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
 
-/// A bridge's session read with a chosen `User-Agent`, or none.
-async fn session_as(app: &axum::Router, token: &str, user_agent: Option<&str>) -> Value {
-    let mut req = request(
-        Method::GET,
-        "/api/v1/bridge/session",
-        Auth::Bridge(token),
-        None,
-    );
-    if let Some(ua) = user_agent {
-        req.headers_mut()
-            .insert(header::USER_AGENT, ua.parse().unwrap());
-    }
-    let res = app.clone().oneshot(req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    read_json(res.into_body()).await
-}
-
 async fn listed_client_version(app: &axum::Router, session: &str) -> Value {
     let (_, listed) = send(
         app,

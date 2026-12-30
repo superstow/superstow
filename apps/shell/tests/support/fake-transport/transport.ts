@@ -1000,6 +1000,7 @@ export function createFakeTransport(): Transport {
           created_at: p.created_at,
           last_used_at: p.last_used_at,
           revoked_at: p.revoked_at,
+          client_version: p.client_version ?? null,
         })),
     },
     billing: notModelled<Transport["billing"]>("billing"),

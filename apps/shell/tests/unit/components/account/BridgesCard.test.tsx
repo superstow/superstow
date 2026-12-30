@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Bridge } from "@/lib/api/types";
-import { BRIDGE_VERSION } from "@/lib/bridges/setup";
+import { BRIDGE_VERSION, UPDATE_PROMPT } from "@/lib/bridges/setup";
 
 const bridge = (over: Partial<Bridge> = {}): Bridge => ({
   bridge_id: "pair_a",
@@ -133,6 +133,9 @@ describe("BridgesCard", () => {
   });
 
   it("an older bridge shows its version and how to move to this one", async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    onTestFinished(() => void vi.unstubAllGlobals());
     list.mockResolvedValue([bridge({ client_version: "0.0.9" })]);
     render(() => <BridgesCard />);
 
@@ -142,6 +145,12 @@ describe("BridgesCard", () => {
         `config to superstow-bridge@${BRIDGE_VERSION} (or rebuild from source), then restart ` +
         "the agent.",
     );
+    fireEvent.click(screen.getByRole("button", { name: "Copy update prompt" }));
+    expect(writeText).toHaveBeenCalledWith(UPDATE_PROMPT);
+    // Refused, it is on screen to copy by hand.
+    writeText.mockRejectedValueOnce(new Error("refused"));
+    fireEvent.click(screen.getByRole("button", { name: /^Cop/ }));
+    await waitFor(() => expect(document.body).toHaveTextContent("Keep every other option"));
   });
 
   it.each([
@@ -155,6 +164,24 @@ describe("BridgesCard", () => {
     await screen.findByRole("button", { name: "Disconnect" });
     expect(screen.queryByTestId("bridge-update")).toBeNull();
     expect(screen.queryByText(/is available/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy update prompt" })).toBeNull();
+  });
+
+  it.each([
+    ["it has updated", async () => [bridge({ client_version: BRIDGE_VERSION })], true],
+    ["the list cannot be read", () => Promise.reject(new Error("offline")), false],
+  ])("looked at again, an older bridge is read again and an open rename stays: %s", async (_, read, updated) => {
+    list.mockResolvedValue([bridge({ client_version: "0.0.9" })]);
+    render(() => <BridgesCard />);
+    fireEvent.click(await screen.findByRole("button", { name: "Rename" }));
+    fireEvent.input(screen.getByLabelText("Name for laptop"), { target: { value: "des" } });
+
+    list.mockImplementation(read);
+    const reads = list.mock.calls.length;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await waitFor(() => expect(list.mock.calls.length).toBe(reads + 1));
+    await waitFor(() => expect(screen.queryByTestId("bridge-update") === null).toBe(updated));
+    expect(screen.getByLabelText("Name for laptop")).toHaveValue("des");
   });
 
   describe("renaming", () => {

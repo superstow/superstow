@@ -23,7 +23,8 @@ use superstow_db::{
 use superstow_server::push::{
     sender::BoxFuture, Dispatcher, ManualClock, PushConfig, PushMessage, PushSender, SendOutcome,
 };
-use superstow_server::{build_router, AppState};
+use superstow_server::{build_router, routes::bridge::LATEST_BRIDGE_VERSION, AppState};
+use tower::ServiceExt;
 
 // ─── harness ───────────────────────────────────────────────────────────────
 
@@ -717,6 +718,8 @@ async fn a_device_looking_at_the_app_from_any_session_expired_or_switched_off_is
     let bridge = h.bridge("pair_devvps", "dev-vps").await;
     h.propose(&bridge, "prop_wait", false).await;
     h.propose(&bridge, "prop_land", true).await;
+    let (_, old) = approved_bridge(&h.app, &h.session, &h.account).await;
+    session_as(&h.app, &old, Some("superstow-bridge/0.0.1")).await;
     h.settle().await;
 
     let mut got: Vec<_> = h
@@ -732,7 +735,9 @@ async fn a_device_looking_at_the_app_from_any_session_expired_or_switched_off_is
     got.sort();
     let mut expected = vec![
         (session_id(&away), "landed".to_string()),
+        (session_id(&away), "update".to_string()),
         (session_id(&away), "waiting".to_string()),
+        (session_id(&landed_off), "update".to_string()),
         (session_id(&landed_off), "waiting".to_string()),
     ];
     expected.sort();
@@ -745,6 +750,99 @@ async fn a_device_looking_at_the_app_from_any_session_expired_or_switched_off_is
     h.propose(&bridge, "prop_wait2", false).await;
     h.settle().await;
     assert!(h.shown.iter().any(|s| s.session == session_id(&looking)));
+}
+
+/// One notification an account for each new version, however many of its
+/// bridges are old and however often they call; and none is used up while
+/// there is no device to send it to, or the only one has the app in front.
+#[tokio::test]
+async fn an_account_is_told_once_of_each_newer_bridge() {
+    let mut h = Harness::new().await;
+    let (_, laptop) = approved_bridge(&h.app, &h.session, &h.account).await;
+    let (_, desk) = approved_bridge(&h.app, &h.session, &h.account).await;
+    let agent = "superstow-bridge/0.0.1";
+    let old = Some(agent);
+
+    session_as(&h.app, &laptop, old).await;
+    h.settle().await;
+    assert!(h.shown.is_empty(), "no device yet: {:#?}", h.shown);
+
+    h.subscribe(&h.session).await;
+    let mut tab = h
+        .state
+        .presence
+        .connection(&session_id(&h.session), &h.account);
+    tab.set(true, None);
+    session_as(&h.app, &laptop, old).await;
+    h.settle().await;
+    assert!(h.shown.is_empty(), "looking: {:#?}", h.shown);
+    drop(tab);
+
+    // Another kind of bridge call, and more than one bridge and call.
+    let auth = Auth::Bridge(&laptop);
+    let mut call = request(Method::GET, "/api/v1/bridge/notes", auth, None);
+    call.headers_mut()
+        .insert("user-agent", agent.parse().unwrap());
+    let status = h.app.clone().oneshot(call).await.unwrap().status();
+    assert_eq!(status, StatusCode::OK);
+    session_as(&h.app, &laptop, old).await;
+    session_as(&h.app, &desk, old).await;
+    h.settle().await;
+    session_as(&h.app, &desk, old).await;
+    h.settle().await;
+    assert_eq!(h.shown.len(), 1, "{:#?}", h.shown);
+
+    let payload = &h.shown[0].payload;
+    assert!(h.shown[0].title.contains(LATEST_BRIDGE_VERSION));
+    assert_eq!(payload["superstow"]["kind"], json!("update"));
+    assert_eq!(
+        payload["notification"]["navigate"],
+        json!("https://superstow.test/settings#bridges")
+    );
+    // The name is the agent's to choose, and has no place here.
+    assert!(!payload.to_string().contains("test laptop"), "{payload}");
+
+    // Told of an earlier version, it is told of this one.
+    sqlx::query("UPDATE accounts SET bridge_update_told = '0.0.2'")
+        .execute(&h.db)
+        .await
+        .unwrap();
+    session_as(&h.app, &desk, old).await;
+    h.settle().await;
+    assert_eq!(h.shown.len(), 2, "{:#?}", h.shown);
+}
+
+#[tokio::test]
+async fn nothing_is_said_of_a_newer_bridge_without_an_old_one_or_with_both_switches_off() {
+    let latest = format!("superstow-bridge/{LATEST_BRIDGE_VERSION}");
+    let old = "superstow-bridge/0.0.1";
+    for (why, user_agent, switches) in [
+        ("the latest", Some(latest.as_str()), true),
+        ("a build after it", Some("superstow-bridge/99.0.0"), true),
+        ("no version", None, true),
+        ("switched off", Some(old), false),
+    ] {
+        let mut h = Harness::new().await;
+        let mut body = subscription(&h.session);
+        body["waiting"] = json!(switches);
+        body["landed"] = json!(switches);
+        let auth = Auth::Session(&h.session);
+        let uri = "/api/v1/push/subscription";
+        let (status, _) = send(&h.app, Method::PUT, uri, auth, Some(body.clone())).await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, token) = approved_bridge(&h.app, &h.session, &h.account).await;
+        session_as(&h.app, &token, user_agent).await;
+        h.settle().await;
+        assert!(h.shown.is_empty(), "{why}: {:#?}", h.shown);
+
+        // It was not used up: an old bridge tells once a switch is on.
+        body["landed"] = json!(true);
+        let auth = Auth::Session(&h.session);
+        send(&h.app, Method::PUT, uri, auth, Some(body)).await;
+        session_as(&h.app, &token, Some(old)).await;
+        h.settle().await;
+        assert_eq!(h.shown.len(), 1, "{why}: {:#?}", h.shown);
+    }
 }
 
 /// Two sends of one notification to one device go in order, and one that a

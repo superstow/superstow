@@ -76,8 +76,11 @@ export function Privacy() {
             expires, and when you delete your account. It is also deleted when you turn
             notifications off, when the same browser turns them on under another session or account,
             when the push service says the address is gone, and after five attempts in a row to send
-            to it fail. While the app is open, whether it is in front of you is held in memory only,
-            so that device is not sent what it already shows. Lawful basis: the contract.
+            to it fail. If either choice is on, we also send one notification when a newer version
+            of the bridge is out, and keep on your account which version that was. That is deleted
+            with your account. While the app is open, whether it is in front of you is held in
+            memory only, so that device is not sent what it already shows. Lawful basis: the
+            contract.
           </li>
           <li>
             <strong>Server logs</strong> with IP addresses, kept for at most 30 days to keep the
@@ -171,9 +174,9 @@ export function Privacy() {
           </li>
           <li>
             For each account that signs in here, its open folders, bookmarks, the note it last had
-            open and the announcement it last dismissed (encrypted under its key), and its open tabs
-            (note ids), in local storage. These stay through sign-out and Forget this device, until
-            you delete the account from this browser.
+            open, and the announcement and the bridge update it last dismissed (encrypted under its
+            key), and its open tabs (note ids), in local storage. These stay through sign-out and
+            Forget this device, until you delete the account from this browser.
           </li>
           <li>
             Encrypted drafts of agents' proposals you edit while reviewing them, in IndexedDB, with

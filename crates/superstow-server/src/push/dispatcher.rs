@@ -5,7 +5,9 @@
 //! app's notices count: a proposal a bridge filed that waits for review, and a
 //! bridge's write that landed without it. A person's own accept, reject or
 //! undo carries no bridge, and a bridge connecting or disconnecting is not
-//! announced, so neither notifies.
+//! announced, so neither notifies. The one other thing it hears is that a
+//! bridge is older than the latest ([`BRIDGE_OUTDATED`]), from the routes, once
+//! an account for each version.
 //!
 //! A burst of work is one notification, not one per write. Events from one
 //! bridge of one kind for one account make a burst, which closes
@@ -145,9 +147,14 @@ impl Clock for ManualClock {
     }
 }
 
+/// The type of the event that says a bridge is older than the latest. Only the
+/// dispatcher hears it: it is not one of the realtime connection's.
+pub const BRIDGE_OUTDATED: &str = "bridge.outdated";
+
 /// The kind of notification an event makes and the bridge it names, or
-/// `None` for one that makes none. Mirrors the app's `noticeOf`: a proposal a
-/// bridge filed waits; a bridge's proposal resolved as accepted landed.
+/// `None` for one that makes none. For agent work it mirrors the app's
+/// `noticeOf`: a proposal a bridge filed waits; a bridge's proposal resolved as
+/// accepted landed.
 pub fn kind_of(payload: &str) -> Option<(Kind, String)> {
     let event: Value = serde_json::from_str(payload).ok()?;
     let bridge = event.get("bridge_id")?.as_str()?.to_string();
@@ -158,6 +165,7 @@ pub fn kind_of(payload: &str) -> Option<(Kind, String)> {
         {
             Some((Kind::Landed, bridge))
         }
+        BRIDGE_OUTDATED => Some((Kind::Update, bridge)),
         _ => None,
     }
 }
@@ -558,6 +566,10 @@ impl Dispatcher {
         let tag = match key.kind {
             Kind::Waiting => format!("waiting-{}", key.bridge_id),
             Kind::Landed => format!("landed-{}-{}", key.bridge_id, burst.opened_unix),
+            // By bridge, as the others: one tag for everyone would be one
+            // topic for everyone. How long it may be held (the TTL) still sets
+            // it apart to a push service.
+            Kind::Update => format!("update-{}", key.bridge_id),
         };
         let message = self.message(key, count, &tag, alert).await;
         for target in targets {
@@ -618,10 +630,12 @@ impl Dispatcher {
     }
 
     /// The count a notification shows: for "waiting" the bridge's queue as it
-    /// is now, for "landed" the writes this burst heard.
+    /// is now, for "landed" the writes this burst heard. An update counts
+    /// nothing.
     async fn count(&self, key: &BurstKey, events: i64) -> Option<i64> {
         match key.kind {
             Kind::Landed => Some(events),
+            Kind::Update => Some(1),
             Kind::Waiting => match self
                 .engine
                 .pending_from_bridge(&key.account_id, &key.bridge_id)
@@ -666,6 +680,7 @@ impl Dispatcher {
             .filter(|s| match key.kind {
                 Kind::Waiting => s.notify_waiting,
                 Kind::Landed => s.notify_landed,
+                Kind::Update => s.wants_bridge_updates(),
             })
             .filter(|s| !self.presence.is_looking(s))
             .collect())
