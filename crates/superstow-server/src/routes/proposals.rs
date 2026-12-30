@@ -18,7 +18,7 @@ use superstow_engine::{
 use crate::auth::AuthContext;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
-use crate::wire::{Proposal, ProposalHint, ProposalListQuery, ProposalRejectRequest};
+use crate::wire::{Proposal, ProposalHint, ProposalListQuery, ProposalMove, ProposalRejectRequest};
 use crate::write_allowance::MeteredJson;
 
 fn proposal_with_hints(item: &ProposalWithTarget) -> Proposal {
@@ -79,9 +79,17 @@ pub async fn list(
             .iter()
             .map(|item| {
                 let mut p = proposal_with_hints(item);
-                if let Some((key, meta)) = seals.get(&p.proposal_id) {
-                    p.seal_key = *key;
-                    p.meta = meta.clone();
+                if let Some(seal) = seals.get(&p.proposal_id) {
+                    p.seal_key = seal.seal_key;
+                    p.meta = seal.meta.clone();
+                    if seal.is_move {
+                        p.moves = Some(ProposalMove {
+                            undo_meta: seal.undo_meta.clone(),
+                        });
+                        // A move is stale when the note's path has changed, which
+                        // is sealed: the browser says. A newer body is no matter.
+                        p.hints = p.hints.map(|_| Vec::new());
+                    }
                 }
                 p
             })

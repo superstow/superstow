@@ -21,6 +21,7 @@ import { NoteProposals } from "@/components/notes/NoteProposals";
 import { NoteTitleField } from "@/components/notes/NoteTitleField";
 import { PaperNotice } from "@/components/notes/PaperNotice";
 import { Button } from "@/components/primitives/Button";
+import { createToastStack } from "@/components/primitives/Toast";
 import type { FolderSetting, Frontmatter } from "@/lib/api/types";
 import { planNoteMoveRules } from "@/lib/folders/plan";
 import {
@@ -29,6 +30,8 @@ import {
 } from "@/lib/folders/settings-store";
 import { displayNameFromPath, noteDisplayName } from "@/lib/notes/display-name";
 import { nameRefusal, noteAlreadyThere, takenPath } from "@/lib/notes/links";
+import { LINKS_LEFT } from "@/lib/notes/move-note";
+import { createMoveSaving } from "@/lib/notes/move-saving";
 import { withLeaf } from "@/lib/notes/paths";
 import {
   applyNoteMetadata,
@@ -115,6 +118,8 @@ function PaperGutter(props: { children: JSX.Element }) {
 
 export function NoteReadView(props: Props) {
   const ui = useWorkspaceUi();
+  const toasts = createToastStack();
+  const { saving: savingName, hold } = createMoveSaving();
 
   // This surface owns frontmatter: register it so the shell offers the
   // frontmatter toggle and column (which we portal our pane into).
@@ -334,8 +339,11 @@ export function NoteReadView(props: Props) {
       new Map([[props.noteId, { path: nextPath }]]),
       rules,
     );
-    void transport.notes.updateMetadata(props.noteId, { path: nextPath }).then(
-      () => reconcileNotes(overlaid),
+    void hold(() => transport.notes.updateMetadata(props.noteId, { path: nextPath })).then(
+      ({ linksLeft }) => {
+        reconcileNotes(overlaid);
+        if (linksLeft) toasts.push(LINKS_LEFT);
+      },
       () => clearNoteOverlays(overlaid),
     );
     return null;
@@ -407,6 +415,7 @@ export function NoteReadView(props: Props) {
                 <NoteEditor
                   initialSnapshot={liveSnapshot() ?? data()}
                   lastSavedAt={lastWritten()}
+                  savingName={savingName()}
                   title={(focusBody) => (
                     <NoteTitleField
                       name={

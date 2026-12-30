@@ -2,6 +2,7 @@ import { A } from "@solidjs/router";
 import { batch, createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { ProposalPanelView } from "@/components/notes/ProposalPanelView";
 import { KeptBehindNotice } from "@/components/reviewing/KeptBehindNotice";
+import { MoveDetails } from "@/components/reviewing/MoveDetails";
 import { errorText, isConflict } from "@/lib/api/errors";
 import type { Proposal } from "@/lib/api/types";
 import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
@@ -51,6 +52,7 @@ type Listed = {
 function turnsOnThePage(proposal: Proposal, shown: string): boolean {
   const base = proposal.base_snapshot_id;
   return (
+    !proposal.move &&
     base !== undefined &&
     base !== shown &&
     proposal.hints !== undefined &&
@@ -237,19 +239,50 @@ export function NoteProposals(props: Props) {
       </Show>
       <For each={items()}>
         {(item) => (
-          <ProposalBlock
-            item={item}
-            body={props.body}
-            stale={writtenAgainstOtherText(item.proposal, props.snapshotId, listed())}
-            canAccept={props.canAccept}
-            busy={busy() === item.proposal.proposal_id}
-            error={error()?.id === item.proposal.proposal_id ? (error()?.message ?? null) : null}
-            onAccept={() => void act(item, "accepted")}
-            onDiscard={() => void act(item, "discarded")}
-          />
+          <Show when={!item.proposal.move} fallback={<MoveBlock item={item} />}>
+            <ProposalBlock
+              item={item}
+              body={props.body}
+              stale={writtenAgainstOtherText(item.proposal, props.snapshotId, listed())}
+              canAccept={props.canAccept}
+              busy={busy() === item.proposal.proposal_id}
+              error={error()?.id === item.proposal.proposal_id ? (error()?.message ?? null) : null}
+              onAccept={() => void act(item, "accepted")}
+              onDiscard={() => void act(item, "discarded")}
+            />
+          </Show>
         )}
       </For>
     </div>
+  );
+}
+
+/** A move of this note: where it would go, and the way to the queue, which shows
+ *  what else it changes and settles it. */
+function MoveBlock(props: { readonly item: DecryptedProposal }) {
+  const p = () => props.item.proposal;
+  return (
+    <section
+      class="flex flex-col gap-3 rounded-md border border-hairline-2 bg-surface-2 p-4"
+      aria-label="Proposed move"
+      data-testid="note-move-proposal"
+    >
+      <p class="m-0 font-sans text-caption text-fg-secondary">
+        {props.item.bridgeUnknown ? UNKNOWN_BRIDGE_OPENING : props.item.pairingLabel} proposed
+        moving this note {relativeTime(p().created_at)}.
+      </p>
+      <Show
+        when={p().moving}
+        fallback={
+          <p class="m-0 font-sans text-caption text-danger">Couldn't decrypt this proposal.</p>
+        }
+      >
+        <MoveDetails proposal={p()} />
+      </Show>
+      <A href="/reviewing" class="note-proposal__open focus-ring self-end">
+        Open in review
+      </A>
+    </section>
   );
 }
 

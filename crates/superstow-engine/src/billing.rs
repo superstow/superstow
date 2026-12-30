@@ -1074,10 +1074,11 @@ mod tests {
             let mut change = note_change("n", 0);
             change.meta = Some("m".repeat(10));
             change.seal_key = Some(0);
-            change.snapshot = Some(crate::sealed::ResealSnapshotInput {
+            change.snapshot = Some(crate::sealed::BatchSnapshotInput {
                 snapshot_id: id.into(),
                 payload,
                 previous_snapshot_id: previous.into(),
+                edited: false,
             });
             change
         };
@@ -1124,6 +1125,23 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(assert_usage_is_right(&engine, "re-sealed").await, before);
+
+        // A new text in a batch is charged for what it adds, as a save is.
+        for (stored, lands) in [(FREE_STORAGE_BYTES, false), (0, true)] {
+            set_stored_figure(&engine, stored).await;
+            let mut edited = note_change("n", meta_version(&engine, "n").await);
+            edited.snapshot = Some(crate::sealed::BatchSnapshotInput {
+                snapshot_id: "n-edited".into(),
+                payload: "b".repeat(140),
+                previous_snapshot_id: "n-s2".into(),
+                edited: true,
+            });
+            match engine.apply_batch(USAGE_ACCOUNT, batch(edited), None).await {
+                Ok(_) => assert!(lands),
+                Err(e) => assert!(!lands && matches!(e, EngineError::QuotaExceeded { .. })),
+            }
+        }
+        assert_eq!(head_of(&engine, "n").await, "n-edited");
     }
 
     /// Outsiders keeping the account locked must not stop the signed-in owner

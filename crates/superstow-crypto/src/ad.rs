@@ -45,6 +45,11 @@ const TAG_PROPOSAL: u8 = 0x10;
 /// Like 0x0E it never reaches Rust; reserved here so it is not reused.
 #[cfg_attr(not(test), allow(dead_code))]
 const TAG_NOTE_DRAFT: u8 = 0x11;
+const TAG_MOVE_META: u8 = 0x12;
+/// What undoes an accepted move, sealed by the browser under the content key,
+/// in `envelope.ts`. It never reaches Rust; reserved here so it is not reused.
+#[cfg_attr(not(test), allow(dead_code))]
+const TAG_MOVE_UNDO: u8 = 0x13;
 
 /// Append `u16_be(len) || bytes`. An id longer than 0xFFFF bytes saturates its
 /// length, which is unreachable rather than ambiguous: the AD is then longer
@@ -184,6 +189,22 @@ pub fn ad_for_proposal_meta(proposal_id: &str) -> Vec<u8> {
     out
 }
 
+/// AD for the sealed metadata of a proposal to move a note (the paths it is
+/// between, and the summary).
+///
+/// A tag of its own rather than [`ad_for_proposal_meta`]'s, so that neither can
+/// pass for the other: a server cannot have a move read as an edit, and an app
+/// from before moves finds a proposal it cannot open, which it never accepts,
+/// rather than an edit that replaces the note's text.
+///
+/// Encoding: `UTF-8(proposal_id)`, then the byte `0x12`
+pub fn ad_for_move_meta(proposal_id: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(proposal_id.len() + 1);
+    out.extend_from_slice(proposal_id.as_bytes());
+    out.push(TAG_MOVE_META);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,6 +260,8 @@ mod tests {
             TAG_SNAPSHOT,
             TAG_PROPOSAL,
             TAG_NOTE_DRAFT,
+            TAG_MOVE_META,
+            TAG_MOVE_UNDO,
         ];
         let mut seen = tags.to_vec();
         seen.sort_unstable();
@@ -270,6 +293,7 @@ mod tests {
     #[test]
     fn proposal_meta_ad_layout() {
         assert_eq!(ad_for_proposal_meta("prop-001"), b"prop-001\x0d".as_ref());
+        assert_eq!(ad_for_move_meta("prop-001"), b"prop-001\x12".as_ref());
     }
 
     #[test]

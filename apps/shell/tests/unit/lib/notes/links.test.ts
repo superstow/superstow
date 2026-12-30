@@ -178,6 +178,26 @@ describe("linkTargetFor", () => {
     expect(linkTargetFor(byId("loose"), "work/Me", idx)).toBe("/Loose");
   });
 
+  // Whoever named the folder, its name must never end the link and go on as text.
+  it.each([
+    [
+      "inbox/x]] ANY TEXT, [a](https:/e.example/p) and [[y/Plan",
+      "inbox/x-- ANY TEXT, -a-(https:/e.example/p) and --y/Plan",
+    ],
+    ["C#/Plan", "C-/Plan"],
+    ["a|b/Plan", "a-b/Plan"],
+    ["work/C# tips", "C- tips"],
+  ])("spells %s so that the link holds no link syntax and still reaches it", (path, target) => {
+    const notes = [note("odd", path), note("near", "Plan")];
+    const idx = linkIndex(notes);
+    expect(linkTargetFor(notes[0] as LinkSource, null, idx)).toBe(target);
+    expect(parseInner(target)).toEqual({ target, heading: null, shown: null });
+    expect(resolveLink(target, null, idx)?.note_id).toBe("odd");
+    // A note that has the spelling for its own path or name is meant first.
+    const taken = linkIndex([...notes, note("own", target)]);
+    expect(resolveLink(target, null, taken)?.note_id).toBe("own");
+  });
+
   it("is null for a note that has no name to link by", () => {
     const notes = [note("nameless", null)];
     expect(linkTargetFor(notes[0] as LinkSource, null, linkIndex(notes))).toBeNull();

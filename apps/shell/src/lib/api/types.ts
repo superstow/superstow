@@ -324,11 +324,13 @@ export type NoteChange = {
   readonly purge?: boolean;
   /** Re-seal under this key (0 content, n shared vn); `meta` comes with it. */
   readonly seal_key?: number;
-  /** The head body re-sealed under `seal_key`. */
+  /** The head body re-sealed under `seal_key`, or new text (`edited`). */
   readonly snapshot?: {
     readonly snapshot_id: string;
     readonly payload: string;
     readonly previous_snapshot_id: string;
+    /** The text is not the head's: a version of its own. */
+    readonly edited?: true;
   };
 };
 
@@ -367,7 +369,27 @@ export type BatchRequest = {
     /** Every proposal under a shared key this write saw waiting. */
     readonly pending_proposals: ReadonlyArray<string>;
   };
+  /** The agent's move this batch carries out or takes back. The server settles
+   *  the proposal with the batch or, when it cannot, refuses the batch. */
+  readonly settle_move?: MoveSettle;
 };
+
+/** How a batch settles a proposal to move a note. */
+export type MoveSettle =
+  | {
+      readonly accept: {
+        readonly proposal_id: string;
+        /** The paths it is between, sealed, for its undo. */
+        readonly undo_meta: string;
+      };
+    }
+  | {
+      readonly undo: {
+        readonly proposal_id: string;
+        /** The accept it takes back, by its time: never a later one. */
+        readonly resolved_at: string;
+      };
+    };
 
 /* ─────────────────────── Notifications ─────────────────────── */
 
@@ -488,6 +510,9 @@ export type ProposalHint =
       readonly kind: "stale_read";
       readonly note_id: string;
       readonly note_path: string;
+      /** On a move, from the transport: where the note is now. `note_path` is
+       *  where the bridge says it was read, empty for in no folder. Null: in none. */
+      readonly now_at?: string | null;
       /** The paragraph that moved, when the verdict is paragraph-level.
        *  Absent for the whole-note verdict the snapshot comparison gives. */
       readonly changed_paragraph_id?: string;
@@ -543,6 +568,18 @@ export type Proposal = {
   /** From the transport, opened from `meta`: an edit's changes to the note's
    *  frontmatter. Absent when it changes none. */
   readonly frontmatter_changes?: ReadonlyArray<FrontmatterChange>;
+  /** Present on a proposal to move or rename its note, and on no other. The
+   *  server never learns the paths: they are sealed in `meta`, and in
+   *  `undo_meta` once a browser has made the move. */
+  readonly move?: { readonly undo_meta?: string };
+  /** From the transport: the paths a move is between, and the note's name. Absent
+   *  when the move would not open. `from` and `name` are this browser's own, never
+   *  the bridge's, and absent when it does not know the note. */
+  readonly moving?: {
+    readonly from?: string | null;
+    readonly to: string;
+    readonly name?: string;
+  };
   /** From the transport, not the server: sealed under an older shared key than this
    *  device knows is current, so it is never landed. */
   readonly kept_behind?: true;

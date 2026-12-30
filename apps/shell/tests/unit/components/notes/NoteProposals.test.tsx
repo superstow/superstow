@@ -8,6 +8,7 @@ import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoteProposals } from "@/components/notes/NoteProposals";
+import type { Proposal } from "@/lib/api/types";
 import { _resetKeyMovesForTests } from "@/lib/proposals/key-moved";
 import { publish } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
@@ -65,6 +66,23 @@ describe("NoteProposals", () => {
     expect(yours).not.toHaveTextContent("latency simulator");
     expect(agents).toHaveTextContent("Proposed addition: latency simulator");
     expect(agents).not.toHaveTextContent("original");
+  });
+
+  // A move holds no text: compared with the note's, it would read as a rewrite.
+  it("shows a move as its two places, settled in the queue", async () => {
+    const [seeded] = (await transport.proposals.list("pending")).filter(
+      (p) => p.target_note_id === "note-002",
+    );
+    const moving = { from: "inbox/plan", to: "work/plan" };
+    vi.spyOn(transport.proposals, "list").mockResolvedValue([
+      { ...(seeded as Proposal), move: {}, moving },
+    ]);
+    renderFor("note-002");
+    const block = await screen.findByTestId("note-move-proposal");
+    expect(block).toHaveTextContent(/inbox\/plan.*work\/plan/);
+    expect(within(block).getByRole("link", { name: /review/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
+    expect(screen.queryByTestId("note-proposal-diff")).toBeNull();
   });
 
   it("shows nothing for a note without proposals", async () => {

@@ -174,7 +174,7 @@ export function createHttpTransport({
   const session: KeySession = { getKey: () => key, requireKey, getAccountId: () => keyAccountId };
 
   const noteBodies = createNoteBodies({ api, vault, session, state });
-  const writes = createNoteWrites({ api, vault, state, bodies: noteBodies, notes: () => notes });
+  const writes = createNoteWrites({ api, vault, state, bodies: noteBodies });
   const history = createNoteHistory({ api, vault, session, bodies: noteBodies });
   // Drafts are client-local, not HTTP: sealed under their own ADs and kept in
   // IndexedDB. The key thunk never leaves `lib/transport`.

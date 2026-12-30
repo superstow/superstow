@@ -29,7 +29,7 @@ use crate::{now_iso, Engine};
 /// the status the caller read inside its transaction. No row changed means
 /// another write resolved the proposal first: a conflict, and the caller's
 /// transaction is dropped unwritten.
-async fn set_status_from(
+pub(crate) async fn set_status_from(
     tx: &mut sqlx::Transaction<'static, sqlx::Sqlite>,
     proposal_id: &str,
     account_id: &str,
@@ -60,7 +60,7 @@ async fn set_status_from(
 /// The proposal row as it stands after a status transition, built in-memory from
 /// `base` with exactly the columns `proposals::update_status` writes. Matches a
 /// post-write re-read (nothing else on the row changes during a resolve).
-fn resolved_row(
+pub(crate) fn resolved_row(
     base: &ProposalRow,
     status: ProposalStatus,
     resolved_at: Option<String>,
@@ -225,6 +225,51 @@ fn origin_of(proposal: &ProposalRow) -> notes::NoteOrigin<'_> {
     }
 }
 
+/// Refuse to settle a move here. It is accepted and undone only in the batch that
+/// moves the note (see [`crate::moves`]): here, an app from before moves would mark
+/// it accepted, or write its body over the note's, and move nothing.
+async fn refuse_move(
+    tx: &mut sqlx::Transaction<'static, sqlx::Sqlite>,
+    account_id: &str,
+    proposal_id: &str,
+) -> EngineResult<()> {
+    if proposals::is_move(&mut **tx, proposal_id, account_id).await? {
+        return Err(EngineError::invalid_input(
+            "this proposal moves a note; reload the app to review it",
+        ));
+    }
+    Ok(())
+}
+
+/// Refuse to undo a proposal sealed under a shared key that has moved on.
+/// Reopened, it would look to the browser like a bridge kept on an old key,
+/// which it never lands.
+pub(crate) async fn ensure_key_has_not_moved(
+    tx: &mut sqlx::Transaction<'static, sqlx::Sqlite>,
+    account_id: &str,
+    proposal_id: &str,
+) -> EngineResult<()> {
+    let seal = bridges::proposal_seal_key(&mut **tx, account_id, proposal_id).await?;
+    if seal > 0 && seal < bridges::shared_key_version(&mut **tx, account_id).await? {
+        return Err(EngineError::invalid_input(
+            "the shared key has changed since this was proposed, so it cannot be undone. Edit the note instead",
+        ));
+    }
+    Ok(())
+}
+
+/// Refuse to undo a person's accept made longer than ten seconds ago.
+pub(crate) fn ensure_undo_window(resolved_at: &str) -> EngineResult<()> {
+    let resolved = OffsetDateTime::parse(resolved_at, &Rfc3339)
+        .map_err(|_| EngineError::invalid_input("invalid resolved_at timestamp"))?;
+    if (OffsetDateTime::now_utc() - resolved).whole_seconds() > 10 {
+        return Err(EngineError::invalid_input(
+            "undo window has expired (10 seconds)",
+        ));
+    }
+    Ok(())
+}
+
 /// Whether a note was made at or after a proposal: the one way the server can
 /// tell a note made for the proposal from one that was there before it. A
 /// time that does not parse counts as not.
@@ -296,6 +341,7 @@ impl Engine {
         if proposal.status != ProposalStatus::Pending {
             return Err(EngineError::ProposalSettled);
         }
+        refuse_move(&mut tx, account_id, proposal_id).await?;
 
         if let Some(note_id) = &proposal.target_note_id {
             let note = notes::get_by_id(&mut *tx, note_id, account_id)
@@ -571,6 +617,9 @@ impl Engine {
         if proposal.status == ProposalStatus::Pending {
             return Ok(proposal);
         }
+        if proposal.status == ProposalStatus::Accepted {
+            refuse_move(&mut tx, account_id, proposal_id).await?;
+        }
 
         // An auto-accepted *new* note is a normal note now; reversing it means
         // deleting that note, not re-queuing the proposal.
@@ -580,14 +629,7 @@ impl Engine {
             ));
         }
 
-        // Reopened under a key that has moved on, it would look to the browser like a
-        // bridge kept on an old key, which it never lands.
-        let seal = bridges::proposal_seal_key(&mut *tx, account_id, proposal_id).await?;
-        if seal > 0 && seal < bridges::shared_key_version(&mut *tx, account_id).await? {
-            return Err(EngineError::invalid_input(
-                "the shared key has changed since this was proposed, so it cannot be undone. Edit the note instead",
-            ));
-        }
+        ensure_key_has_not_moved(&mut tx, account_id, proposal_id).await?;
 
         let resolved_at = proposal
             .resolved_at
@@ -612,14 +654,7 @@ impl Engine {
         // meaningless there (they stay reversible from History until they
         // are deleted, 30 days on).
         if !proposal.auto_accepted {
-            let resolved = OffsetDateTime::parse(resolved_at, &Rfc3339)
-                .map_err(|_| EngineError::invalid_input("invalid resolved_at timestamp"))?;
-            let window = OffsetDateTime::now_utc() - resolved;
-            if window.whole_seconds() > 10 {
-                return Err(EngineError::invalid_input(
-                    "undo window has expired (10 seconds)",
-                ));
-            }
+            ensure_undo_window(resolved_at)?;
         }
 
         let now = now_iso();

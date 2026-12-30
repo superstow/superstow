@@ -4,6 +4,7 @@ import { NetworkError, RequestTimeoutError } from "@/lib/api/client";
 import { apiDetail, dailyLimitMessage, isConflict } from "@/lib/api/errors";
 import { loadMarkdown, type SourceMap, spliceMarkdown } from "@/lib/editor/splice";
 import { createNoteDraftKeeper } from "@/lib/notes/note-draft";
+import type { RewrittenText } from "@/lib/notes/open-editors";
 import { type KeptEdit, registerEditorFlush, unsavedEditKeeper } from "@/lib/notes/unsaved-edits";
 import {
   ApiErrorResponse,
@@ -89,6 +90,12 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
   let replacing = false;
   /// True while the page is changed by this app, as a link rewritten is.
   let automatic = false;
+  /// While this app rewrites links on a page with nothing unsaved: the text it saved
+  /// them in, which the page then holds.
+  let rewritten: string | null = null;
+  /// The text this app rewrote links in while a save was on the wire. It refuses that
+  /// save, and the page has the same rewrite, so what is unsaved goes on top of it.
+  let overtakenBy: RewrittenText | null = null;
   let currentSnapshotId = props.initialSnapshot.snapshotId;
   let currentOpCount = props.initialSnapshot.opCount;
   /// The head an unsaved edit put back was typed on, until a save of it lands. The
@@ -328,6 +335,11 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
       if (own !== null) {
         pendingDoc = pendingDoc ?? doc;
         return own === "asked" ? false : saveOnce(byHand);
+      }
+      if (isConflict(err) && overtakenBy?.from === baseSnapshotId) {
+        moveBase(overtakenBy);
+        pendingDoc = pendingDoc ?? doc;
+        return saveOnce(byHand);
       }
       // The save read what other tabs did before it was sent.
       if (turnedPrivate()) draft.changed();
@@ -592,6 +604,14 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     if (replacing) return;
     followOwnReseal();
     discarding = false;
+    if (rewritten !== null) {
+      const saved = spliceMarkdown(doc, sourceMap);
+      if (saved.markdown === rewritten) {
+        sourceMap = saved.map;
+        lastDoc = doc;
+        return;
+      }
+    }
     pendingDoc = doc;
     lastDoc = doc;
     if (!automatic) attended = true;
@@ -621,6 +641,31 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
       change();
     } finally {
       automatic = false;
+    }
+  }
+
+  /**
+   * This app rewrote links in the note, as a rename or a move calls for. `change`
+   * makes the same rewrite on the page, over what is typed there. `written`: the text
+   * saved with it, or null where only the page held such a link. Saves then build on
+   * that text, which the page has, so it is not a version from elsewhere.
+   */
+  function relinked(change: () => void, written: RewrittenText | null) {
+    if (written !== null && written.from === currentSnapshotId && !discarding) {
+      if (inFlight !== null) overtakenBy = written;
+      else if (typedOver === null && pendingDoc === null) {
+        moveBase(written);
+        loadedPrivate = privateNow();
+        rewritten = written.body;
+      } else if (!written.rekeyed) {
+        moveBase(written);
+        if (typedOver === written.from) typedOver = written.snapshotId;
+      } else ownReseal(written.from);
+    }
+    try {
+      automatically(change);
+    } finally {
+      rewritten = null;
     }
   }
 
@@ -794,7 +839,7 @@ export function createNoteSaver(props: NoteSaverProps, replaceDocOnPage: (doc: N
     change: handleDocChange,
     /** Save now. Settles when this save, and any queued behind it, have. */
     flush: saveByHand,
-    automatically,
+    relinked,
     retryStalledSave,
     keepMine,
     discardMine,

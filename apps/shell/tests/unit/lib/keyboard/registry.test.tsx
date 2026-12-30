@@ -73,6 +73,34 @@ describe("useShortcutScope", () => {
     document.body.removeChild(input);
   });
 
+  // The rest of a word must not act on the page the field stood in.
+  it.each([
+    ["typing goes on", ["h", "e"], 0, 0],
+    ["the person paused", ["h", "e"], 10_000, 1],
+    ["Enter closed it", ["h", "Enter"], 0, 1],
+    ["the person pressed on the page", ["h", "pointer"], 0, 1],
+  ])("once the field typed in has lost the focus, and %s", (_when, before, pause, acts) => {
+    vi.useFakeTimers();
+    const handler = vi.fn();
+    mountScope([{ keys: "a", description: "accept", handler }]);
+    const input = document.body.appendChild(document.createElement("input"));
+    for (const key of before) {
+      if (key !== "pointer") {
+        input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+      }
+    }
+    // Drawn again, it may still be on the page.
+    input.blur();
+    if (before.includes("pointer")) {
+      document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    }
+    vi.advanceTimersByTime(pause);
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+    expect(handler).toHaveBeenCalledTimes(acts);
+    input.remove();
+    vi.useRealTimers();
+  });
+
   it("ignores keys when focus is inside an aria-modal=true subtree", () => {
     const handler = vi.fn();
     mountScope([{ keys: "j", description: "next", handler }]);

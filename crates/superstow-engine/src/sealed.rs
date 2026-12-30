@@ -10,12 +10,14 @@
 use serde::Deserialize;
 use serde_json::json;
 use superstow_db::{
+    notes,
     sealed::{self, DocName, NoteChange, SealedNoteRow, VaultDocRow},
     snapshots::{self, SnapshotRow},
     types::Access,
 };
 
 use crate::events::EventBatch;
+use crate::moves::{self, MoveSettleInput};
 use crate::{
     error::{EngineError, EngineResult},
     now_iso, Engine,
@@ -83,9 +85,10 @@ pub struct NoteChangeInput {
     /// (unless the note has no body yet) `snapshot` must come with it.
     #[serde(default)]
     pub seal_key: Option<i64>,
-    /// The note's current body, re-sealed: becomes the new head.
+    /// The note's body, which becomes the new head: the text it has, re-sealed,
+    /// or a new one (`edited`).
     #[serde(default)]
-    pub snapshot: Option<ResealSnapshotInput>,
+    pub snapshot: Option<BatchSnapshotInput>,
     /// With `access`: whether this write confirms the level. Absent means it
     /// does. `false` keeps a bridge-created note held for the user while its
     /// level is corrected: the browser moved it out of a trusted level and
@@ -94,15 +97,20 @@ pub struct NoteChangeInput {
     pub level_confirmed: Option<bool>,
 }
 
-/// A note's head body sealed again, under the key `seal_key` names.
+/// A note's body, sealed under the key the note has after the change.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ResealSnapshotInput {
+pub struct BatchSnapshotInput {
     pub snapshot_id: String,
     pub payload: String,
     /// The head the body was read from. A body edit that landed in between
-    /// makes the re-seal stale, rather than overwriting the edit.
+    /// makes the write stale, rather than overwriting the edit.
     pub previous_snapshot_id: String,
+    /// The text is not the head's: a move rewrote the links in it. A version of
+    /// its own, charged as any save is. Absent, it is the head's re-sealed, and
+    /// held to its size.
+    #[serde(default)]
+    pub edited: bool,
 }
 
 /// Moving the account to its next shared key, after a bridge is revoked.
@@ -161,6 +169,10 @@ pub struct BatchInput {
     pub doc_checks: Vec<DocCheckInput>,
     #[serde(default)]
     pub rotation: Option<RotationInput>,
+    /// The agent's move this batch carries out, or takes back. Settled in the
+    /// same transaction, so a move is applied once and never by halves.
+    #[serde(default)]
+    pub settle_move: Option<MoveSettleInput>,
 }
 
 /// What a batch wrote: each note's new version (absent for a purge) and each
@@ -174,7 +186,7 @@ pub struct BatchResult {
 /// A sealed blob as the client sends it: non-empty, bounded, and nothing but
 /// the base64url alphabet the envelope is encoded in. The engine cannot check
 /// that it decrypts, only that it could be an envelope at all.
-fn validate_sealed(field: &str, value: &str, max: usize) -> EngineResult<()> {
+pub(crate) fn validate_sealed(field: &str, value: &str, max: usize) -> EngineResult<()> {
     if value.is_empty() {
         return Err(EngineError::invalid_input(format!(
             "{field} must not be empty"
@@ -221,7 +233,7 @@ fn validate_change(change: &NoteChangeInput) -> EngineResult<()> {
     if let Some(snap) = &change.snapshot {
         crate::validation::validate_client_id(&snap.snapshot_id, "snapshot_id")?;
         validate_body("snapshot.payload", &snap.payload)?;
-        if change.seal_key.is_none() {
+        if change.seal_key.is_none() && !snap.edited {
             return Err(EngineError::invalid_input(
                 "a re-sealed body must name its key",
             ));
@@ -240,7 +252,8 @@ fn validate_change(change: &NoteChangeInput) -> EngineResult<()> {
     let changes_something = change.meta.is_some()
         || change.access.is_some()
         || change.trashed.is_some()
-        || change.seal_key.is_some();
+        || change.seal_key.is_some()
+        || change.snapshot.is_some();
     if change.purge && changes_something {
         return Err(EngineError::invalid_input(
             "a purge cannot also change the note",
@@ -313,6 +326,11 @@ impl Engine {
             }
         }
 
+        if batch.settle_move.is_some() && batch.rotation.is_some() {
+            return Err(EngineError::invalid_input(
+                "a rotation cannot also settle a move",
+            ));
+        }
         let now = now_iso();
         let payload = serde_json::to_string(&json!({
             "type": "vault.changed",
@@ -331,9 +349,18 @@ impl Engine {
         {
             return Err(rotation_owed(ROTATE_FIRST));
         }
-        // Charged: only what new metadata adds over what it replaces. Re-sealed
-        // heads and documents are not charged, so a full account can still move,
-        // un-share and rotate; each is bounded instead. A re-seal carries the
+        // First, so that a move another tab settled is told apart from a vault
+        // that merely changed: reading again and retrying would move it twice.
+        let settled = match &batch.settle_move {
+            Some(input) => {
+                Some(moves::settle(&mut tx, account_id, input, &batch.notes, &now).await?)
+            }
+            None => None,
+        };
+        // Charged: only what new metadata and new text add over what they
+        // replace. A move that rewrites links or gives a longer path adds some, so a full
+        // account can be refused one. Re-sealed heads and documents are not charged, so it
+        // can still un-share and rotate; each is bounded instead. A re-seal carries the
         // head's text and nothing more (see `reseal_fits`). Documents are a
         // closed set of four, each within MAX_DOC_BYTES, and they count towards
         // usage: the most an account can hold past its limit this way is four
@@ -354,8 +381,16 @@ impl Engine {
                 .filter_map(|c| c.meta.as_ref())
                 .map(|m| m.len() as i64)
                 .sum();
-            self.check_storage(&mut tx, account_id, after - before)
-                .await?;
+            let mut growth = after - before;
+            for change in &batch.notes {
+                let Some(snap) = change.snapshot.as_ref().filter(|s| s.edited) else {
+                    continue;
+                };
+                let head =
+                    snapshots::get_latest_for_note(&mut *tx, &change.note_id, account_id).await?;
+                growth += snap.payload.len() as i64 - head.map_or(0, |h| h.payload.len() as i64);
+            }
+            self.check_storage(&mut tx, account_id, growth).await?;
         }
         let mut result = BatchResult::default();
         let mut stale_notes = Vec::new();
@@ -417,11 +452,26 @@ impl Engine {
                     continue;
                 }
             }
-            if change.seal_key.is_some() {
+            if change.seal_key.is_some() || change.snapshot.is_some() {
                 let head =
                     snapshots::get_latest_for_note(&mut *tx, &change.note_id, account_id).await?;
                 match (&change.snapshot, head) {
                     (Some(snap), Some(head)) if head.snapshot_id == snap.previous_snapshot_id => {
+                        let row = SnapshotRow {
+                            snapshot_id: snap.snapshot_id.clone(),
+                            note_id: change.note_id.clone(),
+                            payload: snap.payload.clone(),
+                            nonce: String::new(),
+                            associated_data: String::new(),
+                            op_count: head.op_count + i64::from(snap.edited),
+                            created_at: now.clone(),
+                        };
+                        if snap.edited {
+                            snapshots::insert(&mut *tx, &row).await?;
+                            notes::touch_updated_at(&mut *tx, &change.note_id, account_id, &now)
+                                .await?;
+                            continue;
+                        }
                         if !reseal_fits(&head, &snap.snapshot_id, &snap.payload) {
                             return Err(EngineError::invalid_input(format!(
                                 "the re-sealed body of {} is larger than the text it re-seals",
@@ -431,20 +481,7 @@ impl Engine {
                         // Stamped with the note's new key by the insert itself,
                         // and marked as the head's text, so a proposal that read
                         // it is not taken for stale.
-                        snapshots::insert_reseal(
-                            &mut *tx,
-                            &SnapshotRow {
-                                snapshot_id: snap.snapshot_id.clone(),
-                                note_id: change.note_id.clone(),
-                                payload: snap.payload.clone(),
-                                nonce: String::new(),
-                                associated_data: String::new(),
-                                op_count: head.op_count,
-                                created_at: now.clone(),
-                            },
-                            &head.snapshot_id,
-                        )
-                        .await?;
+                        snapshots::insert_reseal(&mut *tx, &row, &head.snapshot_id).await?;
                     }
                     // A placeholder with no body has nothing to re-seal.
                     (None, Some(head)) if head.payload.is_empty() => {}
@@ -510,6 +547,26 @@ impl Engine {
         events
             .record(&mut tx, account_id, "vault.changed", payload, &now)
             .await?;
+        for change in &batch.notes {
+            let Some(snap) = change.snapshot.as_ref().filter(|s| s.edited) else {
+                continue;
+            };
+            let payload = updated_event(&change.note_id, &snap.snapshot_id, origin)?;
+            events
+                .record(&mut tx, account_id, "note.updated", payload, &now)
+                .await?;
+        }
+        if let Some(settled) = settled {
+            events
+                .record(
+                    &mut tx,
+                    account_id,
+                    settled.event_type,
+                    settled.payload,
+                    &now,
+                )
+                .await?;
+        }
         self.commit_and_emit(tx, account_id, events).await?;
         Ok(result)
     }
@@ -639,6 +696,20 @@ pub(crate) async fn require_seal_key(
     Ok(())
 }
 
+/// What the account's other tabs hear when a note's text is saved.
+pub(crate) fn updated_event(
+    note_id: &str,
+    snapshot_id: &str,
+    origin: Option<&str>,
+) -> EngineResult<String> {
+    Ok(serde_json::to_string(&json!({
+        "type": "note.updated",
+        "note_id": note_id,
+        "snapshot_id": snapshot_id,
+        "origin": origin,
+    }))?)
+}
+
 /// Whether a batch writes anything a holder of the shared key can read: a head
 /// or metadata on a shared key, or the rules bridges read. Metadata names no key
 /// of its own, so its row's counts. An un-share names key 0, and a level or trash
@@ -654,7 +725,7 @@ async fn seals_under_shared_key(
     for change in &batch.notes {
         let shared = match change.seal_key {
             Some(key) => key > 0,
-            None if change.meta.is_some() && !change.purge => {
+            None if (change.meta.is_some() || change.snapshot.is_some()) && !change.purge => {
                 sealed::get_note(&mut **tx, account_id, &change.note_id)
                     .await?
                     .is_some_and(|n| n.seal_key > 0)
@@ -796,6 +867,7 @@ mod tests {
         let batch = BatchInput {
             doc_checks: vec![],
             rotation: None,
+            settle_move: None,
             notes: vec![
                 NoteChangeInput {
                     meta: Some("bW92ZWQ".into()),
@@ -837,6 +909,7 @@ mod tests {
         let batch = BatchInput {
             doc_checks: vec![],
             rotation: None,
+            settle_move: None,
             notes: vec![
                 NoteChangeInput {
                     trashed: Some(true),
@@ -893,6 +966,7 @@ mod tests {
                 BatchInput {
                     doc_checks: vec![],
                     rotation: None,
+                    settle_move: None,
                     notes: vec![],
                     docs: vec![rules(0)],
                 },
@@ -904,6 +978,7 @@ mod tests {
             notes: vec![shared(change("note_a", 1))],
             docs: vec![],
             rotation: None,
+            settle_move: None,
             doc_checks: vec![DocCheckInput {
                 name: DocName::AccessRules,
                 expected_version: checked,
@@ -932,12 +1007,14 @@ mod tests {
             BatchInput {
                 doc_checks: vec![],
                 rotation: None,
+                settle_move: None,
                 notes: vec![change("note_a", 1)],
                 docs: vec![],
             },
             BatchInput {
                 doc_checks: vec![],
                 rotation: None,
+                settle_move: None,
                 notes: vec![NoteChangeInput {
                     purge: true,
                     trashed: Some(true),
@@ -948,6 +1025,7 @@ mod tests {
             BatchInput {
                 doc_checks: vec![],
                 rotation: None,
+                settle_move: None,
                 notes: vec![
                     NoteChangeInput {
                         trashed: Some(true),
@@ -963,6 +1041,7 @@ mod tests {
             BatchInput {
                 doc_checks: vec![],
                 rotation: None,
+                settle_move: None,
                 notes: vec![NoteChangeInput {
                     meta: Some("not base64 <script>".into()),
                     ..change("note_a", 1)

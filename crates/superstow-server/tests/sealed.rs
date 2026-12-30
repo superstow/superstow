@@ -244,6 +244,73 @@ async fn a_batch_is_all_or_nothing() {
     assert_eq!(body["docs"][0], json!({ "name": "folders", "version": 1 }));
 }
 
+/// The links in notes' text change with the move that broke them, or not at all. A
+/// text written so is a version of its own, not the old text under another key.
+#[tokio::test]
+async fn a_batch_writes_text_over_the_head_it_was_read_from() {
+    let (app, db) = test_app_and_db().await;
+    let token = signup_with_door(&app).await.session;
+    for id in ["note_move1", "note_link1", "note_link2"] {
+        create(&app, &token, id, "YQ").await;
+    }
+    let text = |id: &str, head: &str, edited: bool| {
+        json!({ "note_id": id, "expected_version": 1, "snapshot": {
+            "snapshot_id": format!("snap_{id}_new"), "payload": "bG9uZ2VyIHRoYW4gaXQgd2Fz",
+            "previous_snapshot_id": head, "edited": edited } })
+    };
+    let moved = json!({ "note_id": "note_move1", "expected_version": 1, "meta": "bW92ZWQ" });
+    let batch = |notes: Value| {
+        let (app, token) = (app.clone(), token.clone());
+        async move {
+            let body = Some(json!({ "notes": notes }));
+            let uri = "/api/v1/notes/batch";
+            send(&app, Method::POST, uri, Auth::Session(&token), body).await
+        }
+    };
+    let (one, two) = (
+        head(&app, &token, "note_link1").await,
+        head(&app, &token, "note_link2").await,
+    );
+
+    let stale = [
+        moved.clone(),
+        text("note_link1", &one, true),
+        text("note_link2", "snap_older", true),
+    ];
+    let (status, body) = batch(json!(stale)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["details"]["notes"], json!(["note_link2"]));
+    assert_eq!(head(&app, &token, "note_link1").await, one);
+    // Not without saying so: a re-seal carries the text the note has.
+    let (status, _) = batch(json!([text("note_link1", &one, false)])).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let good = [
+        moved,
+        text("note_link1", &one, true),
+        text("note_link2", &two, true),
+    ];
+    let (status, body) = batch(json!(good)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // The others hear of each text, and the text it replaced is kept.
+    let of: Vec<(Option<String>,)> =
+        sqlx::query_as("SELECT body_of FROM snapshots WHERE note_id = 'note_link1' ORDER BY rowid")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+    assert_eq!(of, [(None,), (None,)]);
+    let (heard,): (i64,) =
+        sqlx::query_as("SELECT count(*) FROM events WHERE event_type = 'note.updated'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(heard, 2);
+    assert_eq!(
+        head(&app, &token, "note_link1").await,
+        "snap_note_link1_new"
+    );
+}
+
 #[tokio::test]
 async fn documents_are_versioned_and_named_from_a_closed_set() {
     let app = test_app().await;
@@ -319,13 +386,15 @@ fn the_client_request_fixtures_deserialise() {
     let fixtures: Value = serde_json::from_str(&raw).unwrap();
     let batch: superstow_engine::sealed::BatchInput =
         serde_json::from_value(fixtures["batch_request"].clone()).unwrap();
-    assert_eq!(batch.notes.len(), 2);
+    assert_eq!(batch.notes.len(), 3);
     assert!(batch.notes[1].purge);
+    assert!(batch.notes[2].snapshot.as_ref().is_some_and(|s| s.edited));
     assert_eq!(batch.doc_checks.len(), 1);
     assert_eq!(batch.notes[0].seal_key, Some(2));
     assert!(batch.notes[0].snapshot.is_some());
     assert_eq!(batch.notes[0].level_confirmed, Some(true));
     assert_eq!(batch.rotation.map(|r| r.wraps.len()), Some(1));
+    assert!(batch.settle_move.is_some());
     let create: superstow_engine::NoteCreateInput =
         serde_json::from_value(fixtures["note_create_request"].clone()).unwrap();
     assert!(create.meta.is_some());
@@ -522,11 +591,13 @@ async fn dropping_the_schema_from_before_sealing_keeps_everything_else() {
     superstow_db::pool::run_migrations_through(&db, MIGRATION - 1)
         .await
         .unwrap();
-    // Columns of a later migration, which this build's routes write to.
+    // Columns of later migrations, which this build's routes write to.
     sqlx::raw_sql(
         "ALTER TABLE snapshots ADD COLUMN origin_pairing_id TEXT; \
          ALTER TABLE snapshots ADD COLUMN origin_model TEXT; \
-         ALTER TABLE proposals ADD COLUMN created_note_id TEXT;",
+         ALTER TABLE proposals ADD COLUMN created_note_id TEXT; \
+         ALTER TABLE proposals ADD COLUMN is_move INTEGER NOT NULL DEFAULT 0; \
+         ALTER TABLE proposals ADD COLUMN undo_meta TEXT;",
     )
     .execute(&db)
     .await

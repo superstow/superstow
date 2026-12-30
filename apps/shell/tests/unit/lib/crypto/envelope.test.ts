@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { adForProposalMeta } from "@/lib/crypto/bridge";
 import {
   adForLocalPrefs,
+  adForMoveMeta,
+  adForMoveUndo,
   adForNoteDraft,
   adForNoteMeta,
   adForOpUnderProposal,
@@ -151,6 +153,8 @@ describe("envelope AD constructors", () => {
     ["adForWorkingCopy", "prop-001", adForWorkingCopy, "70726f702d30303107"],
     ["adForWorkingCopy", "prop_\u00e9", adForWorkingCopy, "70726f705fc3a907"],
     ["adForProposalMeta", "prop-001", adForProposalMeta, "70726f702d3030310d"],
+    ["adForMoveMeta", "prop-001", adForMoveMeta, "70726f702d30303112"],
+    ["adForMoveUndo", "prop-001", adForMoveUndo, "70726f702d30303113"],
     ["adForNoteDraft", "note_\u00e9", adForNoteDraft, "6e6f74655fc3a911"],
     ["adForLocalPrefs", "explorer", adForLocalPrefs, "6578706c6f7265720e"],
   ])("%s(%j) is the UTF-8 id and its one tag byte", (_name, id, build, expected) => {

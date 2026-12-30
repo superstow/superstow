@@ -156,6 +156,12 @@ export function Security() {
           by the server for edits; for a new note placed in a trusted folder it rests on the bridge,
           because the server cannot see your folders. A bridge can never delete.
         </p>
+        <p>
+          An agent can also ask to move or rename a note it can read. Every move waits for your
+          review, in trusted folders too. When you accept one, your browser makes the move, never
+          the bridge or the server. The server sees that a proposal is a move, and never where from
+          or where to.
+        </p>
 
         <h2 id="web-browser" class="scroll-mt-20">
           Why AI chat in a web browser can't connect

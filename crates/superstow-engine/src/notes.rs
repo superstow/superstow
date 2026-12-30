@@ -313,13 +313,8 @@ impl Engine {
             &OpProvenance::default(),
         );
 
-        let payload = json!({
-            "type": "note.updated",
-            "note_id": note_id,
-            "snapshot_id": &input.snapshot.snapshot_id,
-            "origin": origin,
-        });
-        let payload_str = serde_json::to_string(&payload)?;
+        let payload_str =
+            crate::sealed::updated_event(note_id, &input.snapshot.snapshot_id, origin)?;
 
         snapshots::insert(&mut *tx, &snapshot_row).await?;
         if !op_rows.is_empty() {

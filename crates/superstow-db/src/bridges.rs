@@ -450,26 +450,43 @@ pub async fn shared_head_sizes(
     .await
 }
 
-/// The key and sealed metadata of those of `proposal_ids` that are bridge
-/// proposals, by id. Kept out of `ProposalRow` so the many places that build one
+/// What a bridge proposal's row holds beside a `ProposalRow`.
+#[derive(Debug, Clone, FromRow)]
+pub struct ProposalSeal {
+    pub seal_key: i64,
+    pub meta: Option<String>,
+    /// A proposal to move the note, rather than to write one.
+    pub is_move: bool,
+    /// What undoes an accepted move, sealed by the browser.
+    pub undo_meta: Option<String>,
+}
+
+/// The key, sealed metadata and move columns of those of `proposal_ids` that are
+/// bridge proposals, by id. Kept out of `ProposalRow` so the many places that build one
 /// stay unchanged. By id because these columns sit after the body in the row, so
 /// reading them for a whole account would read the whole proposal history.
 pub async fn proposal_seals(
     pool: &DbPool,
     account_id: &str,
     proposal_ids: &[&str],
-) -> Result<std::collections::HashMap<String, (i64, Option<String>)>, DbError> {
+) -> Result<std::collections::HashMap<String, ProposalSeal>, DbError> {
+    #[derive(FromRow)]
+    struct Row {
+        proposal_id: String,
+        #[sqlx(flatten)]
+        seal: ProposalSeal,
+    }
     let mut seals = std::collections::HashMap::new();
     // Under SQLite's limit on bound variables, however long the list is.
     for ids in proposal_ids.chunks(MAX_IN_LIST) {
         let sql = format!(
-            "SELECT proposal_id, seal_key, meta FROM proposals \
+            "SELECT proposal_id, seal_key, meta, is_move, undo_meta FROM proposals \
              WHERE account_id = ? AND seal_key > 0 AND proposal_id IN ({})",
             placeholders(ids.len())
         );
-        let query = sqlx::query_as::<_, (String, i64, Option<String>)>(&sql).bind(account_id);
-        for (id, key, meta) in bind_in(query, ids).fetch_all(pool).await? {
-            seals.insert(id, (key, meta));
+        let query = sqlx::query_as::<_, Row>(&sql).bind(account_id);
+        for row in bind_in(query, ids).fetch_all(pool).await? {
+            seals.insert(row.proposal_id, row.seal);
         }
     }
     Ok(seals)
