@@ -2,9 +2,9 @@ import { NotFound } from "@/components/site/NotFound";
 import { PageMeta } from "@/components/site/PageMeta";
 
 /**
- * Every address no other route claims, in the public site's frame. The server
- * answers these addresses with the app and a 200, so the page asks search
- * engines not to index it.
+ * Every address no other route claims, in the public site's frame. A server
+ * that answers these addresses with a 200 rather than a 404 would have them
+ * indexed, so the page asks search engines not to.
  */
 export default function NotFoundRoute() {
   return (
