@@ -145,7 +145,7 @@ export function MoveDetails(props: Props) {
       <Show when={props.onDestination}>
         <div
           id={`${id}-effect`}
-          class="flex flex-col gap-1 font-sans text-caption text-fg-secondary"
+          class="font-sans text-caption text-fg-secondary"
           role="status"
           data-testid="move-effect"
         >
@@ -163,12 +163,12 @@ export function MoveDetails(props: Props) {
               <Show
                 when={now().refused}
                 fallback={
-                  <>
+                  <ul class="m-0 pl-4 list-disc flex flex-col gap-2">
                     <Becomes path={now().to} />
                     <For each={effects(now(), mayMarkTrusted(billing()))}>
-                      {(line) => <p class="m-0">{line}</p>}
+                      {(line) => <li>{line}</li>}
                     </For>
-                  </>
+                  </ul>
                 }
               >
                 {(why) => <p class="m-0 text-warning">{why()}</p>}
@@ -184,7 +184,7 @@ export function MoveDetails(props: Props) {
 /** The note's name and folder once moved: a folder typed alone would name it so. */
 function Becomes(props: { path: string }) {
   return (
-    <p class="m-0">
+    <li>
       The note will be named <ProposalPath text={leafName(props.path)} />,{" "}
       <Show when={parentFolder(props.path)} fallback="outside any folder.">
         {(folder) => (
@@ -193,7 +193,7 @@ function Becomes(props: { path: string }) {
           </>
         )}
       </Show>
-    </p>
+    </li>
   );
 }
 
