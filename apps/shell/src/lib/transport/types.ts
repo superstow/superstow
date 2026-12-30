@@ -38,7 +38,7 @@ import type {
 import type { LockReason } from "@/lib/auth/lock-reason";
 import type { TabLockShown } from "@/lib/auth/tab-lock";
 import type { StampPreview } from "@/lib/folders/default-stamp";
-import type { FolderRestoreScope, SamePathNarrowing } from "@/lib/folders/plan";
+import type { FolderRestoreScope, MoveEffect, SamePathNarrowing } from "@/lib/folders/plan";
 import type { ResumeDecision } from "@/lib/idle-lock";
 import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import type { EnvelopeErrorCode } from "./errors";
@@ -49,6 +49,11 @@ import type { EnvelopeErrorCode } from "./errors";
  * and `narrowed` says which of them gave way, so the screen can say so.
  */
 export type Restored<T> = T & { readonly narrowed?: ReadonlyArray<SamePathNarrowing> };
+
+/** Whether the links to what a write moved or renamed followed it. `linksLeft`:
+ *  a link may still be the old one, since its note could not be opened or changed, or
+ *  the new one would show agents where a private note is. */
+export type LinksFollowed = { readonly linksLeft?: true };
 
 /**
  * What `unlock` accepts: a passphrase, plus, on the web, the account id and
@@ -202,10 +207,14 @@ export interface NotesGateway {
   list(opts?: { include_deleted?: boolean }): Promise<ReadonlyArray<NoteMetadata>>;
   search(query: string, limit?: number): Promise<SearchResult>;
   /** Change a note's metadata. A path change also rewrites, in the same
-   *  write, the frontmatter links it would otherwise break, and then the
-   *  links in notes' text (see the web transport's `relinkTexts`). A path
+   *  write, the links it would otherwise break, in frontmatter and in notes'
+   *  text: all of it lands or none (see `textRewrites`). A link that
+   *  cannot be rewritten is left, and `linksLeft` says so. A path
    *  another live note has, compared ignoring case, is refused (409). */
-  updateMetadata(noteId: string, patch: Record<string, unknown>): Promise<NoteMetadata>;
+  updateMetadata(
+    noteId: string,
+    patch: Record<string, unknown>,
+  ): Promise<NoteMetadata & LinksFollowed>;
   /**
    * Turn every frontmatter value that is a live note's id into a link to it
    * by name: the move from links by id. Idempotent, and planned against the
@@ -294,6 +303,13 @@ export interface LeftNote {
   readonly path: string | null;
 }
 
+/** What the person has to know after an undo, of the note it was about: one an accept
+ *  made, `kept` because it changed since; or one moved back, `still-private` though
+ *  agents could read it there before, because the accept had made it private. */
+export interface AfterUndo extends LeftNote {
+  readonly kind: "kept" | "still-private";
+}
+
 /** A new note an agent proposed into a private folder, which this browser
  *  declined unseen: the agent is never told the folder is there. */
 export interface DeclinedProposal {
@@ -302,6 +318,29 @@ export interface DeclinedProposal {
   readonly path: string;
   /** The bridge that proposed it. */
   readonly bridgeId: string;
+}
+
+/** What accepting an agent's move would do, worked out on the notes and rules
+ *  as this page has them, for the person to judge before they accept. */
+export interface MoveReview {
+  /** Where the note is now, which may not be where the agent read it. */
+  readonly from: string | null;
+  /** Where it would go: the agent's path, or the one the person gave. */
+  readonly to: string;
+  /** Why it cannot be accepted like this, in the person's words, or null. */
+  readonly refused: string | null;
+  /** What the move does to the note's level, as the explorer says it of a move. */
+  readonly effect: MoveEffect | null;
+  /** The note's level before and after. */
+  readonly before: Access;
+  readonly after: Access;
+  /** Links in other notes that would be rewritten to follow it. */
+  readonly links: number;
+  /** False when some links would not follow it, or may not: see `LinksFollowed`. */
+  readonly linksComplete: boolean;
+  /** Whether a note agents read would then link to it by a new name, where they cannot
+   *  read the note itself. */
+  readonly namedToAgents: boolean;
 }
 
 export interface ProposalsGateway {
@@ -313,8 +352,10 @@ export interface ProposalsGateway {
    *  changes go back too, each key only while it still holds the agent's
    *  value. A new note's accept made a note: it goes too, unless it changed
    *  since the accept, and then it is returned, so the person is told it is
-   *  still there. A refusal is said in words for the person. */
-  undo(proposalId: string): Promise<LeftNote | null>;
+   *  still there. A moved note goes back, but is not opened to agents again: that
+   *  is returned too. `onLinksLeft`: as for `accept`. A refusal is said in words for
+   *  the person. */
+  undo(proposalId: string, onLinksLeft?: () => void): Promise<AfterUndo | null>;
   /** Why `proposal` could not be undone once settled, or null when it could:
    *  one sealed under a shared key that has moved on since (a bridge was
    *  disconnected or re-secured) is refused by the server. */
@@ -322,6 +363,9 @@ export interface ProposalsGateway {
   /** Hear of the proposals this page declines as it lists them (see
    *  `DeclinedProposal`), so the person is told. Returns the unsubscribe. */
   onDeclined(listener: (declined: ReadonlyArray<DeclinedProposal>) => void): () => void;
+  /** What accepting a move (`proposal.move`) would do, to `to` or, omitted, to
+   *  where the agent asked. */
+  reviewMove(proposal: Proposal, to?: string): Promise<MoveReview>;
 
   /** Read one proposal's body, opened in the browser. */
   readBody(proposal: Proposal): Promise<ProposalBodyResult>;
@@ -336,7 +380,8 @@ export interface ProposalsGateway {
    *
    *  `opts.path` carries a retarget: the agent proposed a folder and the
    *  reviewer moved it before accepting. Omitted, the proposal's own path
-   *  stands. Also ignored for an edit.
+   *  stands. Ignored for an edit. For a move it is where the note goes instead:
+   *  anywhere, a private folder included.
    *
    *  `opts.body` is the text the reviewer accepted, sent from the review
    *  editor. Omitted (an accept from the queue or the note), the proposal's
@@ -350,7 +395,10 @@ export interface ProposalsGateway {
    *  An edit's own frontmatter changes (`proposal.frontmatter_changes`) land
    *  with it, key by key on the note as it is then: a key the person changed
    *  after the agent read the note keeps the person's value. An edit with
-   *  none writes no frontmatter. */
+   *  none writes no frontmatter.
+   *
+   *  `opts.onLinksLeft` is called when a move landed and some link did not follow it
+   *  (see `LinksFollowed`). */
   accept(
     item: DecryptedProposal,
     opts?: {
@@ -358,6 +406,7 @@ export interface ProposalsGateway {
       path?: string;
       body?: string;
       base?: string;
+      onLinksLeft?: () => void;
     },
   ): Promise<string>;
 }
@@ -512,9 +561,9 @@ export interface FolderDirsGateway {
    *  `only` what one trash took (its Undo). */
   restore(folderPath: string, only?: FolderRestoreScope): Promise<Restored<Folder>>;
   /** The atomic cascading move; an occupied destination is a conflict. */
-  move(from: string, to: string): Promise<Folder>;
+  move(from: string, to: string): Promise<Folder & LinksFollowed>;
   /** File every live note with no folder into this folder, in one change. */
-  fileUnfiled(folderPath: string): Promise<Folder>;
+  fileUnfiled(folderPath: string): Promise<Folder & LinksFollowed>;
   /** Delete a trashed folder for good, with the trashed markers beneath it and
    *  the trashed notes at or under it, in one change. `notes` limits the notes
    *  to the ones the person was told would go; one no longer in the trash stays. */

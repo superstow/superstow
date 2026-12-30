@@ -23,7 +23,7 @@ keep running.
 
    ```text
    Add Superstow as a local (stdio) MCP server called superstow, for all my projects.
-   Command: npx -y superstow-bridge@0.2.3
+   Command: npx -y superstow-bridge@0.3.0
    About it: https://www.npmjs.com/package/superstow-bridge
    Tell me if you need a restart to see it. Then use it once, so I can approve it.
    ```
@@ -32,13 +32,13 @@ keep running.
 
    ```sh
    # Claude Code
-   claude mcp add --scope user superstow -- npx -y superstow-bridge@0.2.3
+   claude mcp add --scope user superstow -- npx -y superstow-bridge@0.3.0
    # Codex
-   codex mcp add superstow -- npx -y superstow-bridge@0.2.3
+   codex mcp add superstow -- npx -y superstow-bridge@0.3.0
    # Grok Build
-   grok mcp add superstow -- npx -y superstow-bridge@0.2.3
+   grok mcp add superstow -- npx -y superstow-bridge@0.3.0
    # OpenCode
-   opencode mcp add superstow --global -- npx -y superstow-bridge@0.2.3
+   opencode mcp add superstow --global -- npx -y superstow-bridge@0.3.0
    ```
 
    Claude Desktop takes it as a config entry instead. In **Settings**,
@@ -50,7 +50,7 @@ keep running.
      "mcpServers": {
        "superstow": {
          "command": "npx",
-         "args": ["-y", "superstow-bridge@0.2.3"]
+         "args": ["-y", "superstow-bridge@0.3.0"]
        }
      }
    }
@@ -99,7 +99,7 @@ command.
 
 ### Updating the bridge
 
-The connect line pins an exact version (`superstow-bridge@0.2.3`), on
+The connect line pins an exact version (`superstow-bridge@0.3.0`), on
 purpose: the bridge holds your shared key, so it never changes under you
 without your say. That also means it never updates by itself.
 
@@ -136,6 +136,13 @@ updated yet, you will not see the notice.
   changed since. It lists the newest 200 proposals accepted or discarded, so an
   older one cannot be undone from there. A note's own History restores earlier
   versions; it has no Undo. A new note that lands can be deleted instead.
+- **It can ask to move or rename a note**, only to a place you share with agents.
+  Every move waits in **To review**, trusted folders included: you see where the
+  note would go, how many links follow it and what happens to its access, and can
+  send it somewhere else instead. When you accept it, your browser moves the note,
+  never the bridge or the server, and rewrites the links to it in your other
+  notes, private ones included. You can undo it only from the notice shown just
+  after.
 - **It never deletes.**
 - **Disconnecting a bridge rotates the shared key.** Your shared notes move to
   a new key, wrapped only for the bridges you still have, so with an honest
@@ -162,6 +169,7 @@ updated yet, you will not see the notice.
 | `search_notes` | Searches the shared notes, on your machine; a search that stopped at its limit says so and ends with a `next_cursor` to search on from |
 | `propose_note` | A new note at a path. One in a private folder is turned away, and so is one at the top level or in a folder with no level when Root proposals, under Settings, Agent access, is set to Block |
 | `propose_edit` | A replacement body for a note, naming the snapshot it read, and optionally its new frontmatter. Only the frontmatter keys the agent changed are applied, and never one you changed after the agent read the note: on a trusted note such an edit waits for your review instead of landing at once |
+| `propose_move` | From bridge 0.3.0. A new path for a note, folder and title: a rename is a move within its folder. It names the snapshot it read and says why in a line. One to a private folder, to a place no level covers, to a path a shared note already has, or to one holding `[`, `]`, `#`, `\|` or `^` is turned away |
 
 ### Where it keeps its key
 

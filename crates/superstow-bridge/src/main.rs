@@ -20,6 +20,8 @@ mod handoff;
 mod mcp;
 #[cfg(test)]
 mod propose_edit_tests;
+#[cfg(test)]
+mod propose_move_tests;
 mod state;
 mod vault;
 mod version;

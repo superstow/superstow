@@ -24,6 +24,7 @@ export { ApiErrorResponse } from "@/lib/api/errors";
 export type { EnvelopeErrorCode } from "./errors";
 export { EnvelopeError, TransportLockedError } from "./errors";
 export type {
+  AfterUndo,
   CreateAttempt,
   CreateNoteInput,
   DeclinedProposal,
@@ -31,6 +32,8 @@ export type {
   Draft,
   DraftsGateway,
   LeftNote,
+  LinksFollowed,
+  MoveReview,
   NoteDraft,
   NoteDraftsGateway,
   NoteHistoryPage,

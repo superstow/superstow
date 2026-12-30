@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use superstow_crypto::{
-    ad_for_note_meta, ad_for_proposal, ad_for_proposal_meta, ad_for_snapshot, ad_for_vault_doc,
-    bridge_wrap::open_shared_key, bridge_wrap::BridgeKeyPair, bridge_wrap::BridgeWrapError,
-    decrypt_envelope, encrypt_envelope, new_note_id, new_proposal_id,
+    ad_for_move_meta, ad_for_note_meta, ad_for_proposal, ad_for_proposal_meta, ad_for_snapshot,
+    ad_for_vault_doc, bridge_wrap::open_shared_key, bridge_wrap::BridgeKeyPair,
+    bridge_wrap::BridgeWrapError, decrypt_envelope, encrypt_envelope, new_note_id, new_proposal_id,
 };
 use zeroize::Zeroizing;
 
@@ -70,6 +70,15 @@ pub enum VaultError {
 pub const PROPOSAL_REFUSED: &str = "You can only propose new notes inside folders the user \
     shared with you. Ask them to share a folder, or to allow proposals at the root in \
     Settings > Agent access.";
+
+/// What an agent reads for a move to where it may not send a note: the same for
+/// every such place, as [`PROPOSAL_REFUSED`] is and for the same reason.
+pub const MOVE_REFUSED: &str = "You can only move a note into a folder the user shared with you. \
+    Pick one of the folders list_folders shows, or ask them to share that folder.";
+
+/// The body of a proposal to move a note, which changes no text. Read only by an
+/// app from before moves, if by anyone.
+const MOVE_BODY: &str = "This proposal moves a note. Reload superstow to review it.";
 
 /// What a batch of bodies came to.
 pub struct Bodies {
@@ -206,6 +215,16 @@ pub struct Body {
     pub text: String,
 }
 
+/// What a read showed the agent beside the text, with the head it read. An
+/// edit's frontmatter is compared with this one's, to tell which keys the agent
+/// changed; a move starts from this path, to tell whether the note has moved
+/// since.
+struct Read {
+    head: String,
+    path: Option<String>,
+    frontmatter: Map<String, Value>,
+}
+
 pub struct Vault {
     client: Client,
     account_id: String,
@@ -230,10 +249,8 @@ pub struct Vault {
     rules_floor: u32,
     /// Bodies read, by note id: the snapshot each was read at, and its text.
     bodies: HashMap<String, (String, String)>,
-    /// The frontmatter each note's last read showed the agent, with the head
-    /// it read: what an edit's frontmatter is compared with, to tell which
-    /// keys the agent changed.
-    reads: HashMap<String, (String, Map<String, Value>)>,
+    /// What each note's last read showed the agent, by note id.
+    reads: HashMap<String, Read>,
     /// The newest bridge release, as the session named it.
     latest_bridge_version: Option<String>,
     /// What this bridge is called in superstow, as the session named it.
@@ -441,14 +458,18 @@ impl Vault {
     }
 
     /// Read a note for the agent: its metadata and current body. The
-    /// frontmatter shown is kept with the head read, as the base an edit's
-    /// frontmatter is compared with.
+    /// path and frontmatter shown are kept with the head read, for what the agent
+    /// proposes from them.
     pub fn read(&mut self, id_or_path: &str) -> Result<(Note, Body), VaultError> {
         let note = self.find(id_or_path)?;
         let body = self.body(&note.note_id)?;
         self.reads.insert(
             note.note_id.clone(),
-            (body.snapshot_id.clone(), note.frontmatter.clone()),
+            Read {
+                head: body.snapshot_id.clone(),
+                path: note.path.clone(),
+                frontmatter: note.frontmatter.clone(),
+            },
         );
         Ok((note, body))
     }
@@ -683,15 +704,7 @@ impl Vault {
         check_path(path)?;
         check_name(path)?;
         self.check_key_current()?;
-        // Compared ignoring case, as links match a path. Only the notes this
-        // bridge can see: a clash with a private one is mended by the browser.
-        let wanted = path.to_lowercase();
-        let taken = self.notes()?.iter().any(|n| {
-            n.path
-                .as_deref()
-                .is_some_and(|p| p.to_lowercase() == wanted)
-        });
-        if taken {
+        if self.taken(path, None)? {
             return Err(VaultError::Invalid(format!(
                 "A note named \"{}\" is already there. Pick another path, or read that note \
                  and propose an edit to it.",
@@ -735,6 +748,122 @@ impl Vault {
         Ok(res)
     }
 
+    /// Whether a note other than `except` is at `path`. Compared ignoring case, as
+    /// links match a path. Only the notes this bridge can see: the browser finds
+    /// a clash with a private one.
+    fn taken(&mut self, path: &str, except: Option<&str>) -> Result<bool, VaultError> {
+        let wanted = path.to_lowercase();
+        Ok(self.notes()?.iter().any(|n| {
+            Some(n.note_id.as_str()) != except
+                && n.path
+                    .as_deref()
+                    .is_some_and(|p| p.to_lowercase() == wanted)
+        }))
+    }
+
+    /// Propose moving a shared note to `to`, its whole new path: a rename when
+    /// the folder stays the same. It always waits for the person, whose browser
+    /// moves the note when they accept it.
+    pub fn propose_move(
+        &mut self,
+        note: &Note,
+        base_snapshot_id: &str,
+        to: &str,
+        summary: Option<&str>,
+        provenance: &Provenance,
+    ) -> Result<Value, VaultError> {
+        check_path(to)?;
+        check_name(to)?;
+        // The folders too: links to the note may have to name them.
+        if holds_link_syntax(to) {
+            return Err(VaultError::Invalid(
+                "A folder in the path to move to can't contain [ ] # | or ^. They're used for \
+                 links between notes. Pick another folder, or ask the user to move the note."
+                    .into(),
+            ));
+        }
+        // Listed afresh: the note may have moved, or another taken the path.
+        self.listed_at = None;
+        self.check_key_current()?;
+        let from = self
+            .reads
+            .get(&note.note_id)
+            .filter(|read| read.head == base_snapshot_id)
+            .map(|read| read.path.clone())
+            .ok_or_else(|| {
+                VaultError::Invalid(
+                    "to move a note, read it with read_note first and pass the snapshot_id that \
+                     read returned as base_snapshot_id"
+                        .into(),
+                )
+            })?;
+        let now = self.find(&note.note_id)?;
+        if now.path.as_deref() == Some(to) {
+            return Err(VaultError::Invalid(format!(
+                "The note is already at \"{to}\". Pass the whole new path, folder and title."
+            )));
+        }
+        if self.taken(to, Some(&note.note_id))? {
+            return Err(VaultError::Invalid(format!(
+                "A note named \"{}\" is already there. Pick another path.",
+                leaf_name(to)
+            )));
+        }
+        self.check_move_allowed(to)?;
+        let proposal_id = new_proposal_id();
+        // The paths go sealed and nowhere else: the server knows that this is a
+        // move, never from where or to where. The target and base are here too for
+        // the reason `proposal` gives.
+        let meta = json!({
+            "v": 1, "from": from, "to": to, "summary": summary,
+            "target": note.note_id, "base": base_snapshot_id,
+        });
+        let request = json!({
+            "proposal_id": proposal_id,
+            "target_note_id": note.note_id,
+            "base_snapshot_id": base_snapshot_id,
+            "body": self.seal(
+                MOVE_BODY.as_bytes(),
+                &ad_for_proposal(&proposal_id, &self.bridge_id),
+            )?,
+            "meta": self.seal(
+                &serde_json::to_vec(&meta).expect("serialises"),
+                &ad_for_move_meta(&proposal_id),
+            )?,
+            "seal_key": self.version,
+            "model": provenance.model,
+            "session_id": provenance.session_id,
+            "move": true,
+        });
+        self.client.propose(&request).map_err(|e| match e {
+            // A server from before moves refuses the field it does not know.
+            ApiError::Server { status: 422, .. } => VaultError::Invalid(
+                "this superstow server is older than this bridge and cannot take a move; update \
+                 the server, or ask the user to move the note"
+                    .into(),
+            ),
+            e => e.into(),
+        })
+    }
+
+    /// Refuse a move to where agents may not read, on the rules read fresh: a
+    /// folder that is private, or that no rule covers. Nothing is refused when the
+    /// rules cannot be gone on: the browser checks it again.
+    fn check_move_allowed(&mut self, to: &str) -> Result<(), VaultError> {
+        self.rules_at = None;
+        self.rules()?;
+        if !self.rules_known {
+            return Ok(());
+        }
+        let folder = to.rsplit_once('/').map(|(folder, _)| folder);
+        let folders = self.folder_levels()?;
+        if folder.is_some_and(|f| folders.level(f).is_open()) && resolve(to, &self.rules).is_open()
+        {
+            return Ok(());
+        }
+        Err(VaultError::Invalid(MOVE_REFUSED.into()))
+    }
+
     /// Propose a replacement body for a shared note, naming the head the agent
     /// read, and with `frontmatter` the whole new map. Lands at once on a
     /// trusted note if that head is still current and no key the agent changed
@@ -759,8 +888,8 @@ impl Vault {
                 let read = self
                     .reads
                     .get(&note.note_id)
-                    .filter(|(head, _)| head == base_snapshot_id)
-                    .map(|(_, fm)| fm)
+                    .filter(|read| read.head == base_snapshot_id)
+                    .map(|read| &read.frontmatter)
                     .ok_or_else(|| {
                         VaultError::Invalid(
                             "to change a note's frontmatter, read it with read_note first and pass \
@@ -1022,10 +1151,15 @@ fn leaf_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+/// Whether `text` holds a character links between notes use.
+fn holds_link_syntax(text: &str) -> bool {
+    text.contains(['[', ']', '#', '|', '^'])
+}
+
 /// Refuse a note name holding link syntax, as the browser does: a name with
 /// one could never be linked to. Only the name is checked, not its folders.
 pub fn check_name(path: &str) -> Result<(), VaultError> {
-    if leaf_name(path).contains(['[', ']', '#', '|', '^']) {
+    if holds_link_syntax(leaf_name(path)) {
         return Err(VaultError::Invalid(
             "A name can't contain [ ] # | or ^. They're used for links between notes.".into(),
         ));

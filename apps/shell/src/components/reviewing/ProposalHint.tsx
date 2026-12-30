@@ -1,5 +1,6 @@
 import { createSignal, For, Show } from "solid-js";
 import type { ProposalHint as Hint } from "@/lib/api/types";
+import { ProposalPath } from "./ProposalPath";
 
 type Props = {
   hint: Hint;
@@ -9,6 +10,11 @@ const KIND_LABEL: Record<Hint["kind"], string> = {
   stale_read: "Note changed since the agent read it",
   refs_deleted: "References deleted notes",
 };
+
+const MOVED_LABEL = "The agent gave another place for this note";
+
+/** A move's stale read: the note is not where the agent says it read it. */
+const movedHint = (hint: Hint) => hint.kind === "stale_read" && hint.now_at !== undefined;
 
 /**
  * Inline hint rendered below a proposal body. Each kind has its own
@@ -20,7 +26,7 @@ const KIND_LABEL: Record<Hint["kind"], string> = {
  */
 export function ProposalHint(props: Props) {
   const [expanded, setExpanded] = createSignal(false);
-  const label = () => KIND_LABEL[props.hint.kind];
+  const label = () => (movedHint(props.hint) ? MOVED_LABEL : KIND_LABEL[props.hint.kind]);
 
   return (
     <div
@@ -63,6 +69,14 @@ function renderDetail(hint: Hint) {
 }
 
 function StaleReadDetail(props: { hint: Extract<Hint, { kind: "stale_read" }> }) {
+  if (movedHint(props.hint)) {
+    return (
+      <p>
+        The agent says it read the note at <ProposalPath text={props.hint.note_path || "Unfiled"} />
+        . The note is now at <ProposalPath text={props.hint.now_at ?? "Unfiled"} />.
+      </p>
+    );
+  }
   // Two producers share this hint. A paragraph id names the exact spot that
   // moved; its absence means the verdict is whole-note -- the version the
   // agent read (recorded at proposal time) is no longer the note's head.

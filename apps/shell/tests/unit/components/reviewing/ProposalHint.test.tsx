@@ -49,6 +49,17 @@ describe("ProposalHint — stale_read", () => {
   });
 });
 
+describe("ProposalHint - a move whose note moved", () => {
+  it("names both places, and nothing about its text", () => {
+    const hint = { kind: "stale_read", note_id: "n", note_path: "a/b", now_at: "c/d" } as const;
+    render(() => <ProposalHint hint={hint} />);
+    fireEvent.click(screen.getByRole("button", { name: /gave another place/ }));
+    expect(screen.getByText("a/b")).toBeInTheDocument();
+    expect(screen.getByText("c/d")).toBeInTheDocument();
+    expect(screen.queryByText(/older version/)).toBeNull();
+  });
+});
+
 describe("ProposalHint — refs_deleted", () => {
   it("renders the deleted-note path list", () => {
     render(() => (

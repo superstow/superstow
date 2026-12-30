@@ -15,34 +15,39 @@ use crate::vault::tests::{open_vault, trusted_inbox_rules, wrap_for};
 use crate::vault::Vault;
 
 /// What the test browser seals under: the shared key `wrap_for` hands over.
-const KEY: [u8; 32] = [7; 32];
+pub(crate) const KEY: [u8; 32] = [7; 32];
 
 /// The one note, as the server holds it.
-struct Held {
+pub(crate) struct Held {
     access: &'static str,
-    path: &'static str,
+    pub path: &'static str,
     /// As JSON text, so a test can hold keys in an order of its own.
     frontmatter: String,
     meta_version: i64,
     head: String,
     /// The head's body, sealed.
     body: String,
-    proposals: Vec<Value>,
+    /// The rules document: its payload and version.
+    pub rules: (String, u32),
+    /// Another shared note's path, if there is one.
+    pub other: Option<&'static str>,
+    /// A server from before moves: it refuses the field it does not know.
+    pub before_moves: bool,
+    pub proposals: Vec<Value>,
 }
 
-struct EditServer {
+pub(crate) struct EditServer {
     url: String,
     pair: BridgeKeyPair,
-    held: Arc<Mutex<Held>>,
+    pub held: Arc<Mutex<Held>>,
 }
 
 impl EditServer {
     /// A note at `path` (in the trusted `inbox` folder, or not) with
     /// `frontmatter`, listed at `access`.
-    fn new(access: &'static str, path: &'static str, frontmatter: Value) -> Self {
+    pub fn new(access: &'static str, path: &'static str, frontmatter: Value) -> Self {
         let pair = BridgeKeyPair::generate();
         let session = session_json("acct_mine", 1, &wrap_for(&pair, "acct_mine", 1)).to_string();
-        let rules = json!({ "payload": trusted_inbox_rules(1), "version": 1 }).to_string();
         let held = Arc::new(Mutex::new(Held {
             access,
             path,
@@ -50,6 +55,9 @@ impl EditServer {
             meta_version: 4,
             head: "s1".into(),
             body: encrypt_envelope(b"the body", &KEY, &ad_for_snapshot("n_1", "s1")).unwrap(),
+            rules: (trusted_inbox_rules(1), 1),
+            other: None,
+            before_moves: false,
             proposals: Vec::new(),
         }));
         let state = Arc::clone(&held);
@@ -58,7 +66,9 @@ impl EditServer {
             let ok = |v: Value| ("200 OK", v.to_string());
             match (method, path) {
                 ("GET", "/api/v1/bridge/session") => ("200 OK", session.clone()),
-                ("GET", "/api/v1/bridge/rules") => ("200 OK", rules.clone()),
+                ("GET", "/api/v1/bridge/rules") => {
+                    ok(json!({ "payload": held.rules.0, "version": held.rules.1 }))
+                }
                 ("GET", "/api/v1/bridge/notes") => {
                     // A field the bridge does not read rides along: a rewrite
                     // of the record must keep it.
@@ -66,12 +76,20 @@ impl EditServer {
                         r#"{{"v":1,"path":"{}","frontmatter":{},"structure":null,"imported":true}}"#,
                         held.path, held.frontmatter
                     );
-                    ok(
-                        json!([{ "note_id": "n_1", "access": held.access, "seal_key": 1,
+                    let row = |id: &str, meta: &str| {
+                        json!({ "note_id": id, "access": held.access, "seal_key": 1,
                         "head_snapshot_id": held.head, "meta_version": held.meta_version,
                         "meta": encrypt_envelope(meta.as_bytes(), &KEY,
-                            &ad_for_note_meta("n_1")).unwrap() }]),
-                    )
+                            &ad_for_note_meta(id)).unwrap() })
+                    };
+                    let mut rows = vec![row("n_1", &meta)];
+                    if let Some(path) = held.other {
+                        let meta =
+                            json!({ "v": 1, "path": path, "frontmatter": {}, "structure": null })
+                                .to_string();
+                        rows.push(row("n_2", &meta));
+                    }
+                    ok(json!(rows))
                 }
                 ("GET", "/api/v1/bridge/notes/n_1") => ok(json!({
                     "note_id": "n_1", "snapshot_id": held.head, "seal_key": 1,
@@ -79,6 +97,10 @@ impl EditServer {
                 ("POST", "/api/v1/bridge/proposals") => {
                     let body: Value =
                         serde_json::from_str(&whole[whole.find('{').unwrap_or(0)..]).unwrap();
+                    if held.before_moves && body.get("move").is_some() {
+                        // As the server says it: words, not JSON.
+                        return ("422 Unprocessable Entity", "unknown field `move`".into());
+                    }
                     let apply = body.get("apply").cloned();
                     held.proposals.push(body);
                     // A direct edit lands as the server lands it: the body
@@ -116,7 +138,7 @@ impl EditServer {
     }
 
     /// The last proposal the bridge sent.
-    fn last_proposal(&self) -> Value {
+    pub fn last_proposal(&self) -> Value {
         self.held
             .lock()
             .expect("not poisoned")
@@ -157,7 +179,7 @@ fn sealed_note_meta_text(proposal: &Value) -> String {
     String::from_utf8(plain).unwrap()
 }
 
-struct Bridge<'a> {
+pub(crate) struct Bridge<'a> {
     server: &'a EditServer,
     vault: Option<Vault>,
 }
@@ -172,7 +194,7 @@ impl Backend for Bridge<'_> {
 
 impl Bridge<'_> {
     /// Call a tool; its text and whether it is an error.
-    fn call(&mut self, tool: &str, args: Value) -> (String, bool) {
+    pub fn call(&mut self, tool: &str, args: Value) -> (String, bool) {
         let res = handle(
             self,
             &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -189,7 +211,7 @@ impl Bridge<'_> {
         )
     }
 
-    fn read(&mut self) {
+    pub fn read(&mut self) {
         let (text, is_error) = self.call("read_note", json!({ "note": "n_1" }));
         assert!(!is_error && text.contains("snapshot_id: s1"), "{text}");
     }
@@ -207,7 +229,7 @@ impl Bridge<'_> {
     }
 }
 
-fn on(server: &EditServer) -> Bridge<'_> {
+pub(crate) fn on(server: &EditServer) -> Bridge<'_> {
     Bridge {
         server,
         vault: None,

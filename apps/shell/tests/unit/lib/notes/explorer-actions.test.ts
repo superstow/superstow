@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createExplorerActions, type MenuTarget } from "@/lib/notes/explorer-actions";
 import { UNFILED } from "@/lib/notes/tree";
+import { flushOpenEditors } from "@/lib/notes/unsaved-edits";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { seed, store } from "../../../support/fake-transport";
@@ -32,6 +33,7 @@ async function explorer() {
   const live = notes.filter((n) => n.deleted_at === null);
   const folders = await transport.folders.dirs.list({ include_deleted: true });
   let said: string | null = null;
+  const toasts: string[] = [];
   const none = () => {};
   const actions = createExplorerActions({
     store: { allNotes: () => notes },
@@ -48,13 +50,13 @@ async function explorer() {
     setMutationError: (message) => {
       said = message;
     },
-    moveToasts: { push: none },
+    moveToasts: { push: ({ message }) => toasts.push(message) },
     openFolder: none,
     revealFolder: none,
     moveOpenFolders: none,
     moveFolderBookmarks: none,
   });
-  return { actions, said: () => said };
+  return { actions, said: () => said, toasts };
 }
 
 /** Every note's path and every folder, as the vault holds them. */
@@ -278,5 +280,49 @@ describe("explorer writes", () => {
 
     expect(said()).toBeNull();
     expect([...store.notes.values()].map((n) => n.path)).toContain("decisions copy 2/mock-layer");
+  });
+});
+
+describe("a move or rename on its way", () => {
+  /** Whether leaving the page now would be asked about. */
+  const asks = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+
+  const plan: MenuTarget = { kind: "note", noteId: "note-002", currentPath: "work/plan" };
+  it.each<[string, (a: Actions) => Promise<unknown>]>([
+    ["a note moved", (a) => a.resolveAndMove({ kind: "note", noteId: "note-002" }, "captures")],
+    ["a note renamed", (a) => a.runRename(plan, "other")],
+    ["a folder moved", (a) => a.resolveAndMove({ kind: "folder", folderPath: "decisions" }, "x")],
+    ["loose notes filed", (a) => a.runRename({ kind: "folder", folderPath: UNFILED }, "loose")],
+  ])("is held until it is saved, and says which links were left: %s", async (_what, act) => {
+    let release = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    const { notes, folders } = transport;
+    const { updateMetadata } = notes;
+    const { move, fileUnfiled } = folders.dirs;
+    vi.spyOn(notes, "updateMetadata").mockImplementation(async (...args) => ({
+      ...(await held.then(() => updateMetadata(...args))),
+      linksLeft: true,
+    }));
+    vi.spyOn(folders.dirs, "move").mockImplementation(async (...args) => ({
+      ...(await held.then(() => move(...args))),
+      linksLeft: true,
+    }));
+    vi.spyOn(folders.dirs, "fileUnfiled").mockImplementation(async (...args) => ({
+      ...(await held.then(() => fileUnfiled(...args))),
+      linksLeft: true,
+    }));
+    const { actions, toasts } = await explorer();
+    expect(asks()).toBe(false);
+    const acting = act(actions);
+    expect([asks(), actions.saving()]).toEqual([true, false]);
+    // A lock waits for it, or the key it needs would go.
+    expect(flushOpenEditors()).toBeInstanceOf(Promise);
+    await vi.waitFor(() => expect(actions.saving()).toBe(true));
+    release();
+    await acting;
+    expect([asks(), actions.saving(), flushOpenEditors()]).toEqual([false, false, undefined]);
+    expect(toasts.join()).toMatch(/could not be opened or changed/);
   });
 });

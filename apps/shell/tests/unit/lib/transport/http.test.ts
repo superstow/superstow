@@ -466,7 +466,7 @@ describe("HttpTransport", () => {
     expect(undo?.body).toEqual({ note_id: noteId });
     const listed = (await transport.notes.list()).find((n) => n.note_id === noteId);
     if (edited) {
-      expect(left).toEqual({ noteId, path: "inbox/made" });
+      expect(left).toEqual({ kind: "kept", noteId, path: "inbox/made" });
       expect(listed?.origin).toBeUndefined();
     } else {
       expect(left).toBeNull();
