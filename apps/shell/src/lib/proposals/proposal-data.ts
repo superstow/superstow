@@ -8,6 +8,7 @@
 
 import type { Bridge, Proposal } from "@/lib/api/types";
 import { UNKNOWN_BRIDGE, UNKNOWN_BRIDGE_OPENING } from "@/lib/bridges/label";
+import { type LinkNote, takenPath } from "@/lib/notes/links";
 import { transport } from "@/lib/transport";
 import type { BridgeNaming, EnvelopeErrorCode } from "@/lib/transport/errors";
 
@@ -39,6 +40,20 @@ function badgeFor(proposal: Proposal): ProposalBadge {
   if (proposal.auto_accepted) return "auto-accepted";
   if (proposal.move) return "move";
   return proposal.target_note_id === null ? "new" : "edit";
+}
+
+/**
+ * The path a new note would land at (`path`, null: Unfiled) if one of the person's
+ * notes in `notes` has it, else null. The agent is never told: the person picks
+ * another path, or discards it.
+ */
+export function landingTaken(
+  { target_note_id, lands_as, proposal_id }: Proposal,
+  path: string | null | undefined,
+  notes: ReadonlyArray<LinkNote>,
+): string | null {
+  if (target_note_id !== null || !path) return null;
+  return takenPath(notes, new Map([[lands_as ?? proposal_id, path]]));
 }
 
 /** The reviewing surface's filter and sort. */

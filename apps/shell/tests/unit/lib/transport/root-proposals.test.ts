@@ -18,6 +18,7 @@ import {
   sharedKeyFor,
 } from "@/lib/crypto";
 import { decodeRulesDoc, encodeRules, VaultDocError } from "@/lib/folders/vault-docs";
+import { type DecryptedProposal, landingTaken } from "@/lib/proposals/proposal-data";
 import { createMemoryKv } from "@/lib/transport/idb-kv";
 import type { Transport } from "@/lib/transport/types";
 import { type FakeServer, installFakeServer } from "./fake-server";
@@ -158,6 +159,29 @@ describe("root proposals in the web transport", () => {
     expect(bridges.root_proposals).toBe("block");
   });
 
+  it("a bridges' copy that names a private note is written again without it, once", async () => {
+    await transport.folders.settings.set("work", "trusted");
+    await transport.folders.settings.set("work/x", "private", "file");
+    const { mine, bridges } = await bothCopies();
+    expect(mine.rules.map((r) => r.folder_path)).toEqual(["work", "work/x"]);
+    expect(bridges.rules).toEqual([{ folder_path: "work", kind: "folder", access: "trusted" }]);
+    const doc = server.docs.get("shared_rules");
+    if (!doc) throw new Error("no rules for bridges");
+    const key = sharedKeyFor(await contentKey(server), server.sharedKeyVersion());
+    const ad = adForVaultDoc("shared_rules", doc.version);
+    doc.payload = encryptEnvelope(new TextEncoder().encode(JSON.stringify(mine)), key, ad);
+    transport.lock();
+
+    const after = await tab();
+    await after.notes.list();
+    await vi.waitFor(async () => expect((await bothCopies()).bridges).toEqual(bridges));
+    const { version } = server.docs.get("shared_rules") ?? {};
+    await after.notes.list();
+    await (await tab()).notes.list();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(server.docs.get("shared_rules")?.version).toBe(version);
+  });
+
   describe("a new note proposed into a private folder", () => {
     async function sharedKey(): Promise<Uint8Array> {
       return sharedKeyFor(await contentKey(server), server.sharedKeyVersion());
@@ -263,6 +287,29 @@ describe("root proposals in the web transport", () => {
       const listed = await transport.proposals.list("pending");
       expect(listed.map((p) => [p.proposal_id, p.private_now])).toEqual([["prop_diary", true]]);
       expect(rejects("prop_diary")).toBe(0);
+    });
+
+    it("at a path a private note has waits, and never lands there", async () => {
+      const mine = await transport.notes.createNote({ body: "mine", path: "work/x" });
+      await transport.folders.settings.set("work/x", "private", "file");
+      await file("prop_same", "work/x");
+      await file("prop_case", "work/X");
+      await file("prop_free", "work/y");
+      const listed = await transport.proposals.list("pending");
+      const notes = await transport.notes.list();
+      expect(listed.map((p) => [p.proposal_id, landingTaken(p, p.path, notes)])).toEqual([
+        ["prop_same", "work/x"],
+        ["prop_case", "work/X"],
+        ["prop_free", null],
+      ]);
+
+      const item = { proposal: listed[0], body: "agent text" } as DecryptedProposal;
+      await expect(transport.proposals.accept(item)).rejects.toThrow(/already there/);
+      const made = await transport.proposals.accept(item, { path: "work/z" });
+      const paths = new Map((await transport.notes.list()).map((n) => [n.note_id, n.path]));
+      expect([paths.get(mine.note_id), paths.get(made)]).toEqual(["work/x", "work/z"]);
+      expect((await transport.notes.readBody(mine.note_id, { fresh: true })).body).toBe("mine");
+      expect(server.notes.get(mine.note_id)).toMatchObject({ access: "private", seal_key: 0 });
     });
 
     it("an edit to a note is not declined: only new notes are", async () => {

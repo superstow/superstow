@@ -8,8 +8,8 @@
  * case file (`fixtures/access-resolution-cases.json`) so they cannot drift.
  */
 
-import type { Access, FolderSetting, RuleKind } from "@/lib/api/types";
-import { isInSubtree } from "@/lib/notes/paths";
+import type { Access, FolderSetting, RuleKind, SamePath } from "@/lib/api/types";
+import { isInSubtree, isUnderPath } from "@/lib/notes/paths";
 
 /**
  * One rule. `kind` decides reach: a folder rule covers its subtree, a file
@@ -25,6 +25,32 @@ export type AccessRule = {
 export function rulesFrom(settings: ReadonlyArray<FolderSetting>): ReadonlyArray<AccessRule> {
   return settings.map((s) => ({ folderPath: s.folder_path, access: s.access, kind: s.kind }));
 }
+
+/** A note's own private rule. It names the note, so no agent is told of it, and
+ *  no answer to one may turn on it. */
+export const isPrivateNoteRule = (r: Pick<FolderSetting, "access" | "kind">): boolean =>
+  r.kind === "file" && r.access === "private";
+
+/** The rules with no private note named: what bridges are told of, and what
+ *  decides a note an agent filed at the path of a private one (`SamePath`). */
+export const withoutPrivateNotes = <T extends Pick<FolderSetting, "access" | "kind">>(
+  rules: ReadonlyArray<T>,
+): ReadonlyArray<T> => rules.filter((r) => !isPrivateNoteRule(r));
+
+/** `resolveAccess` for a listed note. A rule is keyed by path, so where two notes
+ *  share one, the private rule there is the private note's alone. */
+export function resolveNote(
+  note: { readonly path: string | null; readonly same_path?: SamePath },
+  rules: ReadonlyArray<AccessRule>,
+): Access {
+  return resolveAccess(note.path, rulesOf(note, rules));
+}
+
+/** The rules that say anything of `note`: see `resolveNote`. */
+export const rulesOf = (
+  note: { readonly same_path?: SamePath },
+  rules: ReadonlyArray<AccessRule>,
+): ReadonlyArray<AccessRule> => (note.same_path === "agents" ? withoutPrivateNotes(rules) : rules);
 
 /** Whether a rule reaches `path` at all. A file rule reaches only itself. */
 function ruleCovers(rule: AccessRule, path: string): boolean {
@@ -151,6 +177,23 @@ export function parentLevelOf(
     nearestOf(key, rules, (r) => skip(r) || (r.folderPath === key && r.kind === kind))?.access ??
     "private"
   );
+}
+
+/** How many of the notes in a folder agents could read with the folder at `level`,
+ *  and how many would stay private by a rule of their own or of a folder inside. */
+export function countShare(
+  key: string,
+  level: Access,
+  notes: ReadonlyArray<Parameters<typeof resolveNote>[0]>,
+  rules: ReadonlyArray<AccessRule>,
+): { readonly opened: number; readonly staying: number } {
+  const after: ReadonlyArray<AccessRule> = [
+    ...rules.filter((r) => r.folderPath !== key || r.kind !== "folder"),
+    { folderPath: key, access: level, kind: "folder" },
+  ];
+  const inside = notes.filter((n) => isUnderPath(n.path, key));
+  const opened = inside.filter((n) => mayRead(resolveNote(n, after))).length;
+  return { opened, staying: inside.length - opened };
 }
 
 /**

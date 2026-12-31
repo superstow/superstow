@@ -120,6 +120,9 @@ export interface CreateNoteInput {
    * could never reach it. Otherwise it stays unfiled.
    */
   readonly topLevelName?: string;
+  /** The note this is a copy of: the copy is never more open than it, from the
+   *  first write on. Where the folder is, the copy gets a rule of its own. */
+  readonly copyOf?: string;
 }
 
 /** One create's tries: see `CreateNoteInput.attempt`. Written by the store. */
@@ -451,7 +454,20 @@ export interface BridgesGateway {
   resecure(keep: ReadonlyArray<string>): Promise<void>;
   /** Why nothing new can be shared from this page, if so. */
   sharingBlocked(): Promise<SharingBlocked>;
+  /** Whether a bridge the person disconnected still holds the shared key: until the
+   *  key moves, the server refuses what agents write to shared notes. Two small
+   *  reads, and it waits for no other write. */
+  keyChangeOwed(): Promise<boolean>;
+  /** Move the shared key if that is owed, wrapped for the bridges still connected and
+   *  approved. Refused where the person has something to settle first. A refusal
+   *  that names a `check` in its details lands once they accept that one. */
+  finishKeyChange(opts?: { readonly accepts?: ReadonlyArray<KeyChangeCheck> }): Promise<void>;
 }
+
+/** What only the person can say of a key change left owed: that the bridges listed
+ *  are theirs, in a browser where they have not said so, or that a note an agent
+ *  filed under an older key may move with the rest and lose its warning. */
+export type KeyChangeCheck = "new_device" | "filed_behind";
 
 /** Why nothing new can be shared from a page: the server is behind it, it cannot keep
  *  its device record, or a write of that record hung and may land yet. */
@@ -555,7 +571,9 @@ export interface LocalSealer {
 /** Folder markers: the tree, plus the trash lifecycle. */
 export interface FolderDirsGateway {
   list(opts?: { include_deleted?: boolean }): Promise<ReadonlyArray<Folder>>;
-  create(folderPath: string, opts?: StampDefault): Promise<Folder>;
+  /** `copyOf`: the folder this will be a copy of. It and the folders in it are
+   *  given no wider level than theirs, in the same write. */
+  create(folderPath: string, opts?: StampDefault & { readonly copyOf?: string }): Promise<Folder>;
   delete(folderPath: string): Promise<void>;
   /** Bring a trashed folder back with everything trashed under it, or with
    *  `only` what one trash took (its Undo). */

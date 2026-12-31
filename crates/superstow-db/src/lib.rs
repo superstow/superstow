@@ -56,6 +56,7 @@ pub mod sealed;
 pub mod server_secrets;
 pub mod sessions;
 pub mod snapshots;
+pub mod timestamp;
 pub mod trash;
 pub mod types;
 

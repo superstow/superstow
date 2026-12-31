@@ -844,6 +844,29 @@ describe("ReviewEditorPanel — frontmatter rail and destination", () => {
     expect(created?.path).toBe("decisions/right-folder");
   });
 
+  it("says when the person has a note where it would land, until the destination is free", async () => {
+    await unlockForTest();
+    const p = store.proposals.get("prop-002");
+    if (!p) throw new Error("seed proposal prop-002 is missing");
+    const taken = store.notes.get("note-002")?.path ?? "";
+    store.proposals.set("prop-002", { ...p, path: taken });
+    enableNotesOnClient();
+
+    renderAtInShell("prop-002");
+    await reviewOpen();
+    expect(await screen.findByTestId("review-path-taken")).toHaveTextContent(taken);
+    const accept = () => screen.getByRole("button", { name: /^Accept$/ });
+    expect(accept()).toBeDisabled();
+    expect(screen.queryByTestId("review-arrives")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Change destination" }));
+    const dest = await screen.findByTestId("review-field-path");
+    fireEvent.input(dest, { target: { value: "decisions/free" } });
+    expect(screen.queryByTestId("review-path-taken")).toBeNull();
+    expect(accept()).toBeEnabled();
+    fireEvent.input(dest, { target: { value: taken.toUpperCase() } });
+    expect(screen.getByTestId("review-path-taken")).toBeInTheDocument();
+  });
+
   it("a changed destination survives a reload through the draft", async () => {
     await unlockForTest();
     const p = store.proposals.get("prop-002");

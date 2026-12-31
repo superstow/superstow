@@ -45,7 +45,13 @@ import {
   planNotesRestore,
   setRule,
 } from "@/lib/folders/plan";
-import { type AccessRule, nearestRule, resolveAccess, rulesFrom } from "@/lib/folders/sharing";
+import {
+  type AccessRule,
+  nearestRule,
+  resolveAccess,
+  rulesFrom,
+  withoutPrivateNotes,
+} from "@/lib/folders/sharing";
 import { resumeDecision } from "@/lib/idle-lock";
 import {
   freePath,
@@ -708,12 +714,13 @@ export function createFakeTransport(): Transport {
       async list(status) {
         const rows = listProposals(status);
         if (status !== "pending") return rows;
-        const rules = rulesFrom(storedRules());
+        const rules = rulesFrom(withoutPrivateNotes(storedRules()));
         const at = store.rulesChangedAt;
         const shown: Proposal[] = [];
         const declined: DeclinedProposal[] = [];
-        for (const p of rows) {
-          const path = p.path ?? null;
+        for (const row of rows) {
+          const path = row.path ?? null;
+          const p = row;
           if (p.target_note_id !== null || path === null) shown.push(p);
           else if (nearestRule(path, rules)?.access !== "private") shown.push(p);
           else if (at === null || p.created_at <= at) shown.push({ ...p, private_now: true });
@@ -989,6 +996,8 @@ export function createFakeTransport(): Transport {
         "sharingBlocked",
         "revoke",
       ]),
+      keyChangeOwed: async () => false,
+      finishKeyChange: async () => undefined,
       // The seeded bridges, by the names proposals and notes are labelled with.
       list: async () =>
         [...store.pairings.values()].map((p) => ({

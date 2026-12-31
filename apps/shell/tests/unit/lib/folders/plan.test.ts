@@ -21,6 +21,7 @@ import {
   pruneExpiredFolders,
   rulesForBridges,
   setRule,
+  withKeptPrivate,
 } from "@/lib/folders/plan";
 import { resolveAccess, rulesFrom } from "@/lib/folders/sharing";
 
@@ -980,6 +981,12 @@ describe("rules", () => {
       rule("work/report", "trusted", "file"),
     ]);
     expect(setRule(rules, "work/report", "file", null)).toEqual([]);
+    // Held already by both, each is changed alone.
+    const both = withKeptPrivate([rule("work/report", "shared")], ["work/report"]);
+    expect(setRule(both, "work/report", "folder", null)).toEqual([
+      rule("work/report", "private", "file"),
+    ]);
+    expect(setRule(both, "work/report", "file", null)).toEqual([rule("work/report", "shared")]);
   });
 
   it("reports only the notes whose effective level changes", () => {
@@ -1007,6 +1014,26 @@ describe("rulesForBridges", () => {
       rule("capture", "trusted"),
       rule("capture/journal", "private"),
       rule("work/plan", "shared", "file"),
+    ]);
+  });
+
+  it("names no private note, and a folder that holds one reads as any other", () => {
+    expect(
+      rulesForBridges([
+        rule("work", "shared"),
+        rule("work/x", "private", "file"),
+        rule("capture", "trusted"),
+        rule("capture/deep", "trusted"),
+        rule("capture/deep/x", "private", "file"),
+        rule("capture/diary", "private"),
+        rule("capture/diary/x", "private", "file"),
+        rule("top", "private", "file"),
+      ]),
+    ).toEqual([
+      rule("work", "shared"),
+      rule("capture", "trusted"),
+      rule("capture/deep", "trusted"),
+      rule("capture/diary", "private"),
     ]);
   });
 });

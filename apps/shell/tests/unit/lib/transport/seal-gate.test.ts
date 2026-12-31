@@ -5070,6 +5070,11 @@ describe("the seal gate's rules", () => {
         ask: (g: SealGate) => g.raise(intent),
         answer: key(1),
       })),
+      ...(["own", "share", "move", "restore", "create"] as const).map((intent) => ({
+        when: `${intent} ${intent === "own" ? "may" : "may not"}, on a note the person made private`,
+        ask: (g: SealGate) => g.raise(intent, true),
+        answer: intent === "own" ? key(1) : WOULD_SHARE,
+      })),
       ...(["automatic", "bridge-filed"] as const).map((intent) => ({
         when: `${intent} may not`,
         ask: (g: SealGate) => g.raise(intent),

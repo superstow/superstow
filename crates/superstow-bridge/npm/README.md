@@ -11,7 +11,7 @@ Ask your agent to do it. Paste this into any agent that can run commands:
 
 ```text
 Add Superstow as a local (stdio) MCP server called superstow, for all my projects.
-Command: npx -y superstow-bridge@0.3.0
+Command: npx -y superstow-bridge@0.3.1
 About it: https://www.npmjs.com/package/superstow-bridge
 Tell me if you need a restart to see it. Then use it once, so I can approve it.
 ```
@@ -19,15 +19,15 @@ Tell me if you need a restart to see it. Then use it once, so I can approve it.
 Or add it yourself. Your agent starts the bridge, with this command:
 
 ```sh
-npx -y superstow-bridge@0.3.0
+npx -y superstow-bridge@0.3.1
 ```
 
 | App | Where it goes |
 | --- | --- |
-| Claude Code | Run `claude mcp add --scope user superstow -- npx -y superstow-bridge@0.3.0` |
-| Codex | Run `codex mcp add superstow -- npx -y superstow-bridge@0.3.0` |
-| Grok Build | Run `grok mcp add superstow -- npx -y superstow-bridge@0.3.0` |
-| OpenCode | Run `opencode mcp add superstow --global -- npx -y superstow-bridge@0.3.0` |
+| Claude Code | Run `claude mcp add --scope user superstow -- npx -y superstow-bridge@0.3.1` |
+| Codex | Run `codex mcp add superstow -- npx -y superstow-bridge@0.3.1` |
+| Grok Build | Run `grok mcp add superstow -- npx -y superstow-bridge@0.3.1` |
+| OpenCode | Run `opencode mcp add superstow --global -- npx -y superstow-bridge@0.3.1` |
 | Claude Desktop | In Settings, Developer, Edit Config, add the block below to `claude_desktop_config.json`, then quit and reopen Claude |
 
 ```json
@@ -35,7 +35,7 @@ npx -y superstow-bridge@0.3.0
   "mcpServers": {
     "superstow": {
       "command": "npx",
-      "args": ["-y", "superstow-bridge@0.3.0"]
+      "args": ["-y", "superstow-bridge@0.3.1"]
     }
   }
 }
@@ -63,7 +63,7 @@ Until you do, the agent has nothing to read.
 
 ## Commands
 
-`npx -y superstow-bridge@0.3.0 <command>`:
+`npx -y superstow-bridge@0.3.1 <command>`:
 
 - no command: serve MCP over stdio, as an agent runs it
 - `connect`: approve the bridge from a terminal

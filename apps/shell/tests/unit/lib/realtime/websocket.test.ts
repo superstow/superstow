@@ -351,6 +351,32 @@ describe("presence", () => {
     expect(socket.sent.filter((s) => s.includes("presence"))).toHaveLength(5);
   });
 
+  it("a page the browser keeps when it is left holds no connection, and picks up where it was when it comes back", async () => {
+    setPage(IN_FRONT);
+    const seen = subscribe();
+    latest().frame({ type: "vault.changed", event_id: 7 });
+    const left = latest();
+    const closed = vi.spyOn(left, "close");
+    window.dispatchEvent(new Event("pagehide"));
+    setPage(HIDDEN);
+    expect(closed).toHaveBeenCalledOnce();
+    expect(vaultChangesHeard()).toBeNull();
+    vi.advanceTimersByTime(60_000);
+    expect(FakeSocket.all).toHaveLength(1);
+
+    setPage(IN_FRONT);
+    window.dispatchEvent(new Event("pageshow"));
+    expect(FakeSocket.all).toHaveLength(2);
+    latest().fire("open");
+    await settle();
+    expect(latest().hello().since_event_id).toBe(7);
+    expect(presence().map((f) => f.visible)).toEqual([true]);
+    latest().frame({ type: "note.updated", note_id: "n1", event_id: 8, replayed: true });
+    // What the old connection still had to say is in the replay too.
+    left.frame({ type: "note.updated", note_id: "n1", event_id: 8 });
+    expect(seen.map((e) => e.type)).toEqual(["vault.changed", "note.updated"]);
+  });
+
   it("reports the page as it is when a frame goes, whatever order lookups finish in", async () => {
     // Each lookup of the push subscription is answered when the test says.
     const lookups: Array<() => void> = [];

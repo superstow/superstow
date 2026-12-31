@@ -90,6 +90,9 @@ export type DeviceRecord = {
   /** The settings the rules document held beside them. */
   readonly ruleSettings: AtVersion<RulesSettings>;
   readonly folders: AtVersion<ReadonlyArray<Folder>>;
+  /** The person has confirmed the account's bridges in this browser, or changed them
+   *  here. Until then the list is the server's word alone, however often it is read. */
+  readonly bridgesConfirmed: boolean;
 };
 
 export const EMPTY_RECORD: DeviceRecord = {
@@ -105,6 +108,7 @@ export const EMPTY_RECORD: DeviceRecord = {
   rules: { at: 0, value: [] },
   ruleSettings: { at: 0, value: DEFAULT_RULES_SETTINGS },
   folders: { at: 0, value: [] },
+  bridgesConfirmed: false,
 };
 
 function mergeMaps<V>(
@@ -165,6 +169,7 @@ export function mergeRecords(a: DeviceRecord, b: DeviceRecord): DeviceRecord {
     rules: mergeAt(a.rules, b.rules),
     ruleSettings: mergeAt(a.ruleSettings, b.ruleSettings),
     folders: mergeAt(a.folders, b.folders),
+    bridgesConfirmed: a.bridgesConfirmed || b.bridgesConfirmed,
   };
 }
 
@@ -196,6 +201,7 @@ export function encodeRecord(r: DeviceRecord, epoch = ""): string {
     rules: r.rules,
     ruleSettings: r.ruleSettings,
     folders: r.folders,
+    bridgesConfirmed: r.bridgesConfirmed,
   });
 }
 
@@ -235,11 +241,12 @@ export function decodeRecord(text: string): DeviceRecord {
     if (!Array.isArray(value)) throw new Error("the device record is malformed");
     return { at: version, value };
   }
+  const docs = new Map(entries(raw.docs).map(([k, v]) => [k as VaultDocName, count(v)]));
   return {
     floor: count(raw.floor),
     owedAt: count(raw.owedAt),
     rotatedTo: count(raw.rotatedTo),
-    docs: new Map(entries(raw.docs).map(([k, v]) => [k as VaultDocName, count(v)])),
+    docs,
     revoked: new Map(
       entries(raw.revoked).map(([k, v]: readonly [string, RevokeMarks]) => [
         k,
@@ -280,6 +287,12 @@ export function decodeRecord(text: string): DeviceRecord {
     // A record from before the settings has none: nothing to write back.
     ruleSettings: settingsAt(raw.ruleSettings),
     folders: at(raw.folders),
+    // A record without the field is of a browser in use already, if it has seen the
+    // bridges: the person is not asked again there.
+    bridgesConfirmed:
+      typeof raw.bridgesConfirmed === "boolean"
+        ? raw.bridgesConfirmed
+        : (docs.get("bridges") ?? 0) > 0,
   };
 }
 

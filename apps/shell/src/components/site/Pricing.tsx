@@ -44,7 +44,7 @@ const LEVEL_ROWS: ReadonlyArray<{
   },
   {
     label: levelInfo("shared").label,
-    can: "Read it and propose changes. Nothing changes until you accept.",
+    can: "Read it and propose changes, moves and renames included. Nothing changes until you accept.",
     free: "Yes",
     paid: "Yes",
     self: "Yes",

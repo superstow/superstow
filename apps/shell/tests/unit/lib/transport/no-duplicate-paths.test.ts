@@ -7,11 +7,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Proposal } from "@/lib/api/types";
-import { adForProposal, encryptEnvelope } from "@/lib/crypto";
+import {
+  adForNoteMeta,
+  adForProposal,
+  adForSnapshot,
+  decryptEnvelope,
+  encryptEnvelope,
+  sharedKeyFor,
+} from "@/lib/crypto";
 import type { DecryptedProposal } from "@/lib/proposals/proposal-data";
 import type { Transport } from "@/lib/transport/types";
 import { type FakeServer, installFakeServer } from "./fake-server";
-import { contentKey, TEST_KDF as KDF, unlockedHttpTransport } from "./harness";
+import {
+  approveBridge,
+  contentKey,
+  intercept,
+  TEST_KDF as KDF,
+  unlockedHttpTransport,
+} from "./harness";
 
 describe("no two live notes at one path", () => {
   let server: FakeServer;
@@ -198,6 +211,257 @@ describe("no two live notes at one path", () => {
       expect(await transport.notes.repairDuplicatePaths()).toBe(false);
       expect(await pathOf(a.note_id)).toBe("plan");
       expect(await pathOf(b.note_id)).toBe("plan");
+    });
+  });
+
+  // The one exception: an agent is not told the path was taken, so its note stays.
+  describe("an agent's new note at the path of a private one", () => {
+    const text = (s: string) => new TextEncoder().encode(s);
+    const AGENTS = "note_agents";
+    let mine: string;
+    /** Every change sent for the private note that would let an agent read it. */
+    let opened: unknown[];
+
+    const row = (id: string) => {
+      const found = server.notes.get(id);
+      if (!found) throw new Error(`no note ${id}`);
+      return found;
+    };
+    const listed = async (id: string, t = transport) =>
+      (await t.notes.list({ include_deleted: true })).find((n) => n.note_id === id);
+
+    /** A private note in a trusted folder, and a note a bridge files at `path`. */
+    async function clash(path = "work/plan"): Promise<void> {
+      await transport.folders.settings.set("work", "trusted");
+      await transport.notes.createNote({ body: "other", path: "work/other" });
+      mine = (await transport.notes.createNote({ body: "mine", path: "work/plan" })).note_id;
+      await transport.folders.settings.set("work/plan", "private", "file");
+      opened = [];
+      intercept((_method, _path, body) => {
+        JSON.stringify(body ?? null, (_, v) => {
+          const about = v && typeof v === "object" && v.note_id === mine;
+          if (about && ((v.seal_key ?? 0) > 0 || (v.access ?? "private") !== "private")) {
+            opened.push(v);
+          }
+          return v;
+        });
+        return null;
+      });
+      const key = sharedKeyFor(await contentKey(server), 1);
+      const meta = { v: 1, path, frontmatter: {}, structure: null };
+      server.notes.set(AGENTS, {
+        ...row(mine),
+        note_id: AGENTS,
+        meta: encryptEnvelope(text(JSON.stringify(meta)), key, adForNoteMeta(AGENTS)),
+        meta_version: 1,
+        access: "trusted",
+        seal_key: 1,
+        snapshot: {
+          snapshot_id: "s_agents",
+          payload: encryptEnvelope(text("agent text"), key, adForSnapshot(AGENTS, "s_agents")),
+          op_count: 0,
+          seal_key: 1,
+        },
+        origin: { pairing_id: "pair_bridge" },
+        level_confirmed: false,
+      });
+      await transport.notes.list();
+      await vi.waitFor(() => expect(row(AGENTS).level_confirmed).toBe(true));
+    }
+
+    /** The private note is as private as it was, and never was anything else. */
+    async function stillPrivate(): Promise<void> {
+      await transport.notes.list();
+      await new Promise((r) => setTimeout(r, 20));
+      const { access, seal_key, snapshot } = row(mine);
+      expect({ access, seal_key }).toEqual({ access: "private", seal_key: 0 });
+      const ad = adForSnapshot(mine, snapshot.snapshot_id);
+      const body = decryptEnvelope(snapshot.payload, await contentKey(server), ad);
+      expect(new TextDecoder().decode(body)).toBe("mine");
+      expect(opened).toEqual([]);
+    }
+
+    it.each(["work/plan", "work/Plan"])("both stay as they are, at %s", async (path) => {
+      await clash(path);
+      const before = structuredClone(row(AGENTS));
+      const later = await unlockedHttpTransport();
+      for (const t of [transport, later]) {
+        expect(await listed(AGENTS, t)).toMatchObject({ path, same_path: "agents" });
+        expect((await listed(AGENTS, t))?.landed_outside_trusted).toBeUndefined();
+        expect(await listed(mine, t)).toMatchObject({ path: "work/plan", same_path: "private" });
+        expect(await t.notes.repairDuplicatePaths()).toBe(false);
+        await t.folders.settings.set("elsewhere", "shared");
+      }
+      expect(row(AGENTS)).toEqual(before);
+      await stillPrivate();
+      later.lock();
+    });
+
+    it.each<{
+      what: string;
+      act: () => Promise<unknown>;
+      /** The agent's note after it, where that is not trusted at its path. */
+      agents?: { access?: string; path?: string };
+    }>([
+      {
+        what: "the private note is renamed",
+        act: () => transport.notes.updateMetadata(mine, { path: "work/diary" }),
+      },
+      {
+        what: "the private note is moved to a folder agents can use",
+        act: async () => {
+          await transport.folders.settings.set("open", "trusted");
+          await transport.notes.updateMetadata(mine, { path: "open/plan" });
+        },
+      },
+      {
+        what: "the private note is unfiled",
+        act: () => transport.notes.updateMetadata(mine, { path: null }),
+      },
+      {
+        what: "the private note's properties change",
+        act: () => transport.notes.updateMetadata(mine, { frontmatter: { a: "b" } }),
+      },
+      { what: "the private note is trashed", act: () => transport.notes.delete(mine) },
+      {
+        what: "the private note is trashed and restored",
+        act: async () => {
+          await transport.notes.delete(mine);
+          expect((await transport.notes.restore(mine)).path).toBe("work/plan 2");
+        },
+      },
+      {
+        what: "the agent's note is renamed",
+        act: () => transport.notes.updateMetadata(AGENTS, { path: "work/plan 2" }),
+        agents: { path: "work/plan 2" },
+      },
+      { what: "the agent's note is trashed", act: () => transport.notes.delete(AGENTS) },
+      {
+        what: "the agent's note is trashed and restored",
+        act: async () => {
+          await transport.notes.delete(AGENTS);
+          await transport.notes.restore(AGENTS);
+        },
+        agents: { path: "work/plan 2" },
+      },
+      {
+        what: "the folder is moved",
+        act: () => transport.folders.dirs.move("work", "done"),
+        agents: { path: "done/plan" },
+      },
+      {
+        what: "the folder is trashed and restored",
+        act: async () => {
+          await transport.folders.dirs.create("work");
+          await transport.folders.dirs.delete("work");
+          await transport.folders.dirs.restore("work");
+        },
+        agents: { path: "work/plan 2" },
+      },
+      {
+        what: "the folder becomes shared, and trusted again",
+        act: async () => {
+          await transport.folders.settings.set("work", "shared");
+          expect(row(AGENTS)).toMatchObject({ access: "shared", seal_key: 1 });
+          await transport.folders.settings.set("work", "trusted");
+        },
+      },
+      {
+        what: "the folder becomes private",
+        act: () => transport.folders.settings.set("work", "private"),
+        agents: { access: "private" },
+      },
+      {
+        what: "a level is chosen for the shared name",
+        act: async () => {
+          for (const level of ["shared", "trusted", null] as const) {
+            await expect(
+              transport.folders.settings.set("work/plan", level, "file"),
+            ).rejects.toThrow(/Rename one of them first/);
+          }
+        },
+      },
+      ...[
+        { body: "opens", access: "private" },
+        // It cannot be sealed again, so it stays as it was.
+        { body: "does not open", access: "trusted" },
+      ].map(({ body, access }) => ({
+        what: `a level is chosen after its folder was private, and the agent's text ${body}`,
+        act: async () => {
+          if (body === "does not open") row(AGENTS).snapshot.payload = row(mine).snapshot.payload;
+          await transport.folders.settings.set("work", "private");
+          await transport.notes.list();
+          await transport.folders.settings.set("work", "trusted");
+          for (const level of ["shared", "trusted", null] as const) {
+            await expect(
+              transport.folders.settings.set("work/plan", level, "file"),
+            ).rejects.toThrow(/Rename one of them first/);
+          }
+        },
+        agents: { access },
+      })),
+      {
+        what: "it is trashed while a key change is owed, and restored after it",
+        act: async () => {
+          const bridge = await approveBridge(server, transport, 0x41, "breq_a");
+          const undo = intercept((method) =>
+            method === "DELETE" ? new Response("{}", { status: 500 }) : null,
+          );
+          await transport.bridges.revoke(bridge.bridge_id).catch(() => undefined);
+          undo();
+          await transport.notes.delete(mine);
+          await transport.notes.list();
+          await transport.bridges.revoke(bridge.bridge_id);
+          await transport.notes.list();
+          const ownRules = async () =>
+            (await transport.folders.settings.list())
+              .filter((r) => r.kind === "file")
+              .map((r) => `${r.folder_path}:${r.access}`);
+          expect(await ownRules()).toEqual(["work/plan:private"]);
+          expect(row(AGENTS)).toMatchObject({ access: "trusted", seal_key: 2 });
+          expect((await transport.notes.restore(mine)).path).toBe("work/plan 2");
+          expect(await ownRules()).toEqual(["work/plan 2:private"]);
+        },
+      },
+      {
+        what: "a listing says it is in the trash, and its folder is shared later",
+        act: async () => {
+          const undo = intercept(async (method, path, _body, send) => {
+            if (method !== "GET" || path !== "/account/notes") return null;
+            const rows = (await (await send()).json()) as Array<{
+              note_id: string;
+              updated_at: string;
+            }>;
+            return Response.json(
+              rows.map((r) => (r.note_id === mine ? { ...r, deleted_at: r.updated_at } : r)),
+            );
+          });
+          await transport.notes.list();
+          await new Promise((r) => setTimeout(r, 20));
+          undo();
+          await transport.folders.settings.set("work", "shared");
+        },
+        agents: { access: "shared" },
+      },
+      {
+        what: "the shared key moves",
+        act: async () => {
+          const bridge = await approveBridge(server, transport, 0x41, "breq_a");
+          await transport.bridges.revoke(bridge.bridge_id);
+          expect(row(AGENTS).seal_key).toBe(2);
+        },
+      },
+    ])("the private note stays private when $what", async ({ act, agents = {} }) => {
+      await clash();
+      await act();
+      await stillPrivate();
+      if (row(AGENTS).deleted_at !== null) return;
+      const { access = "trusted", path = "work/plan" } = agents;
+      expect({ access: row(AGENTS).access, path: (await listed(AGENTS))?.path }).toEqual({
+        access,
+        path,
+      });
+      expect((row(AGENTS).seal_key ?? 0) > 0).toBe(access !== "private");
     });
   });
 

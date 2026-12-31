@@ -1,5 +1,5 @@
 import { A } from "@solidjs/router";
-import { Show } from "solid-js";
+import { createMemo, Show } from "solid-js";
 import { NoteTabs } from "@/components/chrome/NoteTabs";
 import { NoticesButton } from "@/components/chrome/NoticesButton";
 import { BAR_BUTTON, PaletteBoxFace, TopBarView } from "@/components/chrome/TopBarView";
@@ -7,6 +7,8 @@ import { useCreateNote } from "@/components/chrome/use-create-note";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { BrandLockup } from "@/components/primitives/BrandLockup";
 import { displayCombo } from "@/lib/keyboard/registry";
+import { sharedWithPrivate } from "@/lib/notes/same-path";
+import { createNotesStore } from "@/lib/notes/store";
 import { usePendingCount } from "@/lib/proposals/pending-count";
 import { WORKSPACE_HOME } from "@/lib/routes";
 
@@ -23,7 +25,14 @@ export function TopBar(props: {
   statusRef: (el: HTMLElement) => void;
 }) {
   const ui = useWorkspaceUi();
-  const pending = usePendingCount();
+  const proposals = usePendingCount();
+  const notes = createNotesStore();
+  /** What the queue asks the person about: proposals, and names an agent's note
+   *  shares with a private one. */
+  const pending = createMemo(() => {
+    const waiting = proposals();
+    return waiting === null ? null : waiting + sharedWithPrivate(notes.liveNotes()).length;
+  });
   const { creating, createNote: newNote } = useCreateNote();
 
   const explorerOpen = () => !(ui?.collapsed() ?? true);

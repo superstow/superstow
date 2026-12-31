@@ -401,6 +401,21 @@ describe("NoteReadView", () => {
     expect(await screen.findByText(savedAt(11, 30))).toBeInTheDocument();
   });
 
+  it("shows a note whose saved time cannot be read, with no time", async () => {
+    await unlockForTest();
+    const note = store.notes.get("note-001");
+    if (!note) throw new Error("seed changed");
+    store.notes.set("note-001", { ...note, updated_at: "no date" });
+    renderWithUi(createWorkspaceUi(), () => (
+      <MemoryRouter>
+        <Route path="*" component={() => <NoteReadView noteId="note-001" />} />
+      </MemoryRouter>
+    ));
+    await waitFor(() => expect(screen.getByText(/First capture body/)).toBeInTheDocument());
+    await waitFor(() => expect(document.querySelector("[data-state=idle]")).toBeInTheDocument());
+    expect(screen.queryByText(/^Saved/)).not.toBeInTheDocument();
+  });
+
   it("offers no frontmatter to edit until the list that holds it has loaded", async () => {
     await unlockForTest();
     const list = vi

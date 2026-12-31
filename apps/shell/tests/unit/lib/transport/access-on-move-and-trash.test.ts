@@ -5,12 +5,24 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Access, KdfParams } from "@/lib/api/types";
-import { adForVaultDoc, decryptEnvelope, sharedKeyFor } from "@/lib/crypto";
+import {
+  adForNoteMeta,
+  adForSnapshot,
+  adForVaultDoc,
+  decryptEnvelope,
+  encryptEnvelope,
+  sharedKeyFor,
+} from "@/lib/crypto";
 import type { SamePathEffect } from "@/lib/folders/plan";
 import { decodeRules } from "@/lib/folders/vault-docs";
 import type { Transport } from "@/lib/transport/types";
 import { type FakeServer, installFakeServer } from "./fake-server";
-import { contentKey, TEST_KDF as KDF, unlockedHttpTransport as unlocked } from "./harness";
+import {
+  contentKey,
+  intercept,
+  TEST_KDF as KDF,
+  unlockedHttpTransport as unlocked,
+} from "./harness";
 
 // Every test unlocks a new vault under the one test passphrase, and argon2id is
 // most of what that costs. It answers the same for the same input, so the key
@@ -581,6 +593,425 @@ describe("agent access through moves and the trash", () => {
       });
       // Bridges learn no name inside the folder.
       expect(await bridgePaths()).toEqual(["open", "open/x"]);
+    });
+  });
+
+  describe("a copy is never more open than its original, from its first write on", () => {
+    const COPY = "work/copy";
+    /** Each level a write gave a note other than `id`, in order. */
+    async function copied(id: string, path = COPY): Promise<ReadonlyArray<string>> {
+      const levels: string[] = [];
+      const undo = intercept((method, _path, body) => {
+        JSON.stringify(method === "GET" ? null : (body ?? null), (_, v) => {
+          if (v?.note_id && v.note_id !== id && v.access) levels.push(`${v.access}:${v.seal_key}`);
+          return v;
+        });
+        return null;
+      });
+      const made = await transport.notes.createNote({ body: "x", path, copyOf: id });
+      undo();
+      expect(made.path).toBe(path);
+      expect((await transport.notes.readBody(made.note_id))?.body).toBe("x");
+      return levels;
+    }
+
+    it.each<[string, () => Promise<string>, ReadonlyArray<string>, ReadonlyArray<string>]>([
+      [
+        "private by its own rule",
+        async () => {
+          const id = await make("work/n");
+          await setNote("work/n", "private");
+          return id;
+        },
+        ["private:0"],
+        ["work/copy:private", "work/n:private", "work:trusted"],
+      ],
+      [
+        "private by its folder",
+        async () => {
+          await setFolder("work/shut", "private");
+          return make("work/shut/n");
+        },
+        ["private:0"],
+        ["work/copy:private", "work/shut:private", "work:trusted"],
+      ],
+      ["with no folder", () => make(), ["private:0"], ["work/copy:private", "work:trusted"]],
+      [
+        "shared",
+        async () => {
+          const id = await make("work/n");
+          await setNote("work/n", "shared");
+          return id;
+        },
+        ["private:0", "shared:1"],
+        ["work/copy:shared", "work/n:shared", "work:trusted"],
+      ],
+      ["trusted", () => make("work/n"), ["trusted:1"], ["work:trusted"]],
+    ])("in a trusted folder, of a note %s", async (_, original, levels, rules) => {
+      await setFolder("work", "trusted");
+      const id = await original();
+      expect(await copied(id)).toEqual(levels);
+      expect(await rulePaths()).toEqual(rules);
+    });
+
+    it.each<[string, () => Promise<unknown>, () => Promise<unknown>]>([
+      [
+        "its folder is private, then trusted again",
+        () => setFolder("work", "private"),
+        () => setFolder("work", "trusted"),
+      ],
+      [
+        "its folder has no level, then is shared",
+        () => setFolder("work", null),
+        () => setFolder("work", "shared"),
+      ],
+    ])("keeps a private level of the original's own, made while %s", async (_, shut, open) => {
+      await setFolder("work", "trusted");
+      const id = await make("work/n");
+      await setNote("work/n", "private");
+      await make("work/a/shut/n");
+      await setFolder("work/a/shut", "private");
+      await shut();
+      const copy = await transport.notes.createNote({ body: "x", path: COPY, copyOf: id });
+      await dirs().create("work/a copy", { copyOf: "work/a" });
+      await open();
+      expectLevel(copy.note_id, "private");
+      expectLevel(await make("work/a copy/shut/n"), "private");
+    });
+
+    it("takes the person's own choice of private along, into a private folder too", async () => {
+      const id = await make("diary/n");
+      await setNote("diary/n", "private");
+      await transport.notes.createNote({ body: "x", path: "diary/copy", copyOf: id });
+      await setFolder("diary", "shared");
+      await move(id, null);
+      const loose = await transport.notes.createNote({ body: "x", copyOf: id });
+      await setFolder("open", "shared");
+      await move(loose.note_id, "open/copy");
+      await setFolder("open", "trusted");
+      for (const noteId of server.notes.keys()) expectLevel(noteId, "private");
+    });
+
+    it("whose place is refused goes, so nothing is left of it", async () => {
+      await setFolder("work", "trusted");
+      const id = await make("diary/n");
+      await make(COPY);
+      await expect(copied(id)).rejects.toThrow(/already there/);
+      expect(server.notes.size).toBe(2);
+    });
+
+    it("of a folder, with the levels in it that are narrower where the copy goes", async () => {
+      await setFolder("top", "trusted");
+      await setFolder("top/a", "shared");
+      await setFolder("top/a/shut", "private");
+      await setFolder("top/a/shut/open", "trusted");
+      await setFolder("top/a/empty", "private");
+      await make("top/a/shut/open/n");
+      const before = await rulePaths();
+      await dirs().create("top/a copy", { copyOf: "top/a" });
+      const added = (await rulePaths()).filter((r) => !before.includes(r));
+      expect(added).toEqual(["top/a copy/shut:private", "top/a copy:shared"]);
+    });
+  });
+
+  describe("a private note in a trusted folder is sent under no shared key by two devices", () => {
+    let other: Transport;
+    let id: string;
+    let opened: string[];
+    const update = (t: Transport, patch: Parameters<Transport["notes"]["updateMetadata"]>[1]) =>
+      t.notes.updateMetadata(id, patch);
+
+    beforeEach(async () => {
+      await setFolder("work", "trusted");
+      await setFolder("open", "shared");
+      id = await make("diary/n");
+      await move(id, "work/n");
+      other = await unlocked();
+      await other.notes.list();
+      opened = [];
+      const key = sharedKeyFor(await contentKey(server), 1);
+      intercept((_method, path, body) => {
+        JSON.stringify(body ?? null, (_, v) => {
+          const { snapshot_id, payload } = (v?.note_id === id && v.snapshot) || {};
+          if (payload) {
+            try {
+              decryptEnvelope(payload, key, adForSnapshot(id, snapshot_id));
+              opened.push(path);
+            } catch {
+              // Not under the shared key.
+            }
+          }
+          return v;
+        });
+        return null;
+      });
+    });
+    afterEach(() => other.lock());
+
+    const first: Record<string, () => Promise<unknown>> = {
+      "unfiles it": () => update(transport, { path: null }),
+      "renames it": () => update(transport, { path: "work/z" }),
+      "trashes it": () => transport.notes.delete(id),
+      "moves it to a private folder": () => update(transport, { path: "diary/n" }),
+      "moves its folder": () => dirs().move("work", "done"),
+    };
+    const second: Record<string, () => Promise<unknown>> = {
+      "renames it": () => update(other, { path: "work/w" }),
+      "moves it to a shared folder": () => update(other, { path: "open/w" }),
+      "changes its properties": () => update(other, { frontmatter: { a: "b" } }),
+      "shares its folder": () => other.folders.settings.set("work", "shared"),
+      "moves its folder": () => other.folders.dirs.move("work", "elsewhere"),
+      "trashes it": () => other.notes.delete(id),
+    };
+    it.each(
+      Object.keys(first).flatMap((a) => Object.keys(second).map((b) => [a, b] as const)),
+    )("one %s, then the other, which has not heard, %s", async (a, b) => {
+      await first[a]?.();
+      // It may be told to look again: what it sends is what counts.
+      await second[b]?.().catch(() => undefined);
+      await other.notes.list();
+      expect(opened).toEqual([]);
+      expectLevel(id, "private");
+    });
+
+    /** `other` reads the documents once per rename, each time as that rename left
+     *  them, and then as they are. */
+    async function docsBehind(renames: number): Promise<void> {
+      const past: string[] = [];
+      let keep = true;
+      intercept(async (method, path, _body, send) => {
+        if (method !== "GET" || path !== "/vault-docs") return null;
+        const now = await send();
+        if (keep) past.push(await now.clone().text());
+        const old = keep ? undefined : past.shift();
+        return old === undefined ? now : new Response(old, now);
+      });
+      for (let n = 0; n < renames; n++) {
+        await update(transport, { path: `work/z${n}` });
+      }
+      keep = false;
+    }
+
+    it.each<[string, () => Promise<unknown>]>([
+      ["shares its folder", () => other.folders.settings.set("work", "shared")],
+      ["moves its folder", () => other.folders.dirs.move("work", "elsewhere")],
+    ])("one renames it, then the other %s", async (_, act) => {
+      await docsBehind(1);
+      await act();
+      expect(opened).toEqual([]);
+      expectLevel(id, "private");
+    });
+
+    it("a change that shares notes lands while this page keeps listing them", async () => {
+      const shared = await make("diary/other");
+      let busy = false;
+      let lists = 0;
+      intercept(async (method, path) => {
+        if (method !== "GET" || path !== "/vault-docs" || busy) return null;
+        busy = true;
+        await transport.notes.list();
+        lists++;
+        busy = false;
+        return null;
+      });
+      await setFolder("diary", "shared");
+      expect(lists).toBeGreaterThan(1);
+      expectLevel(shared, "shared");
+      expectLevel(id, "private");
+    });
+
+    it("a change that shares notes is refused while the rules keep changing under it", async () => {
+      const shared = await make("work/other");
+      await docsBehind(12);
+      const before = structuredClone(server.notes.get(shared));
+      await expect(other.folders.settings.set("work", "shared")).rejects.toThrow(
+        /changed on another device meanwhile/,
+      );
+      expect(server.notes.get(shared)).toEqual(before);
+      expect(opened).toEqual([]);
+      expectLevel(id, "private");
+    });
+  });
+
+  describe("a note the person made private is opened by its own setting and nothing else", () => {
+    let id: string;
+    /** Serve rules that lack the note's own. */
+    let rulesWithoutIt: () => void;
+    let other: Transport | null;
+
+    const metaOf = async () => {
+      const row = server.notes.get(id);
+      const under = row?.seal_key
+        ? sharedKeyFor(await contentKey(server), row.seal_key)
+        : await contentKey(server);
+      return JSON.parse(
+        new TextDecoder().decode(decryptEnvelope(row?.meta as string, under, adForNoteMeta(id))),
+      );
+    };
+    const isMarked = async () => (await metaOf()).structure !== null;
+    /** Leave the note its rule and no mark. */
+    async function unmark() {
+      const row = server.notes.get(id);
+      if (!row) throw new Error("no such note");
+      const plain = JSON.stringify({ ...(await metaOf()), structure: null });
+      row.meta = encryptEnvelope(plain, await contentKey(server), adForNoteMeta(id));
+      row.meta_version++;
+    }
+    const secondDevice = async () => {
+      other = await unlocked();
+      await other.notes.list();
+      return other;
+    };
+
+    beforeEach(async () => {
+      other = null;
+      await setFolder("work", "trusted");
+      id = await make("work/n");
+      const docs = structuredClone([...server.docs]);
+      rulesWithoutIt = () => {
+        server.docs.clear();
+        for (const [name, doc] of docs) server.docs.set(name, doc);
+      };
+      await setNote("work/n", "private");
+    });
+    afterEach(() => other?.lock());
+
+    const LACKING = "rules that lack its own";
+    const GIVEN = ["rules that hold its own", LACKING];
+    const acts: Record<string, (t: Transport) => Promise<unknown>> = {
+      "shares its folder": (t) => t.folders.settings.set("work", "shared"),
+      "makes its folder private, then trusted": async (t) => {
+        await t.folders.settings.set("work", "private");
+        await t.folders.settings.set("work", "trusted");
+      },
+      "moves its folder, then shares it": async (t) => {
+        await t.folders.dirs.move("work", "done");
+        await t.folders.settings.set("done", "shared");
+      },
+      "renames it, then shares its folder": async (t) => {
+        await t.notes.updateMetadata(id, { path: "work/z" });
+        await t.folders.settings.set("work", "shared");
+      },
+      "unfiles and files it, then shares its folder": async (t) => {
+        await t.notes.updateMetadata(id, { path: null });
+        await t.notes.updateMetadata(id, { path: "work/z" });
+        await t.folders.settings.set("work", "shared");
+      },
+      "trashes and restores it, then shares its folder": async (t) => {
+        await t.notes.delete(id);
+        await t.notes.restore(id);
+        await t.folders.settings.set("work", "shared");
+      },
+    };
+    it.each(
+      GIVEN.flatMap((given) => Object.keys(acts).map((act) => [given, act] as const)),
+    )("given %s, a device that %s keeps it private, until its own level is set", async (given, act) => {
+      if (given === LACKING) rulesWithoutIt();
+      const t = await secondDevice();
+      await acts[act]?.(t);
+
+      expectLevel(id, "private");
+      expect(await isMarked()).toBe(true);
+      const path = (await t.notes.list()).find((n) => n.note_id === id)?.path as string;
+      expect(await t.folders.settings.list()).toContainEqual({
+        folder_path: path,
+        access: "private",
+        kind: "file",
+      });
+
+      await t.folders.settings.set(path, "shared", "file");
+      expectLevel(id, "shared");
+      expect(await isMarked()).toBe(false);
+    });
+
+    it.each(
+      GIVEN,
+    )("given %s, its own level taken off lets it follow its folder again", async (given) => {
+      if (given === LACKING) rulesWithoutIt();
+      const t = await secondDevice();
+      await t.folders.settings.set("work/n", null, "file");
+      expectLevel(id, "trusted");
+      expect(await isMarked()).toBe(false);
+    });
+
+    it.each([
+      ["2099-01-01T00:00:00Z"],
+      ["2000-01-01T00:00:00Z"],
+      ["no date"],
+    ])("a mark under a shared key says nothing, nor does its date (%s): only the person's own key speaks for them", async (at) => {
+      await setNote("work/n", "shared");
+      const row = server.notes.get(id);
+      if (!row) throw new Error("no such note");
+      const edited = { at, head: row.snapshot.snapshot_id };
+      const plain = JSON.stringify({ ...(await metaOf()), structure: {}, edited });
+      const shared = sharedKeyFor(await contentKey(server), row.seal_key as number);
+      row.meta = encryptEnvelope(plain, shared, adForNoteMeta(id));
+      row.meta_version++;
+      const t = await secondDevice();
+      const listed = (await t.notes.list()).find((n) => n.note_id === id);
+      expect(listed?.updated_at).toBe(row.updated_at);
+      await t.folders.settings.set("work/n", null, "file");
+      await t.folders.settings.set("work", "private");
+      await t.folders.settings.set("work", "shared");
+      expectLevel(id, "shared");
+    });
+
+    describe("one with a private rule of its own and no mark", () => {
+      const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+      it("is marked by the next list, once, and keeps its date and its place", async () => {
+        const later = await make("work/later");
+        await unmark();
+        const t = await secondDevice();
+        const before = await t.notes.list();
+        await vi.waitFor(async () => expect(await isMarked()).toBe(true));
+        await settled();
+        expect(
+          await batchesSent(async () => {
+            const after = await t.notes.list();
+            expect(after.map((n) => [n.note_id, n.updated_at])).toEqual(
+              before.map((n) => [n.note_id, n.updated_at]),
+            );
+            expect(after.map((n) => n.note_id)).toContain(later);
+            await settled();
+          }),
+        ).toBe(0);
+
+        rulesWithoutIt();
+        const fresh = await unlocked();
+        await fresh.folders.settings.set("work", "shared");
+        fresh.lock();
+        expectLevel(id, "private");
+      });
+
+      it("shows a new date from the next edit on", async () => {
+        await unmark();
+        const t = await secondDevice();
+        await vi.waitFor(async () => expect(await isMarked()).toBe(true));
+        const dateOf = async () =>
+          (await t.notes.list()).find((n) => n.note_id === id)?.updated_at as string;
+        const before = await dateOf();
+        await t.notes.updateMetadata(id, { frontmatter: { a: "b" } });
+        expect((await dateOf()) > before).toBe(true);
+      });
+
+      it("a refused mark is not tried again on every list", async () => {
+        await unmark();
+        let tries = 0;
+        intercept((method, path) => {
+          if (method !== "POST" || path !== "/notes/batch") return null;
+          tries++;
+          return new Response("{}", { status: 500 });
+        });
+        const t = await secondDevice();
+        await vi.waitFor(() => expect(tries).toBeGreaterThan(0));
+        await settled();
+        const first = tries;
+        for (let n = 0; n < 3; n++) await t.notes.list();
+        await settled();
+        expect(tries).toBe(first);
+        expect(await isMarked()).toBe(false);
+      });
     });
   });
 

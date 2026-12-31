@@ -33,7 +33,9 @@ export function SaveStatus(props: Props) {
     >
       <Switch>
         <Match when={props.state === "idle" || props.state === "saved"}>
-          <Show when={props.savedAt}>{(at) => <Label>Saved {TIME.format(at())}</Label>}</Show>
+          <Show when={Number.isNaN(props.savedAt?.getTime()) ? null : props.savedAt}>
+            {(at) => <Label>Saved {TIME.format(at())}</Label>}
+          </Show>
         </Match>
         <Match when={props.state === "dirty"}>
           <Label>Edited</Label>

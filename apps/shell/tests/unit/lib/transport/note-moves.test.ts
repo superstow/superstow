@@ -315,6 +315,14 @@ describe("an agent's move", () => {
       () => transport.notes.createNote({ body: "", path: "work/A" }),
       /already there/,
     ],
+    [
+      "a private note has the path",
+      async () => {
+        await transport.notes.createNote({ body: "", path: "work/a" });
+        await transport.folders.settings.set("work/a", "private", "file");
+      },
+      /already there/,
+    ],
   ])("cannot be accepted as proposed once %s, only sent elsewhere", async (_why, change, says) => {
     await change();
     await file("work/a");

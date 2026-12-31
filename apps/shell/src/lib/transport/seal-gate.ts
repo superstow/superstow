@@ -20,6 +20,7 @@
  * | G8 | a raise, or key 0 to a shared key | anything automatic, or confirming a bridge's note | `would_share` |
  * | G9 | a write to a note last seen under key 0 that a listing now names on a shared key | the path this device last wrote it at under key 0 is shared under rules that passed the mark | allowed; else it stays on key 0, and the server's refusal becomes `would_share` |
  * | G10 | a metadata seal on a shared row | the row is under a key below `version()` | `stale_key` |
+ * | G11 | a raise of a note the person made private (`kept_private`) | anything but the level they set on that note | `would_share`, whatever the rules say |
  * | W1 | a wrap for a bridge being approved | a rotation is owed | `rotate_first` |
  * | W2 | any wrap | the pin's bridge was revoked here | left out of the wrap, whatever the server lists |
  * | W4 | an approve | the key is pinned to another bridge still connected | refused (`pin` in `sealed-vault.ts`) |
@@ -58,6 +59,8 @@ export type Refusal =
 
 /** Why a note's level or key would change. */
 export type Intent =
+  /** The person set this note's own level. */
+  | "own"
   /** The person set the rule that decides this note. */
   | "share"
   /** The person moved it, or changed the rules, so another level applies. */
@@ -150,6 +153,7 @@ type AccountState = {
   /** Clicks on this page whose write has no lock yet. One in the record that is not
    *  here came from another tab, or from a tab that has gone. */
   readonly ownClicks: Set<string>;
+  bridgesConfirmed: boolean;
 };
 
 function fromRecord(
@@ -171,6 +175,7 @@ function fromRecord(
     rules: r.rules,
     ruleSettings: r.ruleSettings,
     folders: r.folders,
+    bridgesConfirmed: r.bridgesConfirmed,
   };
 }
 
@@ -274,7 +279,8 @@ export function createSealGate({ getAccountId, levelOf = () => null }: SealGateD
     return ok(version());
   }
 
-  function raise(intent: Intent): Decision {
+  function raise(intent: Intent, keptPrivate = false): Decision {
+    if (keptPrivate && intent !== "own") return no({ code: "would_share" });
     if (intent === "automatic" || intent === "bridge-filed") return no({ code: "would_share" });
     return shared();
   }
@@ -379,6 +385,7 @@ export function createSealGate({ getAccountId, levelOf = () => null }: SealGateD
     rules: state.rules,
     ruleSettings: state.ruleSettings,
     folders: state.folders,
+    bridgesConfirmed: state.bridgesConfirmed,
   });
 
   function freeFrom(state: AccountState, noteId: string): void {
@@ -400,8 +407,9 @@ export function createSealGate({ getAccountId, levelOf = () => null }: SealGateD
 
     shared,
 
-    /** G7, G8: whether `intent` may take a note toward agents. Rules the server
-     *  served from an older copy cannot share a note on their own. */
+    /** G7, G8, G11: whether `intent` may take a note toward agents. Rules the server
+     *  served from an older copy cannot share a note on their own. One the person made
+     *  private is opened by its own setting only. */
     raise,
 
     /** A new note: no earlier level to protect. */
@@ -492,6 +500,16 @@ export function createSealGate({ getAccountId, levelOf = () => null }: SealGateD
      *  in that gap is not sealed as if the notes were new. The listing replaces them. */
     seedFromRecord(): void {
       for (const [id, n] of account().notes) listedKey.set(id, n.down >= n.up ? 0 : n.key);
+    },
+
+    /** The person has confirmed or changed the account's bridges in this browser:
+     *  see `DeviceRecord.bridgesConfirmed`. */
+    bridgesConfirmed: () => account().bridgesConfirmed,
+    confirmBridges(): void {
+      const state = account();
+      if (state.bridgesConfirmed) return;
+      state.bridgesConfirmed = true;
+      state.dirty = true;
     },
 
     /** Below the mark at the last read, or no record: nothing new is shared. */

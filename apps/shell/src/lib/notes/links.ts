@@ -1,7 +1,7 @@
-import type { Frontmatter, FrontmatterValue, NoteMetadata } from "@/lib/api/types";
+import type { Frontmatter, FrontmatterValue, NoteMetadata, SamePath } from "@/lib/api/types";
 import { pushInto } from "@/lib/collections";
 import { LINK_BRACKETS } from "@/lib/editor/link-syntax";
-import { type AccessRule, mayRead, resolveAccess } from "@/lib/folders/sharing";
+import { type AccessRule, mayRead, resolveNote } from "@/lib/folders/sharing";
 import { displayNameFromPath } from "@/lib/notes/display-name";
 import { IMPORT_RAW_KEY } from "@/lib/notes/frontmatter-yaml";
 import { leafName, nextFreePath, parentFolder, TakenPaths } from "@/lib/notes/paths";
@@ -46,6 +46,7 @@ export type Link = {
 /** What resolving needs to know of a note. */
 export type LinkNote = Pick<NoteMetadata, "note_id" | "path" | "deleted_at"> & {
   readonly unfiled_name?: string;
+  readonly same_path?: SamePath;
 };
 
 /** A note whose own frontmatter may hold links. */
@@ -316,6 +317,10 @@ export type DatedNote = LinkNote & Pick<NoteMetadata, "created_at">;
  * two share one. A path in `ruled` (the keys sharing rules are on) is never
  * handed out: a note there would take a folder's level, or put a note rule and
  * a folder rule on one key.
+ *
+ * Notes at a path a private note shares with one an agent filed all stay: a new
+ * name on the agent's would show it that the path was taken, so the person names
+ * one of them (`SamePath`).
  */
 export function sharedPathRenames(
   notes: ReadonlyArray<DatedNote>,
@@ -332,7 +337,7 @@ export function sharedPathRenames(
   for (const key of ruled) taken.add(key);
   const isTaken = (p: string) => taken.has(p);
   for (const group of groups.values()) {
-    if (group.length < 2) continue;
+    if (group.length < 2 || group.some(({ note }) => note.same_path)) continue;
     const [, ...later] = [...group].sort(
       (a, b) =>
         a.note.created_at.localeCompare(b.note.created_at) ||
@@ -347,9 +352,12 @@ export function sharedPathRenames(
   return out;
 }
 
-/** Whether two live notes in `notes` share a path, compared ignoring case. */
+/** Whether two live notes in `notes` share a path (compared ignoring case) that
+ *  `sharedPathRenames` mends. */
 export function hasSharedPaths(notes: ReadonlyArray<LinkNote>): boolean {
-  for (const group of linkIndex(notes).byPath.values()) if (group.length > 1) return true;
+  for (const group of linkIndex(notes).byPath.values()) {
+    if (group.length > 1 && !group.some((n) => n.same_path)) return true;
+  }
   return false;
 }
 
@@ -358,12 +366,15 @@ const sortPath = (note: LinkNote) => note.path ?? linkName(note) ?? "";
 
 /**
  * The note `target` names, seen from a note at `fromPath` (null: unfiled), or
- * null when it names none.
+ * null when it names none. Of two at one path (`SamePath`), the person's own,
+ * unless `reader` is "agents": then the one agents can read, which is the only
+ * one they know of.
  */
 export function resolveLink(
   target: string,
   fromPath: string | null,
   index: LinkIndex,
+  reader: SamePath = "private",
 ): LinkNote | null {
   const key = cleanTarget(target).toLowerCase();
   if (key.length === 0) return null;
@@ -372,7 +383,7 @@ export function resolveLink(
   if (candidates.length === 1) return candidates[0] ?? null;
   const home = parentFolder(fromPath);
   let best: LinkNote | null = null;
-  for (const c of candidates) if (best === null || before(c, best, home)) best = c;
+  for (const c of candidates) if (best === null || before(c, best, home, reader)) best = c;
   return best;
 }
 
@@ -412,7 +423,7 @@ function named(key: string, index: LinkIndex): ReadonlyArray<LinkNote> | undefin
 }
 
 /** Whether `a` wins over `b` for a link from a note in folder `home`. */
-function before(a: LinkNote, b: LinkNote, home: string | null): boolean {
+function before(a: LinkNote, b: LinkNote, home: string | null, reader: SamePath): boolean {
   const aHome = parentFolder(a.path) === home;
   const bHome = parentFolder(b.path) === home;
   if (aHome !== bHome) return aHome;
@@ -422,6 +433,10 @@ function before(a: LinkNote, b: LinkNote, home: string | null): boolean {
   const al = ap.toLowerCase();
   const bl = bp.toLowerCase();
   if (al !== bl) return al < bl;
+  if (a.same_path !== b.same_path) {
+    if (a.same_path === reader) return true;
+    if (b.same_path === reader) return false;
+  }
   if (ap !== bp) return ap < bp;
   return a.note_id < b.note_id;
 }
@@ -438,11 +453,12 @@ export function linkTargetFor(
   note: LinkNote,
   fromPath: string | null,
   index: LinkIndex,
+  reader?: SamePath,
 ): string | null {
   const name = linkName(note);
   if (name === null) return null;
   for (const target of targetsOf(note, name).map(linkSpelling)) {
-    if (resolveLink(target, fromPath, index)?.note_id === note.note_id) return target;
+    if (resolveLink(target, fromPath, index, reader)?.note_id === note.note_id) return target;
   }
   return null;
 }
@@ -492,16 +508,11 @@ function mapStrings(
 }
 
 /**
- * Whether a link the app writes from a note at `fromPath` to a note at
- * `toPath` would tell agents about a note they cannot read: the linking note
+ * Whether a link the app writes from the note `from` to the note `to` would tell agents about a note they cannot read: the linking note
  * is shared or trusted and the target is private, by `rules`.
  */
-function exposesPrivate(
-  fromPath: string | null,
-  toPath: string | null,
-  rules: ReadonlyArray<AccessRule>,
-): boolean {
-  return mayRead(resolveAccess(fromPath, rules)) && !mayRead(resolveAccess(toPath, rules));
+function exposesPrivate(from: LinkNote, to: LinkNote, rules: ReadonlyArray<AccessRule>): boolean {
+  return mayRead(resolveNote(from, rules)) && !mayRead(resolveNote(to, rules));
 }
 
 /**
@@ -536,7 +547,7 @@ export function planLinkRewrites(
     const next = mapStrings(note.frontmatter, (value) => {
       const embed = parseEmbed(value);
       const link = embed ?? parseLink(value);
-      const next = link && relinkTarget(link, prior.path, note.path, was, now, rules, onLeft);
+      const next = link && relinkTarget(link, prior.path, note, was, now, rules, onLeft);
       return link && next !== null ? `${embed ? "!" : ""}${formatLink(next, link)}` : value;
     });
     if (next) out.set(note.note_id, next);
@@ -546,7 +557,7 @@ export function planLinkRewrites(
 
 /**
  * The target `link` needs after a change, on a note at `priorPath` before it
- * and `notePath` after: the moved note's shortest target when the link
+ * and `note` after: the moved note's shortest target when the link
  * resolved to it before and would not now; null to leave the link. Also null
  * when that target is a private note's path and the linking note is one
  * agents can read, by `rules` (see `planLinkRewrites`). `onLeft` is called when the
@@ -555,25 +566,26 @@ export function planLinkRewrites(
 function relinkTarget(
   link: Link,
   priorPath: string | null,
-  notePath: string | null,
+  note: LinkNote,
   was: LinkIndex,
   now: LinkIndex,
   rules: ReadonlyArray<AccessRule>,
   onLeft?: () => void,
 ): string | null {
-  const meant = resolveLink(link.target, priorPath, was);
+  const reader = mayRead(resolveNote(note, rules)) ? "agents" : "private";
+  const meant = resolveLink(link.target, priorPath, was, reader);
   if (!meant) return null;
   const target = now.byId.get(meant.note_id);
   if (!target) return null;
-  const reached = resolveLink(link.target, notePath, now);
+  const reached = resolveLink(link.target, note.path, now, reader);
   if (reached?.note_id === target.note_id) return null;
   // A note that was not live before (a restore) takes back the links to
   // its name: restoring is the undo of trashing, so the links that fell
   // through to another note while it was gone return to it.
   if (reached && !was.byId.has(reached.note_id)) return null;
-  const next = linkTargetFor(target, notePath, now);
+  const next = linkTargetFor(target, note.path, now, reader);
   const named = next === linkSpelling(linkName(target) ?? "");
-  if (next === null || (!named && exposesPrivate(notePath, target.path, rules))) {
+  if (next === null || (!named && exposesPrivate(note, target, rules))) {
     onLeft?.();
     return null;
   }
@@ -611,7 +623,7 @@ export function textRelinker(
     if (!from || note.deleted_at !== null) return null;
     return (inner) => {
       const link = parseInner(inner);
-      const next = link && relinkTarget(link, from.path, note.path, was, now, move.rules, onLeft);
+      const next = link && relinkTarget(link, from.path, note, was, now, move.rules, onLeft);
       return link && next !== null ? formatInner(next, link) : null;
     };
   };
@@ -636,7 +648,7 @@ export function planIdLinkMigration(
     if (note.deleted_at !== null) continue;
     const next = mapStrings(note.frontmatter, (value) => {
       const target = index.byId.get(value);
-      if (!target || exposesPrivate(note.path, target.path, rules)) return value;
+      if (!target || exposesPrivate(note, target, rules)) return value;
       const next = linkTargetFor(target, note.path, index);
       return next === null ? value : formatLink(next);
     });

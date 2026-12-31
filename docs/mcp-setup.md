@@ -23,7 +23,7 @@ keep running.
 
    ```text
    Add Superstow as a local (stdio) MCP server called superstow, for all my projects.
-   Command: npx -y superstow-bridge@0.3.0
+   Command: npx -y superstow-bridge@0.3.1
    About it: https://www.npmjs.com/package/superstow-bridge
    Tell me if you need a restart to see it. Then use it once, so I can approve it.
    ```
@@ -32,13 +32,13 @@ keep running.
 
    ```sh
    # Claude Code
-   claude mcp add --scope user superstow -- npx -y superstow-bridge@0.3.0
+   claude mcp add --scope user superstow -- npx -y superstow-bridge@0.3.1
    # Codex
-   codex mcp add superstow -- npx -y superstow-bridge@0.3.0
+   codex mcp add superstow -- npx -y superstow-bridge@0.3.1
    # Grok Build
-   grok mcp add superstow -- npx -y superstow-bridge@0.3.0
+   grok mcp add superstow -- npx -y superstow-bridge@0.3.1
    # OpenCode
-   opencode mcp add superstow --global -- npx -y superstow-bridge@0.3.0
+   opencode mcp add superstow --global -- npx -y superstow-bridge@0.3.1
    ```
 
    Claude Desktop takes it as a config entry instead. In **Settings**,
@@ -50,7 +50,7 @@ keep running.
      "mcpServers": {
        "superstow": {
          "command": "npx",
-         "args": ["-y", "superstow-bridge@0.3.0"]
+         "args": ["-y", "superstow-bridge@0.3.1"]
        }
      }
    }
@@ -99,7 +99,7 @@ command.
 
 ### Updating the bridge
 
-The connect line pins an exact version (`superstow-bridge@0.3.0`), on
+The connect line pins an exact version (`superstow-bridge@0.3.1`), on
 purpose: the bridge holds your shared key, so it never changes under you
 without your say. That also means it never updates by itself.
 
@@ -137,12 +137,15 @@ updated yet, you will not see the notice.
   private notes.
 - **What it writes is a proposal** in **To review**, unless it is a note or
   folder you marked **Trusted** and you have paid time or run your own server:
-  then an edit lands at once, if nobody changed the note since the agent read
-  it. You can undo an edit from **Review history**, the button beside the bell,
-  for up to 30 days, unless the note's text, its sharing or your shared key has
-  changed since. It lists the newest 200 proposals accepted or discarded, so an
-  older one cannot be undone from there. A note's own History restores earlier
-  versions; it has no Undo. A new note that lands can be deleted instead.
+  then a new note lands at once, and so does an edit if nobody changed the note
+  since the agent read it. You can undo an edit from **Review history**, the
+  button beside the bell, for up to 30 days, unless the note's text, its sharing
+  or your shared key has changed since. It lists the newest 200 proposals
+  accepted or discarded, so an older one cannot be undone from there. A note's
+  own History restores earlier versions; it has no Undo. A new note that lands
+  can be deleted instead.
+  If it has the same name as a private note of yours, both are kept, yours stays
+  private, and **To review** tells you; the agent is not told.
 - **It can ask to move or rename a note**, only to a place you share with agents.
   Every move waits in **To review**, trusted folders included: you see where the
   note would go, how many links follow it and what happens to its access, and can
@@ -156,11 +159,13 @@ updated yet, you will not see the notice.
   server the disconnected one cannot read anything written after.
   [SECURITY.md](../SECURITY.md#what-the-server-can-do-and-what-we-accept) says
   what a dishonest server could help it read. Until the browser has moved them,
-  the server refuses proposals from the bridges you kept, and the agent is told
-  to try again. While the agent keeps running, the bridge does not ask to be
-  approved again: run `superstow-bridge connect` if you want it back. The next
-  time the agent starts, it opens a page asking again. If you do not want it
-  back, ignore that page and remove the bridge from the agent's settings.
+  the server refuses proposals from the bridges you kept. The agent is told so,
+  and to ask you to open Superstow and unlock it, which finishes the move; if it
+  does not, save any shared note there. While the agent keeps running, the
+  bridge does not ask to be approved again: run `superstow-bridge connect` if you
+  want it back. The next time the agent starts, it opens a page asking again. If
+  you do not want it back, ignore that page and remove the bridge from the
+  agent's settings.
 - **The server cannot read your notes or what agents write.** It relays sealed
   keys and sealed notes.
   The code you compare is computed from the bridge's own key on both sides, so

@@ -21,7 +21,7 @@ With notifications on, the server sends each such device a notification through 
 
 A web app runs whatever code its server sends, so a compromised or compelled operator could ship code that leaks keys. The source is public and releases can be rebuilt byte for byte, which makes such a change easier to find but does not prevent it: nothing in your browser checks what it was served (see [What the release check covers](#what-the-release-check-covers)). It is the same trade-off every end-to-end encrypted web app makes. Everything below assumes the server sends honest code and is only tampering with your data.
 
-The server never serves notes to agents. Agents connect through a bridge you run yourself, which can read only what you share with it. A connected bridge holds a shared key, so it reads everything you share with it, by design.
+The server never serves notes to agents. Agents connect through a bridge you run yourself, which can read only what you share with it. It is also told the path of a folder you make private inside a shared one, to keep agents out of it, but not of a single note you make private. A connected bridge holds a shared key, so it reads everything you share with it, by design.
 
 ### What the server cannot do
 

@@ -44,13 +44,20 @@ type Props = {
   /** Whether a move can be accepted as it stands, by what its details found. */
   movable?: boolean;
   onMovable?: (id: string, movable: boolean) => void;
+  /** One of the person's notes has the path this new note would land at. */
+  pathTaken?: boolean;
   /** When true, this card's action handlers are mid-flight. */
   busy?: boolean;
 };
 
 /** Whether a waiting proposal can be accepted from its card, by button or by key. */
-export const canAccept = ({ body, proposal }: DecryptedProposal, movable: boolean | undefined) =>
+export const canAccept = (
+  { body, proposal }: DecryptedProposal,
+  movable: boolean | undefined,
+  pathTaken: boolean | undefined,
+) =>
   body !== null &&
+  !pathTaken &&
   !proposal.kept_behind &&
   (!proposal.move || (movable === true && proposal.moving?.from !== undefined));
 
@@ -298,6 +305,17 @@ export function ProposalCard(props: Props) {
         </p>
       </Show>
 
+      <Show when={props.pathTaken && (props.mode ?? "actionable") === "actionable"}>
+        <p
+          id={`path-taken-${props.item.proposal.proposal_id}`}
+          class="m-0 font-sans text-caption text-warning"
+          data-testid="proposal-path-taken"
+        >
+          You already have a note at this path, so this one can't be accepted there. Agents are not
+          told. Open it to pick another path, or discard it.
+        </p>
+      </Show>
+
       <Show when={props.item.proposal.kept_behind && (props.mode ?? "actionable") === "actionable"}>
         <KeptBehindNotice item={props.item} />
       </Show>
@@ -342,7 +360,7 @@ export function ProposalCard(props: Props) {
           </Show>
           <Show when={props.onAccept && !props.item.proposal.kept_behind}>
             {(() => {
-              const cannotAccept = () => !canAccept(props.item, props.movable);
+              const cannotAccept = () => !canAccept(props.item, props.movable, props.pathTaken);
               const disabledTitle = () =>
                 props.item.body === null
                   ? "Can't accept a proposal whose body failed to decrypt."
@@ -353,6 +371,9 @@ export function ProposalCard(props: Props) {
                   size="sm"
                   disabled={props.busy || cannotAccept()}
                   aria-disabled={props.busy || cannotAccept() ? "true" : undefined}
+                  aria-describedby={
+                    props.pathTaken ? `path-taken-${props.item.proposal.proposal_id}` : undefined
+                  }
                   title={disabledTitle()}
                   onClick={() => props.onAccept?.(props.item.proposal.proposal_id)}
                 >

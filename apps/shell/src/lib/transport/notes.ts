@@ -10,6 +10,7 @@ import { newNoteId } from "@/lib/crypto";
 import {
   carryNoteRules,
   holdNotesPrivate,
+  ownRule,
   PlanError,
   type SamePathNarrowing,
 } from "@/lib/folders/plan";
@@ -62,6 +63,8 @@ export function createNotesGateway({
     stampMade,
     topLevelPlace,
     updateMeta,
+    copyLevel,
+    placeCopy,
     createHeld,
     purgePlan,
   } = writes;
@@ -151,11 +154,9 @@ export function createNotesGateway({
       await mutateMoving(
         (s) => {
           const renames = sharedPathRenames(
-            [...s.notes.values()].map(({ record, meta }) => ({
-              note_id: record.note_id,
-              path: meta.path,
-              deleted_at: record.deleted_at,
-              created_at: record.created_at,
+            planNotes(s).map((n) => ({
+              ...n,
+              created_at: s.notes.get(n.note_id)?.record.created_at ?? "",
             })),
             s.rules.map((r) => r.folder_path),
           );
@@ -221,11 +222,15 @@ export function createNotesGateway({
           if (!s.canEditRules || !canCarryMeta(current)) {
             return { notes: [{ noteId, trashed: true }] };
           }
-          const path = current.meta.path;
-          const own = s.rules.find((r) => r.kind === "file" && r.folder_path === path);
-          const shared = [...s.notes.values()].some(
+          const notes = planNotes(s);
+          const trashing = notes.find((n) => n.note_id === noteId);
+          const own = trashing && ownRule(trashing, s.rules);
+          const shared = notes.some(
             (n) =>
-              n.record.note_id !== noteId && n.record.deleted_at === null && n.meta.path === path,
+              n.note_id !== noteId &&
+              n.deleted_at === null &&
+              n.path === current.meta.path &&
+              ownRule(n, s.rules) !== undefined,
           );
           if (!own || shared || current.record.deleted_at !== null) {
             return { notes: [{ noteId, trashed: true }] };
@@ -282,8 +287,11 @@ export function createNotesGateway({
         ...(input.imported ? { imported: true } : {}),
       };
       return vault.writing(async (w) => {
+        const copy = input.copyOf === undefined ? undefined : copyLevel(input.copyOf);
+        // The person's own choice of private goes with the copy, from its first write.
+        const own: NoteMeta = copy?.ownRule ? { ...meta, kept_private: true } : meta;
         try {
-          await createHeld(w, noteId, input.body, meta, undefined, input.signal);
+          await createHeld(w, noteId, input.body, own, undefined, input.signal, copy);
         } catch (err) {
           // Refused for its id, with no details: an earlier try of this create
           // landed although its answer never came. That note is the answer.
@@ -292,6 +300,9 @@ export function createNotesGateway({
           }
           await w.refreshNotes();
           if (!vault.peek(noteId)) throw err;
+        }
+        if (copy && meta.path !== null && written(noteId).path === null) {
+          await placeCopy(w, noteId, meta.path, copy.atMost);
         }
         if (input.stampDefault && meta.path !== null && !input.signal?.aborted) {
           await stampMade(w, { path: meta.path, kind: "file" }, noteId);

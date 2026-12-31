@@ -1,11 +1,11 @@
 import { Key } from "@solid-primitives/keyed";
 import { useNavigate } from "@solidjs/router";
-import { createSignal, Show } from "solid-js";
+import { createMemo, createSignal, Show } from "solid-js";
 import { AccessIcon, AccessLabel } from "@/components/primitives/AccessIcon";
 import { FolderGroup } from "@/components/primitives/FolderGroup";
 import { NoteRow } from "@/components/primitives/NoteRow";
 import { TreeIndent } from "@/components/primitives/TreeIndent";
-import type { NoteMetadata, RuleKind } from "@/lib/api/types";
+import type { NoteMetadata, RuleKind, SamePath } from "@/lib/api/types";
 import type { AccessMarkSpec } from "@/lib/folders/access-levels";
 import { displayNameFromPath, noteDisplayName } from "@/lib/notes/display-name";
 import type { MenuTarget } from "@/lib/notes/explorer-actions";
@@ -53,7 +53,7 @@ type ProjectTreeNodeProps = {
   onFolderDragLeave: (folderPath: string) => void;
   onFolderDrop: (e: DragEvent, folderPath: string) => void;
   /** The access mark for a row, or null for none. */
-  rowMark: (key: string | null, kind: RuleKind) => AccessMarkSpec | null;
+  rowMark: (key: string | null, kind: RuleKind, samePath?: SamePath) => AccessMarkSpec | null;
 };
 
 function ProjectTreeNode(props: ProjectTreeNodeProps) {
@@ -61,11 +61,14 @@ function ProjectTreeNode(props: ProjectTreeNodeProps) {
   // Resolve a leaf to its full note reactively (notesById tracks liveNotes).
   const leafNote = (): NoteMetadata | null =>
     props.node.kind === "note" ? (props.notesById.get(props.node.note_id) ?? null) : null;
+  // The row reads the last note it had. A row taken away while a navigation is under
+  // way can still be asked for its note, which is gone from the live ones.
+  const shownNote = createMemo<NoteMetadata | null>((last) => leafNote() ?? last, null);
   return (
     <Show
       when={folder()}
       fallback={
-        <Show when={leafNote()}>
+        <Show when={leafNote() !== null && shownNote()}>
           {(n) => (
             <NoteListItem
               note={n()}
@@ -76,7 +79,7 @@ function ProjectTreeNode(props: ProjectTreeNodeProps) {
               onCancelRename={props.onCancelRename}
               onOpenMenu={props.onOpenMenu}
               onNoteDragStart={props.onNoteDragStart}
-              mark={props.rowMark(n().path, "file")}
+              mark={props.rowMark(n().path, "file", n().same_path)}
             />
           )}
         </Show>

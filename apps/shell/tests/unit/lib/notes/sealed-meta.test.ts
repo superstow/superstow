@@ -51,6 +51,34 @@ describe("sealed note metadata: the import marker", () => {
   });
 });
 
+describe("sealed note metadata: the person's own choice of private", () => {
+  const plain = (meta: Partial<NoteMeta>) =>
+    encodeMeta({ path: "a", frontmatter: {}, structure: null, ...meta });
+
+  it("is kept through a seal and an open, in a record of the same size and format", () => {
+    const marked = plain({ kept_private: true });
+    expect(decodeMeta(marked).kept_private).toBe(true);
+    expect(marked.length).toBe(plain({}).length);
+    // An older app and a bridge read `structure` as an object or null.
+    expect(JSON.parse(new TextDecoder().decode(marked))).toEqual({ ...BASE, structure: {} });
+  });
+
+  it.each([null, { a: 1 }])("is not read from a structure of %j", (structure) => {
+    expect(decodeMeta(encode({ ...BASE, structure }))).not.toHaveProperty("kept_private");
+  });
+
+  it.each([
+    [{ at: "2026-10-10T00:00:00Z", head: null }, true],
+    [{ at: "2026-10-10T00:00:00Z", head: "s1" }, true],
+    ["yesterday", false],
+    [{ at: "yesterday", head: "s1" }, false],
+    [{ at: 1, head: "s1" }, false],
+  ])("carries when it was edited, %j, only if it reads as one", (edited, kept) => {
+    const meta = decodeMeta(encode({ ...BASE, edited }));
+    expect(meta.edited).toEqual(kept ? edited : undefined);
+  });
+});
+
 describe("sealed note metadata: a path with a C1 control", () => {
   const meta = (path: string): NoteMeta => ({ path, frontmatter: {}, structure: null });
 

@@ -5,8 +5,10 @@ import { leafName } from "@/lib/notes/paths";
 type Props = {
   /** Full path of the folder about to be shared. */
   folderPath: string;
-  /** Number of live notes that sit under this folder prefix. */
+  /** Number of live notes under this folder that agents could then read. */
   noteCount: number;
+  /** Number under it that stay private, by their own level or a subfolder's. */
+  staying: number;
   /** The level being set: both open the folder to agents. */
   level: "shared" | "trusted";
   /** False once paid time has ended: trusted writes wait for review. */
@@ -50,6 +52,8 @@ export function ShareFolderDialog(props: Props) {
           ? "1 note in this folder becomes readable by the agents you have paired."
           : `${props.noteCount} notes in this folder become readable by the agents you have paired.`}{" "}
         Subfolders are included, unless you hold one back individually.
+        {props.staying > 0 &&
+          ` ${props.staying === 1 ? "1 private note stays" : `${props.staying} private notes stay`} private.`}
       </p>
       {props.level === "trusted" ? (
         <p class="font-sans text-caption text-fg-secondary">

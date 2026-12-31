@@ -25,6 +25,17 @@ pub enum ApiError {
         retry_after_secs: Option<u64>,
         this_bridge: bool,
     },
+    /// A disconnected bridge still holds the shared key, so the server files no
+    /// proposal until the browser has changed it. This bridge's own key is
+    /// current: opening the vault again would change nothing.
+    #[error(
+        "Superstow did not take this, and nothing was saved. The user disconnected a bridge, and \
+         no agent can propose anything until their browser has finished changing the shared key. \
+         Ask them to open Superstow in their browser and unlock it, which finishes the change. If \
+         this is still refused after that, saving any shared note there finishes it too. Then \
+         send the same call again."
+    )]
+    RotationOwed,
     #[error("{message}")]
     Server { status: u16, message: String },
     #[error("the server sent something the bridge does not understand")]
@@ -228,6 +239,9 @@ impl Client {
             }
             Err(ureq::Error::Status(status, r)) => {
                 let v: Value = r.into_json().unwrap_or(Value::Null);
+                if status == 409 && v["details"]["rotation_owed"] == true {
+                    return Err(ApiError::RotationOwed);
+                }
                 Err(ApiError::Server {
                     status,
                     message: v["message"]
