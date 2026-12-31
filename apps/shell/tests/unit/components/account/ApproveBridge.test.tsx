@@ -19,7 +19,7 @@ const request: BridgeRequest = {
   created_at: new Date(Date.now() - 3 * 60_000).toISOString(),
   expires_at: new Date(Date.now() + 7 * 60_000).toISOString(),
   source_ip: "203.0.113.0/24",
-  from_this_address: false,
+  from_this_address: true,
 };
 
 const bridges = {
@@ -75,6 +75,7 @@ function renderAt(url: string) {
 
 beforeEach(() => {
   for (const f of Object.values(bridges)) f.mockClear();
+  bridges.find.mockImplementation(async () => request);
   billing.summary.mockClear();
   window.sessionStorage.clear();
   localStorage.clear();
@@ -111,16 +112,37 @@ describe("ApproveBridge", () => {
     expect(found).toHaveTextContent(/The bridge calls itself .bridge on laptop./);
     expect(screen.getByTestId("bridge-source")).toHaveTextContent(/3 minutes ago/);
     expect(screen.getByTestId("bridge-source")).toHaveTextContent("the network 203.0.113.0/24");
-    expect(screen.getByTestId("bridge-source-warning")).toHaveTextContent(/different address/);
+    // It came from this address, so there is nothing more to confirm.
+    expect(screen.queryByTestId("bridge-source-warning")).toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
   });
 
-  it("says nothing about the address when the request came from this one", async () => {
-    bridges.find.mockResolvedValueOnce({ ...request, from_this_address: true });
+  it("a request from another address is approved only once the person says they started the bridge", async () => {
+    const elsewhere = { ...request, from_this_address: false };
+    bridges.find.mockResolvedValue(elsewhere);
     openedByLink("KG48S");
     renderAt("/connect?code=KG48S");
     confirmCode("00QZX");
     await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
-    expect(screen.queryByTestId("bridge-source-warning")).toBeNull();
+    expect(screen.getByTestId("bridge-source-warning")).toHaveTextContent(/different address/);
+
+    const mine = () => screen.getByRole("checkbox", { name: /I started this bridge myself/ });
+    expect(mine()).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Deny" })).toBeEnabled();
+    fireEvent.click(mine());
+    expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
+
+    // The answer was for that request: a new look asks again.
+    fireEvent.click(screen.getByRole("button", { name: "Find" }));
+    await waitFor(() => expect(mine()).not.toBeChecked());
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    expect(bridges.approve).not.toHaveBeenCalled();
+
+    fireEvent.click(mine());
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(screen.getByTestId("bridge-approved")).toBeInTheDocument());
+    expect(bridges.approve).toHaveBeenCalledWith(elsewhere, SECRET, "bridge on laptop");
   });
 
   it("finds a confirmed code and approves on request", async () => {
