@@ -11,8 +11,9 @@
 
 use std::sync::Arc;
 
+pub use superstow_db::timestamp::iso;
 use superstow_db::DbPool;
-use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+use time::OffsetDateTime;
 
 mod auth;
 pub mod billing;
@@ -50,12 +51,6 @@ pub const EVENT_RING_CAPACITY: i64 = 1000;
 /// the shared `resolved_at`). Lexicographic order matches chronological order.
 pub(crate) fn now_iso() -> String {
     iso(OffsetDateTime::now_utc())
-}
-
-/// `at` as an RFC 3339 string, the one format every stored time uses.
-pub fn iso(at: OffsetDateTime) -> String {
-    at.format(&Rfc3339)
-        .expect("Rfc3339 formatting is infallible")
 }
 
 /// The time `offset` from now (negative for the past), as [`iso`] writes it.
