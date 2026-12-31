@@ -73,11 +73,11 @@ keep running.
 
    If an agent runs `superstow-bridge connect` for you, it sees the characters
    to type and a local `http://127.0.0.1` address, but not the full approval
-   address: that is shown only in a terminal, because whoever holds it can
-   approve the bridge onto their own account. Open the local address in a
-   browser on the same computer, while `connect` runs, and it takes you to the
-   approval page. Or run `superstow-bridge connect` in your own terminal to see
-   the full address.
+   address: that is shown only in a terminal, because whoever holds it and the
+   characters can approve the bridge onto their own account. Open the local
+   address in a browser on the same computer, while `connect` runs, and it takes
+   you to the approval page. Or run `superstow-bridge connect` in your own
+   terminal to see the full address.
 
    After you disconnect a bridge in the web app, restart the agent (or run
    `superstow-bridge connect`) to approve it again. A bridge still running
