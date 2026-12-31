@@ -30,6 +30,11 @@
  * other apps usually still counts as visible (Chrome on macOS hides only a
  * fully covered window), and the person is not looking at it.
  *
+ * A page that is left may be kept whole by the browser, for the back button,
+ * and its connection with it: the server would go on counting it as in front.
+ * So the connection closes as the page is left, and one that comes back opens
+ * another, which resumes and brings what was missed.
+ *
  * Authenticates with the session cookie
  * the server sets at login: a browser WebSocket cannot carry an Authorization
  * header.
@@ -91,6 +96,9 @@ let reannouncing = false;
  *  resumes. 0 means "replay from the start". Reset whenever the subscribers'
  *  state is: when the last one leaves, and when the tab's identity changes. */
 let lastEventId = 0;
+/** The page has been left. Kept by the browser, it connects again only once it
+ *  is shown. */
+let left = false;
 /** Whether `ws` is open and has said hello: what it is sent from then on
  *  reaches the subscribers. */
 let live = false;
@@ -148,6 +156,35 @@ function onPageChange(): void {
   if (ws && live) sendPresence(ws);
 }
 
+/** Close the connection, if any, and drop the wait for the next one. Where the
+ *  next one resumes stays as it is. */
+function disconnect(): void {
+  if (retryTimer !== null) {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  }
+  const socket = ws;
+  ws = null;
+  live = false;
+  helloClientId = null;
+  reannouncing = false;
+  socket?.close(1000);
+}
+
+/** Closed here and now: a page about to be kept may not run long enough for the
+ *  push lookup that telling the server it is hidden waits on. */
+function onPageLeft(): void {
+  left = true;
+  disconnect();
+}
+
+function onPageBack(): void {
+  if (!left) return;
+  left = false;
+  retryCount = 0;
+  connect();
+}
+
 function scheduleReconnect(): void {
   const base = Math.min(BASE_DELAY * 2 ** retryCount, MAX_DELAY);
   const jitter = base * 0.2 * (Math.random() * 2 - 1);
@@ -179,6 +216,7 @@ function connect(): void {
   });
 
   socket.addEventListener("message", (ev) => {
+    if (ws !== socket) return; // superseded: the next one replays it
     if (helloClientId !== clientIdStore.get()) {
       // The tab's identity changed under this connection. Reconnect with the
       // new one, replaying from the start: that covers this frame.
@@ -248,9 +286,11 @@ export const wsBackend: RealtimeBackend = (handler) => {
     document.addEventListener("visibilitychange", onPageChange);
     window.addEventListener("focus", onPageChange);
     window.addEventListener("blur", onPageChange);
+    window.addEventListener("pagehide", onPageLeft);
+    window.addEventListener("pageshow", onPageBack);
   }
   handlers.add(handler);
-  if (ws === null && retryTimer === null) connect();
+  if (ws === null && retryTimer === null && !left) connect();
 
   return () => {
     handlers.delete(handler);
@@ -259,19 +299,13 @@ export const wsBackend: RealtimeBackend = (handler) => {
       document.removeEventListener("visibilitychange", onPageChange);
       window.removeEventListener("focus", onPageChange);
       window.removeEventListener("blur", onPageChange);
+      window.removeEventListener("pagehide", onPageLeft);
+      window.removeEventListener("pageshow", onPageBack);
     }
-    if (retryTimer !== null) {
-      clearTimeout(retryTimer);
-      retryTimer = null;
-    }
-    const socket = ws;
-    ws = null;
-    live = false;
-    helloClientId = null;
-    reannouncing = false;
+    left = false;
     lastEventId = 0;
     started = false;
     replayedIds.clear();
-    socket?.close(1000);
+    disconnect();
   };
 };
