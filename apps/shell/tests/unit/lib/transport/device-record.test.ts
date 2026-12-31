@@ -9,6 +9,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApiClient } from "@/lib/api/client";
+import { apiDetail } from "@/lib/api/errors";
 import type { Proposal } from "@/lib/api/types";
 import {
   adForLocalPrefs,
@@ -32,7 +33,7 @@ import {
 } from "@/lib/transport/device-record";
 import { createSealGate } from "@/lib/transport/seal-gate";
 import { asApiError, createSealedVault } from "@/lib/transport/sealed-vault";
-import type { Transport } from "@/lib/transport/types";
+import type { KeyChangeCheck, Transport } from "@/lib/transport/types";
 import { type FakeServer, installFakeServer } from "./fake-server";
 import {
   approveBridge,
@@ -2127,6 +2128,140 @@ describe("the device record", () => {
       const listed = await t.proposals.list("pending");
       expect(listed.filter((p) => p.kept_behind)).toEqual([]);
       expect(armed).toBe(false);
+    });
+
+    describe("a key change left owed", () => {
+      /** The Disconnect of `id` lands with no key change after it, as from a tab that
+       *  closed, and this page was not told. */
+      function goneElsewhere(id: string) {
+        const row = serverBridge(id);
+        if (!row) throw new Error("no such bridge");
+        row.revoked_at = "2026-11-04T00:00:00Z";
+      }
+      const owedElsewhere = async () => {
+        const bridges = await twoBridges();
+        const note = await bridges.t.notes.createNote({ body: "text", path: "work/a" });
+        goneElsewhere(bridges.gone);
+        return { ...bridges, note };
+      };
+
+      it("finishes with nobody saving a note, once across tabs, wrapped for the bridge that stays", async () => {
+        const { t, stays, gone, note } = await owedElsewhere();
+        const tabs = [t, await page()];
+        expect(await Promise.all(tabs.map((tab) => tab.bridges.keyChangeOwed()))).toEqual([
+          true,
+          true,
+        ]);
+        await Promise.all(tabs.map((tab) => tab.bridges.finishKeyChange()));
+        expect(server.sharedKeyVersion()).toBe(2);
+        expect(wrapsFor(stays)).toEqual([2]);
+        expect(wrapsFor(gone)).toEqual([]);
+        expect(rowOf(note).snapshot.seal_key).toBe(2);
+        expect(await t.bridges.keyChangeOwed()).toBe(false);
+      });
+
+      it("sends nothing from a locked page", async () => {
+        const { t } = await owedElsewhere();
+        t.lock();
+        server.calls.length = 0;
+        await expect(t.bridges.keyChangeOwed()).rejects.toThrow();
+        await expect(t.bridges.finishKeyChange()).rejects.toThrow();
+        expect(server.calls).toEqual([]);
+      });
+
+      /** What only the person can settle. `check`: the one they can accept, for the key
+       *  change to finish. */
+      it.each<{
+        what: string;
+        check?: KeyChangeCheck;
+        says: RegExp;
+        arrange: () => Promise<Transport>;
+      }>([
+        {
+          what: "a browser where they have not confirmed the bridges",
+          check: "new_device",
+          says: /not confirmed your bridges/,
+          arrange: async () => {
+            await owedElsewhere();
+            // However often it is unlocked there, and reads the list.
+            const theirs = createMemoryStore();
+            const first = await page(theirs);
+            await first.notes.list();
+            first.lock();
+            return page(theirs);
+          },
+        },
+        {
+          what: "a note filed under an older key",
+          check: "filed_behind",
+          says: /review queue/,
+          arrange: async () => {
+            const { t, stays } = await keptBehind();
+            const third = await approve(t, 3, "third");
+            await fileNote("note_filed", 1, stays);
+            goneElsewhere(third.bridge_id);
+            return t;
+          },
+        },
+        {
+          what: "a server behind this device",
+          says: /Re-secure sharing/,
+          arrange: async () => {
+            const { t } = await owedElsewhere();
+            const restore = backup();
+            await t.bridges.finishKeyChange();
+            restore();
+            return t;
+          },
+        },
+        {
+          what: "a bridge nobody here approved",
+          says: /did not approve/,
+          arrange: async () => {
+            const { t, stays } = await owedElsewhere();
+            const row = serverBridge(stays);
+            server.bridges.push({ ...(row as NonNullable<typeof row>), bridge_id: "pair_new" });
+            return t;
+          },
+        },
+        {
+          what: "a Disconnect that did not land",
+          says: /Disconnect it again/,
+          arrange: async () => {
+            const { t, gone } = await twoBridges();
+            const settle = intercept((method) =>
+              method === "DELETE" ? json(500, { code: "internal", message: "down" }) : null,
+            );
+            await expect(t.bridges.revoke(gone)).rejects.toThrow();
+            settle();
+            return t;
+          },
+        },
+        {
+          what: "a shared note that will not open",
+          says: /could not be opened/,
+          arrange: async () => {
+            const { t, note } = await owedElsewhere();
+            rowOf(note).snapshot.payload = "junk";
+            return t;
+          },
+        },
+      ])("is left for the person: $what", async ({ check, says, arrange }) => {
+        const t = await arrange();
+        const before = server.sharedKeyVersion();
+        server.calls.length = 0;
+        expect(await t.bridges.keyChangeOwed()).toBe(true);
+        // Accepting any other check does not pass this one.
+        const others = (["new_device", "filed_behind"] as const).filter((c) => c !== check);
+        const refused = await t.bridges.finishKeyChange({ accepts: others }).catch((e) => e);
+        expect(refused).toMatchObject({ message: expect.stringMatching(says) });
+        expect(apiDetail(refused, "check")).toBe(check);
+        expect(changesSent()).toEqual([]);
+        if (!check) return;
+
+        await t.bridges.finishKeyChange({ accepts: [check] });
+        expect(server.sharedKeyVersion()).toBe(before + 1);
+      });
     });
 
     describe("what lands without review", () => {

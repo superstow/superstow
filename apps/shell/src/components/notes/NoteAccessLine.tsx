@@ -1,5 +1,6 @@
 import { createMemo, onMount } from "solid-js";
 import { AccessLineView } from "@/components/notes/AccessLineView";
+import type { SamePath } from "@/lib/api/types";
 import { mayMarkTrusted } from "@/lib/billing/plans";
 import { useBillingSummary } from "@/lib/billing/use-billing-summary";
 import { accessMarkFor } from "@/lib/folders/access-levels";
@@ -7,7 +8,7 @@ import {
   createFolderSettingsStore,
   enableFolderSettingsOnClient,
 } from "@/lib/folders/settings-store";
-import { accessStateOf, parentLevelOf, rulesFrom } from "@/lib/folders/sharing";
+import { accessStateOf, parentLevelOf, rulesFrom, rulesOf } from "@/lib/folders/sharing";
 import { folderLabel } from "@/lib/notes/display-name";
 
 /**
@@ -16,14 +17,14 @@ import { folderLabel } from "@/lib/notes/display-name";
  * note, matching the explorer: private is the default and only an exception
  * is marked.
  */
-export function NoteAccessLine(props: { path: string | null }) {
+export function NoteAccessLine(props: { path: string | null; samePath?: SamePath }) {
   const settings = createFolderSettingsStore().resource;
   const billing = useBillingSummary();
   onMount(() => enableFolderSettingsOnClient());
   // Only once loaded: reading earlier would suspend the note view.
   const rules = createMemo(() =>
     settings.state === "ready" || settings.state === "refreshing"
-      ? rulesFrom(settings.latest ?? [])
+      ? rulesOf({ same_path: props.samePath }, rulesFrom(settings.latest ?? []))
       : null,
   );
   const mark = createMemo(() => {

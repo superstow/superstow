@@ -192,6 +192,10 @@ export function createBridgesGateway({ api, vault, state }: BridgesContext): Bri
 
     sharingBlocked: () => vault.sharingBlocked(),
 
+    keyChangeOwed: () => vault.rotationOwed(),
+
+    finishKeyChange: (opts) => vault.finishRotation(opts),
+
     revoke(bridgeId: string): Promise<void> {
       const owner = vault.gate.owner();
       // A rotation ahead of this in the lock must not wrap for it. Recorded as

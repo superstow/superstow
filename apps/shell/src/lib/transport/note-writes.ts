@@ -12,6 +12,7 @@ import type {
   NoteCreateRequest,
   NoteMetadata,
   RulesSettings,
+  SamePath,
 } from "@/lib/api/types";
 import { mayMarkTrusted } from "@/lib/billing/plans";
 import {
@@ -23,12 +24,21 @@ import {
   type StampPlace,
 } from "@/lib/folders/default-stamp";
 import {
+  ownRule,
   PlanError,
   type PlanNote,
   planNotesRestore,
   type SamePathNarrowing,
+  setRule,
 } from "@/lib/folders/plan";
-import { mayRead, resolveAccess, rulesFrom } from "@/lib/folders/sharing";
+import {
+  ACCESS_RANK,
+  mayRead,
+  resolveAccess,
+  resolveNote,
+  rulesFrom,
+  rulesOf,
+} from "@/lib/folders/sharing";
 import { displayNameFromPath } from "@/lib/notes/display-name";
 import { frontmatterError } from "@/lib/notes/frontmatter-yaml";
 import {
@@ -134,12 +144,14 @@ function rulesMoved(err: unknown): boolean {
  * try against the same notes shares one projection. The planners never change
  * what they are given.
  */
-function projection<T>(project: (note: OpenNote) => T): (s: VaultState) => ReadonlyArray<T> {
+function projection<T>(
+  project: (note: OpenNote, samePath?: SamePath) => T,
+): (s: VaultState) => ReadonlyArray<T> {
   const made = new WeakMap<VaultState["notes"], ReadonlyArray<T>>();
   return (s) => {
     let out = made.get(s.notes);
     if (!out) {
-      out = [...s.notes.values()].map(project);
+      out = [...s.notes].map(([id, note]) => project(note, s.samePaths.get(id)));
       made.set(s.notes, out);
     }
     return out;
@@ -147,20 +159,22 @@ function projection<T>(project: (note: OpenNote) => T): (s: VaultState) => Reado
 }
 
 /** The notes as the folder planner sees them. */
-export const planNotes = projection<PlanNote>(({ record, meta }) => ({
+export const planNotes = projection<PlanNote>(({ record, meta }, samePath) => ({
   note_id: record.note_id,
   path: meta.path,
   deleted_at: record.deleted_at,
   ...(meta.unfiled_name ? { unfiled_name: meta.unfiled_name } : {}),
+  ...(samePath ? { same_path: samePath } : {}),
 }));
 
 /** The notes as the link resolver sees them. */
-export const linkSources = projection<LinkSource>(({ record, meta }) => ({
+export const linkSources = projection<LinkSource>(({ record, meta }, samePath) => ({
   note_id: record.note_id,
   path: meta.path,
   deleted_at: record.deleted_at,
   frontmatter: meta.frontmatter,
   ...(meta.unfiled_name ? { unfiled_name: meta.unfiled_name } : {}),
+  ...(samePath ? { same_path: samePath } : {}),
 }));
 
 /**
@@ -222,7 +236,12 @@ export function restoreNoteEdits(
     const { trashed_access: _kept, ...kept } = current.meta;
     return { noteId, trashed: false, meta: moves ? patchMeta(kept, { path }) : kept };
   });
-  return { notes, ...planNotesRestore(rules, planNotes(s), restoring) };
+  // The rule a note left behind goes with it, unless another in the trash has it too.
+  const back = new Set(noteIds);
+  const staying = new Set([...s.rulesOwed].flatMap(([id, r]) => (back.has(id) ? [] : [r])));
+  const leaving = new Set(noteIds.map((id) => s.rulesOwed.get(id)));
+  const kept = rules.filter((r) => !leaving.has(r) || staying.has(r));
+  return { notes, ...planNotesRestore(kept, planNotes(s), restoring) };
 }
 
 /** A restore's result, naming what gave way only when something did. */
@@ -267,6 +286,10 @@ function changedValues(before: Frontmatter, after: Frontmatter): number {
   }
   return changed;
 }
+
+/** How open a copy of a note may be, and whether that note has a private rule of its
+ *  own, which its copy then gets too. */
+type CopyLevel = { readonly atMost: Access; readonly ownRule: boolean };
 
 interface NoteWritesContext {
   readonly api: ApiClient;
@@ -347,6 +370,7 @@ export function createNoteWrites({ api, vault, state, bodies }: NoteWritesContex
         deleted_at: edit.trashed === undefined ? note.deleted_at : edit.trashed ? "trashed" : null,
         frontmatter: edit.meta ? edit.meta.frontmatter : note.frontmatter,
         ...(unfiledName ? { unfiled_name: unfiledName } : {}),
+        ...(note.same_path ? { same_path: note.same_path } : {}),
       };
       if (
         next.path !== note.path ||
@@ -661,8 +685,11 @@ export function createNoteWrites({ api, vault, state, bodies }: NoteWritesContex
     let agentsRead = false;
     const count = (id: string, changed: number) => {
       links += changed;
-      const path = s.notes.get(id)?.meta.path ?? null;
-      agentsRead ||= changed > 0 && mayRead(resolveAccess(path, after));
+      const note = {
+        path: s.notes.get(id)?.meta.path ?? null,
+        same_path: s.samePaths.get(id),
+      };
+      agentsRead ||= changed > 0 && mayRead(resolveNote(note, after));
     };
     for (const edit of withLinkRewrites(s, edits, rules, track)) {
       const was = s.notes.get(edit.noteId)?.meta.frontmatter;
@@ -676,30 +703,75 @@ export function createNoteWrites({ api, vault, state, bodies }: NoteWritesContex
   }
 
   /** Change one note's metadata: its own rule follows a path change. */
+  const metaPlan = (noteId: string, patch: Record<string, unknown>) => (s: VaultState) => {
+    const current = liveNoteIn(s, noteId);
+    const meta = patchMeta(current.meta, patch);
+    // Every single-note save that changes a path comes through here, so this
+    // is where two live notes are kept from sharing one. A folder move or
+    // unfile refuses taken paths in its own plan.
+    const from = current.meta.path;
+    const rules =
+      meta.path === from
+        ? s.rules
+        : planNoteMove({ notes: planNotes(s), rules: s.rules }, noteId, from, meta.path).rules;
+    return { notes: [{ noteId, meta }], rules };
+  };
+
   async function updateMeta(
     noteId: string,
     patch: Record<string, unknown>,
   ): Promise<NoteMetadata & LinksFollowed> {
-    const followed = await mutateMoving((s) => {
-      const current = liveNoteIn(s, noteId);
-      const meta = patchMeta(current.meta, patch);
-      // Every single-note save that changes a path comes through here, so this
-      // is where two live notes are kept from sharing one. A folder move or
-      // unfile refuses taken paths in its own plan.
-      const from = current.meta.path;
-      const rules =
-        meta.path === from
-          ? s.rules
-          : planNoteMove({ notes: planNotes(s), rules: s.rules }, noteId, from, meta.path).rules;
-      return { notes: [{ noteId, meta }], rules };
-    });
+    const followed = await mutateMoving(metaPlan(noteId, patch));
     return { ...written(noteId), ...followed };
+  }
+
+  /** What a copy of a note may be: at most as open as the note is by its row, by
+   *  the rules, and by what this device last saw of it, whichever is least. */
+  function copyLevel(noteId: string): CopyLevel {
+    const s = vault.peekState();
+    const note = s.notes.get(noteId);
+    if (!note || note.undecodable) return { atMost: "private", ownRule: false };
+    const { path } = note.meta;
+    const same_path = s.samePaths.get(noteId);
+    // One with no place has no rule there, but keeps the person's choice.
+    const own =
+      note.meta.kept_private === true ||
+      rulesOf({ same_path }, rulesFrom(s.rules)).some(
+        (r) => r.kind === "file" && r.folderPath === path && r.access === "private",
+      );
+    if (own || vault.gate.isPrivate(noteId)) return { atMost: "private", ownRule: own };
+    const { access } = note.record;
+    const ruled = resolveNote({ path, same_path }, rulesFrom(s.rules));
+    return { atMost: ACCESS_RANK[ruled] < ACCESS_RANK[access] ? ruled : access, ownRule: false };
+  }
+
+  /**
+   * Give a copy `createHeld` made with no place its path, with the rule that keeps
+   * it at `atMost` there, in one batch. If that cannot land the copy goes, so a copy
+   * that failed leaves nothing behind.
+   */
+  async function placeCopy(w: Writer, noteId: string, path: string, atMost: Access): Promise<void> {
+    try {
+      await w.mutate((s) => {
+        const plan = metaPlan(noteId, { path })(s);
+        const rules = setRule(plan.rules, path, "file", atMost);
+        const shares = { key: path, kind: "file" } as const;
+        return { ...plan, rules, ...(atMost === "private" ? {} : { shares }) };
+      });
+    } catch (err) {
+      await w.mutate(purgePlan(noteId)).catch(() => undefined);
+      throw err;
+    }
   }
 
   /**
    * Create a note with its body, sealed metadata and access level in one
    * request, sealed under the key its level calls for (`null` body: a
    * placeholder with none yet). Runs inside the caller's lock.
+   *
+   * `copy`: where it needs a rule of its own, as the rules would make it more open
+   * than that or its original has a private one, it is made with no place instead,
+   * and so private, for `placeCopy` to file.
    */
   async function createHeld(
     w: Writer,
@@ -708,14 +780,21 @@ export function createNoteWrites({ api, vault, state, bodies }: NoteWritesContex
     meta: NoteMeta,
     sealedHead?: (snapshotId: string) => void,
     signal?: AbortSignal,
+    copy?: CopyLevel,
   ): Promise<NoteMetadata> {
     // Sealed against rules read inside the lock; if another device changes them
     // before the create lands, the server refuses it and the level is worked out
     // again. A rotation owed is paid the same way, and the request names the
     // rules' version, so the level comes from the rules it read too.
     let sealKey = 0;
+    let made = meta;
     const record = await w.retry(() => {
-      const sealed = w.sealNew(noteId, meta);
+      if (copy && meta.path !== null) {
+        const there = resolveAccess(meta.path, rulesFrom(vault.peekState().rules));
+        const needsRule = copy.ownRule || ACCESS_RANK[there] > ACCESS_RANK[copy.atMost];
+        made = needsRule ? patchMeta(meta, { path: null }) : meta;
+      }
+      const sealed = w.sealNew(noteId, made);
       sealKey = sealed.seal_key;
       let initialSnapshot: NoteCreateRequest["initial_snapshot"];
       if (body === null) {
@@ -744,7 +823,7 @@ export function createNoteWrites({ api, vault, state, bodies }: NoteWritesContex
         signal,
       );
     }, rulesMoved);
-    vault.remember(record, meta, sealKey);
+    vault.remember(record, made, sealKey);
     return written(noteId);
   }
 
@@ -768,6 +847,8 @@ export function createNoteWrites({ api, vault, state, bodies }: NoteWritesContex
     stampMade,
     topLevelPlace,
     updateMeta,
+    copyLevel,
+    placeCopy,
     createHeld,
     purgePlan,
   };

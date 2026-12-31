@@ -20,9 +20,9 @@ import {
   encryptEnvelope,
 } from "@/lib/crypto";
 import { PlanError } from "@/lib/folders/plan";
-import { resolveAccess, rulesFrom } from "@/lib/folders/sharing";
+import { resolveAccess, resolveNote, rulesFrom } from "@/lib/folders/sharing";
 import { displayNameFromPath } from "@/lib/notes/display-name";
-import { nameRefusal } from "@/lib/notes/links";
+import { nameRefusal, pathRefusal } from "@/lib/notes/links";
 import { agentsMayMoveTo, planNoteMove } from "@/lib/notes/move-note";
 import { leafName } from "@/lib/notes/paths";
 import { pathError } from "@/lib/notes/validate";
@@ -242,6 +242,8 @@ export function createNoteMoves({
     const refused = sealRefusal(p);
     if (refused) throw new PlanError("invalid", refused);
     if (movable(s, p).meta.path === to) throw new PlanError("invalid", ALREADY_THERE);
+    const refusedThere = pathRefusal(planNotes(s), p.target_note_id ?? "", to);
+    if (refusedThere) throw new PlanError("invalid", refusedThere);
     if (to === opened.to && !agentsMayMoveTo(to, s.rules)) {
       throw new PlanError("invalid", NOT_FOR_AGENTS);
     }
@@ -354,7 +356,8 @@ export function createNoteMoves({
     const s = vault.peekState();
     const wanted = to ?? opened.to;
     const from = s.notes.get(p.target_note_id ?? "")?.meta.path ?? null;
-    const before = resolveAccess(from, rulesFrom(s.rules));
+    const samePath = s.samePaths.get(p.target_note_id ?? "");
+    const before = resolveNote({ path: from, same_path: samePath }, rulesFrom(s.rules));
     try {
       const { note, rules, effect, plan } = planAccept(s, p, opened, wanted);
       const { links, complete, agentsRead } = await linksFollowing(s, note.record.note_id, plan);

@@ -445,7 +445,7 @@ export function createProposalsGateway({
   const declining = new Map<string, Promise<boolean>>();
 
   /**
-   * A new note an agent proposed where a private rule decides: declined, and
+   * A new note an agent proposed into a private folder: declined, and
    * left out of the queue. A bridge sees no private folder outside the shared
    * ones, so a proposal into one queues, and this is where it is turned away.
    * Only a new note: an edit is to a note the agent could read.
@@ -484,14 +484,16 @@ export function createProposalsGateway({
       // lock, on a fresh read.
       if (status === "pending") await vault.sharingBlocked();
       // From the same documents, read before the rows like the check below.
-      const isPrivate = vault.privateRuleDecides();
+      const isPrivate = vault.privateFolderHolds();
       // Whether a proposal is behind is this page's word, and never the server's.
       const read = await api.proposals.list(status);
       // A move is shown against where its note is now.
       if (read.some((p) => p.move && !vault.peek(p.target_note_id ?? ""))) {
         await vault.listNotes();
       }
-      const rows = read.map(({ kept_behind: _, moving: _moving, ...row }) => openProposal(row));
+      const rows = read.map(({ kept_behind: _, moving: _moving, lands_as: _as, ...row }) =>
+        openProposal(row),
+      );
       if (status !== "pending") return rows;
       // A proposal that was waiting before the rules last changed may have come
       // before its folder went private: it stays, marked, and the person decides.
@@ -499,6 +501,7 @@ export function createProposalsGateway({
       const rulesAt = vault.rulesChangedAt();
       const cameAfter = (p: Proposal) =>
         rulesAt !== null && Date.parse(p.created_at) > Date.parse(rulesAt);
+      const key = session.getKey();
       const shown: Proposal[] = [];
       const refused: Proposal[] = [];
       for (const p of rows) {
@@ -507,7 +510,13 @@ export function createProposalsGateway({
           refused.push(p);
           continue;
         }
-        const marked = privateNow ? { ...p, private_now: true as const } : p;
+        const marked = {
+          ...p,
+          ...(privateNow ? { private_now: true as const } : {}),
+          ...(key && p.target_note_id === null
+            ? { lands_as: await noteIdForProposal(key, p.proposal_id) }
+            : {}),
+        };
         shown.push(
           vault.keptBehind(p) === "yes" ? { ...marked, kept_behind: true as const } : marked,
         );

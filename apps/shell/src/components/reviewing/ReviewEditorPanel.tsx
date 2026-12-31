@@ -34,6 +34,7 @@ import { createNotesStore, refetchNotes } from "@/lib/notes/store";
 import {
   bridgeName,
   type DecryptedProposal,
+  landingTaken,
   projectProposals,
   queueOrder,
 } from "@/lib/proposals/proposal-data";
@@ -43,6 +44,7 @@ import { NO_UNDO_AHEAD } from "@/lib/transport/errors";
 import { FrontmatterChanges } from "./FrontmatterChanges";
 import { KeptBehindNotice } from "./KeptBehindNotice";
 import { carryToQueue, leftNoteMessage, UNDO_TIMEOUT_MS } from "./left-note";
+import { ProposalPath } from "./ProposalPath";
 import { ReviewEditor } from "./ReviewEditor";
 import { ReviewFrontmatterRail } from "./ReviewFrontmatterRail";
 import { reviewFilter } from "./review-filter";
@@ -433,6 +435,10 @@ function ReviewEditorMounted(props: {
     notes: notesStore.liveNotes,
     create: false,
   });
+  // Where another of the person's notes already is.
+  const pathTaken = createMemo(() => {
+    return landingTaken(props.loaded.item.proposal, destination(), notesStore.liveNotes());
+  });
   onMount(() => {
     if (isNewNote) ui?.setHasFrontmatter(true);
   });
@@ -619,7 +625,7 @@ function ReviewEditorMounted(props: {
   }
 
   function onAccept(): void {
-    if (unsettled()) return;
+    if (unsettled() || pathTaken()) return;
     if (!transport.isUnlocked()) {
       props.onUnauthorized?.();
       return;
@@ -786,9 +792,16 @@ function ReviewEditorMounted(props: {
           <Button
             variant="primary"
             size="sm"
-            disabled={busy() || unsettled() || !!props.loaded.item.proposal.kept_behind}
+            disabled={
+              busy() ||
+              unsettled() ||
+              pathTaken() !== null ||
+              !!props.loaded.item.proposal.kept_behind
+            }
             onClick={() => void onAccept()}
-            aria-describedby={unsettled() ? "review-unsettled" : undefined}
+            aria-describedby={
+              unsettled() ? "review-unsettled" : pathTaken() ? "review-path-taken" : undefined
+            }
             data-testid="review-accept"
           >
             <span aria-hidden="true" class="icon-sm mr-1.5 i-iconoir-check" />
@@ -803,7 +816,7 @@ function ReviewEditorMounted(props: {
         </div>
       </Show>
 
-      <Show when={arrives()}>
+      <Show when={pathTaken() === null && arrives()}>
         {(level) => (
           <p
             class="font-sans text-caption text-fg-secondary px-4 py-2 border-b border-hairline-2"
@@ -811,6 +824,27 @@ function ReviewEditorMounted(props: {
           >
             {arrivalText(level())}
           </p>
+        )}
+      </Show>
+
+      <Show when={pathTaken()}>
+        {(path) => (
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2 border-b border-hairline-2">
+            <p
+              id="review-path-taken"
+              class="m-0 font-sans text-caption text-warning"
+              role="status"
+              data-testid="review-path-taken"
+            >
+              You already have a note at <ProposalPath text={path()} />. Give this one another
+              destination to accept it, or discard it.
+            </p>
+            <Show when={ui && !ui.infoOpen()}>
+              <Button variant="secondary" size="sm" onClick={() => ui?.toggleInfo()}>
+                Change destination
+              </Button>
+            </Show>
+          </div>
         )}
       </Show>
 

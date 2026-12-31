@@ -4,6 +4,7 @@ import { CopyUpdatePrompt } from "@/components/account/CopyUpdatePrompt";
 import { NoticesView } from "@/components/chrome/NoticesView";
 import { Button } from "@/components/primitives/Button";
 import { refreshBridgeDirectory } from "@/lib/bridges/directory";
+import { KEY_CHANGE_TEXT, KEY_CHANGE_TITLE, useKeyChange } from "@/lib/bridges/key-change";
 import { ANNOUNCEMENT, useAnnouncement } from "@/lib/notices/announcement";
 import {
   BRIDGE_UPDATE_TITLE,
@@ -18,8 +19,8 @@ import { type NoticesView as Held, noticesEnabled, useNotices } from "@/lib/noti
  * short list under it, newest first: what agents did, each line naming the
  * bridge and a count, and paid time ending. Each leads to where it can be
  * acted on. While notices are turned off in Settings it is there only for what
- * is pinned above them, which is not one of them: an announcement, or that a
- * newer bridge is out.
+ * is pinned above them, which is not one of them: an announcement, that a newer
+ * bridge is out, or that disconnecting one is not finished.
  */
 export function NoticesButton(props: {
   /** Focuses the control beside the bell, for when the bell itself goes. */
@@ -47,6 +48,9 @@ export function NoticesButton(props: {
       <span class="sr-only" aria-live="polite">
         {pinned.update.current() ? `${BRIDGE_UPDATE_TITLE}. See Notifications.` : ""}
       </span>
+      <span class="sr-only" aria-live="polite">
+        {pinned.keyChange.stuck() ? `${KEY_CHANGE_TITLE}. See Notifications.` : ""}
+      </span>
     </>
   );
 }
@@ -55,8 +59,10 @@ export function NoticesButton(props: {
 function usePinned() {
   const announcement = useAnnouncement();
   const update = useBridgeUpdate();
-  const count = () => (announcement.current() ? 1 : 0) + (update.current() ? 1 : 0);
-  return { announcement, update, count };
+  const keyChange = useKeyChange();
+  const count = () =>
+    [announcement.current(), update.current(), keyChange.stuck()].filter(Boolean).length;
+  return { announcement, update, keyChange, count };
 }
 
 type Pinned = ReturnType<typeof usePinned>;
@@ -127,6 +133,23 @@ function Bell(props: {
         pinnedOnly={props.off}
         pinned={(focusBell) => (
           <>
+            <Show when={pinned.keyChange.stuck()}>
+              {(why) => (
+                <PinnedNotice
+                  title={KEY_CHANGE_TITLE}
+                  text={`${KEY_CHANGE_TEXT} ${why()}`}
+                  action={
+                    <Button size="sm" variant="secondary" onClick={pinned.keyChange.finish}>
+                      {pinned.keyChange.finishing() ? "Finishing…" : "Finish it"}
+                    </Button>
+                  }
+                  onDismiss={() => dismiss(pinned.keyChange, focusBell)}
+                  onGoneWithFocus={() => {
+                    if (open()) keepFocus(focusBell);
+                  }}
+                />
+              )}
+            </Show>
             <Show when={pinned.announcement.current()}>
               {(a) => (
                 <PinnedNotice

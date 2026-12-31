@@ -5,8 +5,9 @@
  * the writes themselves, in `explorer-actions.test.ts`.
  */
 
+import { Route } from "@solidjs/router";
 import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
-import { createRoot } from "solid-js";
+import { createResource, createRoot, ErrorBoundary, Suspense } from "solid-js";
 import {
   afterEach,
   beforeEach,
@@ -28,7 +29,7 @@ import { sessionStore } from "@/lib/session";
 import { applyBookmarks, applyExpandedFolders, getExpandedFolders } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 import { seed, store } from "../../../support/fake-transport";
-import { renderRouted } from "../../../support/router";
+import { renderRouted, renderRoutes } from "../../../support/router";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 beforeEach(async () => {
@@ -828,6 +829,53 @@ describe("Sidebar trash", () => {
     expect(store.notes.get(earlier.note_id)?.deleted_at).toEqual(expect.any(String));
   });
 
+  it("shows the bin after the open note went there from a folder in a folder", async () => {
+    const made = await transport.notes.createNote({ body: "x", path: "decisions/deep/open" });
+    await transport.notes.createNote({ body: "x", path: "decisions/deep/other" });
+    applyExpandedFolders(new Set(["captures", "decisions", "projects", "decisions/deep"]));
+    const list = transport.notes.list.bind(transport.notes);
+    vi.spyOn(transport.notes, "list").mockImplementation(async (opts) => {
+      await new Promise((resolve) => setTimeout(resolve));
+      return list(opts);
+    });
+    // Leaving the note waits for the next page, as one not loaded yet does, and the
+    // list without the note lands meanwhile.
+    const home = gate();
+    const Home = () => {
+      const [ready] = createResource(() => home.held.then(() => "home"));
+      return <p>{ready()}</p>;
+    };
+    const failed = vi.fn(() => "failed");
+    renderRoutes(
+      `/notes/${made.note_id}`,
+      () => (
+        <>
+          <Route path="/notes/:id" component={() => <p>note</p>} />
+          <Route path="*" component={Home} />
+        </>
+      ),
+      (props) => (
+        <ErrorBoundary fallback={failed}>
+          <Suspense>
+            <Sidebar />
+            <Suspense>{props.children}</Suspense>
+          </Suspense>
+        </ErrorBoundary>
+      ),
+    );
+    await screen.findByText("open");
+
+    await chooseRowMenu("open", "Move to trash");
+    await waitFor(() => expect(store.notes.get(made.note_id)?.deleted_at).toBeTruthy());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    home.release();
+    await screen.findByText("home");
+    fireEvent.click(screen.getByRole("button", { name: "Trash" }));
+
+    expect(await screen.findByRole("button", { name: "Restore open" })).toBeInTheDocument();
+    expect(failed).not.toHaveBeenCalled();
+  });
+
   // The notes listed are the ones Referenced by lists: frontmatter and text
   // links. Text that could not be read is said, so the person decides.
   const textUnread = () =>
@@ -1423,6 +1471,22 @@ describe("Sidebar agent access", () => {
         screen.queryAllByRole("img", { name: /^(Shared|Trusted)/ }).map((el) => el.ariaLabel),
       ).toEqual(mark ? [mark] : []),
     );
+  });
+
+  it("counts apart the notes that stay private in a folder it opens, before and after", async () => {
+    await seedLargeFolder();
+    for (const n of [0, 1]) {
+      await transport.folders.settings.set(`archive/n${n}`, "private", "file");
+    }
+    await renderSidebar({ showing: "mock-layer" });
+
+    await chooseLevel("archive", /^Shared$/);
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent(/28 notes in this folder become readable/);
+    expect(dialog).toHaveTextContent(/2 private notes stay private/);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Share folder" }));
+    expect(await screen.findByText(/^2 notes in "archive" stayed private/)).toBeInTheDocument();
   });
 
   /**

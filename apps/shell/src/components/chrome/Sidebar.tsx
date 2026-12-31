@@ -9,7 +9,7 @@ import { AccessIcon, iconKind } from "@/components/primitives/AccessIcon";
 import { ContextMenu, type ContextMenuItem } from "@/components/primitives/ContextMenu";
 import { createToastStack } from "@/components/primitives/Toast";
 import { errorText } from "@/lib/api/errors";
-import type { Access, RuleKind } from "@/lib/api/types";
+import type { Access, RuleKind, SamePath } from "@/lib/api/types";
 import { mayMarkTrusted } from "@/lib/billing/plans";
 import { useBillingSummary } from "@/lib/billing/use-billing-summary";
 import { useStorageReadout } from "@/lib/billing/use-storage-readout";
@@ -20,10 +20,12 @@ import {
 } from "@/lib/folders/settings-store";
 import {
   accessStateOf,
+  countShare,
   mayRead,
   needsShareConfirmation,
   parentLevelOf,
   rulesFrom,
+  rulesOf,
 } from "@/lib/folders/sharing";
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { displayNameFromPath, folderLabel, noteDisplayName } from "@/lib/notes/display-name";
@@ -136,10 +138,14 @@ export function Sidebar(props: Props) {
    * remembered. Folders and notes both use this; the rule for when a mark
    * shows lives in `accessMarkFor`.
    */
-  const rowMark = (key: string | null, kind: RuleKind): AccessMarkSpec | null => {
+  const rowMark = (
+    key: string | null,
+    kind: RuleKind,
+    samePath?: SamePath,
+  ): AccessMarkSpec | null => {
     // Unfiled is not a place a rule can cover, so it never carries a mark.
     if (key === null || key === UNFILED) return null;
-    const rules = accessRules();
+    const rules = rulesOf({ same_path: samePath }, accessRules());
     return accessMarkFor(
       accessStateOf(key, rules, kind),
       () => parentLevelOf(key, rules, kind),
@@ -296,6 +302,8 @@ export function Sidebar(props: Props) {
   const [shareConfirm, setShareConfirm] = createSignal<{
     folderPath: string;
     noteCount: number;
+    /** Notes in it that stay private. */
+    staying: number;
     level: "shared" | "trusted";
     /** Confirming clears the row's rule (it inherits the level) rather than
      *  setting the level on it. */
@@ -526,10 +534,18 @@ export function Sidebar(props: Props) {
       );
       return;
     }
-    const noteCount = liveNotes().filter((n) => isUnderPath(n.path, key)).length;
-    if (kind === "folder" && opening && needsShareConfirmation(noteCount)) {
-      setShareConfirm({ folderPath: key, noteCount, level: next, inherit: access === null });
-      return;
+    if (kind === "folder" && opening) {
+      const { opened, staying } = countShare(key, next, liveNotes(), rules);
+      if (needsShareConfirmation(opened)) {
+        setShareConfirm({
+          folderPath: key,
+          noteCount: opened,
+          staying,
+          level: next,
+          inherit: access === null,
+        });
+        return;
+      }
     }
     void writeAccess(key, kind, access);
   }
@@ -539,8 +555,9 @@ export function Sidebar(props: Props) {
     key: string,
     kind: RuleKind,
     anchor: { x: number; y: number },
+    samePath?: SamePath,
   ): ContextMenuItem {
-    const state = accessStateOf(key, accessRules(), kind);
+    const state = accessStateOf(key, rulesOf({ same_path: samePath }, accessRules()), kind);
     const level = state.level;
     return {
       label: `Agent access: ${levelInfo(level).label.toLowerCase()}`,
@@ -674,7 +691,16 @@ export function Sidebar(props: Props) {
       // path and an unfiled note has none, so there is nothing to attach one
       // to -- a greyed-out entry would suggest the note is merely ineligible
       // today, when the fix is to file it.
-      ...(target.currentPath !== null ? [accessMenuItem(target.currentPath, "file", anchor)] : []),
+      ...(target.currentPath !== null
+        ? [
+            accessMenuItem(
+              target.currentPath,
+              "file",
+              anchor,
+              notesById().get(target.noteId)?.same_path,
+            ),
+          ]
+        : []),
       {
         label: "Move to trash",
         icon: "i-iconoir-trash",
@@ -927,6 +953,7 @@ export function Sidebar(props: Props) {
           <ShareFolderDialog
             folderPath={p().folderPath}
             noteCount={p().noteCount}
+            staying={p().staying}
             level={p().level}
             directWrites={mayMarkTrusted(billing())}
             onCancel={() => setShareConfirm(null)}

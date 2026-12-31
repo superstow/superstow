@@ -1,8 +1,8 @@
 /**
  * A note's metadata as the web app seals it: path and frontmatter in one
  * record, under the content key, bound to the note's id. The record also keeps
- * a `structure` key, always sealed `null`: the bridge refuses a record without
- * it.
+ * a `structure` key: the bridge refuses a record without it. It holds nothing
+ * but the mark of a note the person made private (`kept_private`).
  *
  * The server stores the sealed bytes and cannot read them, so it cannot check
  * them either. Everything the server used to refuse is refused here, before
@@ -17,8 +17,15 @@ import { hasC1, pathError } from "./validate";
 export type NoteMeta = {
   readonly path: string | null;
   readonly frontmatter: Frontmatter;
-  /** As opened, and unread: every seal writes `null`. See `NoteStructure`. */
+  /** As opened, and unread: no seal carries it forward. See `NoteStructure`. */
   readonly structure: NoteStructure | null;
+  /** The person made this note itself private. The note carries their choice, and only
+   *  its own setting opens it. Read and written under the content key only. */
+  readonly kept_private?: true;
+  /** When the note was last edited, on one whose metadata was sealed again only to
+   *  write `kept_private`. True while its text is still `head`. Read and written under
+   *  the content key only. */
+  readonly edited?: { readonly at: string; readonly head: string | null };
   /** While trashed: the note's own level, put back on restore. Its rule leaves
    *  the rules meanwhile, so nothing new at this path can pick it up. */
   readonly trashed_access?: Access;
@@ -62,26 +69,36 @@ export function encodeMeta(meta: NoteMeta, heldPath?: string | null): Uint8Array
   return serialiseMeta(meta);
 }
 
+/** What `structure` holds: four characters either way. So the mark shows in no
+ *  record's size, and an un-share, which writes it, fits in an account that is full.
+ *  An older app reads both, and writes the first. */
+const STRUCTURE = { plain: "null", keptPrivate: "{}  " } as const;
+
 /** The bytes `encodeMeta` seals, without its checks: for measuring a record
  *  before deciding whether to check it at all. */
 export function serialiseMeta(meta: NoteMeta): Uint8Array {
-  return encoder.encode(
-    JSON.stringify({
-      v: META_VERSION,
-      path: meta.path,
-      frontmatter: meta.frontmatter,
-      // Never carried forward: an outline an earlier version sealed holds a copy
-      // of the note's text, possibly text since deleted.
-      structure: null,
-      ...(meta.trashed_access ? { trashed_access: meta.trashed_access } : {}),
-      ...(meta.unfiled_name ? { unfiled_name: meta.unfiled_name } : {}),
-      ...(meta.imported ? { imported: true } : {}),
-    }),
-  );
+  const rest = JSON.stringify({
+    path: meta.path,
+    frontmatter: meta.frontmatter,
+    ...(meta.trashed_access ? { trashed_access: meta.trashed_access } : {}),
+    ...(meta.unfiled_name ? { unfiled_name: meta.unfiled_name } : {}),
+    ...(meta.imported ? { imported: true } : {}),
+    ...(meta.edited ? { edited: meta.edited } : {}),
+  });
+  // An outline is never carried forward: one an earlier version sealed holds a copy
+  // of the note's text, possibly text since deleted.
+  const structure = meta.kept_private ? STRUCTURE.keptPrivate : STRUCTURE.plain;
+  return encoder.encode(`{"v":${META_VERSION},"structure":${structure},${rest.slice(1)}`);
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
+
+function decodeEdited(v: unknown): NoteMeta["edited"] {
+  if (!isRecord(v) || typeof v.at !== "string" || Number.isNaN(Date.parse(v.at))) return undefined;
+  if (v.head !== null && typeof v.head !== "string") return undefined;
+  return { at: v.at, head: v.head };
+}
 
 export function decodeMeta(bytes: Uint8Array): NoteMeta {
   let raw: unknown;
@@ -108,10 +125,15 @@ export function decodeMeta(bytes: Uint8Array): NoteMeta {
   ) {
     throw new MetaError("bad trashed level");
   }
+  // An outline always had keys, so an empty one is the mark.
+  const keptPrivate = structure !== null && Object.keys(structure).length === 0;
+  const edited = decodeEdited(raw.edited);
   return {
     path,
     frontmatter: frontmatter as Frontmatter,
-    structure: structure as NoteStructure | null,
+    structure: keptPrivate ? null : (structure as NoteStructure | null),
+    ...(keptPrivate ? { kept_private: true as const } : {}),
+    ...(edited ? { edited } : {}),
     ...(trashed_access ? { trashed_access } : {}),
     ...(unfiled_name ? { unfiled_name } : {}),
     // Any other value is read as not imported, not refused: the bridge lists a

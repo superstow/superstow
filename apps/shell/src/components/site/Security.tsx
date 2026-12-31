@@ -131,8 +131,8 @@ export function Security() {
           <li>
             Your browser seals the shared key to the bridge. The server relays it and cannot open
             it. Your private notes stay under the content key, which no bridge ever holds. If you
-            make something private inside a shared folder, your bridges are told its path, so they
-            can keep agents out of it.
+            make a folder private inside a shared one, your bridges are told its path, so they can
+            keep agents out of it. They are not told about a single note you make private.
           </li>
           <li>
             Disconnecting a bridge moves every shared note to a new shared key, given only to the
@@ -151,11 +151,13 @@ export function Security() {
           {SOURCE_PUBLIC ? " or a self-hosted server" : ""}. An agent's edit there lands without
           review. It is recorded, and you can undo it from History on the review page for up to 30
           days, unless the note's text, its sharing or your shared key has changed since. A new note
-          an agent adds there can be deleted instead. At most 240 of a bridge's writes land this way
-          in any hour; past that, they wait for your review. If paid time runs out, the mark stays
-          and edits come to you for review like any other until you add more. That trust is enforced
-          by the server for edits; for a new note placed in a trusted folder it rests on the bridge,
-          because the server cannot see your folders. A bridge can never delete.
+          an agent adds there can be deleted instead. If it has the same name as a private note of
+          yours, both are kept, yours stays private, and only you are told. At most 240 of a
+          bridge's writes land this way in any hour; past that, they wait for your review. If paid
+          time runs out, the mark stays and edits come to you for review like any other until you
+          add more. That trust is enforced by the server for edits; for a new note placed in a
+          trusted folder it rests on the bridge, because the server cannot see your folders. A
+          bridge can never delete.
         </p>
         <p>
           An agent can also ask to move or rename a note it can read. Every move waits for your

@@ -168,6 +168,13 @@ export type AgentProvenance = {
   readonly session_id?: string;
 };
 
+/**
+ * Which of two live notes at one path (compared ignoring case) a note is: the
+ * person's private one, or one an agent filed there that agents can read. The
+ * agent was not told of the other, so nothing done unasked may show it.
+ */
+export type SamePath = "private" | "agents";
+
 export type NoteMetadata = {
   readonly note_id: string;
   readonly path: string | null;
@@ -192,6 +199,9 @@ export type NoteMetadata = {
   /** A bridge filed it under an older shared key than this device knows is
    *  current: it is not kept, only removed, and the bridge needs reconnecting. */
   readonly kept_behind?: true;
+  /** From the transport: it shares its path with another note, one of them
+   *  private and one filed by an agent. The person renames or removes either. */
+  readonly same_path?: SamePath;
   /** Its body could not be opened to take it back from agents, so it stays
    *  at its level until the person removes it. */
   readonly unreadable?: true;
@@ -586,6 +596,9 @@ export type Proposal = {
   /** From the transport, not the server: a new note into a folder that is
    *  private now, which was waiting before that changed. The person decides. */
   readonly private_now?: true;
+  /** From the transport, not the server: the id of the note that accepting a new one
+   *  makes. One there already is from an earlier try, and is not in its own way. */
+  readonly lands_as?: string;
 };
 
 export type ProposalAcceptRequest = {

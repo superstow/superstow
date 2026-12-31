@@ -8,11 +8,12 @@ import { describe, expect, it } from "vitest";
 import { ShareFolderDialog } from "@/components/chrome/ShareFolderDialog";
 import { expectAddTimeOnlyOnceOpen } from "../../../support/payments";
 
-const dialog = (directWrites?: boolean) =>
+const dialog = (directWrites?: boolean, staying = 0) =>
   render(() => (
     <ShareFolderDialog
       folderPath="inbox"
       noteCount={40}
+      staying={staying}
       level="trusted"
       directWrites={directWrites}
       onConfirm={() => {}}
@@ -24,6 +25,17 @@ describe("ShareFolderDialog", () => {
   it("says trusted changes land straight away", () => {
     dialog();
     expect(screen.getByText(/land straight away/)).toBeInTheDocument();
+  });
+
+  it.each([
+    [0, null],
+    [1, "1 private note stays private."],
+    [3, "3 private notes stay private."],
+  ])("with %i notes staying private, says so", (staying, said) => {
+    dialog(undefined, staying);
+    const text = screen.getByRole("dialog").textContent;
+    if (said) expect(text).toContain(said);
+    else expect(text).not.toMatch(/stays? private/);
   });
 
   it("says they wait for review once paid time has ended", () => {

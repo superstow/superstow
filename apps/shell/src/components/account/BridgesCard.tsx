@@ -15,6 +15,7 @@ import { BridgeNameField } from "@/components/primitives/BridgeNameField";
 import { Button } from "@/components/primitives/Button";
 import { errorText } from "@/lib/api/errors";
 import type { Bridge } from "@/lib/api/types";
+import { keyChangeUnfinished } from "@/lib/bridges/key-change";
 import { bridgeLabelProblem, cleanBridgeLabel } from "@/lib/bridges/label";
 import { BRIDGE_PACKAGE } from "@/lib/bridges/setup";
 import { newerBridgeThan } from "@/lib/bridges/version";
@@ -50,6 +51,9 @@ export function BridgesCard() {
   const disconnect = createArmedAction(async (bridgeId) => {
     try {
       await transport.bridges.revoke(bridgeId);
+    } catch (err) {
+      keyChangeUnfinished();
+      throw err;
     } finally {
       // A failure can leave it "not confirmed", which the row has to show.
       await refetch();
