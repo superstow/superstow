@@ -468,6 +468,8 @@ struct Live {
     state: State,
     label: String,
     vault: Option<Vault>,
+    /// What the last vault's reads showed the agent, until it is opened again.
+    reads: Option<vault::Reads>,
     last_poll: Option<Instant>,
     /// Opens the approval page, saying whether a browser can have opened; tests
     /// pass one that opens nothing.
@@ -650,8 +652,9 @@ impl Live {
     /// Drop the token and key pair for a new approval. It stays bound to its
     /// account, so a new approval from anyone else is refused too, and keeps the
     /// highest key and rules it opened: that account's versions only go up. Its
-    /// approval secret goes with the old key pair.
+    /// approval secret goes with the old key pair, and what it read goes too.
     fn start_over(&mut self) -> Result<(), String> {
+        self.reads = None;
         let fresh = State::new(&self.state.server);
         self.close_way_back();
         let old = std::mem::replace(&mut self.state, fresh);
@@ -827,7 +830,10 @@ impl Live {
                     if changed {
                         self.save()?;
                     }
-                    self.vault = Some(v.with_rules_floor(self.state.highest_rules_version));
+                    self.vault = Some(
+                        v.with_rules_floor(self.state.highest_rules_version)
+                            .with_reads(self.reads.take()),
+                    );
                     Ok(())
                 }
                 Err(VaultError::Api(ApiError::Unauthorised)) => {
@@ -985,7 +991,7 @@ impl Live {
 
 impl mcp::Backend for Live {
     fn reset(&mut self) {
-        self.vault = None;
+        self.reads = self.vault.take().map(Vault::into_reads);
     }
 
     fn describe(&self, e: &VaultError) -> String {
@@ -1089,6 +1095,7 @@ fn main() -> ExitCode {
         state,
         label,
         vault: None,
+        reads: None,
         last_poll: None,
         open: open_browser,
         browser_opened: has_display(|name| std::env::var_os(name)),
@@ -1154,6 +1161,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::propose_edit_tests::EditServer;
     use serde_json::json;
 
     /// An agent's MCP client shows the person none of this bridge's own output,
@@ -1295,6 +1303,7 @@ mod tests {
             state,
             label: "test laptop".into(),
             vault: None,
+            reads: None,
             last_poll: None,
             open,
             browser_opened: true,
@@ -2957,6 +2966,66 @@ mod tests {
         assert_eq!(saved.highest_key_version, 5);
         assert_eq!(saved.highest_rules_version, 9);
         assert_eq!(saved.account_id.as_deref(), Some("acct_0000wxyz"));
+    }
+
+    /// What the agent read outlasts a key change it had no part in: refused while
+    /// one is owed, then while this bridge's new wrap is not there yet, the same
+    /// call goes through once it is, sealed under the new key and built on the note
+    /// as that read showed it, not as it is now.
+    #[test]
+    fn a_read_outlasts_a_change_of_the_shared_key() {
+        let edit = json!({ "note": "n_1", "base_snapshot_id": "s1", "body": "new body",
+                           "frontmatter": { "status": "done" } });
+        let rename = json!({ "note": "n_1", "base_snapshot_id": "s1", "to": "inbox/renamed" });
+        for (tool, args) in [("propose_edit", edit), ("propose_move", rename)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = State::new("https://127.0.0.1:1");
+            let server = EditServer::for_pair(
+                state.key_pair().unwrap(),
+                "trusted",
+                "inbox/plan",
+                json!({ "status": "draft" }),
+            );
+            state.server = server.url.clone();
+            state.token = Some("pair_1.secret".into());
+            state.approval_secret = Some(vault::tests::APPROVED.into());
+            let mut run = live(dir.path(), state);
+            let mut said = |tool: &str, args: &serde_json::Value| {
+                let res = call(&mut run, tool, args.clone());
+                let text = res["content"][0]["text"].as_str().unwrap().to_string();
+                (text, res["isError"] == true)
+            };
+            assert!(!said("read_note", &json!({ "note": "n_1" })).1);
+
+            server.held.lock().unwrap().rotation_owed = true;
+            let (text, is_error) = said(tool, &args);
+            assert!(is_error && text.contains("unlock"), "{tool}: {text}");
+            assert!(!text.contains("read_note"), "{tool}: {text}");
+
+            server.rotate();
+            server.set_frontmatter(json!({ "status": "blocked" }));
+            server.held.lock().unwrap().path = "inbox/elsewhere";
+            let (text, is_error) = said(tool, &args);
+            assert!(
+                is_error && text.contains("older shared key"),
+                "{tool}: {text}"
+            );
+
+            server.held.lock().unwrap().session_key = 2;
+            let (text, is_error) = said(tool, &args);
+            assert!(!is_error, "{tool}: {text}");
+            let sent = server.last_proposal();
+            assert_eq!(sent["seal_key"], 2, "{tool}");
+            assert_eq!(sent["base_snapshot_id"], "s1", "{tool}");
+            if tool == "propose_edit" {
+                assert_eq!(
+                    propose_edit_tests::sealed_meta(&sent)["frontmatter_changes"],
+                    json!([{ "key": "status", "from": "draft", "to": "done" }])
+                );
+            } else {
+                assert_eq!(propose_move_tests::sealed(&sent)["from"], "inbox/plan");
+            }
+        }
     }
 
     /// A server opening key 1 for `pair`, serving `trusted_inbox_rules(version)`,

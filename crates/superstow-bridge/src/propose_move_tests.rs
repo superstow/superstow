@@ -9,15 +9,22 @@ use crate::propose_edit_tests::{on, EditServer, KEY};
 /// Trusted `inbox` with a private folder in it, shared `work` and `team`, and a
 /// note in `team` trusted on its own.
 fn rules(version: u32) -> (String, u32) {
-    let rule = |path: &str, kind: &str, access: &str| json!({ "folder_path": path, "kind": kind, "access": access });
-    let doc = json!({ "v": 1, "rules": [
+    let doc = json!([
         rule("inbox", "folder", "trusted"),
         rule("inbox/diary", "folder", "private"),
         rule("work", "folder", "shared"),
         rule("team", "folder", "shared"),
         rule("team/own", "file", "trusted"),
-    ] })
-    .to_string();
+    ]);
+    seal_rules(&doc, version)
+}
+
+fn rule(path: &str, kind: &str, access: &str) -> Value {
+    json!({ "folder_path": path, "kind": kind, "access": access })
+}
+
+fn seal_rules(rules: &Value, version: u32) -> (String, u32) {
+    let doc = json!({ "v": 1, "rules": rules }).to_string();
     let ad = ad_for_vault_doc("shared_rules", version);
     let sealed = encrypt_envelope(doc.as_bytes(), &KEY, &ad).unwrap();
     (sealed, version)
@@ -35,7 +42,7 @@ fn args(to: &str) -> Value {
 }
 
 /// What the bridge sealed into the proposal for the browser.
-fn sealed(proposal: &Value) -> Value {
+pub(crate) fn sealed(proposal: &Value) -> Value {
     let ad = ad_for_move_meta(proposal["proposal_id"].as_str().unwrap());
     let plain = decrypt_envelope(proposal["meta"].as_str().unwrap(), &KEY, &ad).expect("opens");
     serde_json::from_slice(&plain).unwrap()
@@ -131,4 +138,37 @@ fn a_move_the_bridge_cannot_judge_is_still_proposed() {
     server.held.lock().unwrap().rules = rules(1);
     let (text, is_error) = b.call("propose_move", args("elsewhere/plan"));
     assert!(!is_error, "{text}");
+}
+
+/// Every path in a folder agents may use gets one answer, whatever private note
+/// or folder is near it: a new note lands at once in a trusted folder and waits
+/// in a shared one, and a move waits.
+#[test]
+fn a_path_answers_the_same_whatever_is_private_there() {
+    for (folder, level, lands) in [("work", "shared", false), ("inbox", "trusted", true)] {
+        let doc = json!([
+            rule(folder, "folder", level),
+            rule(&format!("{folder}/x"), "file", "private")
+        ]);
+        for tool in ["propose_note", "propose_move"] {
+            let answers = ["free", "x", "X"].map(|name| {
+                let path = format!("{folder}/{name}");
+                let server = server("trusted", "inbox/plan");
+                server.held.lock().unwrap().rules = seal_rules(&doc, 1);
+                let mut b = on(&server);
+                b.read();
+                let given = match tool {
+                    "propose_move" => args(&path),
+                    _ => json!({ "path": path, "body": "text", "model": "test-model" }),
+                };
+                let (text, is_error) = b.call(tool, given);
+                assert!(!is_error, "{path}: {text}");
+                let applies = server.last_proposal().get("apply").is_some();
+                assert_eq!(applies, lands && tool == "propose_note", "{tool} {path}");
+                text.replace(&path, "PATH")
+            });
+            assert_eq!(answers[0], answers[1], "{doc} {tool}");
+            assert_eq!(answers[0], answers[2], "{doc} {tool}");
+        }
+    }
 }
