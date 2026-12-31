@@ -47,8 +47,9 @@ type Stage =
  * of their own running the person has nothing to type.
  *
  * What this does not stop: a message that also tells the person which five
- * characters to type. The page's "If you did not start a bridge, close this page"
- * is the defence there.
+ * characters to type. The page says not to approve on someone's word, and a
+ * request from another address than this browser's has to be claimed ("I started
+ * this bridge myself") before it can be approved.
  *
  * The bridge also gives this page an approval secret, which is what lets it tell
  * that a key came from this browser and not the server: from the link's fragment
@@ -75,6 +76,8 @@ export function ApproveBridge() {
   const [stage, setStage] = createSignal<Stage>({ kind: "enter" });
   // What the bridge will be listed as: the label it asked with, until changed.
   const [name, setName] = createSignal("");
+  // The person says the request on screen, from another address, is theirs.
+  const [claimed, setClaimed] = createSignal(false);
   // For the request on screen. Never in a stage: a stage's text can reach the page.
   let approvalSecret: string | null = null;
 
@@ -132,6 +135,7 @@ export function ApproveBridge() {
     try {
       const request = await transport.bridges.find(fingerprint);
       if (request) setName(request.label);
+      setClaimed(false);
       setStage(request ? { kind: "found", request } : { kind: "missing" });
     } catch (err) {
       setStage({
@@ -141,9 +145,11 @@ export function ApproveBridge() {
     }
   }
 
+  const unclaimed = (request: BridgeRequest) => !request.from_this_address && !claimed();
+
   async function approve(request: BridgeRequest) {
     const label = cleanBridgeLabel(name());
-    if (label === null) return;
+    if (label === null || unclaimed(request)) return;
     setStage({ kind: "approving", request });
     try {
       const bridge = await transport.bridges.approve(request, approvalSecret ?? "", label);
@@ -338,9 +344,18 @@ export function ApproveBridge() {
                       data-testid="bridge-source-warning"
                     >
                       This request came from a different address than this browser. That is expected
-                      if the bridge runs on another computer. If you did not start it yourself, deny
-                      it.
+                      if the bridge runs on another computer, or one of them uses a VPN. If you
+                      started it yourself, tick the box to approve it. If you did not, deny it.
                     </p>
+                    <label class="flex items-center gap-2 font-sans text-ui text-fg">
+                      <input
+                        type="checkbox"
+                        checked={claimed()}
+                        disabled={stage().kind === "approving"}
+                        onChange={(e) => setClaimed(e.currentTarget.checked)}
+                      />
+                      I started this bridge myself
+                    </label>
                   </Show>
                   <BridgeNameField
                     id="bridge-name"
@@ -352,16 +367,21 @@ export function ApproveBridge() {
                     data-testid="bridge-name"
                   />
                   <p class="font-sans text-caption text-fg-secondary m-0 max-w-prose">
-                    Approve only if you started this bridge just now. Its code ends in the five
-                    characters your AI app showed you, or matches the whole code your terminal
-                    printed. It will be able to read the notes and folders you share with agents,
-                    and propose changes. Your private notes stay unreadable to it. You can
+                    Approve only if you started this bridge just now. Never approve because another
+                    person or a web page gave you the link or the characters. The code ends in the
+                    five characters your AI app showed you, or matches the whole code your terminal
+                    printed. The bridge will be able to read the notes and folders you share with
+                    agents, and propose changes. Your private notes stay unreadable to it. You can
                     disconnect it at any time in Settings.
                   </p>
                   <div class="flex gap-3">
                     <Button
                       variant="primary"
-                      disabled={stage().kind === "approving" || cleanBridgeLabel(name()) === null}
+                      disabled={
+                        stage().kind === "approving" ||
+                        cleanBridgeLabel(name()) === null ||
+                        unclaimed(request())
+                      }
                       onClick={() => void approve(request())}
                     >
                       {stage().kind === "approving" ? "Approving…" : "Approve"}
