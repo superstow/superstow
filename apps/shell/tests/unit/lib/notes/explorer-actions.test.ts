@@ -283,6 +283,47 @@ describe("explorer writes", () => {
   });
 });
 
+it("copies a folder whose notes share a name, each under a name of its own", async () => {
+  // An agent's note at the path of a private one, and one with the name after it.
+  await storeNoteAt("decisions/Mock-Layer");
+  await storeNoteAt("decisions/mock-layer 2");
+  const { actions, said } = await explorer();
+
+  await actions.duplicateFolder("decisions");
+
+  expect(said()).toBeNull();
+  const copies = [...store.notes.values()].filter((n) => n.path?.startsWith("decisions copy/"));
+  expect(copies.map((n) => n.path?.toLowerCase()).sort()).toEqual([
+    "decisions copy/mock-layer",
+    "decisions copy/mock-layer 2",
+    "decisions copy/mock-layer 3",
+  ]);
+});
+
+it("a level that was set is not called refused when the read after it fails", async () => {
+  vi.spyOn(transport.folders.settings, "list").mockRejectedValue(new Error("502"));
+  const { actions, said } = await explorer();
+
+  await actions.writeAccess("decisions", "folder", "shared");
+
+  expect(said()).toBeNull();
+  expect(store.folderSettings.get("decisions")?.access).toBe("shared");
+});
+
+it("names the original with every copy, for the copy to be no more open than it", async () => {
+  const note = vi.spyOn(transport.notes, "createNote");
+  const folder = vi.spyOn(transport.folders.dirs, "create");
+  const { actions } = await explorer();
+
+  await actions.duplicateNote("note-002");
+  await actions.duplicateFolder("decisions");
+
+  expect(note.mock.calls[0]?.[0]).toMatchObject({ copyOf: "note-002" });
+  expect(note.mock.calls.slice(1).map(([input]) => input.copyOf)).toContain("note-002");
+  expect(note.mock.calls.every(([input]) => input.copyOf)).toBe(true);
+  expect(folder).toHaveBeenCalledWith("decisions copy", { copyOf: "decisions" });
+});
+
 describe("a move or rename on its way", () => {
   /** Whether leaving the page now would be asked about. */
   const asks = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));

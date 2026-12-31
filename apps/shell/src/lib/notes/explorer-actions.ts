@@ -15,6 +15,7 @@ import {
   fileUnfiledPaths,
   folderMovePaths,
   type MoveEffect,
+  ownRule,
   planFolderMoveRules,
   type SamePathNarrowing,
 } from "@/lib/folders/plan";
@@ -30,6 +31,7 @@ import {
   leafName,
   moveNotePath,
   NAME_HAS_SEPARATOR,
+  nextFreePath,
   parentFolder,
   rewriteDescendantPath,
   TakenPaths,
@@ -165,6 +167,7 @@ export function createExplorerActions(deps: ExplorerDeps) {
         body: snapshot?.body ?? "",
         ...(note.path ? { path: copyPath(note.path, taken) } : {}),
         frontmatter: note.frontmatter,
+        copyOf: noteId,
       });
       refetchNotes();
       navigate(noteHref(created.note_id));
@@ -174,7 +177,11 @@ export function createExplorerActions(deps: ExplorerDeps) {
   /** Duplicate every note under a folder into a sibling copy of it. */
   function duplicateFolder(folderPath: string) {
     return mutate("Couldn't copy the folder.", async () => {
-      const under = liveNotes().filter((n) => isUnderPath(n.path, folderPath));
+      // A private note goes after one of its name an agent filed, which keeps that
+      // name: the agent is not told there was another.
+      const under = liveNotes()
+        .filter((n) => isUnderPath(n.path, folderPath))
+        .sort((a, b) => Number(a.same_path === "private") - Number(b.same_path === "private"));
       // A trashed folder still holds its name: restoring it would land on a copy.
       const taken = new TakenPaths(
         withAncestors([
@@ -183,14 +190,22 @@ export function createExplorerActions(deps: ExplorerDeps) {
         ]),
       );
       const suffix = copyPath(folderPath, taken);
-      await transport.folders.dirs.create(suffix);
+      await transport.folders.dirs.create(suffix, { copyOf: folderPath });
+      // Two notes of one name each get their own, never one another note here has.
+      const named = new TakenPaths(under.map((n) => n.path));
+      const made = new TakenPaths();
       for (const note of under) {
         if (note.path === null) continue;
+        const name = made.has(note.path)
+          ? nextFreePath(note.path, (p) => made.has(p) || named.has(p))
+          : note.path;
+        made.add(name);
         const snapshot = await transport.notes.readBody(note.note_id);
         await transport.notes.createNote({
           body: snapshot?.body ?? "",
-          path: `${suffix}${note.path.slice(folderPath.length)}`,
+          path: `${suffix}${name.slice(folderPath.length)}`,
           frontmatter: note.frontmatter,
+          copyOf: note.note_id,
         });
       }
       refetchNotes();
@@ -515,10 +530,28 @@ export function createExplorerActions(deps: ExplorerDeps) {
     });
   }
 
+  /** Say how many notes in a folder agents can now read stayed private by their own
+   *  setting. */
+  function announceKept(folderPath: string, rules: ReadonlyArray<FolderSetting>) {
+    if (!mayRead(resolveAccess(folderPath, rulesFrom(rules), "folder"))) return;
+    const kept = liveNotes().filter(
+      (n) => isUnderPath(n.path, folderPath) && ownRule(n, rules)?.access === "private",
+    ).length;
+    if (kept === 0) return;
+    moveToasts.push({
+      message: `${counted(kept, "note")} in "${folderLabel(folderPath)}" stayed private, set on ${kept === 1 ? "the note itself" : "the notes themselves"}.`,
+      durationMs: 8000,
+    });
+  }
+
   /** Write a level, or clear the row's own rule with `null` so it inherits. */
   function writeAccess(key: string, kind: RuleKind, access: Access | null) {
     return mutate("Couldn't change what agents can do here.", async () => {
       await transport.folders.settings.set(key, access, kind);
+      if (kind !== "folder") return;
+      // The level is set: a read that fails after it only leaves this unsaid.
+      const rules = await transport.folders.settings.list().catch(() => null);
+      if (rules) announceKept(key, rules);
     });
   }
 

@@ -18,7 +18,12 @@ import { resetReviewFilter, setReviewFilter } from "@/components/reviewing/revie
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Proposal } from "@/lib/api/types";
 import { _resetShortcutRegistryForTests } from "@/lib/keyboard/registry";
-import { _resetNotesStoreForTests, createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
+import {
+  _resetNotesStoreForTests,
+  createNotesStore,
+  enableNotesOnClient,
+  refetchNotes,
+} from "@/lib/notes/store";
 import { _resetKeyMovesForTests } from "@/lib/proposals/key-moved";
 import { projectProposals } from "@/lib/proposals/proposal-data";
 import { pendingProposals } from "@/lib/proposals/store";
@@ -282,6 +287,36 @@ describe("ReviewingPanel — notes that landed outside a trusted folder", () => 
     fireEvent.click(remove);
     await waitFor(() => expect(trash).toHaveBeenCalledWith("note_landed01"));
     expect(purge).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { mine: ["note_mine"], links: ["Open yours"] },
+    { mine: ["note_mine", "note_mine2"], links: ["Open yours (1)", "Open yours (2)"] },
+  ])("says when an agent's note has the name of $mine.length private, and Remove takes the agent's", async ({
+    mine,
+    links,
+  }) => {
+    await unlockForTest();
+    const { landed_outside_trusted: _, ...trusted } = landed;
+    vi.spyOn(transport.notes, "list").mockResolvedValue([
+      { ...trusted, path: "journal/Diary", same_path: "agents" },
+      ...mine.map((note_id) => ({
+        ...trusted,
+        note_id,
+        path: "journal/diary",
+        same_path: "private" as const,
+      })),
+    ]);
+    const trash = vi.spyOn(transport.notes, "delete").mockResolvedValue();
+    renderRouted(() => <ReviewingPanel />, "/reviewing");
+    const card = await screen.findByTestId("same-name-card", undefined, { timeout: 5000 });
+    expect(card).toHaveTextContent("journal/Diary");
+    const hrefs = links.map((name) =>
+      within(card).getByRole("link", { name }).getAttribute("href"),
+    );
+    expect(hrefs).toEqual(mine.map((id) => `/notes/${id}`));
+    fireEvent.click(within(card).getByRole("button", { name: "Remove the agent's" }));
+    await waitFor(() => expect(trash).toHaveBeenCalledWith("note_landed01"));
   });
 
   it("175: one a bridge filed on an old key says so, with Remove only, in any folder", async () => {
@@ -887,6 +922,31 @@ describe("ReviewingPanel: proposals into a private folder", () => {
       within(kept.closest("li") as HTMLElement).getByTestId("proposal-private-now"),
     ).toBeTruthy();
     expect(screen.queryByText(/Proposed new note: error handling spec/)).toBeNull();
+  });
+
+  it("says when a private note of theirs has the path, and what to do", async () => {
+    await unlockForTest();
+    const taken = store.notes.get("note-002")?.path ?? "";
+    await transport.folders.settings.set(taken, "private", "file");
+    const p = store.proposals.get("prop-002");
+    if (!p) throw new Error("seed proposal prop-002 is missing");
+    const later = new Date(Date.now() + 60_000).toISOString();
+    store.proposals.set("prop-002", { ...p, path: taken, created_at: later });
+
+    render(() => <ReviewingPanel />);
+
+    const said = await screen.findByTestId("proposal-path-taken", undefined, { timeout: 5000 });
+    expect(said).toHaveTextContent(/already have a note/);
+    const card = within(said.closest("li") as HTMLElement);
+    expect(card.getByRole("button", { name: "Open" })).toBeEnabled();
+    expect(card.getByRole("button", { name: "Discard" })).toBeEnabled();
+    expect(card.getByRole("button", { name: "Accept" })).toBeDisabled();
+
+    // It goes with the clash.
+    await transport.notes.updateMetadata("note-002", { path: "elsewhere/free" });
+    refetchNotes();
+    await waitFor(() => expect(screen.queryByTestId("proposal-path-taken")).toBeNull());
+    expect(card.getByRole("button", { name: "Accept" })).toBeEnabled();
   });
 });
 

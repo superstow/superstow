@@ -43,8 +43,8 @@
 //!
 //! Times are the RFC 3339 strings every stored time uses. They are parsed here
 //! for the gaps between versions; the guard in the delete compares them as
-//! text, which can misorder two times within the same second (the fractional
-//! part varies in length), and that does not matter at these windows. A time
+//! text, which can misorder two older ones within the same second (see
+//! [`crate::timestamp::iso`]), and that does not matter at these windows. A time
 //! that does not parse is never removed, and neither is the version it dates.
 
 use std::collections::{HashMap, HashSet};
@@ -56,6 +56,7 @@ use time::{Date, Duration, OffsetDateTime, UtcOffset};
 use crate::error::DbError;
 use crate::pool::DbPool;
 use crate::sql::{placeholders, MAX_IN_LIST};
+use crate::timestamp::iso;
 
 /// How far back one plan's thinning reaches. Each age is measured from now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -623,11 +624,6 @@ fn utc_date(at: OffsetDateTime) -> Date {
 
 fn parse(at: &str) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(at, &Rfc3339).ok()
-}
-
-fn iso(at: OffsetDateTime) -> String {
-    at.format(&Rfc3339)
-        .expect("Rfc3339 formatting is infallible")
 }
 
 #[cfg(test)]

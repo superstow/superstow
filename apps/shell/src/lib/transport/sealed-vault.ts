@@ -46,10 +46,12 @@ import type {
   NoteRecord,
   Proposal,
   RulesSettings,
+  SamePath,
   VaultDoc,
   VaultDocName,
   VaultDocWrite,
 } from "@/lib/api/types";
+import { pushInto } from "@/lib/collections";
 import {
   adForNoteMeta,
   adForProposal,
@@ -63,14 +65,30 @@ import {
   sealSharedKeyForBridge,
   sharedKeyFor,
 } from "@/lib/crypto";
-import { accessChanges, PlanError, pruneExpiredFolders, rulesForBridges } from "@/lib/folders/plan";
-import { ACCESS_RANK, nearestRule, resolveAccess, rulesFrom } from "@/lib/folders/sharing";
+import {
+  accessChanges,
+  PlanError,
+  pruneExpiredFolders,
+  rulesForBridges,
+  withKeptPrivate,
+} from "@/lib/folders/plan";
+import {
+  ACCESS_RANK,
+  isPrivateNoteRule,
+  nearestRule,
+  resolveAccess,
+  resolveNote,
+  rulesFrom,
+  rulesOf,
+  withoutPrivateNotes,
+} from "@/lib/folders/sharing";
 import {
   type BridgePin,
   type BridgesDoc,
   DEFAULT_RULES_SETTINGS,
   decodeBridges,
   decodeFolders,
+  decodeRules,
   decodeRulesDoc,
   EMPTY_BRIDGES,
   encodeBridges,
@@ -93,7 +111,7 @@ import type { DeviceBackend } from "./device-record";
 import { createRecordSync } from "./device-record-sync";
 import { keptBehindMessage, planErrorResponse, TransportLockedError } from "./errors";
 import { createSealGate, type Intent, type Refusal, type SealGate } from "./seal-gate";
-import type { SharingBlocked } from "./types";
+import type { KeyChangeCheck, SharingBlocked } from "./types";
 
 type ApiClient = ReturnType<typeof createApiClient>;
 
@@ -115,6 +133,12 @@ export type OpenNote = {
 /** Everything a plan can see. Read-only: a plan returns what to change. */
 export type VaultState = {
   readonly notes: ReadonlyMap<string, OpenNote>;
+  /** The notes that share a path, private with agent-filed, by id. */
+  readonly samePaths: ReadonlyMap<string, SamePath>;
+  /** The private rules trashed notes left at a path where only an agent's note is
+   *  now, by note: a trash runs when no rule can be written. Such a rule stays until
+   *  the person acts on it. */
+  readonly rulesOwed: ReadonlyMap<string, FolderSetting>;
   readonly folders: ReadonlyArray<Folder>;
   readonly rules: ReadonlyArray<FolderSetting>;
   /** The settings the rules document holds beside them. */
@@ -191,6 +215,11 @@ type Mutation = {
   /** The rule the person just set to shared or trusted: notes it decides
    *  take its level, even where the rules already said so. */
   readonly shares?: { readonly key: string; readonly kind: FolderSetting["kind"] };
+  /** The path of the note whose own level the person just set or cleared: the one
+   *  click that opens a note they made private. */
+  readonly own?: string;
+  /** Notes to write `kept_private` on and nothing else, with nobody having asked. */
+  readonly mark?: ReadonlyArray<string>;
   /** Notes' text to change with it. A note whose text cannot be written now keeps
    *  it, as one whose metadata cannot be does. */
   readonly texts?: Texts;
@@ -237,6 +266,21 @@ const livesShared = (record: NoteRecord) =>
 /** Whether `to` opens a note to agents more than `from` (unknown: private). */
 const raises = (from: Access | undefined, to: Access) =>
   ACCESS_RANK[to] > ACCESS_RANK[from ?? "private"];
+
+/** Why a key change owed is left for the person, on a browser where they have not
+ *  yet confirmed or changed their bridges. */
+const NEW_DEVICE_MESSAGE =
+  "You have not confirmed your bridges in this browser yet, so it does not do this by itself. Check that every bridge in Settings, Agents is yours first.";
+
+/** The same, where a rotation would take a warning off a note. */
+const FILED_BEHIND_MESSAGE =
+  "A note an agent filed under an older key is waiting for you. Look at it in the review queue first.";
+
+/** The most notes, and characters of their sealed metadata, marked in one batch. */
+const MARK_NOTES = 1_000;
+const MARK_CHARS = 8 * 1024 * 1024;
+/** How long after a batch of marks fails before the next try. */
+const MARK_RETRY_MS = 10 * 60_000;
 
 /** How many times a refused batch is re-planned before giving up. Each retry
  *  means another writer landed in between; three in a row is not contention
@@ -304,6 +348,14 @@ export function asApiError(err: unknown): unknown {
   }
   return err;
 }
+
+/** A change that shares a note, planned from notes and rules not known to go
+ *  together: read again, then planned again (`retrying`). */
+class UnsettledError extends Error {
+  override readonly name = "UnsettledError";
+}
+const changedMeanwhile = () =>
+  personConflict("Your notes or sharing changed on another device meanwhile. Try again.");
 
 const isStale = (err: unknown) => isApiStatus(err, 409);
 const rotationOwed = (err: unknown) => apiDetail(err, "rotation_owed") === true;
@@ -414,6 +466,8 @@ export interface Writer {
 type Held = {
   readonly still: () => void;
   readonly readAll: () => Promise<void>;
+  /** Read again until the notes and the rules are known to go together. */
+  readonly settle: () => Promise<void>;
   readonly owner: ReturnType<SealGate["owner"]>;
 };
 
@@ -455,12 +509,25 @@ export function createSealedVault({
   // When the server last stored the rules document, as it says; null when not
   // known (not read yet, or written here since the last read).
   let rulesChangedAt: string | null = null;
+  // Whether the bridges' copy of the rules, as last read, has a note's own private
+  // rule in it. Bridges are sent none: `reconcileAccess` writes the copy to match.
+  let namesPrivateNotes = false;
   let bridgesDoc: Doc<BridgesDoc> = { version: 0, value: EMPTY_BRIDGES };
   let docsLoaded = false;
   // The last complete read of the documents: the vault changes heard when it was
   // asked for, and when. A plain read reuses it while that count has not moved.
   // Null: nothing to reuse.
   let docsRead: { readonly heard: number; readonly at: number } | null = null;
+  // The latest listing: the rules version known when it was asked for, and the write
+  // it was asked for in (`writeMark`).
+  let listing: { readonly notes: typeof notes; readonly rules: number; readonly mark: number } = {
+    notes: new Map(),
+    rules: 0,
+    mark: -1,
+  };
+  // The listing the rules are known to go with: read before it and again after it,
+  // they were at one version. Null when that is not known.
+  let settled: typeof listing | null = null;
   // Moved as each write starts and ends, and on lock. A read that overlaps one
   // may land after what it wrote, or belong to the vault before, and is not reused.
   let writeMark = 0;
@@ -638,6 +705,7 @@ export function createSealedVault({
   async function refreshNotes(): Promise<void> {
     const asked = ++listingsAsked;
     const mark = gate.writeMark();
+    const under = { rules: rules.version, mark: writeMark };
     const records = await api.notes.list({ include_deleted: true });
     if (asked < listingApplied) return;
     listingApplied = asked;
@@ -676,7 +744,10 @@ export function createSealedVault({
         continue;
       }
       try {
-        next.set(record.note_id, { record, meta: plain ? decodeMeta(plain) : EMPTY_META });
+        const { kept_private, edited, ...meta } = plain ? decodeMeta(plain) : EMPTY_META;
+        // These two are the person's word, so they are read under their own key only.
+        const own = (record.seal_key ?? 0) === 0 ? { kept_private, edited } : {};
+        next.set(record.note_id, { record, meta: { ...meta, ...own } });
         gate.decodes(record.note_id);
       } catch {
         next.set(record.note_id, { record, meta: EMPTY_META, undecodable: true });
@@ -692,14 +763,15 @@ export function createSealedVault({
     }
     notes = next;
     notesLoaded = true;
+    listing = { notes, ...under };
     gate.observeListing(
       [...next.values()]
         .filter(({ unopened }) => !unopened)
-        .map(({ record }) => ({
+        .map(({ record, meta }) => ({
           noteId: record.note_id,
           sealKey: record.seal_key ?? 0,
           metaNull: record.meta === null,
-          path: next.get(record.note_id)?.meta.path ?? null,
+          path: meta.kept_private ? null : meta.path,
         })),
       mark,
     );
@@ -727,6 +799,7 @@ export function createSealedVault({
   }
 
   async function readDocsNow(lenient: boolean): Promise<void> {
+    const before = listing;
     // The notes too, the first time: the check below reads the keys they
     // name, and after an unlock nothing may have been listed yet.
     const [docs, account] = await Promise.all([
@@ -824,6 +897,7 @@ export function createSealedVault({
     folders = nextFolders;
     rules = { version: nextRules.version, value: nextRules.value.rules };
     ruleSettings = nextRules.value.settings;
+    settled = before.rules === rules.version && !broken.has("access_rules") ? before : null;
     rulesChangedAt = broken.has("access_rules") ? null : nextRulesAt;
     served.clear();
     for (const [name, version] of nextServed) served.set(name, version);
@@ -843,16 +917,24 @@ export function createSealedVault({
   }
 
   /** Whether the rules for bridges open here, under the key the server reports or
-   *  this device's own. This page has no other use for them, and only a version that
-   *  opened may raise a mark: an unchecked number would let a server set it. */
+   *  this device's own. This page only looks whether they name a private note, and
+   *  only a version that opened may raise a mark: an unchecked number would let a
+   *  server set it. */
   function readSharedRules(doc: VaultDoc, reported: number): boolean {
     for (const version of new Set([reported, gate.version()])) {
+      let plain: Uint8Array;
       try {
-        openDoc("shared_rules", doc, keyFor(version));
-        return true;
+        plain = openDoc("shared_rules", doc, keyFor(version));
       } catch {
         // Under another key, or not a key at all. Tried no further.
+        continue;
       }
+      try {
+        namesPrivateNotes = decodeRules(plain).some(isPrivateNoteRule);
+      } catch {
+        // Not rules this app reads: a bridge reads none in them either.
+      }
+      return true;
     }
     return false;
   }
@@ -896,24 +978,112 @@ export function createSealedVault({
     for (const read of reads) if (read.status === "rejected") throw read.reason;
   }
 
+  type Shared = {
+    readonly samePaths: ReadonlyMap<string, SamePath>;
+    readonly rulesOwed: ReadonlyMap<string, FolderSetting>;
+  };
+  /** `rulesNow` for the notes and rules it was last worked out from. */
+  let ruledAt: {
+    readonly of: typeof notes;
+    readonly under: unknown;
+    readonly value: ReadonlyArray<FolderSetting>;
+  } | null = null;
+
+  /** The rules as read, with those the notes themselves carry (`withKeptPrivate`):
+   *  what every plan and every label goes by. */
+  function rulesNow(): ReadonlyArray<FolderSetting> {
+    if (ruledAt?.of !== notes || ruledAt.under !== rules.value) {
+      const kept = [...notes.values()].flatMap(({ record, meta }) =>
+        meta.kept_private && meta.path !== null && record.deleted_at === null ? [meta.path] : [],
+      );
+      ruledAt = { of: notes, under: rules.value, value: withKeptPrivate(rules.value, kept) };
+    }
+    return ruledAt.value;
+  }
+
+  /** `sharedPaths` for the notes and rules it was last worked out from. */
+  let sharedAt: (Shared & { readonly of: typeof notes; readonly under: unknown }) | null = null;
+
+  /**
+   * The live notes at one path, compared ignoring case, where one is private and
+   * one an agent filed can be read by agents: which each is. Told apart by the key
+   * each was opened under and by what this device last saw, never by the path or
+   * the rules, so the private one cannot pass for the other: it is on the content
+   * key, or was when this device last had it.
+   *
+   * A private note in the trash still counts while its rule is at the path
+   * (`rulesOwed`): the rule is that note's, and says nothing of an agent's there.
+   */
+  function sharedPaths(): Shared {
+    if (sharedAt?.of === notes && sharedAt.under === rules.value) return sharedAt;
+    const at = new Map<string, OpenNote[]>();
+    const trashed = new Map<string, string[]>();
+    for (const note of notes.values()) {
+      const { path, trashed_access } = note.meta;
+      if (!path || note.undecodable) continue;
+      if (note.record.deleted_at === null) pushInto(at, path.toLowerCase(), note);
+      else if (!trashed_access && gate.isPrivate(note.record.note_id)) {
+        pushInto(trashed, path, note.record.note_id);
+      }
+    }
+    const isAgents = ({ record }: OpenNote) =>
+      record.origin !== undefined &&
+      record.access !== "private" &&
+      !gate.isPrivate(record.note_id) &&
+      !gate.isQuarantined(record.note_id);
+    const samePaths = new Map<string, SamePath>();
+    for (const here of at.values()) {
+      if (here.length < 2) continue;
+      const mine = here.filter((n) => gate.isPrivate(n.record.note_id));
+      const agents = here.filter(isAgents);
+      if (mine.length === 0 || agents.length === 0) continue;
+      for (const n of mine) samePaths.set(n.record.note_id, "private");
+      for (const n of agents) samePaths.set(n.record.note_id, "agents");
+    }
+    const rulesOwed = new Map<string, FolderSetting>();
+    for (const rule of trashed.size > 0 ? rules.value.filter(isPrivateNoteRule) : []) {
+      const path = rule.folder_path;
+      const owners = trashed.get(path) ?? [];
+      const here = (at.get(path.toLowerCase()) ?? []).filter((n) => n.meta.path === path);
+      if (owners.length === 0 || here.length === 0 || !here.every(isAgents)) continue;
+      for (const id of owners) rulesOwed.set(id, rule);
+      for (const n of here) samePaths.set(n.record.note_id, "agents");
+    }
+    sharedAt = { of: notes, under: rules.value, samePaths, rulesOwed };
+    return sharedAt;
+  }
+  const samePaths = () => sharedPaths().samePaths;
+
+  /** When it was last edited: the server's time, unless only a mark was written since.
+   *  The mark came after the edit, so a later date than the server's is none. */
+  const editedAt = ({ record, meta: { edited } }: OpenNote): string =>
+    edited &&
+    edited.head === (record.head_snapshot_id ?? null) &&
+    Date.parse(edited.at) <= Date.parse(record.updated_at)
+      ? edited.at
+      : record.updated_at;
+
   function toMetadata(note: OpenNote): NoteMetadata {
     const { record, meta, undecodable } = note;
+    const same_path = samePaths().get(record.note_id);
     return {
       note_id: record.note_id,
       path: meta.path,
       frontmatter: meta.frontmatter,
       structure: meta.structure,
       created_at: record.created_at,
-      updated_at: record.updated_at,
+      updated_at: editedAt(note),
       deleted_at: record.deleted_at,
       ...(meta.path === null && meta.unfiled_name ? { unfiled_name: meta.unfiled_name } : {}),
       ...(record.origin ? { origin: record.origin } : {}),
       ...(meta.imported ? { imported: true as const } : {}),
       ...(awaitsConfirm(record) &&
-      (undecodable || resolveAccess(meta.path, rulesFrom(rules.value)) !== "trusted")
+      (undecodable ||
+        resolveNote({ path: meta.path, same_path }, rulesFrom(rulesNow())) !== "trusted")
         ? { landed_outside_trusted: true as const }
         : {}),
       ...(filedBehind(note) ? { kept_behind: true as const } : {}),
+      ...(same_path ? { same_path } : {}),
       // A head quarantine says nothing while the row is on the content key, as
       // after another device took it back, and the gate answers key 0 for it. It is
       // kept: one listing like that could be the server's, to lift it for good.
@@ -934,11 +1104,13 @@ export function createSealedVault({
   function state(): VaultState {
     return {
       notes,
+      ...sharedPaths(),
       get folders() {
         return current("folders", folders);
       },
       get rules() {
-        return current("access_rules", rules);
+        current("access_rules", rules);
+        return rulesNow();
       },
       get settings() {
         current("access_rules", rules);
@@ -1014,12 +1186,40 @@ export function createSealedVault({
     const edits = new Map((m.notes ?? []).map((e) => [e.noteId, e]));
     const rulesBefore = rulesFrom(rulesNow);
     const rulesAfter = m.rules ? rulesFrom(m.rules) : undefined;
-    /** Whether the rule the person just set is the one that decides this path. */
-    const decidedBySet = (path: string | null) => {
+    /** Null once unfiled: no rule covers it there, so it is private. */
+    const pathAfter = (id: string) => {
+      const meta = edits.get(id)?.meta ?? known.get(id)?.meta;
+      return meta?.path ?? null;
+    };
+    const same = samePaths();
+    const besidePrivate = new Set([
+      ...[...same].flatMap(([id, is]) => (is === "private" ? [pathAfter(id)?.toLowerCase()] : [])),
+      ...[...sharedPaths().rulesOwed.values()].map((r) => r.folder_path.toLowerCase()),
+    ]);
+    /** `samePaths` once this lands. An agent's note that goes elsewhere takes the
+     *  rules there, a private note's old one too. */
+    const sameAfter = (id: string) => {
+      const path = pathAfter(id);
+      // A rule set for this path is the person's word on the note there.
+      if (m.shares?.kind === "file" && m.shares.key === path) return undefined;
+      return besidePrivate.has(path?.toLowerCase()) ? same.get(id) : undefined;
+    };
+    /** Whether the rule the person just set is the one that decides this note there. */
+    const decidedBySet = (id: string, path: string | null) => {
       if (!rulesAfter || !m.shares || path === null) return false;
-      const decides = nearestRule(path, rulesAfter);
+      const decides = nearestRule(path, rulesOf({ same_path: sameAfter(id) }, rulesAfter));
       return decides?.folderPath === m.shares.key && decides.kind === m.shares.kind;
     };
+    const liveAt = new Map<string, number>();
+    for (const { meta, record } of known.values()) {
+      if (record.deleted_at !== null || meta.path === null) continue;
+      liveAt.set(meta.path, (liveAt.get(meta.path) ?? 0) + 1);
+    }
+    /** A rule on one note's path cannot say which of two notes there it is for. */
+    const oneOfTwo = (path: string | null) =>
+      path !== null &&
+      (liveAt.get(path) ?? 0) > 1 &&
+      [rulesBefore, rulesAfter].some((rs) => rs && nearestRule(path, rs)?.kind === "file");
     const intentOf = (id: string): Intent => {
       const note = known.get(id);
       if (!note) return "automatic";
@@ -1028,16 +1228,23 @@ export function createSealedVault({
       if (m.resecure) return "automatic";
       const edit = edits.get(id);
       const from = note.meta.path;
-      const to = edit?.meta?.path ?? from;
+      const to = pathAfter(id);
       if (edit?.trashed === false && note.record.deleted_at !== null) return "restore";
-      if (resolveAccess(to, rulesAfter ?? rulesBefore) !== resolveAccess(from, rulesBefore)) {
-        return "move";
-      }
-      if (decidedBySet(to)) return "share";
+      const was = resolveNote({ path: from, same_path: same.get(id) }, rulesBefore);
+      const is = resolveNote({ path: to, same_path: sameAfter(id) }, rulesAfter ?? rulesBefore);
+      const onContentKey = (note.record.seal_key ?? 0) === 0;
+      if (onContentKey && from === to && oneOfTwo(to)) return "automatic";
+      // A note on the content key where the rules read are open is private all the
+      // same. Moving it is no answer to whether agents may have it, so only a rule
+      // set for its new place is.
+      const heldPrivate = onContentKey && was !== "private" && is !== "private";
+      const own = m.own !== undefined && from === m.own;
+      if (is !== was && !heldPrivate) return own ? "own" : "move";
+      if (decidedBySet(id, to)) return own ? "own" : "share";
       return awaitsConfirm(note.record) ? "bridge-filed" : "automatic";
     };
     const wouldShare = (id: string) => {
-      const answer = gate.raise(intentOf(id));
+      const answer = gate.raise(intentOf(id), known.get(id)?.meta.kept_private);
       return !answer.ok && answer.refusal.code === "would_share";
     };
     // Where each note will be once this lands. Not one whose place this page
@@ -1050,11 +1257,12 @@ export function createSealedVault({
         if (undecodable || edit?.purge) return false;
         return edit?.trashed === undefined ? record.deleted_at === null : !edit.trashed;
       })
-      .map(({ record, meta }) => ({
+      .map(({ record }) => ({
         note_id: record.note_id,
-        path: edits.get(record.note_id)?.meta?.path ?? meta.path,
+        path: pathAfter(record.note_id),
         deleted_at: record.deleted_at,
         access: record.access,
+        same_path: sameAfter(record.note_id),
       }));
     const levels = new Map(accessChanges(projected, m.rules ?? rulesNow));
     for (const [id, level] of [...levels]) {
@@ -1063,7 +1271,8 @@ export function createSealedVault({
     return {
       levels,
       wouldShare,
-      chosen: (id: string) => decidedBySet(known.get(id)?.meta.path ?? null),
+      sameAfter,
+      chosen: (id: string) => decidedBySet(id, known.get(id)?.meta.path ?? null),
     };
   }
 
@@ -1096,7 +1305,7 @@ export function createSealedVault({
         now &&
         (asked.rotation ||
           asked.shares ||
-          (asked.rules && !sameRules(asked.rules, rules.value)) ||
+          (asked.rules && !sameRules(asked.rules, rulesNow())) ||
           changesSettings(asked.settings, ruleSettings))
       ) {
         throw refusalError(now, "");
@@ -1135,7 +1344,7 @@ export function createSealedVault({
     const seen = {
       notes,
       folders,
-      rules,
+      rules: { version: rules.version, value: rulesNow() },
       settings: ruleSettings,
       sharedRulesVersion: served.get("shared_rules") ?? 0,
       bridgesDoc,
@@ -1168,7 +1377,7 @@ export function createSealedVault({
           : seen.notes;
     }
     const planned = notesToPlan();
-    const { levels, wouldShare, chosen } = planLevels(m, planned, seen.rules.value);
+    const { levels, wouldShare, chosen, sameAfter } = planLevels(m, planned, seen.rules.value);
     /** While refused, a level moves only with a move the person made: rules that may
      *  be a replay do not take a note anywhere, not even toward private. */
     function keepOnlyMovesMade(): void {
@@ -1322,6 +1531,52 @@ export function createSealedVault({
       return { reseal, released, stays };
     }
     const { reseal, released, stays } = planKeys();
+    // A note leaves the content key only on rules and a place read together: either
+    // alone can be from before a change another device made to both.
+    const opens = [...reseal].some(
+      ([id, key]) => key > 0 && (planned.get(id)?.record.seal_key ?? 0) === 0,
+    );
+    // Nor is a rule written that only a note carries, or a note marked by a rule: the
+    // person may have changed both since either was read.
+    const fromNotes = m.rules && !m.resecure && seen.rules.value !== rules.value;
+    if (
+      (opens || fromNotes || m.mark) &&
+      !(settled?.notes === seen.notes && settled.mark === writeMark)
+    ) {
+      throw new UnsettledError();
+    }
+
+    // The rules asked for, though they may not be written now (`refuseIfBlocked`).
+    const privateAt = new Set(
+      (asked.rules ?? seen.rules.value).filter(isPrivateNoteRule).map((r) => r.folder_path),
+    );
+    /** Whether a note is one the person made private once this lands: it was, or it has
+     *  a private rule of its own, until they set its own level to another. */
+    function keptPrivate(id: string, { meta }: OpenNote): boolean {
+      const path = (edits.get(id)?.meta ?? meta).path;
+      if (path !== null && privateAt.has(path) && sameAfter(id) !== "agents") return true;
+      return meta.kept_private === true && (m.own === undefined || m.own !== meta.path);
+    }
+    /** The notes this changes the mark of and nothing else. */
+    function marksAlone(): ReadonlySet<string> {
+      if (!m.rules && !m.mark) return new Set();
+      const quiet = new Set(m.mark);
+      const had = new Set(seen.rules.value.filter(isPrivateNoteRule).map((r) => r.folder_path));
+      const out = new Set<string>();
+      for (const [id, note] of planned) {
+        const { meta, record, undecodable } = note;
+        if (undecodable || record.meta === null || record.deleted_at !== null) continue;
+        if ((record.seal_key ?? 0) !== 0 || reseal.has(id) || edits.has(id) || stays.has(id)) {
+          continue;
+        }
+        // One that had its rule before this is left to `markKeptPrivate`.
+        const byThis = meta.kept_private || (meta.path !== null && !had.has(meta.path));
+        if (!byThis && !quiet.has(id)) continue;
+        if (keptPrivate(id, note) !== (meta.kept_private ?? false) && gate.note(id).ok) out.add(id);
+      }
+      return out;
+    }
+    const marks = marksAlone();
 
     /**
      * The key a note's new text goes under, or null to leave the text as it is: it
@@ -1492,11 +1747,13 @@ export function createSealedVault({
     function noteChanges() {
       const changes: NoteChange[] = [];
       const placed = new Map<string, string | null>();
+      const metas = new Map<string, NoteMeta>();
       for (const id of new Set([
         ...edits.keys(),
         ...levels.keys(),
         ...reseal.keys(),
         ...texts.keys(),
+        ...marks,
       ])) {
         const current = seen.notes.get(id);
         if (!current) throw new PlanError("not_found", "note not found");
@@ -1513,7 +1770,8 @@ export function createSealedVault({
           continue;
         }
         const newKey = reseal.get(id);
-        const meta = edit?.meta ?? (newKey !== undefined ? current.meta : undefined);
+        const meta =
+          edit?.meta ?? (newKey !== undefined || marks.has(id) ? current.meta : undefined);
         // G3 holds for new metadata re-sealed to another shared key too. What the row
         // already holds, as a rotation re-seals it, is no new seal.
         const quarantined =
@@ -1554,8 +1812,24 @@ export function createSealedVault({
             `"${current.meta.path ?? id}" changed key while this was being prepared. Nothing was changed.`,
           );
         }
-        // G9 takes a note's last private place from this device's own writes only.
-        if (meta && under?.key === 0) placed.set(id, meta.path);
+        // The mark goes under the content key only (`NoteMeta.kept_private`).
+        const kept = under?.key === 0 && keptPrivate(id, current);
+        let sealed: NoteMeta | undefined;
+        if (meta && under) {
+          const { kept_private: _was, edited: _then, ...rest } = meta;
+          sealed = {
+            ...rest,
+            ...(kept ? { kept_private: true } : {}),
+            // Nobody asked for this write, so the note keeps its date.
+            ...(m.mark && marks.has(id)
+              ? { edited: { at: editedAt(current), head: current.record.head_snapshot_id ?? null } }
+              : {}),
+          };
+          metas.set(id, sealed);
+        }
+        // G9 takes a note's last private place from this device's own writes only. One
+        // the person made private has none: no rule on a folder vouches for it.
+        if (sealed && under?.key === 0) placed.set(id, kept ? null : sealed.path);
         const heldPath = edit?.had ? meta?.path : current.meta.path;
         const text = texts.get(id);
         const snapshot = text
@@ -1569,7 +1843,7 @@ export function createSealedVault({
         changes.push({
           note_id: id,
           expected_version,
-          ...(meta && under ? { meta: sealMeta(id, meta, under.key, heldPath) } : {}),
+          ...(sealed && under ? { meta: sealMeta(id, sealed, under.key, heldPath) } : {}),
           ...(levels.has(id)
             ? { access: levels.get(id), ...(held.has(id) ? { level_confirmed: false } : {}) }
             : {}),
@@ -1590,9 +1864,9 @@ export function createSealedVault({
           );
         }
       }
-      return { changes, placed };
+      return { changes, placed, metas };
     }
-    const { changes, placed } = noteChanges();
+    const { changes, placed, metas } = noteChanges();
 
     /** The documents the batch writes, sealed, and the wraps of a rotation. */
     function docWrites() {
@@ -1678,7 +1952,7 @@ export function createSealedVault({
       // this batch rewrites the rules itself, it names their version, so a tab
       // holding stale rules cannot write levels the current rules would not give.
       const doc_checks =
-        levels.size > 0 && !m.rules
+        (levels.size > 0 || m.mark) && !m.rules
           ? [{ name: "access_rules" as const, expected_version: seen.rules.version }]
           : [];
       if (wraps) refuseStrangers(wraps.listed, m.rotation?.pins ?? seen.bridgesDoc.value.pins);
@@ -1735,6 +2009,7 @@ export function createSealedVault({
           levels,
           held,
           reseal,
+          metas,
           res,
           written,
           new Map(
@@ -1912,6 +2187,7 @@ export function createSealedVault({
     levels: ReadonlyMap<string, Access>,
     held: ReadonlySet<string>,
     reseal: ReadonlyMap<string, number>,
+    metas: ReadonlyMap<string, NoteMeta>,
     res: BatchResponse,
     written: ReadonlyMap<VaultDocName, number>,
     heads: ReadonlyMap<string, string>,
@@ -1946,9 +2222,9 @@ export function createSealedVault({
           deleted_at,
           // The server moves `updated_at` only when the metadata or the text changes,
           // and not for a rotation. The next list corrects this one.
-          updated_at: edit?.meta || heads.has(note_id) ? stamp : current.record.updated_at,
+          updated_at: metas.has(note_id) || heads.has(note_id) ? stamp : current.record.updated_at,
         },
-        meta: edit?.meta ?? current.meta,
+        meta: metas.get(note_id) ?? current.meta,
         ...(current.undecodable ? { undecodable: true as const } : {}),
         ...(current.unopened ? { unopened: true as const } : {}),
       });
@@ -1982,6 +2258,7 @@ export function createSealedVault({
         rulesChangedAt = null;
         docsRead = null;
       }
+      if (name === "shared_rules") namesPrivateNotes = false;
       if (name === "bridges") {
         bridgesDoc = { version, value: nextBridges ?? bridgesDoc.value };
         gate.observePins(bridgesDoc.value.pins);
@@ -2017,12 +2294,19 @@ export function createSealedVault({
     refused: (err: unknown) => boolean,
     held: Held,
   ): Promise<T> {
-    const { still, readAll, owner } = held;
+    const { still, readAll, settle, owner } = held;
+    let settles = 0;
     for (let n = 1; ; n++) {
       still();
       try {
         return await attempt();
       } catch (err) {
+        if (err instanceof UnsettledError) {
+          if (++settles > MAX_ATTEMPTS) throw changedMeanwhile();
+          await settle();
+          n--;
+          continue;
+        }
         const owed = rotationOwed(err);
         if (!owed && !refused(err)) throw err;
         if (n >= MAX_ATTEMPTS) throw owed ? rotationFirst() : err;
@@ -2070,7 +2354,24 @@ export function createSealedVault({
       if (getAccountId() !== account) throw new TransportLockedError();
       if (Date.now() > deadline) throw tooSlow();
     };
-    const held: Held = { still, readAll: () => ensureLoaded(true, reduces), owner };
+    /** Read until the notes and the rules go together. A listing this write already
+     *  asked for needs only the rules read again. */
+    const settle = async () => {
+      for (let n = 1; n <= MAX_ATTEMPTS; n++) {
+        still();
+        if (n > 1 || listing.notes !== notes || listing.mark !== writeMark) await refreshNotes();
+        still();
+        await refreshDocs(reduces);
+        // A plain read of this page can put a newer listing in place meanwhile. The
+        // one the rules go with is planned from: a row that moved since is refused.
+        if (settled?.mark === writeMark) {
+          notes = settled.notes;
+          return;
+        }
+      }
+      throw changedMeanwhile();
+    };
+    const held: Held = { still, readAll: () => ensureLoaded(true, reduces), settle, owner };
     /** Checked for the account before it starts. */
     const guarded =
       <A extends unknown[], R>(fn: (...args: A) => R) =>
@@ -2091,7 +2392,7 @@ export function createSealedVault({
       sealNew(noteId, meta) {
         still();
         checkMeta(meta);
-        const access = resolveAccess(meta.path, rulesFrom(rules.value));
+        const access = resolveAccess(meta.path, rulesFrom(rulesNow()));
         const under = gate.create(access);
         if (!under.ok) throw refusalError(under.refusal, meta.path ?? noteId);
         return {
@@ -2119,6 +2420,8 @@ export function createSealedVault({
         const listed = mine.length > 0 ? await api.bridges.list() : undefined;
         if (listed && mine.some((p) => isListed(listed, p.bridge_id))) throw alreadyConnected();
         await writePins(held, listed, pin);
+        gate.confirmBridges();
+        await flushRecord();
       },
       async takeBack(bridgeId) {
         owner.approveRefused(bridgeId);
@@ -2158,6 +2461,7 @@ export function createSealedVault({
       revokeLanded(bridgeId) {
         owner.revokeConfirmed(bridgeId);
         owner.owe();
+        gate.confirmBridges();
         void syncRecord();
       },
       settleRevokes: (listed) => settleRevokes(listed, held),
@@ -2253,6 +2557,58 @@ export function createSealedVault({
     );
 
   /**
+   * Who says a rotation is owed: this device, or the server, whose list has a
+   * disconnected bridge on the account's current key. Null: nobody does. The list is
+   * read first, so a rotation landing between the two reads is not taken for one owed.
+   */
+  async function rotationOwedBy(): Promise<"device" | "server" | null> {
+    getKey(); // Throws when locked, before anything is sent.
+    await syncRecord();
+    const owner = gate.owner();
+    if (owner.owes()) return "device";
+    const listed = await api.bridges.list();
+    const { shared_key_version: current = 1 } = await api.account.get();
+    return listed.some((b) => b.revoked_at !== null && b.shared_key_version === current)
+      ? "server"
+      : null;
+  }
+
+  /**
+   * Pay a rotation nobody is waiting on, as a Disconnect whose rotation did not
+   * finish leaves behind. Every refusal of a rotation holds, and two more, each until
+   * the person `accepts` that very one: on a browser where they have neither confirmed
+   * nor changed the bridges, an old list of them cannot be told from the current one,
+   * and a bridge on it would get the next key; and a note filed behind loses its
+   * warning once a rotation moves it.
+   */
+  const finishRotation = ({ accepts = [] }: { accepts?: ReadonlyArray<KeyChangeCheck> } = {}) =>
+    writing(
+      async (w) => {
+        const owner = gate.owner();
+        // Asked again inside the lock: another tab may have paid it meanwhile.
+        const by = await rotationOwedBy();
+        if (by === null) return;
+        const leftFor = (check: KeyChangeCheck, message: string) =>
+          new PlanError("invalid", message, { check });
+        if (!gate.bridgesConfirmed()) {
+          if (!accepts.includes("new_device")) throw leftFor("new_device", NEW_DEVICE_MESSAGE);
+          gate.confirmBridges();
+          await flushRecord();
+        }
+        if (!accepts.includes("filed_behind")) {
+          await w.refreshNotes();
+          if ([...notes.values()].some(filedBehind)) {
+            throw leftFor("filed_behind", FILED_BEHIND_MESSAGE);
+          }
+        }
+        if (by === "server") owner.owe();
+        await w.rotateOwed();
+      },
+      // Throws when locked, before anything is sent.
+      { reduces: true, granted: () => void getKey() },
+    );
+
+  /**
    * Re-secure sharing: for a person who suspects the server, or whom O1 has refused.
    * What stays is theirs to say, and the pins and the rules come from the device
    * record and not from what is served.
@@ -2309,9 +2665,11 @@ export function createSealedVault({
           // A try that got no answer may have landed, and the list says so below.
         }
       }
+      // They named every bridge that stays.
+      gate.confirmBridges();
       const stay = pinned.filter((p) => keep.has(p.bridge_id));
       const recordedRules = gate.recordedRules();
-      const rulesNow = recordedRules.at > 0 ? recordedRules.value : rules.value;
+      const rulesBack = recordedRules.at > 0 ? recordedRules.value : rules.value;
       const recordedSettings = gate.recordedRuleSettings();
       const settingsNow = recordedSettings.at > 0 ? recordedSettings.value : ruleSettings;
       const recordedFolders = gate.recordedFolders();
@@ -2333,7 +2691,7 @@ export function createSealedVault({
           await commit(
             {
               rotation: { listed: connected, pins: stay },
-              rules: rulesNow,
+              rules: rulesBack,
               settings: settingsNow,
               resecure: true,
             },
@@ -2359,7 +2717,7 @@ export function createSealedVault({
           {
             ...(below.has("folders") ? { folders: foldersNow } : {}),
             ...(below.has("access_rules") || below.has("shared_rules")
-              ? { rules: rulesNow, settings: settingsNow }
+              ? { rules: rulesBack, settings: settingsNow }
               : {}),
             ...(below.has("bridges") ? { bridges: pinsNow } : {}),
             docsAlone: true,
@@ -2401,7 +2759,8 @@ export function createSealedVault({
    *  another changed the rules can carry a stale level; this closes that
    *  window when the stale level is the more open one. A level below the
    *  rules waits for the person: raising it unasked would let rules the
-   *  server served from an older copy share a note. */
+   *  server served from an older copy share a note. Also keeps the bridges' copy
+   *  of the rules to what bridges are sent. */
   async function reconcileAccess(): Promise<void> {
     if (!notesLoaded) return;
     // Against the rules as they are now, never a copy that may be stale: one read
@@ -2411,7 +2770,7 @@ export function createSealedVault({
     // O1, R: rules that may be a replay move nothing, not even toward private.
     if (gate.blocked()) return;
     // Only what `commit` would write unasked: moves toward private.
-    const { levels, wouldShare } = planLevels({}, notes, rules.value);
+    const { levels, wouldShare } = planLevels({}, notes, rulesNow());
     const readable = [...notes.values()].filter((note) => !note.undecodable && !filedBehind(note));
     // A bridge-filed note the rules make trusted is confirmed by writing its
     // level, though it agrees (see `commit`).
@@ -2426,8 +2785,71 @@ export function createSealedVault({
       const have = record.seal_key ?? 0;
       return have !== want && !(have === 0 && want !== 0 && wouldShare(record.note_id));
     });
-    if (levels.size === 0 && !keysOff && !confirmOwed) return;
-    await mutate(() => ({}));
+    // Only while they can be written: a rotation owed writes them itself.
+    const rewriteOwed = () => namesPrivateNotes && gate.shared().ok;
+    const rewrites = rewriteOwed();
+    if (levels.size === 0 && !keysOff && !confirmOwed && !rewrites) return;
+    // The rules as they are, which writes the bridges' copy of them too.
+    await mutate((s) => (rewriteOwed() ? { rules: s.rules } : {}), { fresh: rewrites });
+  }
+
+  let marking = false;
+  let markAgainAt = 0;
+
+  /** Whether the note's metadata can be sealed again as it is. */
+  function sealable(meta: NoteMeta): boolean {
+    try {
+      checkMeta(meta, meta.path);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Notes not `tried` with a private rule of their own and no `kept_private`, as many
+   *  as go in one batch. */
+  function unmarked(s: VaultState, tried: ReadonlySet<string>): ReadonlyArray<string> {
+    const ruled = new Set(s.rules.filter(isPrivateNoteRule).map((r) => r.folder_path));
+    if (ruled.size === 0) return [];
+    const out: string[] = [];
+    let chars = 0;
+    for (const [id, { record, meta, undecodable }] of s.notes) {
+      if (meta.kept_private || meta.path === null || !ruled.has(meta.path)) continue;
+      if (tried.has(id)) continue;
+      if (undecodable || record.meta === null || record.deleted_at !== null) continue;
+      if (s.samePaths.get(id) === "agents" || (record.seal_key ?? 0) !== 0) continue;
+      if (!gate.note(id).ok || !sealable(meta)) continue;
+      chars += record.meta.length;
+      if (out.length >= MARK_NOTES || (out.length > 0 && chars > MARK_CHARS)) break;
+      out.push(id);
+    }
+    return out;
+  }
+
+  /** Write `kept_private` on the notes `unmarked` finds: in batches, each from notes and
+   *  rules read together inside the lock, and landing only if the rules are still those.
+   *  One run at a time, and none for a while after one fails. */
+  async function markKeptPrivate(): Promise<void> {
+    const tried = new Set<string>();
+    const owed = () => (docsLoaded && !gate.blocked() ? unmarked(state(), tried) : []);
+    if (marking || Date.now() < markAgainAt || owed().length === 0) return;
+    marking = true;
+    const startedIn = session;
+    try {
+      while (session === startedIn && owed().length > 0) {
+        let mark: ReadonlyArray<string> = [];
+        await mutate(() => {
+          mark = owed();
+          return mark.length > 0 ? { mark } : {};
+        });
+        // One that could not be written is not asked for again in this run.
+        for (const id of mark) tried.add(id);
+      }
+    } catch {
+      markAgainAt = Date.now() + MARK_RETRY_MS;
+    } finally {
+      marking = false;
+    }
   }
 
   return {
@@ -2480,10 +2902,12 @@ export function createSealedVault({
     async listNotes(opts?: { include_deleted?: boolean }): Promise<ReadonlyArray<NoteMetadata>> {
       await readNotes();
       if (!docsLoaded) await readDocs().catch(() => undefined);
-      void reconcileAccess().catch(() => undefined);
+      void reconcileAccess()
+        .then(markKeptPrivate)
+        .catch(() => undefined);
       const all = [...notes.values()]
-        .sort((a, b) => b.record.updated_at.localeCompare(a.record.updated_at))
-        .map(toMetadata);
+        .map(toMetadata)
+        .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
       return opts?.include_deleted ? all : all.filter((n) => n.deleted_at === null);
     },
 
@@ -2506,7 +2930,7 @@ export function createSealedVault({
 
     async listRules(): Promise<ReadonlyArray<FolderSetting>> {
       await docsForReading();
-      return rules.value;
+      return rulesNow();
     },
 
     /** The state a plan would see, as last read. Reads nothing: inside a write,
@@ -2519,21 +2943,22 @@ export function createSealedVault({
       return ruleSettings;
     },
 
-    /**
-     * Whether a private rule decides a path, on the rules as last read (it reads
-     * nothing: ask after a read), and only rules that passed this device's mark:
-     * a replayed copy could call a folder private that the person has shared
-     * since. Never, when it cannot tell.
-     */
     /** When the server last stored the rules, or null when this page does not
      *  know (a write here since the last read, or none read). */
     rulesChangedAt(): string | null {
       return rulesChangedAt;
     },
 
-    privateRuleDecides(): (path: string) => boolean {
+    /**
+     * Whether a private folder holds a path, on the rules as last read (it reads
+     * nothing: ask after a read), and only rules that passed this device's mark:
+     * a replayed copy could call a folder private that the person has shared
+     * since. Never, when it cannot tell. A note's own private rule says nothing of
+     * the folder, so a note proposed at that path is not turned away unseen.
+     */
+    privateFolderHolds(): (path: string) => boolean {
       if (!rulesPassMark()) return () => false;
-      const read = rulesFrom(rules.value);
+      const read = withoutPrivateNotes(rulesFrom(rules.value));
       return (path) => nearestRule(path, read)?.access === "private";
     },
 
@@ -2622,6 +3047,10 @@ export function createSealedVault({
 
     settleRotation,
 
+    rotationOwed: async () => (await rotationOwedBy()) !== null,
+
+    finishRotation,
+
     bridgeName,
 
     /** A just-created note, so the next plan can see it before a re-list. The
@@ -2652,10 +3081,13 @@ export function createSealedVault({
       bridgesDoc = { version: 0, value: EMPTY_BRIDGES };
       notes = new Map();
       notesLoaded = false;
+      settled = null;
+      ruledAt = null;
       folders = { version: 0, value: [] };
       rules = { version: 0, value: [] };
       ruleSettings = DEFAULT_RULES_SETTINGS;
       rulesChangedAt = null;
+      namesPrivateNotes = false;
       docsLoaded = false;
       docsRead = null;
       writeMark++;

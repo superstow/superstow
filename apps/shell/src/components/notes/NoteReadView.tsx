@@ -435,7 +435,10 @@ export function NoteReadView(props: Props) {
                       </span>
                       <span class="ml-auto flex items-center gap-2.5 shrink-0">
                         <For each={metaParts()}>{(part) => <span>{part}</span>}</For>
-                        <NoteAccessLine path={metadata()?.path ?? null} />
+                        <NoteAccessLine
+                          path={metadata()?.path ?? null}
+                          samePath={metadata()?.same_path}
+                        />
                       </span>
                     </>
                   }

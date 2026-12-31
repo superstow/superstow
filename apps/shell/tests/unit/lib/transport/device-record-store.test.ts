@@ -66,6 +66,7 @@ const SAMPLES: ReadonlyArray<DeviceRecord> = [
   rec({ pins: { at: 2, value: [{ bridge_id: "a", key: "k", auth: "s" }] } }),
   rec({ pins: { at: 2, value: [{ bridge_id: "b", key: "k", auth: "s" }] } }),
   rec({ rules: { at: 5, value: [{ folder_path: "w", kind: "folder", access: "shared" }] } }),
+  rec({ bridgesConfirmed: true }),
 ];
 
 const same = (a: DeviceRecord, b: DeviceRecord) => expect(encodeRecord(a)).toBe(encodeRecord(b));

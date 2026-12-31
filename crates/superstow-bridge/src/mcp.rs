@@ -23,7 +23,8 @@ const MAX_LIMIT: usize = 500;
 pub trait Backend {
     fn vault(&mut self) -> Result<&mut Vault, String>;
     /// Forget the opened vault, so the next call opens it again (after the
-    /// shared key rotated, say).
+    /// shared key rotated, say). What reads showed the agent is worth keeping
+    /// for the next one: see [`crate::vault::Reads`].
     fn reset(&mut self) {}
     /// A line to show once, ahead of the next successful tool result (which
     /// account a newly approved bridge joined).
@@ -256,6 +257,8 @@ fn call_tool(backend: &mut dyn Backend, name: &str, args: &Map<String, Value>) -
     text_result("The bridge could not reopen the vault.".into(), true)
 }
 
+/// Whether opening the vault again may help. Not while a rotation is only owed
+/// (`ApiError::RotationOwed`): the key has not changed yet.
 fn key_changed(e: &VaultError) -> bool {
     matches!(
         e,
@@ -481,7 +484,7 @@ fn propose_note(vault: &mut Vault, args: &Map<String, Value>) -> Result<String, 
         arg_str(args, "summary"),
         &provenance(args),
     )?;
-    Ok(describe(&res, path))
+    Ok(describe(&res, path, Wrote::NewNote))
 }
 
 /// `propose_edit`: propose a new body, and perhaps frontmatter, for a shared note.
@@ -512,6 +515,7 @@ fn propose_edit(vault: &mut Vault, args: &Map<String, Value>) -> Result<String, 
     Ok(describe(
         &res,
         note.path.as_deref().unwrap_or(&note.note_id),
+        Wrote::Edit,
     ))
 }
 
@@ -530,9 +534,24 @@ fn propose_move(vault: &mut Vault, args: &Map<String, Value>) -> Result<String, 
     ))
 }
 
-fn describe(res: &Value, path: &str) -> String {
+/// What a proposal writes, for how the user can take it back once it landed.
+#[derive(Clone, Copy)]
+enum Wrote {
+    /// Undone from History.
+    Edit,
+    /// Has no Undo: it is a note like any other, so it is deleted.
+    NewNote,
+}
+
+fn describe(res: &Value, path: &str, wrote: Wrote) -> String {
     if res["status"] == "applied" {
-        return format!("Saved to {path}. It is in a trusted place, so it landed at once; the user can undo it.");
+        let take_back = match wrote {
+            Wrote::Edit => "the user can undo it",
+            Wrote::NewNote => "the user can delete it if they do not want it",
+        };
+        return format!(
+            "Saved to {path}. It is in a trusted place, so it landed at once; {take_back}."
+        );
     }
     // Outside the shared folders the browser may decline it (a private folder
     // this bridge cannot see), so the agent is not told it waits, which it would
@@ -628,6 +647,7 @@ mod tests {
         let told = describe(
             &json!({ "status": "pending", "outside_shared": true }),
             "idea",
+            Wrote::NewNote,
         );
         assert_eq!(
             told,
@@ -636,10 +656,24 @@ mod tests {
              them: they can see what happened to it in superstow. If they accept it, it takes \
              their default level for new notes, so it may be private to you."
         );
-        let told = describe(&json!({ "status": "pending" }), "work/idea");
+        let told = describe(&json!({ "status": "pending" }), "work/idea", Wrote::NewNote);
         assert_eq!(
             told,
             "Proposed for work/idea. It waits in the user's review queue."
+        );
+    }
+
+    /// What the user can do about a write that landed: an edit has an Undo, a new
+    /// note has none and is deleted instead.
+    #[test]
+    fn a_write_that_landed_says_how_the_user_can_take_it_back() {
+        let landed = json!({ "status": "applied" });
+        let edited = describe(&landed, "inbox/idea", Wrote::Edit);
+        assert!(edited.contains("can undo it"), "{edited}");
+        let created = describe(&landed, "inbox/idea", Wrote::NewNote);
+        assert!(
+            created.contains("can delete it") && !created.contains("undo"),
+            "{created}"
         );
     }
 

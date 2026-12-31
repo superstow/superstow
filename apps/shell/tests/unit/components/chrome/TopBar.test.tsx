@@ -7,8 +7,9 @@ import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TopBar } from "@/components/chrome/TopBar";
 import { WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
+import type { NoteMetadata, SamePath } from "@/lib/api/types";
 import { takeNewNote } from "@/lib/notes/new-note";
-import { _resetNotesStoreForTests } from "@/lib/notes/store";
+import { _resetNotesStoreForTests, enableNotesOnClient } from "@/lib/notes/store";
 import { _resetPendingCountForTests } from "@/lib/proposals/pending-count";
 import { WORKSPACE_HOME } from "@/lib/routes";
 import { sessionStore } from "@/lib/session";
@@ -61,6 +62,21 @@ describe("TopBar", () => {
     const chip = await screen.findByRole("link", { name: `${waiting} to review` });
     expect(chip).toHaveAttribute("href", "/reviewing");
     expect(chip).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("counts a name an agent's note shares with a private one", async () => {
+    store.proposals.clear();
+    const [note] = await transport.notes.list();
+    const at = (note_id: string, same_path: SamePath) => ({
+      ...(note as NoteMetadata),
+      note_id,
+      path: "work/plan",
+      same_path,
+    });
+    vi.spyOn(transport.notes, "list").mockResolvedValue([at("a", "agents"), at("b", "private")]);
+    enableNotesOnClient();
+    renderBar();
+    expect(await screen.findByRole("link", { name: "1 to review" })).toBeInTheDocument();
   });
 
   it("keeps the count's name when a narrow screen shows only the number", async () => {

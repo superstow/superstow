@@ -17,8 +17,9 @@ export function InAppNotices() {
       <p class="m-0 font-sans text-caption text-fg-tertiary">
         A badge and a short list under the bell in the top bar while Superstow is open, when an
         agent sends something for review or saves to a trusted note, or a bridge connects or
-        disconnects. It also says when your paid time is ending or has ended. A newer bridge is
-        shown even with this off, until you dismiss it. The switch is for this browser only.
+        disconnects. It also says when your paid time is ending or has ended. A newer bridge, or a
+        disconnect that is not finished, is shown even with this off, until you dismiss it. The
+        switch is for this browser only.
       </p>
       <SettingRow label={<span aria-hidden="true">Show in the app</span>}>
         <Toggle

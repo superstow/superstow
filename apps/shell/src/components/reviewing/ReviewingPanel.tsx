@@ -26,12 +26,19 @@ import {
 import { UNKNOWN_BRIDGE } from "@/lib/bridges/label";
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { LINKS_LEFT } from "@/lib/notes/move-note";
-import { onNotesListed, refetchNotes } from "@/lib/notes/store";
+import { sharedWithPrivate } from "@/lib/notes/same-path";
+import {
+  createNotesStore,
+  enableNotesOnClient,
+  onNotesListed,
+  refetchNotes,
+} from "@/lib/notes/store";
 import { declinedMessage, useDeclined } from "@/lib/proposals/declined";
 import { undoLostSince } from "@/lib/proposals/key-moved";
 import {
   applyFilters,
   type DecryptedProposal,
+  landingTaken,
   projectProposals,
 } from "@/lib/proposals/proposal-data";
 import { pendingProposals, useOpenedPending } from "@/lib/proposals/store";
@@ -46,6 +53,7 @@ import { LandedOutsideCard } from "./LandedOutsideCard";
 import { afterUndoMessage, leftNoteMessage, takeCarried, UNDO_TIMEOUT_MS } from "./left-note";
 import { canAccept, ProposalCard } from "./ProposalCard";
 import { filterBarOpen, reviewFilter, setFilterBarOpen, setReviewFilter } from "./review-filter";
+import { SameNameCard } from "./SameNameCard";
 import { ShortcutsPanel } from "./ShortcutsPanel";
 
 type Props = {
@@ -117,6 +125,12 @@ export function ReviewingPanel(props: Props) {
   onMount(() => {
     if (!transport.isUnlocked()) props.onUnauthorized?.();
   });
+
+  // Followed, so what the cards say of a clash comes and goes with it.
+  const notesStore = createNotesStore();
+  onMount(enableNotesOnClient);
+  const pathTaken = ({ proposal }: DecryptedProposal) =>
+    landingTaken(proposal, proposal.path, notesStore.liveNotes()) !== null;
 
   // The view and the lock are read once: the route remounts the panel for the
   // other view, and the panel is only shown unlocked.
@@ -662,7 +676,7 @@ export function ReviewingPanel(props: Props) {
         const item = focusedItem();
         if (!item) return;
         const id = item.proposal.proposal_id;
-        if (!busy[id] && canAccept(item, movable[id])) onAccept(id);
+        if (!busy[id] && canAccept(item, movable[id], pathTaken(item))) onAccept(id);
       },
     },
     {
@@ -763,6 +777,15 @@ export function ReviewingPanel(props: Props) {
   // on this list: failing to read it must not take the queue down with it.
   // Only once this page has the bridges: a note is named by the one that filed it.
   const landedItems = () => (landed.error || !pending?.named() ? [] : (landed.latest ?? []));
+  /** Each note an agent filed at the path of a private note, with the notes there. One
+   *  that waits for Keep or Remove above says that first. */
+  const sameNames = createMemo(() => {
+    if (isHistory() || !pending?.named()) return [];
+    const waiting = new Set(landedItems().map((n) => n.note_id));
+    return sharedWithPrivate(notesStore.liveNotes()).filter(
+      ({ agents }) => !waiting.has(agents.note_id),
+    );
+  });
   /** The name of the bridge that filed a landed note, as it is now. */
   const filedBy = (note: NoteMetadata) => bridges.nameOf(note.origin?.pairing_id ?? "");
 
@@ -850,6 +873,24 @@ export function ReviewingPanel(props: Props) {
         </ul>
       </Show>
 
+      <Show when={sameNames().length > 0}>
+        <ul class="flex flex-col gap-4 list-none pl-0">
+          <Key each={sameNames()} by={({ agents }) => agents.note_id}>
+            {(pair) => (
+              <li class="list-none" data-item={pair().agents.note_id}>
+                <SameNameCard
+                  agents={pair().agents}
+                  mine={pair().mine}
+                  pairingLabel={filedBy(pair().agents) ?? UNKNOWN_BRIDGE}
+                  busy={busy[pair().agents.note_id]}
+                  onRemove={() => onRemoveLanded(pair().agents)}
+                />
+              </li>
+            )}
+          </Key>
+        </ul>
+      </Show>
+
       <Switch>
         <Match when={loading()}>
           <p class="font-sans text-caption text-fg-tertiary">Loading…</p>
@@ -876,7 +917,7 @@ export function ReviewingPanel(props: Props) {
                   />
                 </Match>
                 {/* Not "nothing to review" while a landed note above waits. */}
-                <Match when={isHistory() || landedItems().length === 0}>
+                <Match when={isHistory() || landedItems().length + sameNames().length === 0}>
                   <EmptyQueue variant={view()} />
                 </Match>
               </Switch>
@@ -919,6 +960,7 @@ export function ReviewingPanel(props: Props) {
                         onShiftSelect={isHistory() ? undefined : toggleSelected}
                         onToggleSelect={!isHistory() && selecting() ? toggleSelected : undefined}
                         selected={selected[id]}
+                        pathTaken={!isHistory() && pathTaken(item())}
                         busy={busy[id]}
                       />
                     </li>

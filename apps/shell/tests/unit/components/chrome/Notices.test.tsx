@@ -6,7 +6,17 @@
  */
 
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  type MockInstance,
+  onTestFinished,
+  vi,
+} from "vitest";
+import { personRefusal } from "@/lib/api/errors";
 import type { BillingSummary, WsEvent } from "@/lib/api/types";
 import { refreshBillingSummary } from "@/lib/billing/use-billing-summary";
 import { BRIDGE_VERSION } from "@/lib/bridges/setup";
@@ -712,5 +722,113 @@ describe("the notice of a newer bridge", () => {
     // The bell goes with the last of them, so focus moves beside it.
     expect(screen.queryByRole("button", { name: /^Notifications/ })).toBeNull();
     expect(screen.getByRole("button", { name: "Search or run a command" })).toHaveFocus();
+  });
+});
+
+describe("a key change left owed after a disconnect", () => {
+  const TITLE = "Disconnecting a bridge is not finished";
+  const shown = () => screen.queryByRole("region", { name: TITLE });
+  const MINUTE = 60_000;
+  const refused = new Error("A bridge you did not approve.");
+  let owed: MockInstance<typeof transport.bridges.keyChangeOwed>;
+  let finish: MockInstance<typeof transport.bridges.finishKeyChange>;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    owed = vi.spyOn(transport.bridges, "keyChangeOwed").mockResolvedValue(true);
+    finish = vi.spyOn(transport.bridges, "finishKeyChange").mockResolvedValue();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  const comeBack = () => document.dispatchEvent(new Event("visibilitychange"));
+  const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+  it("is finished soon after unlock, and once a bridge is disconnected elsewhere, with nothing said", async () => {
+    renderBar();
+    await pass(5000);
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(finish).toHaveBeenLastCalledWith({ accepts: [] });
+
+    await pass(5 * MINUTE);
+    publish({ type: "bridge.disconnected", bridge_id: "pair-001" });
+    await pass(MINUTE);
+    expect(finish).toHaveBeenCalledTimes(2);
+    expect(shown()).toBeNull();
+  });
+
+  it.each([
+    ["nothing is owed", () => owed.mockResolvedValue(false)],
+    ["the look itself fails", () => owed.mockRejectedValue(new TypeError("Failed to fetch"))],
+  ])("tries nothing and says nothing when %s", async (_, arrange) => {
+    arrange();
+    renderBar();
+    await pass(5000);
+    comeBack();
+    await pass(5 * MINUTE);
+    expect(finish).not.toHaveBeenCalled();
+    expect(button()).toHaveAccessibleName("Notifications");
+  });
+
+  it("a try that fails is not repeated until the person comes back, and then ever more slowly", async () => {
+    finish.mockRejectedValue(refused);
+    renderBar();
+    await pass(120 * MINUTE);
+    expect(finish).toHaveBeenCalledTimes(1);
+
+    // Back every ten seconds for an hour: gaps of 2, 4, 8, 16 and 32 minutes.
+    for (let i = 0; i < 360; i++) {
+      comeBack();
+      await pass(10_000);
+    }
+    expect(finish.mock.calls.length).toBeLessThanOrEqual(6);
+    expect(finish.mock.calls.length).toBeGreaterThan(2);
+  });
+
+  it.each([
+    true,
+    false,
+  ])("says why it did not finish, with a button that does, notices on: %s", async (on) => {
+    setNoticesEnabled(on);
+    finish.mockRejectedValue(refused);
+    renderBar();
+    await pass(5000);
+    fireEvent.click(button());
+    expect(shown()).toHaveTextContent(refused.message);
+
+    // The button accepts the check it shows, and a different one is shown next.
+    const press = async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Finish it" }));
+      await pass(0);
+    };
+    for (const [check, accepted] of [
+      ["new_device", []],
+      ["filed_behind", ["new_device"]],
+    ] as const) {
+      finish.mockRejectedValue(personRefusal(`Look at ${check}`, { check }));
+      await press();
+      expect(finish).toHaveBeenLastCalledWith({ accepts: accepted });
+      expect(shown()).toHaveTextContent(`Look at ${check}`);
+    }
+    finish.mockResolvedValue();
+    await press();
+    expect(finish).toHaveBeenLastCalledWith({ accepts: ["filed_behind"] });
+    expect(shown()).toBeNull();
+
+    // One that fails later is news, though this one was dismissed.
+    const failAgain = async () => {
+      publish({ type: "bridge.disconnected", bridge_id: "pair-001" });
+      await pass(2 * MINUTE);
+    };
+    finish.mockRejectedValue(refused);
+    await failAgain();
+    if (!shown()) fireEvent.click(button());
+    fireEvent.click(screen.getByRole("button", { name: `Dismiss: ${TITLE}` }));
+    expect(shown()).toBeNull();
+    finish.mockResolvedValue();
+    await failAgain();
+    finish.mockRejectedValue(refused);
+    await failAgain();
+    if (!shown()) fireEvent.click(button());
+    expect(shown()).toHaveTextContent(refused.message);
   });
 });

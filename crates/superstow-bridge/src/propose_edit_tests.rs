@@ -33,11 +33,18 @@ pub(crate) struct Held {
     pub other: Option<&'static str>,
     /// A server from before moves: it refuses the field it does not know.
     pub before_moves: bool,
+    /// The shared key version the notes are sealed under.
+    pub seal_key: u32,
+    /// The version the session hands out: behind `seal_key` while the bridge's
+    /// new wrap has not reached it.
+    pub session_key: u32,
+    /// A disconnected bridge still holds the shared key: proposals are refused.
+    pub rotation_owed: bool,
     pub proposals: Vec<Value>,
 }
 
 pub(crate) struct EditServer {
-    url: String,
+    pub url: String,
     pair: BridgeKeyPair,
     pub held: Arc<Mutex<Held>>,
 }
@@ -46,8 +53,19 @@ impl EditServer {
     /// A note at `path` (in the trusted `inbox` folder, or not) with
     /// `frontmatter`, listed at `access`.
     pub fn new(access: &'static str, path: &'static str, frontmatter: Value) -> Self {
-        let pair = BridgeKeyPair::generate();
-        let session = session_json("acct_mine", 1, &wrap_for(&pair, "acct_mine", 1)).to_string();
+        Self::for_pair(BridgeKeyPair::generate(), access, path, frontmatter)
+    }
+
+    /// As `new`, for a bridge that has its key pair already.
+    pub fn for_pair(
+        pair: BridgeKeyPair,
+        access: &'static str,
+        path: &'static str,
+        frontmatter: Value,
+    ) -> Self {
+        let sessions = [1, 2].map(|version| {
+            session_json("acct_mine", version, &wrap_for(&pair, "acct_mine", version)).to_string()
+        });
         let held = Arc::new(Mutex::new(Held {
             access,
             path,
@@ -58,6 +76,9 @@ impl EditServer {
             rules: (trusted_inbox_rules(1), 1),
             other: None,
             before_moves: false,
+            seal_key: 1,
+            session_key: 1,
+            rotation_owed: false,
             proposals: Vec::new(),
         }));
         let state = Arc::clone(&held);
@@ -65,7 +86,9 @@ impl EditServer {
             let mut held = state.lock().expect("not poisoned");
             let ok = |v: Value| ("200 OK", v.to_string());
             match (method, path) {
-                ("GET", "/api/v1/bridge/session") => ("200 OK", session.clone()),
+                ("GET", "/api/v1/bridge/session") => {
+                    ("200 OK", sessions[held.session_key as usize - 1].clone())
+                }
                 ("GET", "/api/v1/bridge/rules") => {
                     ok(json!({ "payload": held.rules.0, "version": held.rules.1 }))
                 }
@@ -77,7 +100,7 @@ impl EditServer {
                         held.path, held.frontmatter
                     );
                     let row = |id: &str, meta: &str| {
-                        json!({ "note_id": id, "access": held.access, "seal_key": 1,
+                        json!({ "note_id": id, "access": held.access, "seal_key": held.seal_key,
                         "head_snapshot_id": held.head, "meta_version": held.meta_version,
                         "meta": encrypt_envelope(meta.as_bytes(), &KEY,
                             &ad_for_note_meta(id)).unwrap() })
@@ -92,7 +115,7 @@ impl EditServer {
                     ok(json!(rows))
                 }
                 ("GET", "/api/v1/bridge/notes/n_1") => ok(json!({
-                    "note_id": "n_1", "snapshot_id": held.head, "seal_key": 1,
+                    "note_id": "n_1", "snapshot_id": held.head, "seal_key": held.seal_key,
                     "ciphertext": held.body })),
                 ("POST", "/api/v1/bridge/proposals") => {
                     let body: Value =
@@ -101,7 +124,18 @@ impl EditServer {
                         // As the server says it: words, not JSON.
                         return ("422 Unprocessable Entity", "unknown field `move`".into());
                     }
-                    let apply = body.get("apply").cloned();
+                    let refused = if body["seal_key"] != json!(held.seal_key) {
+                        Some(json!({ "shared_key_version": held.seal_key }))
+                    } else {
+                        held.rotation_owed.then(|| json!({ "rotation_owed": true }))
+                    };
+                    if let Some(details) = refused {
+                        let body =
+                            json!({ "code": "conflict", "message": "no", "details": details });
+                        return ("409 Conflict", body.to_string());
+                    }
+                    let fresh = body["base_snapshot_id"] == json!(held.head);
+                    let apply = body.get("apply").filter(|_| fresh).cloned();
                     held.proposals.push(body);
                     // A direct edit lands as the server lands it: the body
                     // becomes the head, and a record sent with it replaces the
@@ -130,8 +164,18 @@ impl EditServer {
         Self::new("trusted", "inbox/plan", frontmatter)
     }
 
+    /// The browser moves the note to shared key 2: the same text, sealed again
+    /// as a new head.
+    pub fn rotate(&self) {
+        let mut held = self.held.lock().expect("not poisoned");
+        held.seal_key = 2;
+        held.rotation_owed = false;
+        held.head = "s2".into();
+        held.body = encrypt_envelope(b"the body", &KEY, &ad_for_snapshot("n_1", "s2")).unwrap();
+    }
+
     /// The person changes the note's frontmatter in the browser.
-    fn set_frontmatter(&self, frontmatter: Value) {
+    pub fn set_frontmatter(&self, frontmatter: Value) {
         let mut held = self.held.lock().expect("not poisoned");
         held.frontmatter = frontmatter.to_string();
         held.meta_version += 1;
@@ -150,7 +194,7 @@ impl EditServer {
 }
 
 /// What the bridge sealed into the proposal for the browser.
-fn sealed_meta(proposal: &Value) -> Value {
+pub(crate) fn sealed_meta(proposal: &Value) -> Value {
     let id = proposal["proposal_id"].as_str().unwrap();
     let plain = decrypt_envelope(
         proposal["meta"].as_str().unwrap(),

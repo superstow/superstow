@@ -9,7 +9,9 @@ import {
   declareFolder,
   type FolderRestoreScope,
   mergeNarrowings,
+  PlanError,
   planFileUnfiled,
+  planFolderCopyRules,
   planFolderMove,
   planFolderPurge,
   planFolderPurgeNotes,
@@ -21,7 +23,10 @@ import {
 import type { SealedVault } from "./context";
 import { type NoteWrites, planNotes, restored, restoreNoteEdits } from "./note-writes";
 import type { VaultState } from "./sealed-vault";
-import type { FoldersGateway, LinksFollowed, Restored, StampDefault } from "./types";
+import type { FoldersGateway, LinksFollowed, Restored } from "./types";
+
+const TWO_NOTES_HERE =
+  "More than one note has this name here, and one of them is private. Rename one of them first, then set what agents can do.";
 
 const nowIso = () => new Date().toISOString();
 
@@ -57,8 +62,19 @@ export function createFoldersGateway({
   const folders: FoldersGateway = {
     dirs: {
       list: (opts) => vault.listFolders(opts),
-      async create(folderPath: string, opts?: StampDefault): Promise<Folder> {
+      async create(folderPath, opts): Promise<Folder> {
         const declare = (s: VaultState) => ({ folders: declareFolder(s.folders, folderPath) });
+        const from = opts?.copyOf;
+        if (from !== undefined) {
+          await vault.mutate(
+            (s) => {
+              const rules = planFolderCopyRules(planNotes(s), s.rules, from, folderPath);
+              return { ...declare(s), ...(rules !== s.rules ? { rules } : {}) };
+            },
+            { fresh: true },
+          );
+          return { folder_path: folderPath, deleted_at: null };
+        }
         const stamping =
           opts?.stampDefault === true &&
           (await vault
@@ -190,10 +206,26 @@ export function createFoldersGateway({
       },
       async set(key, access, kind = "folder"): Promise<FolderSetting | null> {
         await vault.mutate(
-          (s) => ({
-            rules: setRule(s.rules, key, kind, access),
-            ...(access !== null ? { shares: { key, kind } } : {}),
-          }),
+          (s) => {
+            // A rule is on the path, so it could not say which of the notes there it
+            // is of. Private may be set where every one of them would take it.
+            if (kind === "file") {
+              const name = key.toLowerCase();
+              const here = planNotes(s).filter(
+                (n) => n.deleted_at === null && n.path?.toLowerCase() === name,
+              );
+              const unclear = access !== "private" || here.some((n) => n.same_path);
+              const oneIsPrivate = here.some((n) => vault.gate.isPrivate(n.note_id));
+              if (here.length > 1 && unclear && oneIsPrivate) {
+                throw new PlanError("conflict", TWO_NOTES_HERE);
+              }
+            }
+            return {
+              rules: setRule(s.rules, key, kind, access),
+              ...(access !== null ? { shares: { key, kind } } : {}),
+              ...(kind === "file" ? { own: key } : {}),
+            };
+          },
           // Taking a rule off, or setting private: an un-share. Taking one off can
           // raise a note under a rule above it: the person's own act, and `commit`
           // still refuses it without the document that names the key.

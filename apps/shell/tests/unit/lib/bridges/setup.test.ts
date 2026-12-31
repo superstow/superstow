@@ -4,7 +4,7 @@ import { type AgentClient, agentSetup, BRIDGE_VERSION, UPDATE_PROMPT } from "@/l
 describe("agentSetup", () => {
   // The trailing slash must not reach the command.
   const { prompt, clients } = agentSetup("https://notes.example/");
-  const command = "npx -y superstow-bridge@0.3.0 --server https://notes.example";
+  const command = "npx -y superstow-bridge@0.3.1 --server https://notes.example";
   const [npx, ...args] = command.split(" ");
 
   it("the prompt names the local server, its whole command and the approval", () => {

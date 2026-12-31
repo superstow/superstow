@@ -53,7 +53,7 @@ use crate::write_allowance::MeteredJson;
 /// on npm before that server is released: a bridge told to move to a version
 /// npm does not have yet cannot follow the advice. The notification about it
 /// goes once for each version, so a wrong order cannot be put right by a second.
-pub const LATEST_BRIDGE_VERSION: &str = "0.3.0";
+pub const LATEST_BRIDGE_VERSION: &str = "0.3.1";
 
 /// The longest `User-Agent` read for a version; anything longer is ignored.
 const MAX_BRIDGE_USER_AGENT: usize = 40;

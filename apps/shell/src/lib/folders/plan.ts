@@ -10,12 +10,20 @@
  * Pure: no I/O, no clock (callers pass `now`), inputs never mutated.
  */
 
-import type { Access, Folder, FolderSetting, RuleKind } from "@/lib/api/types";
+import type { Access, Folder, FolderSetting, RuleKind, SamePath } from "@/lib/api/types";
 import { noteDisplayName } from "@/lib/notes/display-name";
 import { noteAlreadyThere, takenPath } from "@/lib/notes/links";
 import { isUnderPath, parentFolder, rewriteDescendantPath } from "@/lib/notes/paths";
 import { pathError } from "@/lib/notes/validate";
-import { ACCESS_RANK, mayRead, resolveAccess, rulesFrom } from "./sharing";
+import {
+  ACCESS_RANK,
+  isPrivateNoteRule,
+  mayRead,
+  resolveAccess,
+  resolveNote,
+  rulesFrom,
+  withoutPrivateNotes,
+} from "./sharing";
 
 /** What the planner needs to know about a note. */
 export type PlanNote = {
@@ -23,7 +31,40 @@ export type PlanNote = {
   readonly path: string | null;
   readonly deleted_at: string | null;
   readonly unfiled_name?: string;
+  readonly same_path?: SamePath;
 };
+
+/** The rule a note has of its own, if any. The private one at a path two notes
+ *  share is the private note's: see `SamePath`. */
+export function ownRule(
+  note: PlanNote,
+  rules: ReadonlyArray<FolderSetting>,
+): FolderSetting | undefined {
+  const own = rules.find((r) => r.kind === "file" && r.folder_path === note.path);
+  return own && note.same_path === "agents" && isPrivateNoteRule(own) ? undefined : own;
+}
+
+/**
+ * The rules with a private rule for each note the person made private that has none
+ * among them. The note carries their choice itself: it reads as private wherever it
+ * is, and is opened as any private note is, by its own setting.
+ */
+export function withKeptPrivate(
+  rules: ReadonlyArray<FolderSetting>,
+  kept: Iterable<string>,
+): ReadonlyArray<FolderSetting> {
+  const closed = new Set(rules.flatMap((r) => (r.access === "private" ? [r.folder_path] : [])));
+  const missing = new Set([...kept].filter((path) => !closed.has(path)));
+  if (missing.size === 0) return rules;
+  return [
+    ...rules.filter((r) => !(r.kind === "file" && missing.has(r.folder_path))),
+    ...[...missing].map((folder_path) => ({
+      folder_path,
+      kind: "file" as const,
+      access: "private" as const,
+    })),
+  ];
+}
 
 /** Why a plan was refused. `conflict` and `not_found` mirror the 409 and 404
  *  the server used to return, so callers can keep their messages. */
@@ -32,6 +73,7 @@ export class PlanError extends Error {
   constructor(
     readonly code: "invalid" | "conflict" | "not_found",
     message: string,
+    readonly details?: Record<string, unknown>,
   ) {
     super(message);
   }
@@ -234,7 +276,7 @@ export function planFolderTrash(
     );
   const noteLevels = new Map<string, Access>();
   for (const n of notes) {
-    const own = parked.find((r) => r.kind === "file" && r.folder_path === n.path);
+    const own = ownRule(n, parked);
     if (own && live(n)) noteLevels.set(n.note_id, own.access);
   }
   const withRules = (f: Folder): Folder => {
@@ -362,6 +404,37 @@ export function planNotesRestore(
     if (path !== null) next = holdRestoredNote(next, path, before, narrowed, false);
   }
   return { rules: holdNotesPrivate(rules, next, notes), narrowed };
+}
+
+/**
+ * The rules for a copy of the folder `from` at `to`: it, and each folder in it
+ * with a level of its own, gets a rule where the copy would be more open than the
+ * original. So does one with its own level where the copy would be as open now:
+ * the folders above can be opened later. One where no note is has no copy.
+ */
+export function planFolderCopyRules(
+  notes: ReadonlyArray<PlanNote>,
+  rules: ReadonlyArray<FolderSetting>,
+  from: string,
+  to: string,
+): ReadonlyArray<FolderSetting> {
+  const before = rulesFrom(rules);
+  const ownsLevel = rules.some((r) => r.kind === "folder" && r.folder_path === from);
+  const inside = rules
+    .filter((r) => r.kind === "folder" && r.folder_path !== from)
+    .map((r) => r.folder_path)
+    .filter((f) => isUnderPath(f, from) && notes.some((n) => live(n) && isUnderPath(n.path, f)))
+    .sort((a, b) => a.length - b.length);
+  let next = rules;
+  for (const folder of [from, ...inside]) {
+    const level = resolveAccess(folder, before, "folder");
+    const copy = `${to}${folder.slice(from.length)}`;
+    const given = resolveAccess(copy, rulesFrom(next), "folder");
+    const own = level !== "trusted" && (folder !== from || ownsLevel);
+    const wider = ACCESS_RANK[given] - ACCESS_RANK[level];
+    if (wider > 0 || (wider === 0 && own)) next = holdLevel(next, copy, "folder", level);
+  }
+  return next;
 }
 
 /** Remove a trashed folder for good, with the trashed markers beneath it.
@@ -648,7 +721,7 @@ function holdEachNote(
   for (const n of notes) {
     const to = newPath(n);
     if (!live(n) || to === null) continue;
-    held = hold(held, to, resolveAccess(n.path, resolved));
+    held = hold(held, to, resolveNote(n, resolved));
   }
   return held;
 }
@@ -839,11 +912,18 @@ export function planNoteMoveRules(
   to: string | null,
 ): { readonly rules: ReadonlyArray<FolderSetting>; readonly effect: MoveEffect | null } {
   if (from === to) return { rules, effect: null };
-  const move = planMoveRules(rules, from, to, "file");
+  // An agent's note leaves the private rule at its path to the note it is of.
+  const moving = notes.find((n) => n.note_id === noteId);
+  const theirs =
+    moving?.same_path === "agents"
+      ? rules.filter((r) => isPrivateNoteRule(r) && r.folder_path === from)
+      : [];
+  const own = theirs.length > 0 ? rules.filter((r) => !theirs.includes(r)) : rules;
+  const move = planMoveRules(own, from, to, "file");
   return {
     rules: holdNotesPrivate(
       rules,
-      move.rules,
+      theirs.length > 0 ? [...move.rules, ...theirs] : move.rules,
       notes.filter((n) => n.note_id !== noteId),
     ),
     effect: move.effect,
@@ -892,7 +972,7 @@ export function followNoteRename(
  * Set the level on a folder or a note, or clear it with `null`. A rule of the
  * other kind already on the same path is a conflict: a folder `work/report`
  * and a note `work/report` are different things, and one key cannot mean
- * both.
+ * both. Where it has both already (`withKeptPrivate`), each can be changed.
  */
 export function setRule(
   rules: ReadonlyArray<FolderSetting>,
@@ -901,14 +981,16 @@ export function setRule(
   access: Access | null,
 ): ReadonlyArray<FolderSetting> {
   requireFolderPath(key, "rule");
-  const existing = rules.find((r) => r.folder_path === key);
-  if (existing && existing.kind !== kind) {
+  const here = rules.filter((r) => r.folder_path === key);
+  const own = here.find((r) => r.kind === kind);
+  const [other] = here;
+  if (other && !own) {
     throw new PlanError(
       "conflict",
-      `"${key}" already has a ${existing.kind === "file" ? "note" : "folder"} rule`,
+      `"${key}" already has a ${other.kind === "file" ? "note" : "folder"} rule`,
     );
   }
-  const rest = rules.filter((r) => r.folder_path !== key);
+  const rest = rules.filter((r) => r.folder_path !== key || r.kind !== kind);
   return access === null ? rest : [...rest, { folder_path: key, kind, access }];
 }
 
@@ -920,7 +1002,7 @@ export function accessChanges(
   const resolved = rulesFrom(rules);
   const out = new Map<string, Access>();
   for (const n of notes) {
-    const level = resolveAccess(n.path, resolved);
+    const level = resolveNote(n, resolved);
     if (level !== n.access) out.set(n.note_id, level);
   }
   return out;
@@ -929,14 +1011,18 @@ export function accessChanges(
 /**
  * The rules a bridge is shown, so it can tell whether a new note it proposes
  * lands in a trusted folder: every shared or trusted rule, and the private
- * exceptions inside them (without those, a private subfolder of a trusted
- * folder would read as trusted). A private rule elsewhere names a folder
- * agents have no business knowing exists, so it is left out; with no covering
- * rule a bridge treats the path as private anyway.
+ * folders inside them (without those, a private subfolder of a trusted folder
+ * would read as trusted). A private folder elsewhere is one agents have no
+ * business knowing exists, so it is left out; with no covering rule a bridge
+ * treats the path as private anyway.
+ *
+ * A private note is never named, wherever it is: its path answers an agent as a
+ * free one does. A note filed there lands beside it, and only the person is told
+ * (`SamePath`).
  */
 export function rulesForBridges(rules: ReadonlyArray<FolderSetting>): ReadonlyArray<FolderSetting> {
   const open = rules.filter((r) => r.access !== "private");
-  return rules.filter(
+  return withoutPrivateNotes(rules).filter(
     (r) =>
       r.access !== "private" ||
       open.some((o) => o.kind === "folder" && isUnderPath(r.folder_path, o.folder_path)),

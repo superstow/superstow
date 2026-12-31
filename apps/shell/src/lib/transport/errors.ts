@@ -77,5 +77,6 @@ export { EnvelopeError, type EnvelopeErrorCode } from "@/lib/crypto/envelope";
 export function planErrorResponse(err: PlanError): ApiErrorResponse {
   const status = err.code === "conflict" ? 409 : err.code === "not_found" ? 404 : 400;
   const code = err.code === "invalid" ? "invalid_input" : err.code;
-  return new ApiErrorResponse(status, { code, message: err.message }, true);
+  const { message, details } = err;
+  return new ApiErrorResponse(status, { code, message, ...(details ? { details } : {}) }, true);
 }

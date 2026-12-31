@@ -155,6 +155,12 @@ struct Rule {
     kind: String,
 }
 
+impl Rule {
+    fn is_private_note(&self) -> bool {
+        self.kind == "file" && self.access == Access::Private
+    }
+}
+
 /// An agent access level, ordered from most private to most open as the
 /// browser orders them. Read from text, anything unknown counts as private,
 /// the safe end.
@@ -223,6 +229,15 @@ struct Read {
     head: String,
     path: Option<String>,
     frontmatter: Map<String, Value>,
+}
+
+/// What reads showed the agent on one account, taken from a vault that is to be
+/// opened again. A new shared key seals the same notes again under new snapshot
+/// ids, but does not change what the agent was shown, which is all these say: the
+/// next proposal is still checked against the notes and rules listed afresh.
+pub struct Reads {
+    account_id: String,
+    by_note: HashMap<String, Read>,
 }
 
 pub struct Vault {
@@ -344,6 +359,23 @@ impl Vault {
     pub fn with_rules_floor(mut self, floor: u32) -> Self {
         self.rules_floor = floor;
         self
+    }
+
+    /// Go on from what an earlier opening's reads showed the agent, if it was of
+    /// the same account.
+    pub fn with_reads(mut self, reads: Option<Reads>) -> Self {
+        if let Some(reads) = reads.filter(|r| r.account_id == self.account_id) {
+            self.reads = reads.by_note;
+        }
+        self
+    }
+
+    /// What reads showed the agent, for the vault opened after this one.
+    pub fn into_reads(self) -> Reads {
+        Reads {
+            account_id: self.account_id,
+            by_note: self.reads,
+        }
     }
 
     /// The highest rules version opened, to record.
@@ -486,6 +518,23 @@ impl Vault {
             },
         );
         Ok((note, body))
+    }
+
+    /// What the agent's last read of a note showed it, if that read was at
+    /// `snapshot_id`: a move and a frontmatter change are worked out from it.
+    fn read_at(&self, note_id: &str, snapshot_id: &str) -> Result<&Read, VaultError> {
+        self.reads
+            .get(note_id)
+            .filter(|read| read.head == snapshot_id)
+            .ok_or_else(|| {
+                VaultError::Invalid(
+                    "a move or a frontmatter change is worked out from what read_note showed you, \
+                     and this bridge holds no read of the note at that base_snapshot_id: it was not \
+                     read, it was read again since, or the bridge has restarted or been connected \
+                     again. Read it with read_note now and pass the snapshot_id that returns."
+                        .into(),
+                )
+            })
     }
 
     /// A note's current body: held, when the listing names the head it was
@@ -652,7 +701,12 @@ impl Vault {
                         self.rules_floor = version;
                         let parsed: Value = serde_json::from_slice(&plain).unwrap_or(Value::Null);
                         self.root_blocked = parsed["root_proposals"] == "block";
-                        serde_json::from_value(parsed["rules"].clone()).unwrap_or_default()
+                        let mut rules: Vec<Rule> =
+                            serde_json::from_value(parsed["rules"].clone()).unwrap_or_default();
+                        // No answer may turn on one: its path is as any free one,
+                        // and the person alone is told of a clash.
+                        rules.retain(|r| !r.is_private_note());
+                        rules
                     }
                 }
             };
@@ -763,8 +817,8 @@ impl Vault {
     }
 
     /// Whether a note other than `except` is at `path`. Compared ignoring case, as
-    /// links match a path. Only the notes this bridge can see: the browser finds
-    /// a clash with a private one.
+    /// links match a path. Only the notes this bridge can see: a clash with a
+    /// private one is for the browser to show the person, and never said here.
     fn taken(&mut self, path: &str, except: Option<&str>) -> Result<bool, VaultError> {
         let wanted = path.to_lowercase();
         Ok(self.notes()?.iter().any(|n| {
@@ -799,18 +853,7 @@ impl Vault {
         // Listed afresh: the note may have moved, or another taken the path.
         self.listed_at = None;
         self.check_key_current()?;
-        let from = self
-            .reads
-            .get(&note.note_id)
-            .filter(|read| read.head == base_snapshot_id)
-            .map(|read| read.path.clone())
-            .ok_or_else(|| {
-                VaultError::Invalid(
-                    "to move a note, read it with read_note first and pass the snapshot_id that \
-                     read returned as base_snapshot_id"
-                        .into(),
-                )
-            })?;
+        let from = self.read_at(&note.note_id, base_snapshot_id)?.path.clone();
         let now = self.find(&note.note_id)?;
         if now.path.as_deref() == Some(to) {
             return Err(VaultError::Invalid(format!(
@@ -899,20 +942,8 @@ impl Vault {
             None => Vec::new(),
             Some(next) => {
                 frontmatter::check(next).map_err(VaultError::Invalid)?;
-                let read = self
-                    .reads
-                    .get(&note.note_id)
-                    .filter(|read| read.head == base_snapshot_id)
-                    .map(|read| &read.frontmatter)
-                    .ok_or_else(|| {
-                        VaultError::Invalid(
-                            "to change a note's frontmatter, read it with read_note first and pass \
-                             the snapshot_id that read returned as base_snapshot_id: the change is \
-                             worked out from the frontmatter that read showed"
-                                .into(),
-                        )
-                    })?;
-                frontmatter::changes(read, next)
+                let read = self.read_at(&note.note_id, base_snapshot_id)?;
+                frontmatter::changes(&read.frontmatter, next)
             }
         };
         self.check_key_current()?;
