@@ -1030,8 +1030,8 @@ describe("Sidebar trash", () => {
   });
 
   const directRows = [
-    ["note", "mock-layer", "Moving note to Trash…"],
-    ["folder", "decisions", "Moving folder to Trash…"],
+    ["note", "mock-layer", 'Moving note "mock-layer" to Trash…'],
+    ["folder", "decisions", 'Moving folder "decisions" to Trash…'],
   ] as const;
 
   it.each(
@@ -1075,6 +1075,44 @@ describe("Sidebar trash", () => {
     await chooseRowMenu(row, "Move to trash");
     await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull());
     expect(removes.calls()).toBe(2);
+  });
+
+  it("runs a different note delete while another is pending, with its own feedback", async () => {
+    const first = gate();
+    const second = gate();
+    onTestFinished(first.release);
+    onTestFinished(second.release);
+    const noteReal = transport.notes.delete.bind(transport.notes);
+    const remove = vi.spyOn(transport.notes, "delete").mockImplementation(async (id) => {
+      if (id === "note-002") await first.held;
+      if (id === "note-001") await second.held;
+      return noteReal(id);
+    });
+    await renderSidebar({ showing: "mock-layer" });
+
+    await chooseRowMenu("mock-layer", "Move to trash");
+    expect(await screen.findByText(/Moving note.*to Trash…/)).toBeInTheDocument();
+
+    await chooseRowMenu("2026-05-16", "Move to trash");
+    await waitFor(() => expect(remove).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText('Moving note "2026-05-16" to Trash…')).toBeInTheDocument();
+    expect(store.notes.get("note-001")?.deleted_at).toBeNull();
+    expect(store.notes.get("note-002")?.deleted_at).toBeNull();
+
+    second.release();
+    await waitFor(() => expect(screen.queryByText("2026-05-16")).toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByText('Moving note "2026-05-16" to Trash…')).toBeNull(),
+    );
+    expect(screen.getByText("mock-layer")).toBeInTheDocument();
+    expect(screen.getByText('Moving note "mock-layer" to Trash…')).toBeInTheDocument();
+    expect(store.notes.get("note-002")?.deleted_at).toBeNull();
+
+    first.release();
+    await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByText('Moving note "mock-layer" to Trash…')).toBeNull(),
+    );
   });
 
   // Until the links in notes' text are read, Move to trash says it is checking,

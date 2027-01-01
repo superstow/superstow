@@ -72,6 +72,11 @@ type OpenMenu = { target: MenuTarget; x: number; y: number };
  *  it is checking: a read already done settles well within this, unseen. */
 const TRASH_CHECK_SHOWN_AFTER_MS = 300;
 
+type DeleteKey = `note:${string}` | `folder:${string}`;
+
+const noteDeleteKey = (noteId: string): DeleteKey => `note:${noteId}`;
+const folderDeleteKey = (folderPath: string): DeleteKey => `folder:${folderPath}`;
+
 /**
  * Sidebar navigation — folders-first; the folder tree is the only spatial view. Live
  * notes render as their real `note.path` folder tree. A `+` create menu and a filter popover sit
@@ -319,7 +324,10 @@ export function Sidebar(props: Props) {
     kind: RuleKind;
   } | null>(null);
   const [mutationError, setMutationError] = createSignal<string | null>(null);
-  const [deletePending, setDeletePending] = createSignal(false);
+  // Different items can delete independently; only the same item is a duplicate.
+  const [pendingDeletes, setPendingDeletes] = createSignal<ReadonlySet<DeleteKey>>(
+    new Set<DeleteKey>(),
+  );
   const [deleteError, setDeleteError] = createSignal<string | null>(null);
 
   const {
@@ -357,9 +365,26 @@ export function Sidebar(props: Props) {
     moveFolderBookmarks,
   });
 
-  async function confirmDelete(commit: () => Promise<string | null>, close: () => void) {
-    if (deletePending()) return;
-    setDeletePending(true);
+  function isDeletePending(key: DeleteKey) {
+    return pendingDeletes().has(key);
+  }
+
+  function markDeletePending(key: DeleteKey, pending: boolean) {
+    setPendingDeletes((current) => {
+      const next = new Set(current);
+      if (pending) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }
+
+  async function confirmDelete(
+    key: DeleteKey,
+    commit: () => Promise<string | null>,
+    close: () => void,
+  ) {
+    if (isDeletePending(key)) return;
+    markDeletePending(key, true);
     setDeleteError(null);
     try {
       const failure = await commit();
@@ -369,14 +394,17 @@ export function Sidebar(props: Props) {
       }
       close();
     } finally {
-      setDeletePending(false);
+      markDeletePending(key, false);
     }
   }
 
-  async function runDirectDelete(message: string, commit: () => Promise<string | null>) {
-    if (deletePending()) return;
-    setDeletePending(true);
-    setDeleteError(null);
+  async function runDirectDelete(
+    key: DeleteKey,
+    message: string,
+    commit: () => Promise<string | null>,
+  ) {
+    if (isDeletePending(key)) return;
+    markDeletePending(key, true);
     const pending = moveToasts.push({ message, durationMs: Infinity });
     try {
       const failure = await commit();
@@ -385,12 +413,12 @@ export function Sidebar(props: Props) {
       }
     } finally {
       moveToasts.dismiss(pending);
-      setDeletePending(false);
+      markDeletePending(key, false);
     }
   }
 
-  function cancelDelete(close: () => void) {
-    if (deletePending()) return;
+  function cancelDelete(key: DeleteKey, close: () => void) {
+    if (isDeletePending(key)) return;
     setDeleteError(null);
     close();
   }
@@ -414,8 +442,8 @@ export function Sidebar(props: Props) {
     void refreshTextLinks(liveNotes().map((n) => n.note_id));
   }
 
-  /** A Move to trash being decided: one at a time, so a second cannot open a
-   *  second dialog or trash twice while the first waits. */
+  /** A Move to trash being decided: one link check at a time. Pending deletes
+   *  are tracked per item, so a different item can proceed once this read ends. */
   let trashDeciding = false;
 
   /**
@@ -426,12 +454,13 @@ export function Sidebar(props: Props) {
    * if the item went meanwhile.
    */
   async function decideTrash(trash: {
+    key: DeleteKey;
     stillThere: () => boolean;
     referrers: (links: TextLinksState["links"]) => ReadonlyArray<TreeLeaf>;
     ask: (referrers: ReadonlyArray<TreeLeaf>, textUnread: boolean) => void;
     commit: () => void;
   }) {
-    if (trashDeciding || deletePending()) return;
+    if (trashDeciding || isDeletePending(trash.key)) return;
     trashDeciding = true;
     let checking: string | null = null;
     const timer = setTimeout(() => {
@@ -439,7 +468,7 @@ export function Sidebar(props: Props) {
     }, TRASH_CHECK_SHOWN_AFTER_MS);
     try {
       const landed = await refreshTextLinks(liveNotes().map((n) => n.note_id));
-      if (!trash.stillThere()) return;
+      if (!trash.stillThere() || isDeletePending(trash.key)) return;
       const text = textLinksState();
       const textUnread = !landed || !text.complete;
       const referrers = trash.referrers(text.links);
@@ -613,6 +642,7 @@ export function Sidebar(props: Props) {
   function menuItemsFor(target: MenuTarget, anchor: { x: number; y: number }): ContextMenuItem[] {
     if (target.kind === "folder") {
       const folderPath = target.folderPath;
+      const deleteKey = folderDeleteKey(folderPath);
       // Create items first (create inside this folder), then paste-move,
       // then the destructive action — matches the right-click-create spec.
       // Unfiled collects notes with no folder. It has no path, so it cannot be
@@ -672,6 +702,7 @@ export function Sidebar(props: Props) {
         danger: true,
         onSelect: () =>
           void decideTrash({
+            key: deleteKey,
             stillThere: () =>
               folderMarkers().some((f) => f.folder_path === folderPath && f.deleted_at === null) ||
               liveNotes().some((n) => isUnderPath(n.path, folderPath)),
@@ -684,12 +715,19 @@ export function Sidebar(props: Props) {
                 textUnread,
               }),
             commit: () =>
-              void runDirectDelete("Moving folder to Trash…", () => commitDeleteFolder(folderPath)),
+              void runDirectDelete(
+                deleteKey,
+                `Moving folder "${folderLabel(folderPath)}" to Trash…`,
+                () => commitDeleteFolder(folderPath),
+              ),
           }),
       });
       return items;
     }
 
+    const deleteKey = noteDeleteKey(target.noteId);
+    const note = notesById().get(target.noteId);
+    const noteName = note ? noteDisplayName(note) : "this note";
     const siblingPath = parentFolder(target.currentPath);
     // Create as a sibling of the note (or at root when the note is unfiled).
     return [
@@ -748,19 +786,21 @@ export function Sidebar(props: Props) {
         danger: true,
         onSelect: () =>
           void decideTrash({
+            key: deleteKey,
             stillThere: () => notesById().has(target.noteId),
             referrers: (links) => findReferrers(target.noteId, liveNotes(), links),
             ask: (referrers, textUnread) => {
-              const note = notesById().get(target.noteId);
               setDeletePrompt({
                 noteId: target.noteId,
-                noteName: note ? noteDisplayName(note) : "this note",
+                noteName,
                 referrers,
                 textUnread,
               });
             },
             commit: () =>
-              void runDirectDelete("Moving note to Trash…", () => commitDelete(target.noteId)),
+              void runDirectDelete(deleteKey, `Moving note "${noteName}" to Trash…`, () =>
+                commitDelete(target.noteId),
+              ),
           }),
       },
     ];
@@ -980,12 +1020,13 @@ export function Sidebar(props: Props) {
             noteName={p().noteName}
             referrers={p().referrers}
             textUnread={p().textUnread}
-            busy={deletePending()}
+            busy={isDeletePending(noteDeleteKey(p().noteId))}
             error={deleteError()}
-            onCancel={() => cancelDelete(() => setDeletePrompt(null))}
+            onCancel={() => cancelDelete(noteDeleteKey(p().noteId), () => setDeletePrompt(null))}
             onConfirm={() => {
               const id = p().noteId;
               void confirmDelete(
+                noteDeleteKey(id),
                 () => commitDelete(id),
                 () => setDeletePrompt(null),
               );
@@ -1019,12 +1060,15 @@ export function Sidebar(props: Props) {
             noteCount={p().noteCount}
             referrers={p().referrers}
             textUnread={p().textUnread}
-            busy={deletePending()}
+            busy={isDeletePending(folderDeleteKey(p().folderPath))}
             error={deleteError()}
-            onCancel={() => cancelDelete(() => setDeleteFolderPrompt(null))}
+            onCancel={() =>
+              cancelDelete(folderDeleteKey(p().folderPath), () => setDeleteFolderPrompt(null))
+            }
             onConfirm={() => {
               const path = p().folderPath;
               void confirmDelete(
+                folderDeleteKey(path),
                 () => commitDeleteFolder(path),
                 () => setDeleteFolderPrompt(null),
               );
