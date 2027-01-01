@@ -1,4 +1,13 @@
-import { createUniqueId, type JSX, onCleanup, onMount, Show, splitProps } from "solid-js";
+import {
+  createEffect,
+  createUniqueId,
+  type JSX,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+  splitProps,
+} from "solid-js";
 import { Portal } from "solid-js/web";
 import { ModalCloseButton } from "./ModalCloseButton";
 
@@ -15,6 +24,8 @@ type ModalProps = {
    * where dismissal must go through an explicit Close button. Default true.
    */
   dismissible?: boolean;
+  /** Whether the dialog is waiting for an action, exposed to assistive tech. */
+  busy?: boolean;
   children: JSX.Element;
 };
 
@@ -60,6 +71,28 @@ function ModalInner(props: ModalProps) {
   function dismissible(): boolean {
     return props.dismissible !== false;
   }
+
+  // A busy dialog can have no enabled controls. Keep focus on the dialog itself
+  // rather than losing it when the pressed button becomes disabled, then return
+  // to the normal initial control when the action settles.
+  createEffect(
+    on(
+      () => props.busy === true,
+      (busy, wasBusy) => {
+        if (busy) {
+          dialogRef?.focus();
+          return;
+        }
+        if (!wasBusy || !dialogRef) return;
+        const stops = tabStops(dialogRef);
+        const target =
+          stops.find((el) => el.hasAttribute("autofocus")) ??
+          stops.find((el) => el !== closeRef) ??
+          stops[0];
+        target?.focus();
+      },
+    ),
+  );
 
   function onKeyDown(e: KeyboardEvent) {
     if (e.key === "Escape" && dismissible()) {
@@ -147,8 +180,10 @@ function ModalInner(props: ModalProps) {
           role="dialog"
           aria-modal="true"
           aria-labelledby={props.labelledBy}
+          aria-busy={props.busy ? "true" : undefined}
+          tabIndex={-1}
           data-state="open"
-          class="relative bg-surface-raised border border-hairline-1 rounded-lg shadow-modal w-full max-w-md p-6 flex flex-col gap-4"
+          class="relative bg-surface-raised border border-hairline-1 rounded-lg shadow-modal w-full max-w-md p-6 flex flex-col gap-4 focus:outline-none"
         >
           <Show when={dismissible()}>
             <ModalCloseButton ref={closeRef} onClick={() => props.onClose()} />

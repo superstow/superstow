@@ -319,6 +319,8 @@ export function Sidebar(props: Props) {
     kind: RuleKind;
   } | null>(null);
   const [mutationError, setMutationError] = createSignal<string | null>(null);
+  const [deletePending, setDeletePending] = createSignal(false);
+  const [deleteError, setDeleteError] = createSignal<string | null>(null);
 
   const {
     duplicateNote,
@@ -354,6 +356,44 @@ export function Sidebar(props: Props) {
     moveOpenFolders,
     moveFolderBookmarks,
   });
+
+  async function confirmDelete(commit: () => Promise<string | null>, close: () => void) {
+    if (deletePending()) return;
+    setDeletePending(true);
+    setDeleteError(null);
+    try {
+      const failure = await commit();
+      if (failure !== null) {
+        setDeleteError(failure);
+        return;
+      }
+      close();
+    } finally {
+      setDeletePending(false);
+    }
+  }
+
+  async function runDirectDelete(message: string, commit: () => Promise<string | null>) {
+    if (deletePending()) return;
+    setDeletePending(true);
+    setDeleteError(null);
+    const pending = moveToasts.push({ message, durationMs: Infinity });
+    try {
+      const failure = await commit();
+      if (failure !== null) {
+        moveToasts.push({ message: failure, tone: "danger", durationMs: 8000 });
+      }
+    } finally {
+      moveToasts.dismiss(pending);
+      setDeletePending(false);
+    }
+  }
+
+  function cancelDelete(close: () => void) {
+    if (deletePending()) return;
+    setDeleteError(null);
+    close();
+  }
 
   function openMenu(e: MouseEvent | KeyboardEvent, target: MenuTarget) {
     e.preventDefault();
@@ -391,7 +431,7 @@ export function Sidebar(props: Props) {
     ask: (referrers: ReadonlyArray<TreeLeaf>, textUnread: boolean) => void;
     commit: () => void;
   }) {
-    if (trashDeciding) return;
+    if (trashDeciding || deletePending()) return;
     trashDeciding = true;
     let checking: string | null = null;
     const timer = setTimeout(() => {
@@ -643,7 +683,8 @@ export function Sidebar(props: Props) {
                 referrers,
                 textUnread,
               }),
-            commit: () => void commitDeleteFolder(folderPath),
+            commit: () =>
+              void runDirectDelete("Moving folder to Trash…", () => commitDeleteFolder(folderPath)),
           }),
       });
       return items;
@@ -718,7 +759,8 @@ export function Sidebar(props: Props) {
                 textUnread,
               });
             },
-            commit: () => void commitDelete(target.noteId),
+            commit: () =>
+              void runDirectDelete("Moving note to Trash…", () => commitDelete(target.noteId)),
           }),
       },
     ];
@@ -938,11 +980,15 @@ export function Sidebar(props: Props) {
             noteName={p().noteName}
             referrers={p().referrers}
             textUnread={p().textUnread}
-            onCancel={() => setDeletePrompt(null)}
+            busy={deletePending()}
+            error={deleteError()}
+            onCancel={() => cancelDelete(() => setDeletePrompt(null))}
             onConfirm={() => {
               const id = p().noteId;
-              setDeletePrompt(null);
-              void commitDelete(id);
+              void confirmDelete(
+                () => commitDelete(id),
+                () => setDeletePrompt(null),
+              );
             }}
           />
         )}
@@ -973,11 +1019,15 @@ export function Sidebar(props: Props) {
             noteCount={p().noteCount}
             referrers={p().referrers}
             textUnread={p().textUnread}
-            onCancel={() => setDeleteFolderPrompt(null)}
+            busy={deletePending()}
+            error={deleteError()}
+            onCancel={() => cancelDelete(() => setDeleteFolderPrompt(null))}
             onConfirm={() => {
               const path = p().folderPath;
-              setDeleteFolderPrompt(null);
-              void commitDeleteFolder(path);
+              void confirmDelete(
+                () => commitDeleteFolder(path),
+                () => setDeleteFolderPrompt(null),
+              );
             }}
           />
         )}

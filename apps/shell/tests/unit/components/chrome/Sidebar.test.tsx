@@ -932,6 +932,151 @@ describe("Sidebar trash", () => {
     await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull());
   });
 
+  function holdDeletes(held: ReturnType<typeof gate>, fails = false) {
+    const noteReal = transport.notes.delete.bind(transport.notes);
+    const folderReal = transport.folders.dirs.delete.bind(transport.folders.dirs);
+    const note = vi.spyOn(transport.notes, "delete").mockImplementation(noteReal);
+    const folder = vi.spyOn(transport.folders.dirs, "delete").mockImplementation(folderReal);
+    note.mockImplementationOnce(async (id) => {
+      await held.held;
+      if (fails) throw new Error("offline");
+      return noteReal(id);
+    });
+    folder.mockImplementationOnce(async (path) => {
+      await held.held;
+      if (fails) throw new Error("offline");
+      return folderReal(path);
+    });
+    return { calls: () => note.mock.calls.length + folder.mock.calls.length };
+  }
+
+  it.each([
+    ["a note", "mock-layer"],
+    ["a folder", "decisions"],
+  ] as const)("keeps %s confirmation open until one delete settles", async (_, row) => {
+    linkFromNote001("[[mock-layer]]");
+    const held = gate();
+    onTestFinished(held.release);
+    const removes = holdDeletes(held);
+    await renderSidebar({ showing: "mock-layer" });
+    await chooseRowMenu(row, "Move to trash");
+    const dialog = await screen.findByRole("dialog");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Move to Trash" }));
+
+    const pending = await screen.findByRole("button", { name: "Moving to Trash…" });
+    expect(pending).toBeDisabled();
+    expect(dialog).toHaveAttribute("aria-busy", "true");
+    expect(store.notes.get("note-002")?.deleted_at).toBeNull();
+    fireEvent.click(pending);
+    expect(removes.calls()).toBe(1);
+
+    held.release();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull());
+  });
+
+  it.each([
+    ["a note", "mock-layer"],
+    ["a folder", "decisions"],
+  ] as const)("leaves %s confirmation open after a failure, ready to retry", async (_, row) => {
+    linkFromNote001("[[mock-layer]]");
+    const held = gate();
+    onTestFinished(held.release);
+    const removes = holdDeletes(held, true);
+    await renderSidebar({ showing: "mock-layer" });
+    await chooseRowMenu(row, "Move to trash");
+    const dialog = await screen.findByRole("dialog");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Move to Trash" }));
+    await screen.findByRole("button", { name: "Moving to Trash…" });
+    held.release();
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("offline");
+    expect(store.notes.get("note-002")?.deleted_at).toBeNull();
+    const retry = within(dialog).getByRole("button", { name: "Move to Trash" });
+    expect(retry).toBeEnabled();
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(removes.calls()).toBe(2);
+  });
+
+  it("closes a successful delete when an earlier write fails meanwhile", async () => {
+    linkFromNote001("[[mock-layer]]");
+    const copying = gate();
+    onTestFinished(copying.release);
+    const create = vi.spyOn(transport.notes, "createNote").mockImplementation(async () => {
+      await copying.held;
+      throw new Error("copy offline");
+    });
+    const held = gate();
+    onTestFinished(held.release);
+    const removes = holdDeletes(held);
+    await renderSidebar({ showing: "mock-layer" });
+    await chooseRowMenu("2026-05-16", "Make a copy");
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    await chooseRowMenu("mock-layer", "Move to trash");
+    const dialog = await screen.findByRole("dialog");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Move to Trash" }));
+    await screen.findByRole("button", { name: "Moving to Trash…" });
+    copying.release();
+    expect(await screen.findByText("copy offline")).toBeInTheDocument();
+    held.release();
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(removes.calls()).toBe(1);
+    expect(screen.getByText("copy offline")).toBeInTheDocument();
+  });
+
+  const directRows = [
+    ["note", "mock-layer", "Moving note to Trash…"],
+    ["folder", "decisions", "Moving folder to Trash…"],
+  ] as const;
+
+  it.each(
+    directRows,
+  )("shows pending feedback for a direct %s delete until it settles", async (_, row, message) => {
+    const held = gate();
+    onTestFinished(held.release);
+    const removes = holdDeletes(held);
+    await renderSidebar({ showing: "mock-layer" });
+
+    await chooseRowMenu(row, "Move to trash");
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(store.notes.get("note-002")?.deleted_at).toBeNull();
+    await chooseRowMenu(row, "Move to trash");
+    expect(removes.calls()).toBe(1);
+    expect(screen.getAllByText(message)).toHaveLength(1);
+
+    held.release();
+    await waitFor(() => expect(screen.queryByText(message)).toBeNull());
+    await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull());
+  });
+
+  it.each(
+    directRows,
+  )("leaves a direct %s delete retryable after failure", async (_, row, message) => {
+    const held = gate();
+    onTestFinished(held.release);
+    const removes = holdDeletes(held, true);
+    await renderSidebar({ showing: "mock-layer" });
+
+    await chooseRowMenu(row, "Move to trash");
+    await screen.findByText(message);
+    held.release();
+
+    await waitFor(() => expect(screen.queryByText(message)).toBeNull());
+    const error = await screen.findByText("offline");
+    expect(error.closest("[role=status]")).toHaveAttribute("data-tone", "danger");
+    expect(store.notes.get("note-002")?.deleted_at).toBeNull();
+    await chooseRowMenu(row, "Move to trash");
+    await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull());
+    expect(removes.calls()).toBe(2);
+  });
+
   // Until the links in notes' text are read, Move to trash says it is checking,
   // and a second one starts no second decision.
   it.each<[string, () => void, string, number, number]>([
