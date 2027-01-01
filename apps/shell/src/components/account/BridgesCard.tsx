@@ -197,8 +197,8 @@ function BridgeRow(props: {
     renameButton?.focus();
   };
   return (
-    <li class="flex items-center justify-between gap-4 py-3 first:pt-0 last:pb-0 border-b border-hairline-3 last:border-b-0">
-      <div class="flex flex-col gap-1 min-w-0 flex-1">
+    <li class="flex flex-col items-stretch gap-4 py-3 first:pt-0 last:pb-0 border-b border-hairline-3 last:border-b-0 sm:flex-row sm:items-center sm:justify-between">
+      <div class="flex flex-col gap-1 min-w-0 sm:flex-1">
         <Show
           when={renaming()}
           fallback={<span class="font-sans text-ui text-fg truncate">{props.bridge.label}</span>}
@@ -243,7 +243,7 @@ function BridgeRow(props: {
       </div>
       {/* Hidden while renaming, so the field has the row's width. */}
       <Show when={!renaming()}>
-        <div class="flex items-center gap-2 shrink-0">
+        <div class="flex items-center justify-end gap-2 shrink-0 sm:justify-start">
           <Button
             variant="secondary"
             size="sm"
