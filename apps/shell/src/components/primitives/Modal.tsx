@@ -108,10 +108,10 @@ function ModalInner(props: ModalProps) {
         e.preventDefault();
         return;
       }
-      // Step over the ends, and back in when focus is nowhere in the dialog
-      // (the control that had it went disabled, or a click landed on text).
+      // Step over the ends, and back in when focus is outside or on the
+      // container itself (a click on plain text can focus the container).
       const active = document.activeElement;
-      const outside = !dialogRef.contains(active);
+      const outside = active === dialogRef || !dialogRef.contains(active);
       if (outside || active === (e.shiftKey ? first : last)) {
         e.preventDefault();
         (e.shiftKey ? last : first).focus();
