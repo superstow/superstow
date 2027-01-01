@@ -209,5 +209,13 @@ describe("Modal", () => {
     expect(await stops(true, 3)).toEqual(["Close", "No", "Yes"]);
     setOnTop(false);
     expect(await stops(false, 1)).toEqual(["Close"]);
+
+    // A real browser focuses the container when its plain text is clicked.
+    setBusy(false);
+    const dialog = screen.getByRole("dialog");
+    dialog.focus();
+    expect(await stops(true, 1)).toEqual(["Save"]);
+    dialog.focus();
+    expect(await stops(false, 1)).toEqual(["Close"]);
   });
 });

@@ -156,6 +156,19 @@ export function createExplorerActions(deps: ExplorerDeps) {
     return attempt(fallback, write);
   }
 
+  /** A delete's own error, leaving other writes' inline errors untouched. */
+  async function deleteResult(
+    fallback: string,
+    write: () => Promise<void>,
+  ): Promise<string | null> {
+    try {
+      await write();
+      return null;
+    } catch (err) {
+      return errorText(err, fallback);
+    }
+  }
+
   /** Duplicate a note in place: same frontmatter and body, new name. */
   function duplicateNote(noteId: string) {
     return mutate("Couldn't make a copy.", async () => {
@@ -488,7 +501,7 @@ export function createExplorerActions(deps: ExplorerDeps) {
   }
 
   function commitDelete(noteId: string) {
-    return mutate("Delete failed.", async () => {
+    return deleteResult("Delete failed.", async () => {
       const note = notesById().get(noteId);
       await transport.notes.delete(noteId);
       refetchNotes();
@@ -500,7 +513,7 @@ export function createExplorerActions(deps: ExplorerDeps) {
   }
 
   function commitDeleteFolder(folderPath: string) {
-    return mutate("Delete folder failed.", async () => {
+    return deleteResult("Delete folder failed.", async () => {
       // What this trash takes, so its Undo brings back exactly that and not
       // what was trashed under the folder before.
       const took: FolderRestoreScope = {

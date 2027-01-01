@@ -9,6 +9,8 @@ type Props = {
   referrers: ReadonlyArray<TreeLeaf>;
   /** Some notes' text could not be read, so links in it were not checked. */
   textUnread: boolean;
+  busy?: boolean;
+  error?: string | null;
   onConfirm: () => void;
   onCancel: () => void;
 };
@@ -25,6 +27,9 @@ export function DeleteNoteDialog(props: Props) {
       titleId="delete-note-title"
       title={<>Move “{props.noteName}” to Trash?</>}
       confirmLabel="Move to Trash"
+      busy={props.busy}
+      busyLabel="Moving to Trash…"
+      error={props.error}
       tone="danger"
       onConfirm={props.onConfirm}
       onCancel={props.onCancel}
